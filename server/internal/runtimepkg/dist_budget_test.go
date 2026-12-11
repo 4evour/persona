@@ -492,7 +492,11 @@ func TestDistBudget(t *testing.T) {
 	// Counting a Swarm coordinator's running workers as live work for the agy prompt watchdog and the stalled-worker
 	// replacement in `integrations/antigravity/lib/runtime.js` (#29258) adds 441 B packed (454,089 B -> 454,530 B),
 	// measured after merging main 0ec0fb6d02.
-	const budget = 454_530
+	// Distinguishing the same-value set_mode acknowledgement echo from a differing native mode update and keeping
+	// the requested explicit mode across a real drift in `integrations/antigravity/lib/runtime.js` (#29661) adds
+	// 70 B packed on the 840efdae8b base (454,530 B -> 454,600 B, Go 1.27.1). Raise the ceiling to that measured
+	// size rather than weakening the check.
+	const budget = 454_600
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

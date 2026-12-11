@@ -9,6 +9,7 @@ import { test } from 'node:test'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import { createAgyRuntime } from '../lib/runtime.js'
 import { mapModels } from '../lib/models.js'
+import { toAgyId } from '../lib/map.js'
 
 const entries = ['medium', 'high', 'low', 'xhigh', 'max'].map((level) => ({ modelId: `gemini-future-${level}`, name: `Gemini Future (${level})` }))
 const AUTO_REFUSAL_NOTICE = 'agy 拒绝了 Auto 模式，已改由 Persona 自动批准权限请求'
@@ -1387,4 +1388,57 @@ test('session.modes clears stale effort on orchestrator rollback when prior mode
       return row?.model === 'gemini-4-plain' && row?.effort === undefined
     },
   )
+})
+
+test('same-value current_mode_update during set_mode confirms the request instead of downgrading bypassPermissions', async (t) => {
+  const f = await modePermissionFixture(t, {}, { permission_mode: 'acceptEdits' })
+  const rawId = toAgyId(f.sessionId)
+  const brain = join(f.home, 'settings', 'brain', rawId)
+  const modeFile = join(brain, '.persona-permission-mode')
+  const sessionFile = join(brain, '.persona-session.json')
+
+  // The first explicit request is stored in mode_info; the brain directory now exists for mode-file writes.
+  assert.equal(JSON.parse(readFileSync(sessionFile, 'utf8')).mode_info.requestedMode, 'acceptEdits')
+  f.catalog({ models: entries, modeUpdateBeforeResponse: { mode: 'same', times: 1 } })
+  await f.n.peer.call('session.modes', { session_id: f.sessionId, permission_mode: 'bypassPermissions' })
+  await until('bypassPermissions row after the same-value echo', () => f.row()?.permission_mode === 'bypassPermissions')
+
+  const info = JSON.parse(readFileSync(sessionFile, 'utf8')).mode_info
+  assert.equal(info.mode, 'bypassPermissions')
+  assert.equal(info.requestedMode, 'bypassPermissions')
+  assert.equal(readFileSync(modeFile, 'utf8').trim(), 'bypassPermissions')
+
+  await f.n.peer.call('session.send', { session_id: f.sessionId, text: 'ask-mixed-permissions' })
+  await until('all mixed permissions are auto-approved after the echo', () => f.answers().length === 3)
+  await until('the mixed-permission turn ends', () => f.row()?.status === 'done')
+  assert.equal(f.n.asked.length, 0, 'a confirmed bypassPermissions session must not raise permission cards')
+})
+
+test('different-value current_mode_update during set_mode keeps the native state and the requested bypass for the next pass', async (t) => {
+  const f = await modePermissionFixture(t, {}, { permission_mode: 'acceptEdits' })
+  const rawId = toAgyId(f.sessionId)
+  const brain = join(f.home, 'settings', 'brain', rawId)
+  const modeFile = join(brain, '.persona-permission-mode')
+  const sessionFile = join(brain, '.persona-session.json')
+
+  f.catalog({ models: entries, modeUpdateBeforeResponse: { mode: 'default', times: 1 } })
+  await f.n.peer.call('session.modes', { session_id: f.sessionId, permission_mode: 'bypassPermissions' })
+  const info = JSON.parse(readFileSync(sessionFile, 'utf8')).mode_info
+  assert.equal(info.nativeMode, 'default', 'the differing native update must remain visible')
+  assert.equal(info.mode, 'default', 'set_mode completion must not erase the native drift')
+  assert.equal(info.requestedMode, 'bypassPermissions', 'the new explicit request must survive the drift')
+  assert.equal(readFileSync(modeFile, 'utf8').trim(), 'bypassPermissions')
+
+  await f.n.peer.call('session.send', { session_id: f.sessionId, text: 'ask-mixed-permissions' })
+  await until('the next options pass reapplies accept-edits before the prompt', () => {
+    const calls = f.calls()
+    const promptAt = calls.findIndex((call) => call.method === 'session/prompt')
+    return promptAt >= 0 && calls.slice(0, promptAt).filter((call) =>
+      call.method === 'session/set_mode' && call.params?.modeId === 'accept-edits').length >= 3
+  })
+  await until('all mixed permissions are auto-approved after the retry', () => f.answers().length === 3)
+  await until('the retry turn ends', () => f.row()?.status === 'done')
+  assert.equal(f.row()?.permission_mode, 'bypassPermissions')
+  assert.equal(readFileSync(modeFile, 'utf8').trim(), 'bypassPermissions')
+  assert.equal(f.n.asked.length, 0)
 })
