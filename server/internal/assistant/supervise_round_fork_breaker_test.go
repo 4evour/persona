@@ -305,15 +305,8 @@ func setupAllStoppedBackground(t *testing.T) (*Service, *fakeHub, Todo, string, 
 	nextSignal := func(step int) superviseSignal {
 		t.Helper()
 		stoppedAt := baseStop.Add(time.Duration(step) * time.Minute)
-		agent := proto.Session{
-			MachineID:  "box",
-			SessionID:  "s1",
-			Status:     proto.StatusDone,
-			State:      proto.StateUnread,
-			StateSince: stoppedAt,
-			UpdatedAt:  stoppedAt,
-			LastText:   "Stopped waiting for review",
-		}
+		agent := proto.Session{MachineID: "box", SessionID: "s1", Status: proto.StatusDone, State: proto.StateUnread, StateSince: stoppedAt,
+			UpdatedAt: stoppedAt, LastText: "Stopped waiting for review"}
 		f.setSessions("box", agent)
 		g, ok := allStoppedSignal(todoNow(s, todo.ID), nil, []proto.Session{agent}, time.Now())
 		if !ok {

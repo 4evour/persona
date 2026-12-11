@@ -73,16 +73,18 @@ type OwnerUtteranceWindowTask struct {
 
 // OwnerUtteranceWindowRow is what a window run made of one line, for a hand check: the line, when and where it
 // arrived and the rule that kept it, its words (masked as stored, on one line, cut to 300 characters), the verdict
-// (task, new_task, not_task or unsure) with its task, the task's title and project, and the reason.
+// (task, new_task, not_task or unsure) with its task, the task's title and project, and the reason; for a line that
+// is the owner's standing instruction for a direction, the direction's name and why (#29466; "" for none).
 type OwnerUtteranceWindowRow struct {
-	Line                   OwnerUtteranceID
-	At                     time.Time
-	Channel                OwnerUtteranceChannel
-	Rule                   OwnerUtteranceRule
-	Text                   string
-	Verdict                OwnerUtteranceVerdict
-	Task                   assistantwire.TaskID
-	Title, Project, Reason string
+	Line                     OwnerUtteranceID
+	At                       time.Time
+	Channel                  OwnerUtteranceChannel
+	Rule                     OwnerUtteranceRule
+	Text                     string
+	Verdict                  OwnerUtteranceVerdict
+	Task                     assistantwire.TaskID
+	Title, Project, Reason   string
+	Standing, StandingReason string
 }
 
 // What a window run answers when it cannot start.

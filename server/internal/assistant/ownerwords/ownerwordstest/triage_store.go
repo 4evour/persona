@@ -403,19 +403,22 @@ func (s *Store) Put(r db.OwnerUtteranceRow) int64 {
 
 // TriageHost is a triage's host (triage.Host): platformtest's base, Database as its database, Model as the triage's
 // model, the Task Kernel experiment on unless SetKernelOff, the tasks it creates added to Database's Tasks (or
-// CreateErr when set), Supervisors the tasks' supervisors by id, and the supervisors it wakes kept in order.
+// CreateErr when set), Supervisors the tasks' supervisors by id, Leaders the directions it can tell, and the
+// supervisors and leaders it wakes kept in order.
 type TriageHost struct {
 	*platformtest.FakeBase
 	Database      *Store
 	Model         *ai.Client
 	CreateErr     error
 	Supervisors   map[string]string
+	Leaders       map[string]bool // the directions with a leader conversation to tell
 	kernelOff     atomic.Bool
 	triageSetting atomic.Pointer[string]
 	triageEvery   atomic.Pointer[string]
 	created       []db.TriageTask
 	wmu           sync.Mutex
 	woken         []Wake
+	led           []Wake
 }
 
 // Wake is a supervisor the triage woke: the task, the message's key and its text.
@@ -480,6 +483,24 @@ func (h *TriageHost) WakeSupervisor(task, key, detail string) {
 	h.wmu.Lock()
 	defer h.wmu.Unlock()
 	h.woken = append(h.woken, Wake{Task: task, Key: key, Detail: detail})
+}
+
+// TellLeader keeps the wake, its task the direction, when Leaders has it.
+func (h *TriageHost) TellLeader(_ context.Context, direction, key, detail string) bool {
+	if !h.Leaders[direction] {
+		return false
+	}
+	h.wmu.Lock()
+	defer h.wmu.Unlock()
+	h.led = append(h.led, Wake{Task: direction, Key: key, Detail: detail})
+	return true
+}
+
+// Led are the leaders TellLeader told, in order.
+func (h *TriageHost) Led() []Wake {
+	h.wmu.Lock()
+	defer h.wmu.Unlock()
+	return slices.Clone(h.led)
 }
 
 // Woken are the supervisors WakeSupervisor woke, in order.

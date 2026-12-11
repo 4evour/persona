@@ -80,6 +80,9 @@ type windowRow struct {
 	Title   string                       `json:"title,omitempty"`
 	Project string                       `json:"project,omitempty"`
 	Reason  string                       `json:"reason"`
+	// Standing: the direction the line is the owner's standing instruction for, and why (#29466).
+	Standing       string `json:"standing,omitempty"`
+	StandingReason string `json:"standing_reason,omitempty"`
 }
 
 func windowOf(r modapi.OwnerUtteranceWindowRun) windowResponse {
@@ -93,7 +96,8 @@ func windowOf(r modapi.OwnerUtteranceWindowRun) windowResponse {
 	}
 	for _, x := range r.Rows {
 		out.Rows = append(out.Rows, windowRow{Line: x.Line, At: x.At, Channel: x.Channel, Rule: x.Rule, Text: x.Text,
-			Verdict: x.Verdict, Task: x.Task, Title: x.Title, Project: x.Project, Reason: x.Reason})
+			Verdict: x.Verdict, Task: x.Task, Title: x.Title, Project: x.Project, Reason: x.Reason, Standing: x.Standing,
+			StandingReason: x.StandingReason})
 	}
 	return out
 }

@@ -15,7 +15,8 @@ const schemaName = "owner_words_triage"
 
 // answerSchema is the JSON Schema a batch's answer must match, sent as the model's strict structured output (ai.Schema),
 // so the upstream enforces it while the model writes: {"lines": {<each line's id>: its answer}}, every line of the
-// batch once and no other, in the order the batch shows them. An answer is {"decision", "reason", …} with exactly the
+// batch once and no other, in the order the batch shows them, and when the batch offers directions, "standing": the
+// lines that are the owner's standing instruction for one of them, each with the direction and a reason (#29466). An answer is {"decision", "reason", …} with exactly the
 // parts its outcome takes, and it names
 // only what the batch offered: an attach's "task" is one of "tasks" or "new:" and another line of the batch (never
 // words, which a model without the schema wrote there with no reason; never the line's own id, which a model offered
@@ -90,10 +91,20 @@ func answerSchemaBody(in prompts.OwnerWordsTriageInput) json.RawMessage {
 		answers = append(answers, ref(answerNew), ref(answerNotTask), ref(answerUnsure))
 		lines[i], ids[i] = member{l.ID, obj{{"anyOf", answers}}}, l.ID
 	}
+	props, required := obj{{"lines", obj{{"type", "object"}, {"properties", lines}, {"required", ids}, {"additionalProperties", false}}}}, []string{"lines"}
+	if len(in.Directions) > 0 { // the standing instructions (#29466): each a line of the batch and a direction offered
+		dirs := make([]string, len(in.Directions))
+		for i, d := range in.Directions {
+			dirs[i] = d.ID
+		}
+		item := obj{{"type", "object"}, {"properties", obj{{"direction", oneOf(dirs...)}, {"line", oneOf(ids...)}, {"reason", text}}},
+			{"required", []string{"direction", "line", "reason"}}, {"additionalProperties", false}}
+		props, required = append(props, member{answerStanding, obj{{"type", "array"}, {"items", item}}}), append(required, answerStanding)
+	}
 	root := obj{
 		{"type", "object"},
-		{"properties", obj{{"lines", obj{{"type", "object"}, {"properties", lines}, {"required", ids}, {"additionalProperties", false}}}}},
-		{"required", []string{"lines"}},
+		{"properties", props},
+		{"required", required},
 		{"additionalProperties", false},
 		{"$defs", defs},
 	}
@@ -108,12 +119,13 @@ func answerSchemaBody(in prompts.OwnerWordsTriageInput) json.RawMessage {
 func ref(name string) obj { return obj{{"$ref", "#/$defs/" + name}} }
 
 // The prompt's words for the part of an answer that gives its outcome, and for the outcomes of a new task, not a task
-// and not sure (answerAttach is attach).
+// and not sure (answerAttach is attach); answerStanding the answer's list of standing instructions (#29466).
 const (
 	answerDecision = "decision"
 	answerNew      = "new"
 	answerNotTask  = "not_task"
 	answerUnsure   = "unsure"
+	answerStanding = "standing"
 )
 
 // oneOf is a string schema that takes only values.

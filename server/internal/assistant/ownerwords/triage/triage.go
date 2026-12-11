@@ -22,7 +22,7 @@ import (
 const Purpose = assistantwire.PurposeOwnerWordsTriage
 
 // PromptVersion is the version of the triage's prompt and input, kept with each verdict it writes.
-const PromptVersion = 9
+const PromptVersion = 10
 
 const (
 	// batchSize is the most lines one model call sorts; roundBatches the most calls one round makes.
@@ -247,12 +247,13 @@ func (t *Triage) sort(ctx context.Context) (report modapi.OwnerUtteranceTriageRe
 	if _, err := withTimeout(ctx, func(ctx context.Context) (struct{}, error) { return struct{}{}, st.PruneTaskWords(ctx) }); err != nil {
 		t.host.Logf("assistant: owner words triage: prune: %v", err)
 	}
-	// What the round attaches, and the lines it read, for the supervisors it wakes once it ends (wake.go): only a
-	// round's, never a window run's.
+	// What the round attaches and the standing instructions it finds, and the lines it read, for the supervisors and
+	// leaders it wakes once it ends (wake.go): only a round's, never a window run's.
 	start, read := t.now(), map[int64]db.OwnerUtteranceRow{}
 	var attached []db.TaskWordsLink
-	defer func() { t.wake(ctx, st, start, read, attached) }()
-	g := liveGround{st: st, host: t.host, attached: &attached}
+	var standings []standingLine
+	defer func() { t.wake(ctx, st, start, read, attached, standings) }()
+	g := liveGround{st: st, host: t.host, attached: &attached, standings: &standings}
 	j := judge{model: t.host.PurposeModel(Purpose), lang: t.host.Lang(ctx)}
 	since := time.Now().Add(-backlog)
 	for range roundBatches {

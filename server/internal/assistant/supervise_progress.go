@@ -118,18 +118,9 @@ func workflowSnapshot(w proto.Workflow) workflowProgressSnap {
 	if !w.EndedAt.IsZero() {
 		ended = w.EndedAt
 	}
-	return workflowProgressSnap{
-		status:        w.Status,
-		running:       taskprojection.WorkflowRunning(w),
-		phase:         w.Phase,
-		phaseIndex:    w.PhaseIndex,
-		agentsStarted: w.AgentsStarted,
-		agentsDone:    w.AgentsDone,
-		agentsFailed:  w.AgentsFailed,
-		calls:         w.Calls,
-		updatedAt:     updated,
-		endedAt:       ended,
-	}
+	return workflowProgressSnap{status: w.Status, running: taskprojection.WorkflowRunning(w), phase: w.Phase, phaseIndex: w.PhaseIndex,
+		agentsStarted: w.AgentsStarted, agentsDone: w.AgentsDone, agentsFailed: w.AgentsFailed, calls: w.Calls, updatedAt: updated,
+		endedAt: ended}
 }
 
 func backgroundProgressSnapshot(c proto.Session) bgProgressSnap {

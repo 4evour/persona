@@ -24,9 +24,9 @@ type OwnerWordsWake struct {
 }
 
 // OwnerWordsWakeLine is one of the owner's lines: when (the owner's time), where (the conversation's title, else the
-// terminal tab's or its directory) and what was written.
+// terminal tab's or its directory) and what was written; for a standing instruction, why the triage took it for one.
 type OwnerWordsWakeLine struct {
-	At, Where, Text string
+	At, Where, Text, Why string
 }
 
 // RenderOwnerWordsWake renders what the supervisor is told.
@@ -34,9 +34,22 @@ func RenderOwnerWordsWake(w OwnerWordsWake) string {
 	return render("assistant/owner_words_wake", w)
 }
 
+// OwnerWordsStanding is what a direction's leader conversation is told when the triage finds the owner's standing
+// instruction for the direction written outside it (assistant/owner_words_standing, docs/assistant/owner-utterances.md
+// "Triage", #29466): the lines, oldest first, each with why the triage took it for one. Language is the owner's.
+type OwnerWordsStanding struct {
+	Language string
+	Lines    []OwnerWordsWakeLine
+}
+
+// RenderOwnerWordsStanding renders what the leader is told.
+func RenderOwnerWordsStanding(w OwnerWordsStanding) string {
+	return render("assistant/owner_words_standing", w)
+}
+
 // OwnerWordsTriageInput is one batch as the triage model reads it: the user message, JSON data and never instructions.
 // SortedAt is when it is sorted; Lines are the owner's messages, oldest first; Tasks the tasks open while they were written;
-// Projects and Lanes what a new task may name;
+// Projects and Lanes what a new task may name; Directions the directions a standing instruction may name (#29466);
 // Corrections the owner's latest re-sortings, newest first.
 type OwnerWordsTriageInput struct {
 	SortedAt    string                       `json:"sorted_at"` // when the batch is sorted (RFC 3339): how old each line is
@@ -44,7 +57,16 @@ type OwnerWordsTriageInput struct {
 	Tasks       []OwnerWordsTriageTask       `json:"tasks"`
 	Projects    []string                     `json:"projects"`
 	Lanes       []OwnerWordsTriageLane       `json:"lanes"`
+	Directions  []OwnerWordsTriageDirection  `json:"directions,omitempty"`
 	Corrections []OwnerWordsTriageCorrection `json:"corrections"`
+}
+
+// OwnerWordsTriageDirection is one of the owner's directions with a leader conversation: the id the batch gives it, its
+// name and its project.
+type OwnerWordsTriageDirection struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Project string `json:"project,omitempty"`
 }
 
 // OwnerWordsTriageLine is one of the owner's messages: its id, time (RFC 3339), channel (persona or terminal), the

@@ -157,3 +157,18 @@ func TestOwnerWordsWakeTellsTheTasksSupervisor(t *testing.T) {
 	h.WakeSupervisor(todo.ID, "line:3", "the owner said: Monday then")
 	waitFor(t, "the supervisor told the third", func() bool { return told("Monday then") })
 }
+
+// A standing instruction (#29466) goes to the direction's leader conversation as the same message with no task; a
+// conversation that leads no direction (the main one) is not told.
+func TestOwnerWordsTellsALeaderWithoutATask(t *testing.T) {
+	s, f, _ := newLeaderService(t)
+	h, ctx := ownerWordsHost{s: s}, context.Background()
+	if h.TellLeader(ctx, "conv1", "line:1", "not a leader") || !h.TellLeader(ctx, "lead1", "line:2", "the owner said: MR review paused") {
+		t.Fatal("TellLeader told the main conversation, or not the leader")
+	}
+	told := func() bool {
+		all := strings.Join(sentTextsTo(f, "lead1"), "\n")
+		return strings.Contains(all, "signal=owner_words") && strings.Contains(all, "MR review paused")
+	}
+	waitFor(t, "the leader told", told)
+}

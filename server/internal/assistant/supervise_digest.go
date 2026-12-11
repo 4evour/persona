@@ -1184,6 +1184,10 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 	case sigParentCloseout:
 		e, ok, _ := s.parentCloseoutDigestEntry(ctx, g, web)
 		return e, ok
+	case sigOwnerWords: // without a task: a standing instruction for the leader's own direction (#29466)
+		if g.Todo == "" {
+			return prompts.SuperviseEntry{Kind: g.Kind, Title: s.originDisplayName(ctx, s.settings(ctx), g.To), Detail: g.Detail}, g.To != ""
+		}
 	}
 	t, ok := s.todoNow(g.Todo)
 	acceptedFeedback := g.Kind == sigInbox && g.Inbox != nil && g.Inbox.AfterAcceptance

@@ -78,17 +78,8 @@ func backgroundBreakerBackoff(trips int) time.Duration {
 }
 
 // backgroundProgressTools are the tools whose successful execution proves a supervision round made progress.
-var backgroundProgressTools = []string{
-	"task_review",
-	"supervision_finish",
-	"agent_send",
-	"task_scope",
-	"task_decided",
-	"task_plan",
-	"interaction_answer",
-	"ask_escalate",
-	"notify_user",
-}
+var backgroundProgressTools = []string{"task_review", "supervision_finish", "agent_send", "task_scope", "task_decided", "task_plan",
+	"interaction_answer", "ask_escalate", "notify_user"}
 
 // backgroundRoundDelivered records that a supervision digest was delivered to the background supervisor.
 // If a previous round was never closed by TurnEnded, it is evaluated first.

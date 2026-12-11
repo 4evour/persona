@@ -188,10 +188,11 @@ input, never a rule.
   says a line most likely belongs to its direction's tasks and to look there first, but that it is only a hint: a
   line about another task's matter goes to that task. The directions are read from the settings each batch, as the
   dry run reads them (`triage/directions.go`); when they cannot be read, the batch is sorted without them.
-- **The answer** (prompt version 9 since #29256, which shows the directions; 8 since #29254, which shows a terminal
-  line the reply before it; the answer's shape is
+- **The answer** (prompt version 10 since #29466, which adds the standing instructions; 9 since #29256, which shows
+  the directions; 8 since #29254, which shows a terminal line the reply before it; the lines' shape is
   version 7's, #25964): `{"lines": {<line id>: {"decision": "attach" | "new" | "not_task" |
-  "unsure", "reason", …}}}`, each line under its own id with exactly the fields its outcome takes: an attach's
+  "unsure", "reason", …}}, "standing": [{"direction", "line", "reason"}]}` ("standing" only when the batch offers
+  directions: "Standing instructions for a direction" below), each line under its own id with exactly the fields its outcome takes: an attach's
   `task` (an open task, or `new:<line>` to join the new task another line of the batch opens), a new task's `title`,
   `project` and `lane`. The batch's own JSON Schema (`triage/schema.go`) goes with the call as the model's strict
   structured output (`ai.Request.Schema`: the Responses API's `text.format`, Chat Completions' `response_format`), so
@@ -266,6 +267,35 @@ input, never a rule.
   - At most one message per task in 15 minutes: lines attached meanwhile are held and go together in one message once
     the 15 minutes have passed (the loop looks every minute), when the task still waits on the owner then. What is held
     is in memory; a manager restart drops it.
+- **Standing instructions for a direction** (#29466): the owner often sets how a direction works from now on outside
+  that direction's own conversation (in another leader's conversation, the main chat, a terminal): something it must
+  not do or take up, a pause, a freeze or its end, a changed rule. Sorted as a task's line alone, such a line was `not_task`
+  (the flow of the conversation it was typed in) or joined to an unrelated suggestion, and the direction's leader, and
+  an Agent taking the direction over later, never heard of it. Now each batch offers the directions a leader leads (the
+  ids in `assistant.leaders` other than the main conversation, each with a direction record that has not ended and has
+  a name: `triage/directions.go`), as `d1`…, with their names and projects (`prompts.OwnerWordsTriageDirection`), and
+  the answer lists under `standing` each line that is such an instruction, with the one direction whose work it governs
+  (the service, project, ticket, MRs or task it names, the turn before it, the direction of the task it belongs to; not
+  merely the conversation it was typed in, and a direction that carries other directions' matters to the owner, such as
+  an approval desk, only for an instruction about its own way of working) and a reason. A question, an answer for the matter in hand, a step in the
+  conversation's own flow ("next one", "the two most urgent first", "what needs me today") or a one-off request is not
+  one, and a line no one direction plainly fits is not one. It is apart from the line's outcome: the line is still
+  attached, suggested, `not_task` or unsure, and a line attached to a task waiting on the owner still wakes its
+  supervisor; both happen. An entry naming a direction the batch did not offer is left out; nothing is written for it
+  (the line's row is unchanged), and the hub's log says which line was taken for which direction.
+  - When a round finds one, the direction's leader conversation is told (`Waker.TellLeader`, the root's
+    `ownerWordsHost`): the same supervision message, kind `owner_words`, with no task, addressed to the leader (a
+    direction's id is its leader conversation's), when it is still a leader with a conversation of its own (not an
+    outside direction); none for a direction that has no such conversation. The text
+    (`prompts/assistant/owner_words_standing.md`, in the owner's language) quotes the newest five lines with the
+    owner's time, where each was written and its words (each cut to 300 characters), with why the triage took it for one,
+    says the triage can be wrong, and asks the leader, when it is one, to write it where it keeps the direction's
+    standing rules (its red lines or current page) and fit its work to it, without asking the owner. Like a task's wake it
+    is no push to the owner.
+  - The same rules as a task's wake: only a round's (a window run and the dry runs tell nobody; the dry runs show the
+    direction and reason in each row and count them), only new lines, not a line written in the leader's own
+    conversation (it was read there), at most one message per direction in 15 minutes, what comes meanwhile held and
+    sent together (in memory).
 
 ### Measuring it
 
@@ -278,8 +308,9 @@ It reads the window's lines as the backfill's dry run keeps them (so it needs no
 would, oldest first in batches of 20, with the tasks and links earlier batches would make kept in memory for the later
 ones, and writes nothing (the database opened read-only). It prints the counts per outcome (attached, opened, not a
 task, not sure and how many of those because the answer did not hold, left unsorted), the model calls and their tokens,
-how many calls had the answer's schema refused by the upstream (their answers followed the prompt alone), and with
-`--rows` one JSON line per line for a hand check (its words, masked, cut to 300 characters). Without
+how many calls had the answer's schema refused by the upstream (their answers followed the prompt alone), how many lines
+are a standing instruction for a direction, and with `--rows` one JSON line per line for a hand check (its words,
+masked, cut to 300 characters; `standing` and `standing_reason` for a standing instruction). Without
 `--dry-run` the same command asks the running manager to sort the window for real ("Sorting a past window"). The dry
 run is offered each batch's tasks as a window run is; what it cannot see is a task's notes and sessions as they were
 then.

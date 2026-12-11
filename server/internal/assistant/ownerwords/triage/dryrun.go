@@ -59,6 +59,10 @@ type dryRow struct {
 	Reason  string `json:"reason"`
 	Doubt   string `json:"doubt,omitempty"`  // why the triage was not sure, when the model's answer did not hold
 	Answer  string `json:"answer,omitempty"` // what the model wrote for the line then, as written ("" for no row)
+	// Standing is the name of the direction the line is the owner's standing instruction for, StandingReason why
+	// (#29466); "" for none.
+	Standing       string `json:"standing,omitempty"`
+	StandingReason string `json:"standing_reason,omitempty"`
 }
 
 // dryTextMax is how much of a line's words a dry run's row shows, in characters.
@@ -189,6 +193,7 @@ func DryRun(ctx context.Context, st DryStore, model *ai.Client, lang i18n.Lang, 
 	if err := w.Flush(); err != nil {
 		return err
 	}
+	fmt.Fprintf(out, "standing instructions for a direction: %d\n", standingRows(all))
 	fmt.Fprintf(out, "failed model calls: %d\n", failures)
 	fmt.Fprintf(out, "model calls: %d, input tokens %d (cache read %d), output tokens %d\n", spent.calls,
 		spent.usage.InputTokens, spent.usage.CacheReadInputTokens, spent.usage.OutputTokens)
@@ -371,6 +376,17 @@ func (g *dryGround) sorted(_ context.Context, s db.OwnerUtteranceSorting) error 
 	return nil
 }
 
+// standing marks the row of line r, just sorted, a standing instruction.
+func (g *dryGround) standing(_ context.Context, r db.OwnerUtteranceRow, s standing) {
+	line := lineIDPrefix + strconv.FormatInt(r.ID, 10)
+	for i := len(g.rows) - 1; i >= 0; i-- {
+		if g.rows[i].Line == line {
+			g.rows[i].Standing, g.rows[i].StandingReason = s.Name, s.Reason
+			return
+		}
+	}
+}
+
 func (g *dryGround) keepAnswer(id int64, doubt, raw string) {
 	if g.kept == nil {
 		g.kept = map[int64][2]string{}
@@ -380,6 +396,15 @@ func (g *dryGround) keepAnswer(id int64, doubt, raw string) {
 
 func (g *dryGround) logf(format string, args ...any) {
 	fmt.Fprintf(g.logw, "note: "+format+"\n", args...)
+}
+
+// standingRows is how many of rows are a standing instruction for a direction.
+func standingRows(rows []dryRow) int {
+	n := 0
+	for _, r := range rows {
+		n += boolInt(r.Standing != "")
+	}
+	return n
 }
 
 // dryStopAfter is how many failed model calls in a row stop a dry run that sorts one batch after another.

@@ -91,6 +91,9 @@ type windowRowAnswer struct {
 	Title   string                       `json:"title,omitempty"`
 	Project string                       `json:"project,omitempty"`
 	Reason  string                       `json:"reason"`
+	// Standing: the direction the line is the owner's standing instruction for, and why (#29466).
+	Standing       string `json:"standing,omitempty"`
+	StandingReason string `json:"standing_reason,omitempty"`
 }
 
 // managerPath is path naming the manager it is for.
@@ -252,6 +255,11 @@ func printWindow(run windowAnswer, rows bool, out io.Writer) error {
 		err = errors.New("the manager stopped, or the task-workspace module was switched off, during the window triage: run the same command again")
 	}
 	if rows {
+		standing := 0
+		for _, r := range run.Rows {
+			standing += min(len(r.Standing), 1)
+		}
+		fmt.Fprintf(out, "standing instructions for a direction: %d\n", standing)
 		fmt.Fprintf(out, "\nrows: one per line %s, oldest first (words masked, cut to 300 characters)\n", map[bool]string{false: "written", true: "sorted"}[run.DryRun])
 		enc := json.NewEncoder(out)
 		enc.SetEscapeHTML(false)

@@ -137,7 +137,7 @@ func windowRowOf(r dryRow) modapi.OwnerUtteranceWindowRow {
 	at, _ := time.Parse(time.RFC3339, r.At)
 	row := modapi.OwnerUtteranceWindowRow{Line: modapi.OwnerUtteranceID(strings.TrimPrefix(r.Line, lineIDPrefix)), At: at,
 		Channel: modapi.OwnerUtteranceChannel(r.Channel), Rule: modapi.OwnerUtteranceRule(r.Rule), Text: r.Text,
-		Title: r.Title, Project: r.Project, Reason: cmp.Or(r.Reason, r.Doubt)}
+		Title: r.Title, Project: r.Project, Reason: cmp.Or(r.Reason, r.Doubt), Standing: r.Standing, StandingReason: r.StandingReason}
 	kind, task := verdictOf(r.Triage)
 	switch kind {
 	case "attach":
