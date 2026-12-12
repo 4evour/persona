@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -63,6 +64,55 @@ type standardStore struct {
 	*storageMemory
 }
 
+func TestStandardBuiltinStorageBoundary(t *testing.T) {
+	manifest, err := extension.Parse(standard.Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := extension.NewRegistry(t.TempDir(), nil, nil, 0)
+	if err := registry.AddBuiltin(manifest, "", true); err != nil {
+		t.Fatal(err)
+	}
+	legacy := registry.SnapshotExact(standardID)
+	legacy.Record.InstalledAt, legacy.Record.UpdatedAt = time.Now(), time.Now()
+	if _, err := (&extensions{}).storageScope(legacy, "legacy-run"); !errors.Is(err, storage.ErrDenied) {
+		t.Fatalf("legacy built-in obtained business storage: %v", err)
+	}
+}
+
+func checkStandardInstallation(t *testing.T, manager *Manager, current *extension.Extension) {
+	t.Helper()
+	rows, err := manager.store.(extension.Store).Extensions(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := slices.IndexFunc(rows, func(row extension.Record) bool { return row.ID == standardID })
+	if index < 0 {
+		t.Fatal("missing plugins row before business storage access")
+	}
+	row := rows[index]
+	if !row.Enabled || row.Source != current.Record.Source || row.StorageKey() != standardID || row.UpdatedAt.IsZero() ||
+		row.InstalledAt.UnixMicro() != current.Record.InstalledAt.UnixMicro() || row.UpdatedAt.UnixMicro() != current.Record.UpdatedAt.UnixMicro() {
+		t.Fatalf("persisted %s installation does not match the active runtime", current.Record.Source)
+	}
+	if row.GrantedDigest != extension.Digest(current.Full) || row.Granted.Storage == nil || !slices.Equal(row.Granted.Storage.Keys, []string{"state"}) {
+		t.Fatal("persisted grants do not match the standard package")
+	}
+}
+
+func renderStandard(t *testing.T, manager *Manager, key, state string) (wire.View, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	runtime := manager.extensions.get(standardID)
+	if runtime == nil || runtime.proc == nil {
+		t.Fatalf("missing process: %+v", runtime)
+	}
+	var view wire.View
+	err := runtime.proc.Call(ctx, "ui.render", wire.UIParams{Contribution: "home", UIVersion: 6, State: state, Values: map[string]string{"key": key}}, &view)
+	return view, err
+}
+
 func TestStandardBuiltinLifecycle(t *testing.T) {
 	if os.Getenv("PERSONA_TEST_STANDARD_HOST") == "" {
 		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestStandardBuiltinLifecycle$", "-test.v")
@@ -103,32 +153,35 @@ func TestStandardBuiltinLifecycle(t *testing.T) {
 		t.Fatalf("standard built-in not mounted with its defaults: %+v", compiled)
 	}
 	dataDir := registry.DataDir(standardID)
-	render := func(key, state string) (wire.View, error) {
-		t.Helper()
-		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-		defer cancel()
-		runtime := manager.extensions.get(standardID)
-		if runtime == nil || runtime.proc == nil {
-			t.Fatalf("missing process: %+v", runtime)
-		}
-		var view wire.View
-		err := runtime.proc.Call(ctx, "ui.render", wire.UIParams{Contribution: "home", UIVersion: 6, State: state, Values: map[string]string{"key": key}}, &view)
-		return view, err
-	}
 	check := func(source, title, write, want string) {
 		t.Helper()
 		current := registry.SnapshotExact(standardID)
 		if current == nil || current.Record.Source != source || current.Record.StorageKey() != standardID || current.Record.InstalledAt.UnixMicro() != compiled.Record.InstalledAt.UnixMicro() {
 			t.Fatalf("installation changed: %+v", current)
 		}
-		view, err := render("state", write)
+		checkStandardInstallation(t, manager, current)
+		view, err := renderStandard(t, manager, "state", write)
 		if err != nil || view.Title != title || view.State != want || view.Fallback != dataDir {
 			t.Fatalf("%s: got %+v, %v", source, view, err)
 		}
-		_, err = render("private", "")
+		_, err = renderStandard(t, manager, "private", "")
 		storageExpectCode(t, err, extension.CodePermissionDenied)
 	}
 	check(extension.SourceBuiltin, "1.0.0:fresh", "before", "before")
+	if os.Getenv(dbtest.Env) != "" {
+		t.Run("PostgresRunFence", func(t *testing.T) {
+			replacement := newTestManager(t)
+			other := storagePostgres(t)
+			replacement.store, replacement.opts.Store = other, other
+			startTestExtensions(t, replacement)
+			checkStandardInstallation(t, replacement, compiled)
+			if view, err := renderStandard(t, replacement, "state", ""); err != nil || view.State != "before" {
+				t.Fatalf("replacement lost committed state: %+v, %v", view, err)
+			}
+			_, err := renderStandard(t, manager, "state", "stale")
+			storageExpectCode(t, err, "storage_retired")
+		})
+	}
 	if err := registry.SetEnabled(t.Context(), standardID, false, "test"); err != nil {
 		t.Fatal(err)
 	}
