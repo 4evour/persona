@@ -468,7 +468,7 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 				"Main supervises its own tasks; explicit agent_transfer assignments persist across manager restarts",
 			Value: "the whole list of leader conversation ids (conversations_list), [] for none",
 		},
-		"assistant.briefing_waits": {
+		BriefingWaitsKey: {
 			Title: "Briefing wait rows",
 			About: "thresholds for the deterministic per-direction wait rows in morning/evening facts. Defaults come from the existing " +
 				"supervision floors: stalled_minutes=20 (superviseStallMin), silent_minutes=120 (superviseSilentMin), " +
@@ -476,7 +476,7 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 				"rows per direction, and every owner-wait row is kept. These values do not change supervision notifications",
 			Value: "the whole object {stalled_minutes, silent_minutes, orphan_minutes, card_minutes, max_rows}; minutes 1–10080, max_rows 1–100; null restores the defaults",
 		},
-		"assistant.weekly_review": {
+		WeeklyReviewKey: {
 			Title: "Weekly review",
 			About: "whether Persona prepares a review of the owner's last seven days on its own each week, on which weekday and at " +
 				"what local time, and which sources it may read; a review asked for by hand is prepared either way",
@@ -861,7 +861,7 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 		"model_profiles.bindings": {
 			Title: "Model profile purpose and launcher bindings",
 			About: "one model profile's purpose bindings and managed-launcher model fields; set atomically patches the named profile at the revision read for its approval card, without applying current settings or changing tiers",
-			Value: `{"profile": id from model_profiles_list, "purposes": {purpose id: {provider, model, effort, permission_mode} | null}, "launchers": {launcher name: {model field: string | null}}}; a purpose object replaces that whole binding, null or {} inherits on the next switch; omitted launcher fields stay unchanged, null or "" clears to the launcher default on the next switch (model cannot be cleared)`,
+			Value: `{"profile": id from model_profiles_list, "purposes": {purpose id (assistant, agent.new, kb, inbox.triage, agent.delegate, translate): {provider, model, effort, permission_mode} | null}, "launchers": {launcher name: {model field: string | null}}}; a purpose object replaces that whole binding, null or {} inherits on the next switch; omitted launcher fields stay unchanged, null or "" clears to the launcher default on the next switch (model cannot be cleared)`,
 		},
 		"model_profiles.tiers": {
 			Title: "Collaboration roles",
@@ -1060,7 +1060,7 @@ var CardTitleKeys = map[string]string{
 	DoneNeedsDeliveryKey:                            "title_done_needs_delivery",
 	"assistant.review_sample_percent":               "title_review_sample_percent",
 	"assistant.leaders":                             "title_leaders",
-	"assistant.briefing_waits":                      "title_briefing_waits",
+	BriefingWaitsKey:                                "title_briefing_waits",
 	"assistant.background_supervisor_keeps_context": "title_background_supervisor_keeps_context",
 	"assistant.main_handoff_skips_background":       "title_main_handoff_skips_background",
 	"assistant.chat_reply_relay":                    "title_chat_reply_relay",

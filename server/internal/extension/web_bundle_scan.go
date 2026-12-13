@@ -8,7 +8,6 @@ import (
 	"io"
 	"io/fs"
 	"maps"
-	"math"
 	"net/http"
 	"net/url"
 	"path"
@@ -34,7 +33,6 @@ const (
 	StaticForm                   = "form"
 	StaticPasswordField          = "password_field"
 	StaticCredentialAutocomplete = "credential_autocomplete"
-	StaticObfuscatedScript       = "obfuscated_script"
 	StaticPrivilegedBridge       = "privileged_bridge"
 	StaticCrossBundle            = "cross_bundle_reference"
 )
@@ -522,20 +520,21 @@ var (
 	dynamicJS      = lazyre.New(`\b(?:eval\s*\(|new\s+Function\s*\(|WebAssembly\b)`)
 	bridgeJS       = lazyre.New(`(?i)\b(?:persona(?:Privileged)?Bridge|__persona_bridge__|persona:action)\b|\bpersona\s*(?:\.\s*(?:actions?|callAction|invokeAction|call|invoke|rpc)\b|\[\s*["'](?:actions?|callAction|invokeAction|call|invoke|rpc)["']\s*\])`)
 	cssReference   = lazyre.New(`(?i)url\(\s*([^)]+)\)|@import\s+(["'][^"']+["'])`)
-	jsReference    = lazyre.New(`\b(?:from|import|fetch|new\s+URL)\s*\(?\s*(["'][^"'\r\n]+["'])`)
+	jsReference    = lazyre.New(`(?:(?:^|[}\s*])from\s*|\bimport\s*(?:\(\s*)?|\b(?:fetch|new\s+URL)\s*\(\s*)(["'][^"'\r\n]+["'])`)
 )
 
 type webFileScan struct {
 	dir, name string
 	found     map[string]bool
+	listed    map[string]int
 }
 
-func scanWebFile(dir, name, b string) []staticScanFinding {
+func scanWebFile(dir, name, b string, listed map[string]int) []staticScanFinding {
 	byName := webKindByName(name)
 	var probe [webProbeBytes]byte
 	head, _ := readWebProbe(strings.NewReader(b), probe[:])
 	byContent := sniffWebContent(head)
-	scan := webFileScan{dir: dir, name: name, found: map[string]bool{}}
+	scan := webFileScan{dir: dir, name: name, found: map[string]bool{}, listed: listed}
 	var text string
 	decoded := false
 	decode := func() string {
@@ -557,6 +556,9 @@ func scanWebFile(dir, name, b string) []staticScanFinding {
 	}
 	if byName == webCSS {
 		scan.css(decode())
+	}
+	if strings.EqualFold(path.Ext(name), ".json") {
+		scan.network(b)
 	}
 	var findings []staticScanFinding
 	for _, kind := range slices.Sorted(maps.Keys(scan.found)) {
@@ -632,7 +634,8 @@ func (s webFileScan) markupDepth(body string, depth int) {
 					for value := range strings.SplitSeq(attr.Val, ";") {
 						s.referenceDepth(value, depth, false)
 					}
-				case key == "src" || key == "href" || key == "action" || key == "formaction" || key == "poster" || key == "data" || key == "to" || key == "from":
+				case key == "src" || key == "href" || key == "action" || key == "formaction" || key == "poster" ||
+					key == "data" && tag == "object" || (key == "to" || key == "from") && strings.Contains(attr.Val, ":"):
 					s.referenceDepth(attr.Val, depth, tag == "script" && key == "src")
 				case attr.Key != "xmlns" && !strings.HasPrefix(attr.Key, "xmlns:"):
 					s.network(attr.Val)
@@ -667,9 +670,6 @@ func (s webFileScan) script(code string) {
 		s.found[StaticPrivilegedBridge] = true
 	}
 	s.network(code)
-	if !s.found[StaticObfuscatedScript] && denseScript(code) {
-		s.found[StaticObfuscatedScript] = true
-	}
 	for code != "" && s.dir != "" && !s.found[StaticCrossBundle] {
 		match := jsReference.FindStringSubmatchIndex(code)
 		if match == nil {
@@ -740,6 +740,10 @@ func (s webFileScan) referenceDepth(raw string, depth int, isScriptSrc bool) {
 		return
 	}
 	normalized := strings.ReplaceAll(value, "\\", "/")
+	if s.listed != nil && (hasURLSchemePrefix(normalized) || strings.HasPrefix(normalized, "//")) {
+		s.found[StaticExternalURL] = true
+		return
+	}
 	var p string
 	if u, err := url.Parse(normalized); err == nil {
 		if u.IsAbs() || u.Host != "" || u.Path == "" {
@@ -762,6 +766,13 @@ func (s webFileScan) referenceDepth(raw string, depth int, isScriptSrc bool) {
 		}
 	}
 	p = strings.ReplaceAll(p, "\\", "/")
+	if s.listed != nil {
+		_, listed := s.listed[path.Join(path.Dir(s.name), p)]
+		if !listed || strings.HasPrefix(p, "/") || strings.Contains(value, "\\") || slices.Contains(strings.Split(p, "/"), "..") {
+			s.found[StaticCrossBundle] = true
+		}
+		return
+	}
 	if strings.HasPrefix(p, "/") {
 		full := strings.TrimPrefix(path.Clean(p), "/")
 		if webTierPath(full) && full != s.dir && !strings.HasPrefix(full, s.dir+"/") {
@@ -904,31 +915,4 @@ func fromHex(c byte) (byte, bool) {
 	default:
 		return 0, false
 	}
-}
-
-// A long, densely packed, high-entropy line is a review signal. Ordinary minifiers can also produce it.
-func denseScript(code string) bool {
-	for line := range strings.SplitSeq(code, "\n") {
-		if len(line) < 512 {
-			continue
-		}
-		var counts [256]int
-		for i := range len(line) {
-			counts[line[i]]++
-		}
-		if counts[' ']+counts['\t'] > len(line)/16 {
-			continue
-		}
-		var bits float64
-		for _, n := range counts {
-			if n > 0 {
-				f := float64(n) / float64(len(line))
-				bits -= f * math.Log2(f)
-			}
-		}
-		if bits >= 4.8 {
-			return true
-		}
-	}
-	return false
 }

@@ -1,6 +1,8 @@
 package persona.core.hub
 
 import persona.core.contracts.JsonCodec
+import persona.core.contracts.decodeExternalWatchEnvelope
+import persona.core.contracts.decodeExternalWatchList
 import persona.core.contracts.decodeStandingAuthorizations
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
@@ -36,6 +38,8 @@ class HttpAssistantManagement private constructor(
     private val compactHttp = http.newBuilder().readTimeout(70, TimeUnit.SECONDS).build()
     /** Switching or clearing a conversation's model allows up to 30 s on the hub (`model_pick.go`). */
     private val modelPickHttp = http.newBuilder().readTimeout(MODEL_PICK_TIMEOUT_SECONDS, TimeUnit.SECONDS).build()
+    /** Asking a node to start a CLI and list its models allows up to 70 s on the hub (`models_launchers_routes.go`). */
+    private val modelsHttp = http.newBuilder().readTimeout(MODELS_TIMEOUT_SECONDS, TimeUnit.SECONDS).build()
 
     override fun forManager(manager: String?): AssistantManagement =
         HttpAssistantManagement(base.toString(), token, http, isCurrent, manager.orEmpty())
@@ -54,6 +58,7 @@ class HttpAssistantManagement private constructor(
             manager?.let { setQueryParameter(ManagerQuery, it) }
         }.build().withRequestManager()
         val payload = body?.toString()?.toRequestBody("application/json".toMediaType())
+            ?: if (method == "POST") ByteArray(0).toRequestBody(null) else null
         val request = Request.Builder().url(url).header("Authorization", "Bearer $token")
             .apply { manager?.takeIf(String::isNotBlank)?.let { header(ManagerHeader, it) } }
             .method(method, payload).build()
@@ -89,6 +94,54 @@ class HttpAssistantManagement private constructor(
         require(id.isNotBlank())
         // One path segment, so a slash or a question mark in an id cannot change the route.
         assistant("DELETE", "standing-authorizations", id)
+    }
+
+    override suspend fun watches(): persona.core.contracts.ExternalWatchList = try {
+        decodeExternalWatchList(assistant("GET", "watches"))
+    } catch (failure: HubFailure) {
+        when (failure.status) {
+            403 -> throw ExternalWatchesForbiddenException(failure.message)
+            404, 405, 501 -> throw ExternalWatchesUnsupportedException(failure.message)
+            else -> throw failure
+        }
+    }
+
+    override suspend fun pauseWatch(id: String): persona.core.contracts.ExternalWatch {
+        require(id.isNotBlank())
+        val answer = watchMutation(pause = true) {
+            assistant("POST", "watches", id, "pause", body = buildJsonObject { })
+        }
+        return decodeExternalWatchEnvelope(answer)
+            ?: throw HubFailure(HubError.Protocol, "watch missing", retryable = false)
+    }
+
+    override suspend fun resumeWatch(id: String): persona.core.contracts.ExternalWatch {
+        require(id.isNotBlank())
+        val answer = watchMutation(pause = false) {
+            assistant("POST", "watches", id, "resume", body = buildJsonObject { })
+        }
+        return decodeExternalWatchEnvelope(answer)
+            ?: throw HubFailure(HubError.Protocol, "watch missing", retryable = false)
+    }
+
+    override suspend fun deleteWatch(id: String) {
+        require(id.isNotBlank())
+        watchMutation(pause = false) {
+            assistant("DELETE", "watches", id)
+        }
+    }
+
+    private inline fun <T> watchMutation(pause: Boolean, block: () -> T): T = try {
+        block()
+    } catch (failure: HubFailure) {
+        when {
+            failure.status == 403 -> throw ExternalWatchesForbiddenException(failure.message)
+            failure.status == 404 -> throw ExternalWatchNotFoundException(failure.message)
+            pause && failure.status == 409 &&
+                (failure.code == "watch_already_completed" || failure.message == "watch_already_completed") ->
+                throw ExternalWatchAlreadyCompletedException(failure.message)
+            else -> throw failure
+        }
     }
 
     // Domain spaces (#13500, docs/web/web.md "Domain spaces (#13500)"): a slug or id is one path segment, so a slash in it cannot
@@ -209,11 +262,17 @@ class HttpAssistantManagement private constructor(
         return request("GET", listOf("api", "v1", "machines", machineId, "launchers"),
             query = mapOf("purpose" to "assistant")).list("launchers")
     }
-    override suspend fun launcherModels(machineId: String, launcher: String): LauncherModels? = try {
+    override suspend fun launcherModels(machineId: String, launcher: String): LauncherModels? =
+        launcherModels(machineId, launcher, refresh = false)
+    override suspend fun launcherModels(machineId: String, launcher: String, refresh: Boolean): LauncherModels? = try {
         require(machineId.isNotBlank() && launcher.isNotBlank())
         JsonCodec.decodeFromJsonElement(request("GET",
             listOf("api", "v1", "machines", machineId, "launchers", launcher, "models"),
-            query = mapOf("purpose" to "assistant")))
+            client = modelsHttp,
+            query = buildMap {
+                put("purpose", "assistant")
+                if (refresh) put("refresh", "1")
+            }))
     } catch (failure: HubFailure) {
         if (failure.status == 404) null else throw failure
     }
@@ -246,6 +305,14 @@ class HttpAssistantManagement private constructor(
             if (failure.status == 404) return shared else throw failure
         }
         return shared.copy(default = own.default ?: shared.default)
+    }
+    override suspend fun taskLauncherList(machineId: String, refresh: Boolean): AssistantLaunchers {
+        require(machineId.isNotBlank())
+        return JsonCodec.decodeFromJsonElement(request("GET", listOf("api", "v1", "machines", machineId, "launchers"),
+            query = buildMap {
+                put("purpose", "task")
+                if (refresh) put("refresh", "1")
+            }))
     }
     override suspend fun setModelPick(session: SessionKey, pick: persona.core.contracts.ModelPick): persona.core.contracts.ModelPick {
         require(session.sessionId.isNotBlank() && pick.launcher.isNotBlank())
@@ -409,6 +476,24 @@ class HttpAssistantManagement private constructor(
         require(session.sessionId.isNotBlank())
         assistant("POST", "directions", session.sessionId, "end", body = buildJsonObject { })
     }
+    override suspend fun pinConversation(session: SessionKey): ConversationPinReceipt {
+        require(session.sessionId.isNotBlank())
+        return JsonCodec.decodeFromJsonElement(
+            pinRefusals { assistant("POST", "conversations", session.sessionId, "pin") },
+        )
+    }
+    override suspend fun unpinConversation(session: SessionKey): ConversationPinReceipt {
+        require(session.sessionId.isNotBlank())
+        return JsonCodec.decodeFromJsonElement(
+            pinRefusals { assistant("DELETE", "conversations", session.sessionId, "pin") },
+        )
+    }
+    override suspend fun endDirectionAndPin(session: SessionKey): EndAndPinReceipt {
+        require(session.sessionId.isNotBlank())
+        return JsonCodec.decodeFromJsonElement(
+            pinRefusals { assistant("POST", "directions", session.sessionId, "end-and-pin") },
+        )
+    }
     override suspend fun newMainConversation(carrySummary: Boolean, expect: String?): NewMainResult {
         val body = buildJsonObject {
             put("carry", if (carrySummary) "summary" else "none")
@@ -427,6 +512,14 @@ class HttpAssistantManagement private constructor(
     private inline fun <T> refusals(block: () -> T): T = try { block() } catch (failure: HubFailure) {
         val code = failure.code
         if (failure.status == 409 && !code.isNullOrBlank()) throw AssistantRefused(code, failure.message)
+        throw failure
+    }
+    /** Pin and conversion routes refuse conflicts (409) and tombstones (410) with stable error codes. */
+    private inline fun <T> pinRefusals(block: () -> T): T = try { block() } catch (failure: HubFailure) {
+        val code = failure.code
+        if ((failure.status == 409 || failure.status == 410) && !code.isNullOrBlank()) {
+            throw AssistantRefused(code, failure.message)
+        }
         throw failure
     }
     override suspend fun tasks(): List<ScheduledTask> = assistant("GET", "tasks").list("tasks")
@@ -456,6 +549,33 @@ class HttpAssistantManagement private constructor(
     override suspend fun revokeTaskStartGrant(id: String, kind: String?): ScheduledTask {
         val body = kind?.trim()?.takeIf(String::isNotEmpty)?.let { buildJsonObject { put("kind", it) } }
         return assistant("DELETE", "tasks", taskId(id), "start-grant", body = body).task()
+    }
+    override suspend fun skipNextTask(id: String, at: String): ScheduledTask {
+        require(at.isNotBlank())
+        return skipNextRequest {
+            assistant("POST", "tasks", taskId(id), "skip-next", body = buildJsonObject { put("at", at) }).task()
+        }
+    }
+    override suspend fun clearSkipNextTask(id: String, at: String, token: String): ScheduledTask {
+        require(at.isNotBlank() && token.isNotBlank())
+        return skipNextRequest {
+            request(
+                method = "DELETE",
+                segments = listOf("api", "v1", "assistant", "tasks", taskId(id), "skip-next"),
+                query = mapOf("at" to at, "token" to token),
+            ).task()
+        }
+    }
+    private inline fun <T> skipNextRequest(block: () -> T): T = try {
+        block()
+    } catch (failure: HubFailure) {
+        when {
+            failure.status == 404 || failure.status == 405 || failure.status == 501 ->
+                throw ScheduleSkipUnsupportedException(failure.message)
+            failure.status == 409 || failure.code == "schedule_skip_changed" ->
+                throw ScheduleSkipConflictException(failure.message)
+            else -> throw failure
+        }
     }
     override suspend fun runs(): List<Run> = assistant("GET", "runs").list("runs")
     override suspend fun notes(): AssistantNotes = JsonCodec.decodeFromJsonElement(assistant())
@@ -719,5 +839,6 @@ class HttpAssistantManagement private constructor(
 
     companion object {
         internal const val MODEL_PICK_TIMEOUT_SECONDS = 40L
+        internal const val MODELS_TIMEOUT_SECONDS = 75L
     }
 }

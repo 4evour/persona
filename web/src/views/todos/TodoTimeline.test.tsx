@@ -59,6 +59,61 @@ afterEach(async () => {
 });
 
 describe("TodoTimeline", () => {
+  it("separates run names, actions and notes in the task feed and keeps ordinary quotes intact", async () => {
+    const run = { machine_id: "studio", session_id: "s1" } as TodoRunRef;
+    const actor = { kind: "run" as const, run };
+    const entries = [
+      entry("1", "instruction", "> Comment 1 > Selected text: > > Original line > > Please do this"),
+      entry("2", "instruction", "> Comment 2\n> Selected text:\n> > Selected passage\n>\n> Use this"),
+      entry("3", "instruction", "> Just a quote"),
+      { ...entry("4", "run_started", undefined, { key: "run_started", args: { run: "Plan" } }), actor },
+      { ...entry("5", "report", "The migration keeps old and new clients compatible."), actor, question: "Which fields?" },
+    ];
+    apiMock.mockResolvedValueOnce({ rounds: [round("start", "start", entries)] });
+    await act(async () => root.render(<TodoTimeline todoId="todo-1" onProgress={vi.fn()} sessionTitle={() => "Plan"} />));
+    await flush();
+    expect(rows()[0].querySelector("strong")?.textContent).toBe("Plan");
+    expect(rows()[0].querySelector("p")?.textContent).toBe(entries[4].text);
+    expect(rows()[1].querySelector(".task-progress-head span:not([aria-hidden])")?.textContent).toBe(t("todo-timeline.action_run_started"));
+    expect(rows()[1].textContent?.match(/Plan/g)).toHaveLength(1);
+    expect(rows()[2].querySelector("p")?.textContent).toBe("> Just a quote");
+    expect(rows()[3].querySelector("blockquote")?.textContent).toBe("Selected passage");
+    expect(rows()[4].querySelector("p")?.textContent).toBe("Please do this");
+    expect(rows()[4].querySelector("blockquote")?.textContent).toBe("Original line");
+  });
+
+  it("attributes reports without run metadata only to a unique Agent and folds overflowing entries independently", async () => {
+    const agent = { machine_id: "studio", session_id: "s1", title: "Planner", linked_at: "2026-12-01T09:00:00Z" };
+    const report = { ...entry("2", "report", "A long report\n".repeat(20), { key: "report", args: { kind: "done" } }), actor: { kind: "run" as const } };
+    const request = entry("0", "instruction", "Plan the release");
+    apiMock.mockResolvedValueOnce({ rounds: [round("start", "start", [entry("1", "parked", "Waiting for feedback"), report], request)] });
+    const height = vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(function (this: Element) {
+      return this.textContent?.includes("A long report") ? 400 : 0;
+    });
+    const onProgress = vi.fn();
+    await act(async () => root.render(<TodoTimeline todoId="todo-1" onProgress={onProgress} agents={[agent]} />));
+    await flush();
+    height.mockRestore();
+    expect(rows()[0].textContent).toContain("Planner");
+    expect(rows()[0].textContent).toContain(t("todo-timeline.action_done"));
+    expect(rows()[1].textContent).toContain(t("todo-timeline.action_parked"));
+    expect(rows()[2].textContent).toContain(t("todo-timeline.action_original"));
+    expect(rows()[1].querySelector("button")).toBeNull();
+    const button = rows()[0].querySelector("button")!;
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    act(() => button.click());
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    act(() => button.click());
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    const other = { ...agent, session_id: "s2", title: "Writer" };
+    await act(async () => root.render(<TodoTimeline todoId="todo-1" onProgress={onProgress} agents={[agent, other]} />));
+    expect(rows()[0].querySelector("strong")?.textContent).toBe(t("todo-timeline.agent"));
+    apiMock.mockResolvedValueOnce({ rounds: [round("start", "start", [{ ...report, run: { session_id: "s2" } as TodoRunRef }])] });
+    await act(async () => root.render(<TodoTimeline todoId="todo-2" onProgress={onProgress} agents={[agent, other]} />));
+    await flush();
+    expect(rows()[0].querySelector("strong")?.textContent).toBe("Writer");
+  });
+
   it("draws owner work, decisions, cardless supervision, a busy-service pause and hand-offs from the real round shape", async () => {
     const rounds = [
       round("start", "start", [

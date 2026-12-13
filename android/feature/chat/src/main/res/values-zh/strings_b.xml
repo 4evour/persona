@@ -13,6 +13,16 @@
     <plurals name="chat_api_error_repeated">
         <item quantity="other">连续 %1$d 次</item>
     </plurals>
+    <string name="chat_api_error_context_too_long_hint">Persona 可以压缩较早的消息，然后重新发送你刚才的消息。</string>
+    <string name="chat_api_error_compact_and_resend">压缩并重发</string>
+    <string name="chat_api_error_compacting">正在压缩…</string>
+    <string name="chat_api_error_resending">正在重发…</string>
+    <string name="chat_compact_resend_unrecoverable">无法恢复原消息的附件，请手动压缩后重发。</string>
+    <string name="chat_compact_resend_text_unavailable">无法读取原消息的完整内容，请手动压缩后重发。</string>
+    <string name="chat_compact_resend_start_failed">无法开始压缩：%1$s</string>
+    <string name="chat_compact_resend_failed">压缩未完成，已停止自动重发。请重试或手动压缩后再发。</string>
+    <string name="chat_compact_resend_failed_reason">压缩失败：%1$s。已停止自动重发。</string>
+    <string name="chat_compact_resend_timeout">压缩等待超时，已停止自动重发。请在压缩完成后再试。</string>
     <string name="chat_recap_title">离开期间回顾</string>
     <string name="chat_recap_written">写于 %1$s</string>
     <plurals name="chat_recap_count">
@@ -388,6 +398,7 @@
     </plurals>
     <string name="chat_queue_deleted">已从队列删除</string>
     <string name="chat_queue_restored">已撤回到输入框，改好再发送</string>
+    <string name="chat_withdrawn_restored">%1$s 回复前已中断，你的消息已放回输入框。</string>
     <plurals name="chat_queue_photos_lost">
         <item quantity="other">已撤回到输入框，有 %1$d 张图片没能放回来</item>
     </plurals>

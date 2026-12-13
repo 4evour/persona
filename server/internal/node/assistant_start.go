@@ -436,10 +436,11 @@ func (n *Node) spawnClaudeWith(id, cwd, launcher string, resume, spare bool, rou
 	if err := n.prepareAssistantCwd(cwd, execution.Strict); err != nil {
 		return nil, err
 	}
+	catalog := n.launchCatalog(startCtx, id, cwd, round.toolSet, isGuest)
 	guest := isGuest // a guest, a meeting's room too (assistant_guest.go)
 	var writePolicy proto.AssistantWriteBoundary
 	if !guest {
-		writePolicy = n.assistantWriteLaunchPolicy(startCtx, execution)
+		writePolicy = n.launchWritePolicy(startCtx, id, execution)
 	}
 	execution.ConfigDir, err = n.assistantProfileSelection(context.Background(), id, launcher, execution.ConfigDir, resume)
 	if err != nil {
@@ -645,8 +646,11 @@ func (n *Node) spawnClaudeWith(id, cwd, launcher string, resume, spare bool, rou
 	// both commands, and runs the print-mode one when the interactive one does not start. Not for an external
 	// launcher, whose adapter is the command.
 	var tui bool
+	// Only a conversation started with the boundary says so in its hooks (nodeclient.Request.WriteBoundary): never one
+	// that inherited the variable from the node's own environment.
+	env = withoutEnv(env, []string{"PERSONA_MAIN_WRITE_BOUNDARY"})
 	if !writePolicy.IsZero() {
-		env = append(withoutEnv(env, []string{"PERSONA_MAIN_WRITE_BOUNDARY"}), "PERSONA_MAIN_WRITE_BOUNDARY=1")
+		env = append(env, "PERSONA_MAIN_WRITE_BOUNDARY=1")
 	}
 	var tuiNote, tuiMode, tuiEffort string
 	var tuiLine []byte
@@ -707,7 +711,7 @@ func (n *Node) spawnClaudeWith(id, cwd, launcher string, resume, spare bool, rou
 	// receive its ACK before the user's first input, just as for live changes.
 	p := &assistantProc{runner: runner, cacheProxy: cacheProxy, id: id, agent: "claude", launcher: launcher, cwd: cwd, cmd: cmd, stdin: stdin, exited: make(chan struct{}), exitDone: make(chan struct{}), ready: make(chan struct{}),
 		stderrDone: make(chan struct{}), born: time.Now(), lastActive: time.Now(), mode: startMode, canBypass: startMode == proto.ModeBypass, model: processExecution, fingerprint: n.executionFingerprint(launcher, processExecution), procKey: n.processKey(launcher, processExecution),
-		instructions: instructions, noAskSkills: noAskSkills, noAsk: noAsk, personaMCPOnly: !legacyMCP, categories: categories, guest: guest, origin: procOrigin, compactIdleAt: compaction.idle(), declaredWindow: compaction.declared(),
+		catalogDigest: catalog, instructions: instructions, noAskSkills: noAskSkills, noAsk: noAsk, personaMCPOnly: !legacyMCP, categories: categories, guest: guest, direct: compaction.direct, origin: procOrigin, compactIdleAt: compaction.idle(), declaredWindow: compaction.declared(),
 		writeLaunchPolicy: writePolicy,
 		mcpRevision:       mounts.Revision,
 		round:             round.anchor != "" && !round.rewind, requireInit: round.anchor != "", toolSet: round.toolSet, toolSearch: toolSearch, endpoint: compaction.endpoint, tui: tui, tuiNote: tuiNote,
@@ -725,6 +729,9 @@ func (n *Node) spawnClaudeWith(id, cwd, launcher string, resume, spare bool, rou
 		n.mu.Lock()
 		n.procs[id] = p
 		n.mu.Unlock()
+		if !guest { // so a node started afresh still knows a protected main one (write_boundary_starts.go)
+			n.recordWriteBoundaryStart(id, execution.IsMain, execution.Origin == originInbox, writePolicy)
+		}
 	}
 	stderrLogger := n.logger
 	if runner != nil {

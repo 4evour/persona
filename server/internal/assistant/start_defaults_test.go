@@ -1115,7 +1115,7 @@ func TestCodexTerminalFallbackPublishedBeforeStart(t *testing.T) {
 	s, f := defaultsHub(t)
 	f.zshrc["box"] = append(f.zshrc["box"], proto.Launcher{Name: "cx", Source: "zshrc", Agent: "codex"})
 	task := defaultsTask()
-	task.Launcher, task.Effort, task.TodoID = "cx", "high", "todo_effort"
+	task.Launcher, task.Effort, task.Permission, task.TodoID = "cx", "high", "default", "todo_effort"
 	putTodo(s, Todo{ID: task.TodoID, Origin: "owner", Supervision: &Supervision{Supervisor: "owner"}})
 
 	var checked bool
@@ -1137,6 +1137,119 @@ func TestCodexTerminalFallbackPublishedBeforeStart(t *testing.T) {
 	}
 	if !checked || len(startsOf(f)) != 2 {
 		t.Fatal("expected one preflight refusal followed by the announced start")
+	}
+}
+
+func TestCodexTerminalFallbackBypassPermissionsSkipsNotice(t *testing.T) {
+	t.Run("startTaskAgent", func(t *testing.T) {
+		ctx := t.Context()
+		s, f := defaultsHub(t)
+		f.zshrc["box"] = append(f.zshrc["box"], proto.Launcher{Name: "cx", Source: "zshrc", Agent: "codex"})
+		task := defaultsTask()
+		task.Launcher, task.Effort, task.Permission, task.TodoID = "cx", "high", "bypassPermissions", "todo_bypass"
+		putTodo(s, Todo{ID: task.TodoID, Origin: "owner", Supervision: &Supervision{Supervisor: "supervisor"}})
+
+		f.onStart = func(f *fakeHub, params map[string]any) {
+			f.failStart = nil
+			if params["codex_effort_fallback"] == proto.CodexFallbackNotify {
+				f.failStart = &rpc.Error{Code: proto.CodeCodexEffortTerminal}
+			}
+		}
+		if _, _, err := s.startTaskAgent(ctx, &task, false); err != nil {
+			t.Fatal(err)
+		}
+		starts := startsOf(f)
+		if len(starts) != 1 || starts[0]["codex_effort_fallback"] != proto.CodexFallbackAnnounced {
+			t.Fatalf("expected single announced start under bypassPermissions, got %v", starts)
+		}
+		for _, conv := range []string{"owner", "supervisor"} {
+			items, err := s.rawFeed(ctx, conv, time.Time{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, item := range items {
+				if item.Kind == feedNotice {
+					t.Fatalf("%s: unexpected feed notice under bypassPermissions: %+v", conv, item)
+				}
+			}
+		}
+	})
+
+	t.Run("agent_start", func(t *testing.T) {
+		ctx := t.Context()
+		s, f := launcherFitHub(t)
+		f.zshrc["box"] = append(f.zshrc["box"], proto.Launcher{Name: "cx", Source: "zshrc", Agent: "codex"})
+		f.onStart = func(f *fakeHub, params map[string]any) {
+			f.failStart = nil
+			if params["codex_effort_fallback"] == proto.CodexFallbackNotify {
+				f.failStart = &rpc.Error{Code: proto.CodeCodexEffortTerminal}
+			}
+		}
+		_, err := s.runTool(ctx, "server", "owner", "agent_start", json.RawMessage(
+			`{"machine":"box","cwd":"/Users/me/code","launcher":"cx","effort":"high","permission_mode":"bypassPermissions","prompt":"Check the build"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		starts := startsOf(f)
+		if len(starts) != 1 || starts[0]["codex_effort_fallback"] != proto.CodexFallbackAnnounced {
+			t.Fatalf("expected single announced start under bypassPermissions, got %v", starts)
+		}
+		items, err := s.rawFeed(ctx, "owner", time.Time{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range items {
+			if item.Kind == feedNotice {
+				t.Fatalf("unexpected feed notice under bypassPermissions: %+v", item)
+			}
+		}
+	})
+}
+
+func TestCodexTerminalFallbackNoticeDeduplicatedPerConversationAndTodo(t *testing.T) {
+	ctx := t.Context()
+	s, _ := newTaskService(t)
+	at := time.Now().UTC().Add(-time.Minute)
+	todo := Todo{
+		ID: "todo_dedup", Origin: "task_owner", CreatedAt: at, UpdatedAt: at,
+		Supervision: &Supervision{Supervisor: "task_supervisor"},
+	}
+	putTodo(s, todo)
+
+	runStart := func() {
+		t.Helper()
+		params := map[string]any{"effort": "high", "permission_mode": "default"}
+		calls := 0
+		err := s.startWithCodexRouteNotice(ctx, todo.ID, "codex", params, func() error {
+			calls++
+			if params["codex_effort_fallback"] == proto.CodexFallbackNotify {
+				return &rpc.Error{Code: proto.CodeCodexEffortTerminal}
+			}
+			return nil
+		})
+		if err != nil || calls != 2 {
+			t.Fatalf("calls=%d err=%v", calls, err)
+		}
+	}
+
+	// Simulate an initial start followed by a retry/continuation on the same todo.
+	runStart()
+	runStart()
+
+	for _, conv := range []string{"task_owner", "task_supervisor"} {
+		items, err := s.rawFeed(ctx, conv, time.Time{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var notices []FeedItem
+		for _, item := range items {
+			if item.Kind == feedNotice && item.Ref == todo.ID {
+				notices = append(notices, item)
+			}
+		}
+		if len(notices) != 1 {
+			t.Fatalf("%s: expected 1 deduplicated codex notice, got %d (%+v)", conv, len(notices), notices)
+		}
 	}
 }
 
@@ -1326,15 +1439,6 @@ func TestLegacyCodexFallbackReportReadsAsNotice(t *testing.T) {
 	}
 }
 
-type legacyFeedByRefStore struct {
-	*memStore
-	rows []db.FeedRow
-}
-
-func (f *legacyFeedByRefStore) FeedByRef(context.Context, string, []string, int) ([]db.FeedRow, error) {
-	return slices.Clone(f.rows), nil
-}
-
 func TestLegacyCodexFallbackTimelineStoreFiltersNotice(t *testing.T) {
 	for _, lang := range i18n.Langs {
 		t.Run(string(lang), func(t *testing.T) {
@@ -1342,13 +1446,13 @@ func TestLegacyCodexFallbackTimelineStoreFiltersNotice(t *testing.T) {
 			at := time.Now().UTC().Add(-time.Minute)
 			legacyBody, _ := json.Marshal(reportBody{Kind: upReportProgress, Text: i18n.T(lang, "assistant-tasks.codex_effort_terminal")})
 			doneBody, _ := json.Marshal(reportBody{Kind: upReportDone, Text: "Export verified."})
-			st := &legacyFeedByRefStore{
-				memStore: &memStore{},
-				rows: []db.FeedRow{
-					{ID: "done", Conversation: "owner", At: at.Add(time.Second), Kind: feedReport, Ref: "todo_effort", Body: doneBody},
-					{ID: "legacy", Conversation: "owner", At: at, Kind: feedReport, Body: legacyBody},
-				},
+			rows := []db.FeedRow{
+				{ID: "done", Conversation: "owner", At: at.Add(time.Second), Kind: feedReport, Ref: "todo_effort", Body: doneBody},
+				{ID: "legacy", Conversation: "owner", At: at, Kind: feedReport, Body: legacyBody},
 			}
+			st := &memOver{memStore: &memStore{}, feedByRef: func(context.Context, string, []string, int) ([]db.FeedRow, error) {
+				return slices.Clone(rows), nil
+			}}
 			s, _ := newTaskServiceOn(t, st)
 			timeline, err := s.todoFeed(ctx, "todo_effort", false)
 			if err != nil || len(timeline) != 1 || timeline[0].ID != "done" {

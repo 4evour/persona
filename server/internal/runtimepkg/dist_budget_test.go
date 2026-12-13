@@ -524,7 +524,27 @@ func TestDistBudget(t *testing.T) {
 	// Follow-ups to the #30765 and #30808 reviews and a self-review of the Kiro assistant
 	// (`integrations/kiro/lib/items.js`, `assistant.js`, `runtime.js`) adds 122 B packed (469,130 B -> 469,252 B,
 	// measured on ba8357e9a).
-	const budget = 469_252
+	// Detecting Antigravity workflow and parallel subagent trajectories via raw_summary parent/root lineage,
+	// parent invoke_subagent/manage_subagents receipts, and cold-start transcript head fallback in
+	// `integrations/antigravity/{src/summary-db.ts,lib/{summary-db,background,runtime}.js}` adds 1,164 B packed
+	// (469,252 B -> 470,416 B, measured with Go 1.27.1 on upstream/main ce6ae5e448).
+	// Checking only the 12-byte image magic header before reading the full file in
+	// `integrations/antigravity/lib/media-guard.js` adds 157 B packed (470,416 B -> 470,573 B, measured on 1938d50c0a).
+	// Preserving prior lastText across standalone /compact post-checkpoint PLANNER_RESPONSE steps in
+	// `integrations/antigravity/lib/map.js` (#30951) adds 82 B packed (470,573 B -> 470,655 B, measured on
+	// 87ac53e553 with Go 1.27.1).
+	// Checking an Antigravity launcher can resume the existing session before saving a switch (#31035)
+	// and routing a return to the native channel in antigravity and runtime-sdk add 326 B packed
+	// (470,655 B on 5d0251151a to 470,981 B on 13c3468337, measured with Go 1.27.1).
+	// Separating silent Antigravity checkpoint notifications from prompt settlement (#31119) in
+	// antigravity and runtime-sdk adds 86 B packed (470,981 B to 471,067 B with Go 1.27.1).
+	// Supporting OpenCode 2.x `opencode api model.list` fallback with allowlisted metadata extraction and
+	// ACP `effort`/`thought_level` option parsing in `integrations/opencode/lib/{models,companion}.js` (#31226)
+	// adds 613 B packed (471,067 B to 471,680 B, measured on upstream/main 8db61337cd).
+	// Keeping acknowledged Antigravity follow-ups across companion restarts (#17774), including the
+	// shared runtime-sdk queue journal, adds 4,315 B packed (471,680 B on 7aba74b4e7 to 475,995 B
+	// on 3bdc9fdd2a, measured with Go 1.27.1).
+	const budget = 475_995
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

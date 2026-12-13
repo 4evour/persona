@@ -808,6 +808,27 @@ it("keeps the shared default when an older hub returns no main-purpose binding",
   expect(panel.props!.state.current?.model).toBe("haiku");
 });
 describe("explicit logical conversation switch", () => {
+  it.each([true, false])("tries the AGY pick before offering handoff (loaded=%s)", async loaded => {
+    getState().features.push("assistant_segments");
+    const original = fetch;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("/launchers?purpose=assistant")) return Promise.resolve(json({
+        launchers: [{ name: "agy", source: "agy", agent: "agy", assistant: true },
+          { name: "work", source: "path", agent: "agy", assistant: true }],
+        default: { provider: "agy" },
+      }));
+      return original(input, init);
+    });
+    await show(chat({ agent: "agy", launcher: "agy", source_kind: "runtime", source_instance_id: "agy" }));
+    await open();
+    if (!loaded) pickAnswer = () => json({ error: "Switch required", reason: "explicit_switch_required", delivered: "none" }, 409);
+    expect(await act(() => panel.props!.onPick({ provider: "work", model: "default" }))).toBe(loaded);
+    expect(sent("PUT")).toEqual([{ launcher: "work", machine_id: mid() }]);
+    expect(getSession(mid(), "c1")?.model_pick?.launcher).toBe(loaded ? "work" : undefined);
+    expect(panel.props!.held).toBe(!loaded);
+    expect(calls.some(c => c.url.endsWith("/switch"))).toBe(false);
+  });
+
   it("shows other engines on a capable hub and sends nothing before confirmation", async () => {
     getState().features.push("assistant_segments");
     await show(chat());
@@ -820,6 +841,53 @@ describe("explicit logical conversation switch", () => {
     await act(() => cancel.click());
     expect(sent("PUT")).toEqual([]);
     expect(calls.some((c) => c.url.endsWith("/switch"))).toBe(false);
+  });
+  it("keeps the requested variant separate from the current connection until the new pick arrives", async () => {
+    getState().features.push("assistant_segments");
+    const original = fetch;
+    const model = "gemini-4-hydrogen-medium";
+    Object.assign(getState().assistant!, { main: "main", launcher: "codex" });
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/launchers?purpose=assistant")) return Promise.resolve(json({
+        launchers: [{ name: "codex", source: "builtin", agent: "codex" }, { name: "agy", source: "builtin", agent: "agy", assistant: true, display_name: "Antigravity" }],
+        default: { provider: "codex" },
+      }));
+      if (url.includes("/agy/models")) return Promise.resolve(json({ agent: "agy", models: [
+        { id: model, name: "Gemini 4 Hydrogen (Medium)", default_effort: "medium" },
+        { id: "gemini-4-hydrogen-high", name: "Gemini 4 Hydrogen (High)", default_effort: "high" },
+      ] }));
+      return original(input, init);
+    });
+    const session = chat({ agent: "codex", launcher: "codex", model: "gpt-fast" });
+    await show(session);
+    await open();
+    await act(() => panel.props!.onPick({ provider: "agy", model }));
+    const dialog = document.querySelector("[role=dialog]")!;
+    expect(dialog.textContent).toContain("Codex");
+    expect(dialog.textContent).toContain("Antigravity");
+    expect(dialog.textContent).toContain("Gemini 4 Hydrogen");
+    expect(dialog.textContent).toContain(t("lib-session-actions.effort_medium"));
+    const confirm = [...dialog.querySelectorAll("button")].find((b) => b.textContent === t("chat-modelpanel.switch_confirm"))!;
+    switchAnswer = () => json({ error: "Switch refused", delivered: "none" }, 409);
+    await act(() => confirm.click());
+    await flush();
+    expect(dialog.querySelector("[role=alert]")?.textContent).toContain("Switch refused");
+    expect(pill().dataset.modelPill).not.toBe("pending");
+    switchAnswer = () => json({ phase: "preparing" });
+    await act(() => confirm.click());
+    await flush();
+    expect(pill().dataset.modelPill).toBe("pending");
+    expect(calls.find((c) => c.url.endsWith("/switch"))?.body).toMatchObject({ launcher: "agy", model });
+    await open();
+    const status = () => document.querySelector("[data-testid=panel] [role=status]");
+    expect(status()?.textContent).toContain("Codex");
+    expect(status()?.textContent).toContain("Gemini 4 Hydrogen");
+    expect(status()?.textContent).toContain(t("lib-session-actions.effort_medium"));
+    expect(panel.props!.state.current?.provider).toBe("codex");
+    await act(async () => show({ ...session, model_pick: { launcher: "agy", model } }));
+    expect(status()).toBeNull();
+    expect(panel.props!.state.current?.provider).toBe("agy");
   });
   it("uses the explicit operation and preserves it after an unknown response", async () => {
     getState().features.push("assistant_segments");
