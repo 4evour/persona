@@ -33,6 +33,7 @@
                 "id": "/s/a1",
                 "path": "/s/studio/a1",
                 "title": "Agent 1",
+                "agent": "codex",
                 "state": "working",
                 "depth": 0,
                 "updated": 1796709180
@@ -49,6 +50,7 @@
                 "id": "/s/a2",
                 "path": "/s/studio/a2",
                 "title": "Agent 1",
+                "agent": "claude",
                 "state": "unread",
                 "depth": 0,
                 "updated": 1796708520
@@ -65,6 +67,7 @@
                 "id": "/s/a3",
                 "path": "/s/studio/a3",
                 "title": "Agent 1",
+                "agent": "claude",
                 "state": "needs_you",
                 "depth": 0,
                 "updated": 1796708100
