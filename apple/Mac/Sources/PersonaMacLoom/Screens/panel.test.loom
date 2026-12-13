@@ -1,0 +1,34 @@
+test "lists the session's folder without dotfiles, homed in the header" {
+    handle("appear")
+    advance(30)
+    expect(state("dir") == "/Users/me/code/weather")
+    expect(element("entry-Sources").exists && element("entry-README.md").exists)
+    expect(!element("entry-.gitignore").exists)
+    expect(element("crumb-1").exists && !element("crumb-2").exists)
+}
+
+test "a folder opens in place, back and forward walk the folders" {
+    handle("appear")
+    advance(30)
+    tap("entry-Sources")
+    advance(10)
+    expect(state("dir") == "/Users/me/code/weather/Sources")
+    expect(element("entry-Forecast.swift").exists)
+    tap("back")
+    advance(10)
+    expect(state("dir") == "/Users/me/code/weather")
+    tap("forward")
+    advance(10)
+    expect(state("dir") == "/Users/me/code/weather/Sources")
+}
+
+test "the field filters this folder and × asks the window to close the panel" {
+    handle("appear")
+    advance(30)
+    type("find", "read")
+    expect(element("entry-README.md").exists && !element("entry-Sources").exists)
+    type("find", "zzz")
+    expect(element("nomatch").exists)
+    tap("close")
+    expectEvent("closePanel")
+}

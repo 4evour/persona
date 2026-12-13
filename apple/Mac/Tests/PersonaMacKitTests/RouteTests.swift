@@ -45,6 +45,16 @@ final class RouteTests: XCTestCase {
         XCTAssertEqual(Shortcuts.conflicts([Shortcut("1", [.command], .route("a"), title: "A"), Shortcut("1", [.command], .route("b"), title: "B")]).count, 1)
     }
 
+    func testTheSidePanelFollowsTheSessionPageOnly() {
+        let session = AppRoute.parse(path: "/s/m1/s%2F2")
+        XCTAssertEqual(session.panelSession?.machine, "m1")
+        XCTAssertEqual(session.panelSession?.session, "s/2")
+        XCTAssertNil(AppRoute.parse(path: "/todos").panelSession)
+        XCTAssertNil(AppRoute.parse(path: "/terminal/m1/s1").panelSession)
+        XCTAssertNil(AppRoute.parse(path: "/persona/c-1").panelSession)
+        XCTAssertTrue(Shortcuts.all.contains { $0.target == .action(.togglePanel) && $0.key == "b" && $0.modifiers == [.command] })
+    }
+
     func testSubPagesAndQueriesTheWebReadsAreKept() {
         XCTAssertEqual(AppRoute.parse(path: "/machines/m1/files", query: "path=/tmp&range=6h").params, ["mid": "m1", "subview": "files", "path": "/tmp", "range": "6h"])
         XCTAssertEqual(AppRoute.parse(path: "/machines/m1", query: "range=6h").params, ["mid": "m1", "range": "6h"])

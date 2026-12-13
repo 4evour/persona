@@ -4,7 +4,8 @@ import LoomUI
 import PersonaMacKit
 import PersonaWire
 
-/// The main window: the sidebar screen on the left, the current route's screen on the right.
+/// The main window: the sidebar screen on the left, the current route's screen in the middle and, beside a session,
+/// the side panel screen on the right (⌘B; docs/web/web.md "Side panels").
 @MainActor
 final class MainWindow: NSObject, NSWindowDelegate {
     private unowned let controller: AppController
@@ -12,6 +13,11 @@ final class MainWindow: NSObject, NSWindowDelegate {
     private let split = NSSplitViewController()
     private let sidebarItem: NSSplitViewItem
     private let detail = NSViewController()
+    private let panelItem: NSSplitViewItem
+    private var panel: HostedScreen?
+    private var panelSession: String?
+    /// Whether the user wants the side panel beside sessions; ⌘B and × change it, other pages keep it.
+    private var panelWanted = false
     private var sidebar: HostedScreen?
     private var conversationSidebar: Value?
     private var current: HostedScreen?
@@ -52,9 +58,19 @@ final class MainWindow: NSObject, NSWindowDelegate {
         sidebarItem.minimumThickness = 240
         sidebarItem.maximumThickness = 320
         detail.view = NSView(frame: NSRect(x: 0, y: 0, width: 996, height: 800))
+        // The web panel is a 544 pt column beside the page, which keeps at least 440 pt (web/src/views/SidePanel.tsx).
+        let side2 = NSViewController()
+        side2.view = NSView(frame: NSRect(x: 0, y: 0, width: 550, height: 800))
+        panelItem = NSSplitViewItem(viewController: side2)
+        panelItem.minimumThickness = 320
+        panelItem.canCollapse = true
+        panelItem.isCollapsed = true
         super.init()
         split.addSplitViewItem(sidebarItem)
-        split.addSplitViewItem(NSSplitViewItem(viewController: detail))
+        let page = NSSplitViewItem(viewController: detail)
+        page.minimumThickness = 440
+        split.addSplitViewItem(page)
+        split.addSplitViewItem(panelItem)
         window.contentViewController = split
         window.delegate = self
         if let screen = HostedScreen.make("sidebar", controller: controller) {
@@ -78,6 +94,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
             Task { @MainActor in
                 self?.sidebar?.followAppearance()
                 self?.current?.followAppearance()
+                self?.panel?.followAppearance()
                 self?.compatibilityGuideView?.needsDisplay = true
             }
         }
@@ -120,6 +137,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
 
     func showSetup(link: String = "") {
         sidebarItem.isCollapsed = true
+        panelItem.isCollapsed = true
         activeCompatibilityGuide = nil
         compatibilityGuideView = nil
         updateSidebarVisibility()
@@ -211,6 +229,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
         sidebar?.set("currentChat", .string(route.name == "persona" ? route.params["sid"] ?? "" : ""))
         controller.updateConversationSidebar()
         updateSidebarVisibility()
+        updatePanel()
         screen.view.onEmit = { [weak self] name, args in
             if name == "open", args.count >= 2, let mid = args[0].asString, let sid = args[1].asString {
                 self?.controller.open(path: AppRoute.sessionPath(machineID: mid, sessionID: sid))
@@ -335,6 +354,34 @@ final class MainWindow: NSObject, NSWindowDelegate {
         let collapsed = !sidebarItem.isCollapsed
         sidebarItem.animator().isCollapsed = collapsed
         sidebar?.set("sidebarVisible", .bool(window.occlusionState.contains(.visible) && !collapsed))
+    }
+
+    /// ⌘B: show or hide the side panel beside a session; elsewhere there is no panel to show.
+    func togglePanel() {
+        guard currentRoute.panelSession != nil else { NSSound.beep(); return }
+        panelWanted.toggle()
+        updatePanel()
+    }
+
+    /// The panel follows the session page: shown beside it when wanted, rebuilt for another session, hidden elsewhere.
+    private func updatePanel() {
+        guard panelWanted, let target = currentRoute.panelSession else {
+            panelItem.isCollapsed = true
+            return
+        }
+        let key = target.machine + "\u{0}" + target.session
+        if panel == nil || panelSession != key,
+           let screen = HostedScreen.make("panel", controller: controller,
+                                          state: ["params": HostedScreen.params(["mid": target.machine, "sid": target.session])]) {
+            panel = screen
+            panelSession = key
+            embed(screen.view, in: panelItem.viewController.view)
+            screen.view.onEmit = { [weak self] name, _ in
+                if name == "closePanel" { self?.panelWanted = false; self?.updatePanel() }
+            }
+            screen.appear()
+        }
+        panelItem.isCollapsed = false
     }
 
     func windowDidChangeOcclusionState(_ notification: Notification) { updateSidebarVisibility() }

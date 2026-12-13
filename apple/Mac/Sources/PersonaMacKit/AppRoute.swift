@@ -90,6 +90,13 @@ public struct AppRoute: Equatable, Hashable, Sendable {
     }
 
     /// The web path of one session, each id one escaped segment.
+    /// The session the right-hand side panel follows on this route (docs/web/web.md "Side panels": session panels
+    /// follow the session), or nil where the window shows no panel.
+    public var panelSession: (machine: String, session: String)? {
+        guard name == "session", let mid = params["mid"], let sid = params["sid"], !mid.isEmpty, !sid.isEmpty else { return nil }
+        return (mid, sid)
+    }
+
     public static func sessionPath(machineID: String, sessionID: String) -> String {
         "/s/\(segment(machineID))/\(segment(sessionID))"
     }
