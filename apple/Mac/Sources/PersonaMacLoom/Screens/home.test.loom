@@ -40,7 +40,10 @@ test "permission cards that need input get no one-tap Allow / Deny" {
     expect(element("open-ci1").exists && !element("allow-ci1").exists && !element("deny-ci1").exists)
     expect(element("open-et1").exists && !element("allow-et1").exists && !element("deny-et1").exists)
     expect(element("open-vl1").exists && !element("allow-vl1").exists && !element("deny-vl1").exists)
+    // the soft-lint card is the last row of the lazy list: scroll it into the realised rows, then back to the first card
+    scroll(100000, id: "cards")
     expect(element("allow-vls1").exists && element("deny-vls1").exists)
+    scroll(-100000, id: "cards")
     expect(element("allow-p1").exists)
     tap("allow-p1")
     advance(20)

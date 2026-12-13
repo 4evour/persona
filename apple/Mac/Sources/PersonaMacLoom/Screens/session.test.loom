@@ -1,17 +1,26 @@
-test "shows the transcript's words and the session's permission card" {
+test "draws the transcript as the web does: the turn's work folded into one row, the final answer under it" {
     set(params: ["mid": "laptop", "sid": "s-1"])
     handle("appear")
     advance(20)
-    expect(count(state("items")) == 2)
+    expect(count(state("items")) == 4)
+    expect(element("row-start").exists && element("row-u-i1").exists && element("row-w-i2").exists && element("row-a-i4").exists)
+    expect(!element("row-a-i3").exists && !element("row-w-i3").exists)
     expect(element("card-p1").exists)
 }
 
-test "question, plan and other sessions' cards are not drawn as permission cards" {
+test "the card tray shows the session's own cards one at a time, in the hub's order" {
     set(params: ["mid": "laptop", "sid": "s-1"])
     handle("appear")
     advance(20)
-    expect(count(state("cards")) == 7)
-    expect(!element("card-q1").exists && !element("card-pl1").exists && !element("card-p2").exists)
+    expect(element("card-p1").exists && !element("card-q1").exists && !element("card-p2").exists)
+    tap("card-next")
+    expect(element("card-q1").exists && !element("card-p1").exists)
+    tap("card-next")
+    expect(element("card-pl1").exists)
+    handle("cardPage", args: [-1])
+    expect(element("card-q1").exists)
+    handle("cardPage", args: [-2])
+    expect(element("card-vls1").exists)
 }
 
 test "allowing the permission card resolves it with allow" {
@@ -21,6 +30,105 @@ test "allowing the permission card resolves it with allow" {
     tap("allow-p1")
     advance(20)
     expectCall("hub.post", args: ["/api/v1/interactions/p1/resolve", ["allow": true]], count: 1)
+}
+
+test "an answer is not sent when the card changed meanwhile" {
+    scenario("stale")
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    handle("appear")
+    advance(20)
+    tap("allow-p1")
+    advance(20)
+    expectCall("hub.post", count: 0)
+}
+
+test "handing a card back resolves it with dismiss" {
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    handle("appear")
+    advance(20)
+    tap("hand-back")
+    advance(20)
+    expectCall("hub.post", args: ["/api/v1/interactions/p1/resolve", ["dismiss": true]], count: 1)
+}
+
+test "a single-choice question answers on one tap" {
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    set(cardIndex: 1)
+    handle("appear")
+    advance(20)
+    tap("option-q1-0-1")
+    advance(20)
+    expectCall("hub.post", args: ["/api/v1/interactions/q1/resolve", ["answers": ["Which runner?": "vitest"]]], count: 1)
+}
+
+test "a two-question card pages to the next question and sends every answer, many choices joined" {
+    scenario("questions")
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    expect(element("card-qm1").exists && element("option-qm1-0-1").exists)
+    tap("option-qm1-0-1")
+    expect(state("qPage") == 1 && element("option-qm1-1-0").exists)
+    tap("option-qm1-1-0")
+    tap("option-qm1-1-2")
+    tap("send-answer-qm1")
+    advance(20)
+    expectCall("hub.post", args: ["/api/v1/interactions/qm1/resolve", ["answers": ["Q one?": "B (Recommended)", "Q two?": "X, Z"]]], count: 1)
+}
+
+test "an answer typed in its own words replaces the choices" {
+    scenario("questions")
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    tap("option-qm1-0-0")
+    handle("customTyped", args: ["qm1", 1, "only the parser"])
+    tap("send-answer-qm1")
+    advance(20)
+    expectCall("hub.post", args: ["/api/v1/interactions/qm1/resolve", ["answers": ["Q one?": "A", "Q two?": "only the parser"]]], count: 1)
+}
+
+test "a plan is approved in the mode picked" {
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    set(cardIndex: 2)
+    handle("appear")
+    advance(20)
+    expect(element("plan-choose").exists && !element("plan-mode-acceptEdits").exists)
+    tap("plan-choose")
+    tap("plan-mode-acceptEdits")
+    advance(20)
+    expectCall("hub.post", args: ["/api/v1/interactions/pl1/resolve", ["approve": true, "mode": "acceptEdits"]], count: 1)
+}
+
+test "a plan is sent back with what should change" {
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    set(cardIndex: 2)
+    handle("appear")
+    advance(20)
+    tap("plan-revise")
+    type("plan-feedback", "smaller steps")
+    tap("plan-send-back")
+    advance(20)
+    expectCall("hub.post", args: ["/api/v1/interactions/pl1/resolve", ["approve": false, "feedback": "smaller steps"]], count: 1)
+}
+
+test "a permission card with a field is allowed once the field is filled, with its value" {
+    scenario("fields")
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    expect(element("field-0").exists)
+    tap("allow-pf1")
+    advance(20)
+    expectCall("hub.post", count: 0)
+    type("field-0", "main")
+    tap("allow-pf1")
+    advance(20)
+    expectCall("hub.post", args: ["/api/v1/interactions/pf1/resolve", ["allow": true, "values": ["branch": "main"]]], count: 1)
+}
+
+test "opening a work group reads its folded steps once" {
+    scenario("fold")
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    expectCall("hub.get", args: ["/api/v1/sessions/laptop/s-1/items?from_seq=2&through_seq=5&lazy_images=1"], count: 1)
+    expect(count(state("loaded")) == 1 && count(first(state("loaded")).items) == 2)
+    tap("work-w-f2")
+    tap("work-w-f2")
+    expectCall("hub.get", args: ["/api/v1/sessions/laptop/s-1/items?from_seq=2&through_seq=5&lazy_images=1"], count: 1)
 }
 
 test "send posts the draft" {
@@ -33,17 +141,23 @@ test "send posts the draft" {
     expect(state("draft") == "")
 }
 
-test "permission cards that need input or a supervisor holds open the web page instead of Allow / Deny" {
+test "cards it cannot answer here open the web page; a held card waits on its supervisor" {
     set(params: ["mid": "laptop", "sid": "s-1"])
     handle("appear")
     advance(20)
-    expect(element("card-f1").exists && element("answer-f1").exists && !element("allow-f1").exists && !element("deny-f1").exists)
-    expect(element("card-sr1").exists && element("answer-sr1").exists && !element("allow-sr1").exists && !element("deny-sr1").exists)
-    expect(element("card-dg1").exists && element("answer-dg1").exists && !element("allow-dg1").exists && !element("deny-dg1").exists)
-    expect(element("card-et1").exists && element("answer-et1").exists && !element("allow-et1").exists && !element("deny-et1").exists)
-    expect(element("card-vl1").exists && element("answer-vl1").exists && !element("allow-vl1").exists && !element("deny-vl1").exists)
+    set(cardIndex: 3)
+    expect(element("card-f1").exists && element("answer-f1").exists && !element("allow-f1").exists)
+    set(cardIndex: 4)
+    expect(element("card-sr1").exists && element("answer-sr1").exists && !element("allow-sr1").exists)
+    set(cardIndex: 5)
+    expect(element("card-dg1").exists && element("answer-dg1").exists && !element("allow-dg1").exists)
+    set(cardIndex: 6)
+    expect(element("card-et1").exists && element("answer-et1").exists && !element("allow-et1").exists)
+    set(cardIndex: 7)
+    expect(element("card-vl1").exists && element("answer-vl1").exists && !element("allow-vl1").exists)
+    set(cardIndex: 8)
     expect(element("card-vls1").exists && element("allow-vls1").exists && element("deny-vls1").exists && !element("answer-vls1").exists)
-    expect(element("allow-p1").exists && !element("answer-p1").exists)
+    set(cardIndex: 3)
     tap("answer-f1")
     expectCall("app.openWeb", args: ["/s/laptop/s-1"], count: 1)
     expectCall("hub.post", count: 0)
@@ -111,4 +225,108 @@ test "the session's saved prompt fills without sending" {
     expectCall("hub.post", count: 0)
     handle("fillSavedPrompt", args: [["id": "p1", "machine": "laptop", "session": "s-2"]])
     expectCall("app.savedPromptDraft", count: 1)
+}
+
+test "a finished answer's bar (none while the turn works) copies its words; the web's other actions open the web page" {
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    handle("appear")
+    advance(20)
+    expect(!element("copy-i4").exists)
+    set(working: false)
+    expect(element("copy-i4").exists && element("more-i4").exists)
+    tap("copy-i4")
+    expectCall("app.copy", count: 1)
+    tap("fork-i4")
+    expectCall("app.openWeb", args: ["/s/laptop/s-1"], count: 1)
+}
+
+test "the plan's progress shows above the composer while it is not done" {
+    scenario("fold")
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    expect(element("plan-pill").exists)
+}
+
+test "a plan card opens to its details" {
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    set(cardIndex: 2)
+    handle("appear")
+    advance(20)
+    expect(element("plan-details").exists && !state("details"))
+    tap("plan-details")
+    expect(state("details"))
+}
+
+test "arrow keys move through a question's options and Return picks the one they are on" {
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    set(cardIndex: 1)
+    handle("appear")
+    advance(20)
+    key("down")
+    key("down")
+    expect(state("cursor") == 1)
+    key("return")
+    advance(20)
+    expectCall("hub.post", args: ["/api/v1/interactions/q1/resolve", ["answers": ["Which runner?": "vitest"]]], count: 1)
+}
+
+test "a working row shows how long the turn has run, before the clock's first tick" {
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    handle("appear")
+    advance(20)
+    expect(element("work-clock").exists)
+    expect(element("work-clock").text == "Chat.Dur.MinutesSeconds")
+}
+
+test "the last message shows a 24-hour time the same day" {
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    handle("appear")
+    advance(20)
+    expect(element("bubble-time").exists)
+    expect(contains(element("bubble-time").text, ":"))
+}
+
+test "an older message shows the month and day, and a bare address is a link" {
+    scenario("links")
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    expect(element("bubble-time").exists)
+    expect(contains(element("bubble-time").text, "/"))
+    expect(contains(element("cell-0-1").text, "192.0.2.10"))
+    expect(contains(element("cell-1-1").text, "wikipedia.org"))
+    tap("cell-0-1")
+    expectCall("app.openURL", args: ["http://192.0.2.10:23140/"], count: 1)
+}
+
+test "interrupting a working turn posts to the session" {
+    scenario("fold")
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    expect(element("plan-pill").exists && element("interrupt").exists)
+    tap("interrupt")
+    advance(20)
+    expectCall("hub.post", args: ["/api/v1/sessions/laptop/s-1/interrupt"], count: 1)
+}
+
+test "keys the card does not use go on to the app" {
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    handle("appear")
+    advance(20)
+    key("down")
+    expectCall("app.passKey", count: 1)
+}
+
+test "the composer is a card: a plus that opens the web page, a send that waits for words, and the folder and context under it" {
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    handle("appear")
+    advance(20)
+    expect(element("composer").exists && element("attach").exists && element("send").exists)
+    expect(element("send").disabled)
+    expect(contains(element("composer-status").text, "app"))
+    tap("attach")
+    expectCall("app.openWeb", args: ["/s/laptop/s-1"], count: 1)
+}
+
+test "the header is one slim line with only the title and the icon actions" {
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    handle("appear")
+    advance(20)
+    expect(element("web").exists && element("web").frame.y < 60)
 }

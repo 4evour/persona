@@ -1,5 +1,23 @@
+test "new opens the web and a persona task shows its chip" {
+    handle("appear")
+    advance(20)
+    expect(element("created-r1").exists && element("new-routine").exists)
+    tap("new-routine")
+    expectCall("app.openWeb", args: ["/routines"], count: 1)
+}
+
 test "lists the scheduled tasks" {
     handle("appear")
     advance(20)
     expect(element("task-r1").exists)
+}
+
+test "up next lists enabled next runs and run history shows each run with its detail" {
+    handle("appear")
+    advance(20)
+    expect(element("next-r1").exists && !element("next-r2").exists)
+    expect(element("run-run1").exists && element("run-run2").exists)
+    expect(state("runsError") == "")
+    tap("run-run1")
+    expectCall("app.open", args: ["/s/server/s1"], count: 1)
 }

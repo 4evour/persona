@@ -99,7 +99,29 @@ public struct AppRoute: Equatable, Hashable, Sendable {
         return text.addingPercentEncoding(withAllowedCharacters: unreserved) ?? text
     }
 
+    /// The other face of a session, as the web's ⌘J switches it: its chat opens the terminal, its terminal the chat.
+    /// Nil on every other page.
+    public var chatTerminalCounterpart: String? {
+        switch name {
+        case "session":
+            guard let mid = params["mid"], let sid = params["sid"] else { return nil }
+            return "/terminal/\(Self.segment(mid))/\(Self.segment(sid))"
+        case "terminal":
+            guard let mid = params["mid"], let id = params["id"] else { return nil }
+            return Self.sessionPath(machineID: mid, sessionID: id)
+        default:
+            return nil
+        }
+    }
+
     /// The web path of one session, each id one escaped segment.
+    /// The session the right-hand side panel follows on this route (docs/web/web.md "Side panels": session panels
+    /// follow the session), or nil where the window shows no panel.
+    public var panelSession: (machine: String, session: String)? {
+        guard name == "session", let mid = params["mid"], let sid = params["sid"], !mid.isEmpty, !sid.isEmpty else { return nil }
+        return (mid, sid)
+    }
+
     public static func sessionPath(machineID: String, sessionID: String) -> String {
         "/s/\(segment(machineID))/\(segment(sessionID))"
     }

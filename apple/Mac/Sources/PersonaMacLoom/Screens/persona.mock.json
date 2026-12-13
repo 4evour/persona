@@ -81,8 +81,83 @@
         },
         {
           "value": {
-            "items": [],
-            "has_more": false
+            "interactions": [
+              {
+                "id": "pq1",
+                "kind": "question",
+                "machine_id": "hub",
+                "session_id": "main-1",
+                "session_title": "Persona",
+                "created_at": "2026-12-06T09:00:06Z",
+                "tool_name": "AskUserQuestion",
+                "questions": [
+                  {
+                    "question": "Which day?",
+                    "header": "Trip",
+                    "multi_select": false,
+                    "options": [
+                      {
+                        "label": "Friday"
+                      },
+                      {
+                        "label": "Saturday"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "id": "px1",
+                "kind": "permission",
+                "machine_id": "laptop",
+                "session_id": "s-2",
+                "session_title": "Fix the build",
+                "created_at": "2026-12-06T09:00:07Z",
+                "tool_name": "Bash",
+                "summary": "ls"
+              }
+            ]
+          },
+          "delayMs": 5
+        },
+        {
+          "value": {
+            "interactions": [
+              {
+                "id": "pq1",
+                "kind": "question",
+                "machine_id": "hub",
+                "session_id": "main-1",
+                "session_title": "Persona",
+                "created_at": "2026-12-06T09:00:06Z",
+                "tool_name": "AskUserQuestion",
+                "questions": [
+                  {
+                    "question": "Which day?",
+                    "header": "Trip",
+                    "multi_select": false,
+                    "options": [
+                      {
+                        "label": "Friday"
+                      },
+                      {
+                        "label": "Saturday"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "id": "px1",
+                "kind": "permission",
+                "machine_id": "laptop",
+                "session_id": "s-2",
+                "session_title": "Fix the build",
+                "created_at": "2026-12-06T09:00:07Z",
+                "tool_name": "Bash",
+                "summary": "ls"
+              }
+            ]
           },
           "delayMs": 5
         },
@@ -90,6 +165,25 @@
           "value": {
             "items": [],
             "has_more": false
+          },
+          "delayMs": 5
+        },
+        {
+          "value": {
+            "interactions": []
+          },
+          "delayMs": 5
+        },
+        {
+          "value": {
+            "items": [],
+            "has_more": false
+          },
+          "delayMs": 5
+        },
+        {
+          "value": {
+            "interactions": []
           },
           "delayMs": 5
         }
@@ -101,7 +195,18 @@
       },
       "delayMs": 5
     },
-    "hub.watch": null
+    "hub.watch": null,
+    "app.copy": null,
+    "app.passKey": null,
+    "app.openURL": null,
+    "time.now": {
+      "publish": [
+        {
+          "value": 1796547750,
+          "delayMs": 1
+        }
+      ]
+    }
   },
   "scenarios": {
     "loaded": {
