@@ -377,7 +377,7 @@ Page(title: l10n("Nav.Machines"), subtitle: l10n("Machines.Online", count(filter
                                     }
                                 }.frame(height: 25).fillWidth()
                                 HStack(spacing: heatGap, alignment: .top) {
-                                    for c in slice(range(heatWeeks), 0, heatWeeks) key "week-\(c)" { WeekColumn(c: c) }
+                                    for c in slice(range(heatWeeks), 0, 54) key "week-\(c)" { WeekColumn(c: c) }
                                 }.id("heat")
                             }.grow()
                         }.margin(top: 10).fillWidth()
