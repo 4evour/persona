@@ -79,3 +79,10 @@ test "the quota pill names the provider and its remaining share once the link is
     set(quotaLeft: -1)
     expect(!element("footer").exists)
 }
+
+test "the Persona and Agents titles carry the web's new chat and new agent buttons" {
+    tap("chats-new")
+    expectEvent("openPath", args: ["/persona/new"], count: 1)
+    tap("agents-new")
+    expectEvent("openPath", args: ["/agents"], count: 1)
+}
