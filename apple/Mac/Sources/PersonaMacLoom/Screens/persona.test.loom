@@ -3,7 +3,7 @@ test "opens the first Persona chat and its transcript" {
     advance(50)
     expect(state("selected").session_id == "main-1")
     expectCall("hub.get", args: ["/api/v1/sessions/hub/main-1/items?turns=2&limit=80&lazy_images=1&fold_work=1"], count: 1)
-    expect(element("item-i1").exists && element("item-i5").exists)
+    expect(element("row-u-i1").exists && element("row-a-i5").exists)
 }
 
 test "opens a requested assistant conversation kept outside the machine list" {
@@ -25,11 +25,22 @@ test "uses the assistant roster when another machine lists the same conversation
     expectCall("hub.watch", args: ["second", "main-2"], count: 1)
 }
 
-test "only the words of the user and the assistant are bubbles" {
+test "a turn's work folds into one row that opens to its steps, the final answer under it" {
     handle("appear")
     advance(50)
-    expect(count(state("items")) == 2)
-    expect(!element("item-fold:i2").exists)
+    expect(count(state("items")) == 3)
+    expect(element("row-u-i1").exists && element("row-w-fold:i2").exists && element("row-a-i5").exists)
+    expect(!element("row-a-fold:i2").exists)
+}
+
+test "the open chat's question card answers in place" {
+    handle("appear")
+    advance(50)
+    expect(element("card-pq1").exists && !element("card-px1").exists)
+    tap("option-pq1-0-1")
+    advance(50)
+    expectCall("hub.post", args: ["/api/v1/interactions/pq1/resolve", ["answers": ["Which day?": "Saturday"]]], count: 1)
+    expect(!element("card-pq1").exists)
 }
 
 test "send posts to the chat and clears the draft" {

@@ -1,0 +1,420 @@
+// The chat transcript as the web draws it, shared by the persona and session screens: a turn's work folded into one
+// "Worked N min" row with the final answer under it (web/src/lib/turns.ts, lib/work-groups.ts), the user's words in a
+// bubble, the assistant's as Markdown blocks (web/src/ui/stream/Markdown.tsx: paragraphs, headings, lists, quotes,
+// code blocks and tables; Loom's markdown(.rich) draws the inline marks), and the work rows a group opens to
+// (views/chat/FoldRow.tsx). Sizes and colours are the web's (web/src/styles.css, DESIGN.md) until the prelude has them.
+
+func cInk() = color(light: "#111113", dark: "#F5F5F7")
+func cInk2() = color(light: "#505059", dark: "#A3A3AB")
+func cInk3() = color(light: "#5A5A63", dark: "#92929B")
+func cWork() = color(light: "#525252", dark: "#A3A3A3")
+func cCanvas() = color(light: "#F7F7F9", dark: "#111113")
+func cBubble() = color(light: "#DCEAFF", dark: "#1D3557")
+func cCard() = color(light: "#FFFFFF", dark: "#161618")
+func cInset() = color(light: "#EFEFF3", dark: "#1B1B1E")
+func cWell() = color(light: "#F5F5F7", dark: "#101012")
+func cHair() = color(light: "#E4E4E9", dark: "#26262B")
+func cLink() = color(light: "#0160C2", dark: "#7EC0FF")
+func cNeeds() = color(light: "#0057A2", dark: "#63ADFF")
+func cTag() = color(light: "#E2E2E7", dark: "#252529")
+func cFail() = color(light: "#C62828", dark: "#FF6B6B")
+func cDone() = color(light: "#1B7F3B", dark: "#4CD07D")
+func cDoneBg() = color(light: "#E6F6EC", dark: "#12301F")
+func cPrimary() = color(light: "#111113", dark: "#F5F5F7")
+func cOnPrimary() = color(light: "#FFFFFF", dark: "#161618")
+func cOrange() = color(light: "#9C4700", dark: "#F0A66C")
+func cTrack() = color(light: "#525252", dark: "#A3A3A3", opacity: 0.45)
+
+// ---- Markdown blocks ----
+
+func mdFence(l) = startsWith(trim(l), "```") || startsWith(trim(l), "~~~")
+func mdRule(l) = regexMatches(trim(l), "^[|: -]+$") == true && contains(l, "-")
+func mdHr(l) = regexMatches(trim(l), "^(---+|\\*\\*\\*+|___+)$") == true
+func mdKindAt(l, inCode) = inCode ? "code" : mdFence(l) ? "fence" : trim(l) == "" ? "blank" : mdHr(l) ? "hr"
+    : regexMatches(l, "^#+ ") == true ? "h" : regexMatches(l, "^ *[-*+] ") == true ? "ul" : regexMatches(l, "^ *[0-9]+[.)] ") == true ? "ol"
+    : startsWith(trim(l), "|") ? "table" : startsWith(l, ">") ? "quote" : "p"
+func mdMerges(k) = k == "code" || k == "table" || k == "p" || k == "quote"
+// Each line's kind: a line inside a fence is code whatever it holds; the fence lines themselves are dropped.
+func mdKinds(ls) = reduce(ls, ["in": false, "kinds": []], (acc, l) => mdFence(l) ? ["in": !acc.in, "kinds": acc.kinds + ["fence"]] : ["in": acc.in, "kinds": acc.kinds + [mdKindAt(l, acc.in)]]).kinds
+func mdBlocks(text) {
+    let ls = split(replace(text ?? "", "\r\n", "\n"), "\n")
+    let ks = mdKinds(ls)
+    return reduce(ls, [], (acc, l, i) => ks[i] == "fence" || ks[i] == "blank" ? acc
+        : count(acc) > 0 && last(acc).kind == ks[i] && mdMerges(ks[i]) && last(acc).end == i - 1
+            ? slice(acc, 0, count(acc) - 1) + [[...last(acc), "lines": last(acc).lines + [l], "end": i]]
+            : acc + [["kind": ks[i], "lines": [l], "end": i, "id": i]])
+}
+func mdStrip(l, kind) = kind == "h" ? trim(substring(l, indexOf(l, " "))) : kind == "ul" ? trim(substring(trim(l), 2))
+    : kind == "ol" ? trim(substring(trim(l), indexOf(trim(l), " "))) : kind == "quote" ? trim(substring(l, 1)) : l
+func mdOlMark(l) = substring(trim(l), 0, indexOf(trim(l), " "))
+func mdLevel(l) = indexOf(l, " ")
+func mdIndent(l) = count(l) - count(trim(l))
+func mdCells(l) {
+    let t = trim(l)
+    let parts = split(t, "|")
+    return map(slice(parts, startsWith(t, "|") ? 1 : 0, endsWith(t, "|") ? count(parts) - 1 : count(parts)), c => trim(c))
+}
+
+// A bare http(s) address. markdown(.rich) colours only an explicit [text](url), so a bare one is found and drawn as a link.
+func mdURLs(text) = regexFindAll(text ?? "", "https?://[^ \\t\\n)]+") ?? []
+func markURL(text, url) {
+    let i = indexOf(text, url)
+    if i < 0 || (i > 0 && (substring(text, i - 1, i) == "(" || substring(text, i - 1, i) == "«")) { return text }
+    return substring(text, 0, i) + "«" + url + "»" + substring(text, i + count(url))
+}
+func mdAutolink(text) {
+    let urls = mdURLs(text)
+    let marked = reduce(urls, text ?? "", (acc, u) => markURL(acc, u))
+    return reduce(urls, marked, (acc, u) => replace(acc, "«" + u + "»", "[" + u + "](" + u + ")"))
+}
+func linkRun(rest, url) {
+    let i = indexOf(rest.text, url)
+    if i < 0 { return rest }
+    let head = substring(rest.text, 0, i)
+    let link = ["text": url, "link": url, "underline": true, "color": color(light: "#0160C2", dark: "#7EC0FF")]
+    return ["text": substring(rest.text, i + count(url)), "spans": head != "" ? rest.spans + [["text": head], link] : rest.spans + [link]]
+}
+func linkRuns(text) {
+    let done = reduce(slice(mdURLs(text), 0, 8), ["text": text ?? "", "spans": []], (acc, u) => linkRun(acc, u))
+    return done.text != "" ? done.spans + [["text": done.text]] : done.spans
+}
+// Plain text with a bare address becomes spans (the web's link ink, underlined). Markdown stays markdown, with those
+// addresses rewritten as links so a tap still opens them.
+component MdInline(text, size, line, ink, link = true) {
+    if contains(text ?? "", "](") || contains(text ?? "", "*") || contains(text ?? "", "`") || count(mdURLs(text)) == 0 {
+        if link {
+            Text(mdAutolink(text)).markdown(.rich).selectable().font(size: size).lineHeight(points: line).color(ink).onLink { emit("openLink", url) }
+        } else {
+            Text(mdAutolink(text)).markdown(.rich).selectable().font(size: size).lineHeight(points: line).color(ink)
+        }
+    } else if link {
+        Text(spans: linkRuns(text)).selectable().font(size: size).lineHeight(points: line).color(ink).onLink { emit("openLink", url) }
+    } else {
+        Text(spans: linkRuns(text)).selectable().font(size: size).lineHeight(points: line).color(ink)
+    }
+}
+
+// A column is as wide as its longest cell (about 7.2 pt a character, plus the 10 pt padding each side), and never wider
+// than 40 em (520 pt). A short cell stays on one line; a long one keeps at least 7 em. The last header leaves room for
+// the web's copy control. Wider than the column, the weights take over and the table fills the width.
+func colLongest(rows, c) = reduce(rows, 0, (m, r) => max(m, count(mdCells(r)[c] ?? "")))
+func colNatural(rows, c, last) {
+    let n = colLongest(rows, c)
+    let w = n * 7.2 + 20 + (last ? 26 : 0)
+    return min(520, max(n <= 10 ? 28 : 91, round(w)))
+}
+
+component MdCell(text, header, fit, width, weight, nowrap) {
+    if fit {
+        if header {
+            MdInline(text: text, size: 13, line: 21, ink: cInk2(), link: false).font(size: 13, weight: .semibold).lineLimit(1).padding(h: 10, v: 6).frame(width: width)
+                .onTap { if count(mdURLs(text)) > 0 { emit("openLink", mdURLs(text)[0]) } }
+        } else {
+            MdInline(text: text, size: 13, line: 21, ink: cInk(), link: false).lineLimit(nowrap ? 1 : 0).padding(h: 10, v: 6).frame(width: width)
+                .onTap { if count(mdURLs(text)) > 0 { emit("openLink", mdURLs(text)[0]) } }
+        }
+    } else if header {
+        MdInline(text: text, size: 13, line: 21, ink: cInk2(), link: false).font(size: 13, weight: .semibold).lineLimit(1).padding(h: 10, v: 6).grow(weight)
+            .onTap { if count(mdURLs(text)) > 0 { emit("openLink", mdURLs(text)[0]) } }
+    } else {
+        MdInline(text: text, size: 13, line: 21, ink: cInk(), link: false).lineLimit(nowrap ? 1 : 0).padding(h: 10, v: 6).grow(weight)
+            .onTap { if count(mdURLs(text)) > 0 { emit("openLink", mdURLs(text)[0]) } }
+    }
+}
+
+component MdTable(lines, small = false, width = 0) {
+    let rows = filter(lines, l => !mdRule(l))
+    let head = mdCells(first(rows) ?? "")
+    let body = slice(rows, 1, count(rows))
+    let cols = slice(range(count(head)), 0, 12)
+    let weights = map(cols, c => clamp(colLongest(rows, c), 2, 28))
+    let naturals = map(cols, c => colNatural(rows, c, c == count(cols) - 1))
+    let total = reduce(naturals, 0, (s, w) => s + w)
+    let fit = width <= 0 || total <= width
+    VStack(spacing: 0, alignment: .leading) {
+        HStack(spacing: 0, alignment: .top) {
+            for c in slice(cols, 0, 12) key c {
+                MdCell(text: head[c] ?? "", header: true, fit: fit, width: naturals[c], weight: weights[c], nowrap: true).id("head-\(c)")
+            }
+        }.background(cWell())
+        for r, ri in slice(body, 0, 60) key ri {
+            Rect().fill(cHair()).frame(height: 1).fillWidth()
+            HStack(spacing: 0, alignment: .top) {
+                for c in slice(cols, 0, 12) key c {
+                    MdCell(text: mdCells(r)[c] ?? "", header: false, fit: fit, width: naturals[c], weight: weights[c], nowrap: colLongest(rows, c) <= 10).id("cell-\(ri)-\(c)")
+                }
+            }
+        }
+    }.border(cHair(), 1).cornerRadius(10).clip().frame(width: fit ? (width > 0 ? min(total, width) : total) : width)
+}
+
+// One message's Markdown. small: a card's body (13 pt), else a chat answer (15 pt on 24 pt lines). compact: a plan's
+// inset (tighter lists, a bolder heading). width: the column, so a table stays as wide as its words until it must squeeze.
+component Markdown(text, small = false, compact = false, width = 0) {
+    let size = small ? 13 : 15
+    let line = small ? 20 : 24
+    VStack(spacing: compact ? 4 : small ? 6 : 10, alignment: .leading) {
+        for b in slice(mdBlocks(text), 0, 120) key b.id {
+            if b.kind == "code" {
+                Text(join(b.lines, "\n")).selectable().monospaced().font(size: 12.5).lineHeight(points: 19).color(cInk())
+                    .padding(h: 12, v: 10).fillWidth().background(cWell()).cornerRadius(8)
+            } else if b.kind == "table" {
+                MdTable(lines: b.lines, small: small, width: width)
+            } else if b.kind == "hr" {
+                Rect().fill(cHair()).frame(height: 1).fillWidth()
+            } else if b.kind == "h" {
+                let l = first(b.lines)
+                let hs = mdLevel(l) <= 1 ? size + 3 : mdLevel(l) == 2 ? size + 1 : size
+                if mdLevel(l) <= 2 {
+                    MdInline(text: mdStrip(l, "h"), size: hs, line: line, ink: cInk()).font(size: hs, weight: .semibold).bold()
+                } else {
+                    MdInline(text: mdStrip(l, "h"), size: hs, line: line, ink: cInk()).font(size: hs, weight: .semibold)
+                }
+            } else if b.kind == "ul" || b.kind == "ol" {
+                let l = first(b.lines)
+                HStack(spacing: 6, alignment: .top) {
+                    Text(b.kind == "ul" ? "•" : mdOlMark(l)).font(size: size).lineHeight(points: line).color(b.kind == "ul" ? cInk3() : cInk())
+                        .frame(minWidth: b.kind == "ul" ? 10 : 16)
+                    MdInline(text: mdStrip(l, b.kind), size: size, line: line, ink: cInk()).grow()
+                }.padding(leading: 4 + floor(mdIndent(l) / 2) * 16).padding(top: compact ? 0 : -4)
+            } else if b.kind == "quote" {
+                HStack(spacing: 10, alignment: .top) {
+                    Rect().fill(cHair()).frame(width: 3).fillHeight().cornerRadius(1.5)
+                    MdInline(text: join(map(b.lines, l => mdStrip(l, "quote")), "\n"), size: size, line: line, ink: cInk2()).grow()
+                }
+            } else {
+                MdInline(text: join(b.lines, "\n"), size: size, line: line, ink: cInk()).fillWidth()
+            }
+        }
+    }.fillWidth()
+}
+
+// ---- Turns and work groups ----
+
+// The live clock's form (work-groups.ts TICKING_DURATION): from "0 s", and "1 min 0 s" rather than "1 min".
+func tickDuration(total) = total >= 3600 ? l10n("Chat.Dur.HoursMinutes", floor(total / 3600), floor((total % 3600) / 60))
+    : total >= 60 ? l10n("Chat.Dur.MinutesSeconds", floor(total / 60), total % 60) : l10n("Chat.Dur.Seconds", max(0, total))
+
+// The chat's newest plan (views/chat/latest-plan.ts): the newest plan list among the items, the hub's snapshot on a call
+// or a fold, a fold's to-do list, or a TodoWrite's own; fewer than two items is no plan. A record of todos (status only).
+func planOf(it) = it.plan_snapshot != nil ? map(it.plan_snapshot.items ?? [], p => ["status": p.status ?? "pending"])
+    : it.fold?.plan_snapshot != nil ? map(it.fold.plan_snapshot.items ?? [], p => ["status": p.status ?? "pending"])
+    : count(filter(it.fold?.tasks ?? [], t => t.replace == "todo" && count(t.entries ?? []) >= 2)) > 0
+        ? map(last(filter(it.fold.tasks, t => t.replace == "todo" && count(t.entries ?? []) >= 2)).entries, e => ["status": e.status ?? "pending"])
+    : it.kind == "tool_use" && it.tool_name == "TodoWrite" ? map(it.tool_input?.todos ?? [], t => ["status": t.status ?? "pending"])
+    : []
+func newestPlan(items) = reduce(items, [], (acc, it) => count(planOf(it)) >= 2 ? planOf(it) : acc)
+func planDone(todos) = count(filter(todos, t => t.status == "completed"))
+// work-groups.ts planProgress: the step in progress, else the first pending one, else the last; all done is the total
+func planStep(todos) = planDone(todos) >= count(todos) ? count(todos)
+    : (findIndex(todos, t => t.status == "in_progress") >= 0 ? findIndex(todos, t => t.status == "in_progress") : findIndex(todos, t => t.status == "pending") >= 0 ? findIndex(todos, t => t.status == "pending") : count(todos) - 1) + 1
+
+// A still ring. RadialProgress draws nothing in a shot; a circle plus an arc (InfiniteProgress with a fraction) does.
+component StepRing(p) {
+    ZStack {
+        Svg("""
+            <svg width="16" height="16" viewBox="0 0 16 16">
+              <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="2"/>
+            </svg>
+        """).frame(width: 16, height: 16).color(cTrack())
+        InfiniteProgress(p, lineWidth: 2).color(cInk()).frame(width: 16, height: 16)
+    }.frame(width: 16, height: 16)
+}
+
+// The working mark: a short arc in the status orange. A fixed Svg, so a shot and the app draw the same shape.
+component WorkSpinner() {
+    Svg("""
+        <svg width="18" height="18" viewBox="0 0 18 18">
+          <circle cx="9" cy="9" r="6.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-dasharray="11.4 29.4" transform="rotate(-90 9 9)"/>
+        </svg>
+    """).frame(width: 11, height: 11).color(cOrange())
+}
+
+// The pill above the composer that says where the plan stands (views/chat/PlanCard.tsx PlanPill). While the turn
+// works, "Interrupt" and Esc sit at the right, as the web's running bar does on that row.
+component PlanPill(todos, working = false) {
+    ZStack {
+        HStack(spacing: 0) {
+            Spacer()
+            HStack(spacing: 8) {
+                StepRing(p: count(todos) > 0 ? planStep(todos) / count(todos) : 0)
+                Text(l10n("Chat.PlanStep", planStep(todos), count(todos))).font(size: 13).color(cInk())
+            }.padding(h: 14, v: 6).frame(minHeight: 30).background(cCard()).border(cHair(), 1).cornerRadius(16).accessibilityLabel(l10n("Chat.PlanStep", planStep(todos), count(todos))).id("plan-pill")
+            Spacer()
+        }.fillWidth()
+        if working {
+            HStack(spacing: 0) {
+                Spacer()
+                HStack(spacing: 4) {
+                    Text(l10n("Chat.Interrupt")).font(size: 12, weight: .medium).color(cInk2())
+                    Text("Esc").monospaced().font(size: 11).color(cInk3()).padding(h: 4, v: 1).background(cInset()).cornerRadius(4)
+                }.padding(h: 6, v: 2).onTap { emit("interrupt") }.accessibilityLabel(l10n("Chat.Interrupt")).id("interrupt")
+            }.fillWidth().padding(trailing: 8)
+        }
+    }.fillWidth()
+}
+
+// The row under a finished answer (ChatView's assistant action bar): copy, the web's other actions, and how long ago.
+component AnswerBar(item, now = 0) {
+    HStack(spacing: 2) {
+        for a in [["k": "copy", "i": "doc.on.doc", "l": "Chat.Copy"], ["k": "fork", "i": "arrow.triangle.branch", "l": "Chat.Fork"],
+                  ["k": "translate", "i": "character.bubble", "l": "Chat.Translate"], ["k": "pin", "i": "pin", "l": "Chat.Pin"],
+                  ["k": "more", "i": "ellipsis", "l": "Chat.More"]] key a.k {
+            Image(a.i).frame(width: 14, height: 14).color(cInk3()).frame(width: 24, height: 24).cornerRadius(6)
+                .onTap { if a.k == "copy" { emit("copyText", item.text ?? "") } else { emit("openOnWeb") } }
+                .accessibilityLabel(l10n(a.l)).tooltip(l10n(a.l)).id("\(a.k)-\(item.id)")
+        }
+        if now > 0 && secs(item.ts) > 0 { Text(relativeDate(secs(item.ts), now)).font(size: 12).color(cInk3()).padding(leading: 2) }
+    }.padding(top: 6)
+}
+
+
+// The hub writes microseconds; dateParse reads at most three fractional digits, so the fraction is dropped.
+func wholeTs(t) = indexOf(t, ".") < 0 ? t : substring(t, 0, indexOf(t, ".")) + (endsWith(t, "Z") ? "Z" : substring(t, count(t) - 6))
+func secs(ts) = dateParse(wholeTs(ts ?? ""))?.seconds ?? 0
+func newestSecs(items) = reduce(items, 0, (m, it) => max(m, secs(it.ts)))
+// The web's clock() (lib/format.ts): today is 24-hour HH:mm; an older day is M/D. dateParts is local.
+func two(n) = n < 10 ? "0\(floor(n))" : "\(floor(n))"
+func bubbleWhen(ts, now) {
+    let p = time.dateParts(ts)
+    let n = time.dateParts(now > 0 ? now : ts)
+    if p == nil { return "" }
+    if n != nil && p.year == n.year && p.month == n.month && p.day == n.day { return "\(two(p.hour)):\(two(p.minute))" }
+    return "\(floor(p.month))/\(floor(p.day))"
+}
+// lib/work-groups.ts workDuration: "6 s", "1 min 5 s", "2 min", from an hour "1 h 0 min".
+func workDuration(total) = total < 60 ? l10n("Chat.Dur.Seconds", max(1, total)) : total >= 3600 ? l10n("Chat.Dur.HoursMinutes", floor(total / 3600), floor((total % 3600) / 60))
+    : total % 60 > 0 ? l10n("Chat.Dur.MinutesSeconds", floor(total / 60), total % 60) : l10n("Chat.Dur.Minutes", floor(total / 60))
+func isUserText(it) = it.kind == "text" && it.role == "user" && trim(it.text ?? "") != ""
+func isAnswer(it) = it.kind == "text" && it.role == "assistant" && trim(it.text ?? "") != ""
+// The work a turn folds: tool calls, thoughts, folded stretches, a task's notices and the words said on the way. A tool's
+// result belongs to its call; a notice without a task (a context report) is not drawn, as on the web.
+func isWork(it) = it.kind == "fold" || it.kind == "tool_use" || it.kind == "thinking" || it.kind == "reasoning" || (it.kind == "notice" && it.task != nil) || isAnswer(it)
+// The turn's last answer stays out of the fold: nothing the assistant said comes after it before the next question.
+func finalAnswer(items, i) = isAnswer(items[i]) && reduce(slice(items, i + 1, count(items)), ["done": false, "later": false],
+    (acc, it) => acc.done ? acc : isUserText(it) ? [...acc, "done": true] : isAnswer(it) ? [...acc, "later": true, "done": true] : acc).later == false
+func steps(members) = reduce(members, 0, (n, it) => n + (it.kind == "tool_use" ? 1 : it.kind == "fold" ? (it.fold?.tools ?? 0) : 0))
+
+// The rows a transcript draws: start (where it began), user, answer and work (a turn's folded work, its members kept).
+func chatRows(items, working, cwd, more) {
+    let rows = reduce(items, [], (acc, it, i) => isUserText(it) ? acc + [["kind": "user", "id": "u-\(it.id)", "item": it]]
+        : isAnswer(it) && finalAnswer(items, i) ? acc + [["kind": "answer", "id": "a-\(it.id)", "item": it]]
+        : isWork(it) ? (count(acc) > 0 && last(acc).kind == "work"
+            ? slice(acc, 0, count(acc) - 1) + [[...last(acc), "members": last(acc).members + [it]]]
+            : acc + [["kind": "work", "id": "w-\(it.id)", "item": it, "members": [it]]])
+        : acc)
+    let lastUser = reduce(rows, -1, (m, r, i) => r.kind == "user" ? i : m)
+    let shaped = map(rows, (r, i) => r.kind != "work" ? [...r, "live": working && i >= lastUser, "lastUser": i == lastUser] : [...r,
+        "steps": steps(r.members),
+        // from the question to the latest end of the exchange's steps, its answer included (work-groups.ts #5119)
+        "seconds": max(0, round(max(secs(i + 1 < count(rows) && rows[i + 1].kind == "answer" ? rows[i + 1].item.ts : ""),
+                                    reduce(r.members, 0, (m, it) => max(m, secs(it.fold?.until ?? it.ts))))
+                     - secs(i > 0 && rows[i - 1].kind == "user" ? rows[i - 1].item.ts : r.item.ts))),
+        "start": secs(i > 0 && rows[i - 1].kind == "user" ? rows[i - 1].item.ts : r.item.ts),
+        "live": working && i > lastUser])
+    return !more && trim(cwd ?? "") != "" ? [["kind": "start", "id": "start", "cwd": cwd]] + shaped : shaped
+}
+func homePath(p) = regexMatches(p ?? "", "^/Users/[^/]+/") == true ? "~/" + join(slice(split(p, "/"), 3, count(split(p, "/"))), "/") : (p ?? "")
+
+func toolVerb(name) = name == "Bash" ? l10n("Chat.Tool.Run") : name == "Read" ? l10n("Chat.Tool.Read") : name == "Edit" || name == "MultiEdit" ? l10n("Chat.Tool.Edit")
+    : name == "Write" ? l10n("Chat.Tool.Write") : name == "Grep" || name == "Glob" ? l10n("Chat.Tool.Search") : name == "Monitor" ? l10n("Chat.Tool.Monitor")
+    : name == "WebFetch" || name == "WebSearch" ? l10n("Chat.Tool.Web") : (name ?? "")
+func toolArg(it) = first(split(it.tool_input?.description ?? "", "\n")) != "" && it.tool_name == "Monitor" ? it.tool_input.description
+    : first(split(str(it.tool_input?.command ?? it.tool_input?.file_path ?? it.tool_input?.pattern ?? it.tool_input?.url ?? it.tool_input?.query ?? ""), "\n")) ?? ""
+func foldSummary(f) = join(filter([
+    (f?.tools ?? 0) > 0 ? l10n("Chat.Fold.Tools", f.tools) : "",
+    (f?.thoughts ?? 0) > 0 ? l10n("Chat.Fold.Thoughts", f.thoughts) : ""], s => s != ""), " · ")
+
+// A tool call or a task notice inside an open work group.
+component ToolStep(it) {
+    if it.kind == "tool_use" {
+        HStack(spacing: 8) {
+            Image("checkmark").frame(width: 11, height: 11).color(cInk3())
+            Text(toolVerb(it.tool_name)).font(size: 13.5).color(cInk2())
+            Text(toolArg(it)).monospaced().font(size: 12.5).color(cInk2()).lineLimit(1).grow()
+        }.padding(h: 22, v: 4).fillWidth()
+    } else if it.kind == "notice" {
+        HStack(spacing: 8) {
+            Image(it.task?.kind == "monitor" ? "display" : "chevron.left.forwardslash.chevron.right").frame(width: 12, height: 12).color(cInk2())
+            Text(first(split(it.text ?? "", " · ")) ?? "").font(size: 13, weight: .medium).color(cInk())
+            Text(it.task?.kind == "monitor" ? (first(split(it.task?.detail ?? "", "\n")) ?? "") : (it.task?.title ?? "")).font(size: 11.5).monospaced(it.task?.kind != "monitor")
+                .color(cInk2()).lineLimit(1).padding(h: 6, v: 2).background(cInset()).cornerRadius(6)
+            Spacer()
+            Text(it.task?.status == "failed" ? l10n("Chat.Task.Failed") : it.task?.status == "completed" ? l10n("Chat.Task.Done") : l10n("Chat.Task.Event"))
+                .font(size: 11).color(it.task?.status == "failed" ? cFail() : it.task?.status == "completed" ? cDone() : cInk2())
+                .padding(h: 5, v: 1).background(it.task?.status == "completed" ? cDoneBg() : cInset()).cornerRadius(4)
+        }.padding(h: 14, v: 5).fillWidth()
+    }
+}
+
+// One step inside an open work group; a folded stretch lists the steps read for it (components do not recurse).
+component WorkStep(it, loaded) {
+    if it.kind == "tool_use" || it.kind == "notice" {
+        ToolStep(it: it)
+    } else if it.kind == "fold" {
+        if count(loaded) > 0 {
+            VStack(spacing: 0, alignment: .leading) {
+                for sub in slice(filter(loaded, s => s.kind == "tool_use" || s.kind == "notice"), 0, 80) key sub.id {
+                    ToolStep(it: sub)
+                }
+            }
+        } else {
+            HStack(spacing: 8) {
+                Image("terminal").frame(width: 12, height: 12).color(cInk2())
+                Text(foldSummary(it.fold)).font(size: 13.5).color(cInk())
+            }.padding(h: 14, v: 5)
+        }
+    } else if isAnswer(it) {
+        Markdown(text: it.text, small: true, width: 0).padding(h: 14, v: 4)
+    } else {
+        Text(l10n("Chat.Thinking")).font(size: 13).italic().color(cInk3()).padding(h: 14, v: 4)
+    }
+}
+
+// A transcript row. open: the work group is unfolded; loaded: the steps read for its folded stretches.
+component ChatRow(row, open = false, loaded = [], now = 0, budget = 0) {
+    VStack(spacing: 0, alignment: .leading) {
+        if row.kind == "start" {
+            Text(l10n("Chat.StartedIn", homePath(row.cwd))).font(size: 11.5).lineHeight(points: 17).color(cInk3()).textAlign(.center).fillWidth()
+                .padding(bottom: 6)
+        } else if row.kind == "user" {
+            HStack(spacing: 0) {
+                Spacer().frame(minWidth: 98)
+                VStack(spacing: 6, alignment: .trailing) {
+                    Text(row.item.text ?? "").selectable().font(size: 15).lineHeight(points: 24).color(cInk())
+                        .padding(h: 16, v: 10).frame(maxWidth: 390).background(cBubble()).cornerRadius(12)
+                    if row.lastUser && secs(row.item.ts) > 0 { Text(bubbleWhen(secs(row.item.ts), now)).font(size: 11).color(cInk3()).id("bubble-time") }
+                }
+            }.fillWidth()
+        } else if row.kind == "answer" {
+            Markdown(text: row.item.text ?? "", width: budget)
+            if !row.live { AnswerBar(item: row.item, now: now) }
+        } else {
+            VStack(spacing: 4, alignment: .leading) {
+                HStack(spacing: 6) {
+                    if row.live {
+                        WorkSpinner()
+                        Text(l10n("Chat.Working")).font(size: 14, weight: .medium).color(cWork())
+                        Text("·").font(size: 12).color(cInk3())
+                        Text(l10n("Chat.StepsDone", row.steps)).font(size: 12).color(cWork())
+                        // the live clock (work-groups.ts TICKING_DURATION), from the question to now
+                        if now > 0 && row.start > 0 {
+                            Text("·").font(size: 12).color(cInk3())
+                            Text(tickDuration(max(0, floor(now - row.start)))).font(size: 12).color(cWork()).id("work-clock")
+                        }
+                    } else {
+                        Text(l10n("Chat.Worked", workDuration(row.seconds))).font(size: 14).color(cWork())
+                    }
+                    Image(open ? "chevron.down" : "chevron.right").frame(width: 10, height: 10).color(cWork())
+                }.padding(v: 2).onTap { emit("toggleWork", row.id) }.accessibilityLabel(row.live ? l10n("Chat.Working") : l10n("Chat.Worked", workDuration(row.seconds))).id("work-\(row.id)")
+                if open {
+                    VStack(spacing: 0, alignment: .leading) {
+                        for m in slice(row.members, 0, 60) key m.id {
+                            WorkStep(it: m, loaded: m.kind == "fold" ? (first(where(loaded, "id", m.id))?.items ?? []) : [])
+                        }
+                    }.padding(leading: 6).border(cHair(), leading: 2).padding(leading: 6)
+                }
+            }.fillWidth()
+        }
+    }.fillWidth()
+}

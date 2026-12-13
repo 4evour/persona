@@ -2,6 +2,7 @@ import PersonaWire
 import AppKit
 import Foundation
 import LoomCore
+import LoomUI
 import PersonaMacKit
 import PersonaMacLoom
 
@@ -10,6 +11,8 @@ import PersonaMacLoom
 @MainActor
 final class HostLibraries {
     weak var controller: AppController?
+    /// The screen these libraries serve, for the calls that act on its view (app.passKey).
+    weak var view: LoomView?
 
     init(controller: AppController) {
         self.controller = controller
@@ -43,6 +46,7 @@ final class HostLibraries {
                   let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else { return }
             NSWorkspace.shared.open(url)
         }
+        libs.implementAction("app.passKey") { [weak self] _, _ in self?.view?.passEvent() }
         libs.implementAction("app.copy") { args, _ in
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(args.first?.asString ?? "", forType: .string)

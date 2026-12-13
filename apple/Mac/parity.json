@@ -75,7 +75,7 @@
     "persona": {
       "status": "hybrid",
       "screen": "persona",
-      "note": "Assistant chats, their transcript (the session's text items) and composer are native; attachments, voice, tool views and the hub feed open on the web."
+      "note": "Assistant chats, their transcript (folded work rows, Markdown answers) and the open chat's card tray are native; attachments, voice, tool views, task panels and the hub feed open on the web."
     },
     "persona-new": {
       "status": "web",
@@ -105,7 +105,7 @@
     "session": {
       "status": "hybrid",
       "screen": "session",
-      "note": "Info, items, composer and permission cards are native; tool views and history open on the web."
+      "note": "Info, the transcript (turns folded into a Worked row that opens to its steps, Markdown answers with tables), the composer and the card tray (questions, plans, permissions with fields) are native; password and command-line cards, tool views and history open on the web."
     },
     "settings": {
       "status": "hybrid",
