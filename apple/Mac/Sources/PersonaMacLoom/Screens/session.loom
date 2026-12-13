@@ -296,7 +296,7 @@ Page(title: title != "" ? title : params.sid, compact: true) {
     ScrollView {
         List(spacing: 14) {
             for r in rows() key r.id {
-                ChatRow(row: r, open: contains(openWork, r.id), loaded: loaded, now: nowS > 0 ? floor(nowS) : newestSecs(items), budget: max(0, (scrollBox.width ?? 0) - 82)).id("row-\(r.id)")
+                ChatRow(row: r, open: contains(openWork, r.id), loaded: loaded, now: floor(nowS), seed: newestSecs(items), budget: max(0, (scrollBox.width ?? 0) - 82)).id("row-\(r.id)")
             }
         }.padding(h: 41, top: 28, bottom: 20)
     }.geometry($scrollBox).grow().background(cCanvas()).id("items")
