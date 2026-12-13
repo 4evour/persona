@@ -368,25 +368,27 @@ internal class MergedShellServices(private val stacks: GroupStacks) {
     val hostAbilities: StateFlow<HostAbilitiesSnapshot> = _hostAbilities.asStateFlow()
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    val panes: TerminalPanes = object : TerminalPanes {
-        override val available: Flow<Boolean> = stacks.stacks.flatMapLatest { list ->
+    val panes: TerminalPanes = routedTerminalPanes(
+        available = stacks.stacks.flatMapLatest { list ->
             if (list.isEmpty()) flowOf(false)
             else combine(list.map { it.connection.serverFeatures }) { features -> features.any { HttpTerminalPanes.TERMINAL_PANES in it } }
-        }.distinctUntilChanged()
-        override fun lists(machineId: String) =
+        }.distinctUntilChanged(),
+        lists = { machineId ->
             stacks.of(machineId)?.connection?.serverFeatures?.value?.contains(HttpTerminalPanes.TERMINAL_PANES) == true
-        override fun opensNewSpaces(machineId: String) =
+        },
+        opensNewSpaces = { machineId ->
             HttpTerminalPanes.offersNewSpace(stacks.of(machineId)?.connection?.serverFeatures?.value.orEmpty())
-        override suspend fun panes(machineId: String) =
-            stacks.use(GroupKeys.namespaceOf(machineId)) { HttpTerminalPanes(it.connection).panes(GroupKeys.raw(machineId)) }
-                .also { response -> _hostAbilities.update { it.remember(machineId, response) } }
-        override suspend fun newTab(machineId: String, workspaceId: String, kind: String?, cwd: String?) =
-            stacks.use(GroupKeys.namespaceOf(machineId)) { HttpTerminalPanes(it.connection).newTab(GroupKeys.raw(machineId), workspaceId, kind, cwd) }
-        override suspend fun close(machineId: String, pane: String) =
-            stacks.use(GroupKeys.namespaceOf(machineId)) { HttpTerminalPanes(it.connection).close(GroupKeys.raw(machineId), pane) }
-        override suspend fun closeFinished(machineId: String, preview: Boolean, panes: List<String>) =
-            stacks.use(GroupKeys.namespaceOf(machineId)) { HttpTerminalPanes(it.connection).closeFinished(GroupKeys.raw(machineId), preview, panes) }
-    }
+        },
+        canWrite = { machineId ->
+            stacks.of(machineId)?.connection?.currentHello?.value?.hello?.readOnly != true
+        },
+        onPanesRead = { machineId, response ->
+            _hostAbilities.update { it.remember(machineId, response) }
+        },
+        use = { namespace, block ->
+            stacks.use(namespace) { block(HttpTerminalPanes(it.connection)) }
+        },
+    )
 
     val files: SessionFiles = routedFiles { stacks.of(it)?.files }
 
@@ -437,6 +439,65 @@ internal class MergedShellServices(private val stacks: GroupStacks) {
 }
 
 /**
+ * [MergedShellServices.panes]: routes every [TerminalPanes] call to the hub group owning [machineId] with its
+ * un-namespaced machine id (`GroupKeys.raw`). Every method is forwarded, including default-implemented node actions,
+ * so multi-hub calls never fall back to the interface defaults.
+ */
+internal fun routedTerminalPanes(
+    available: Flow<Boolean>,
+    lists: (String) -> Boolean = { true },
+    opensNewSpaces: (String) -> Boolean = { true },
+    canWrite: (String) -> Boolean = { true },
+    onPanesRead: (machineId: String, PanesResponse) -> Unit = { _, _ -> },
+    use: suspend (namespace: String?, block: suspend (TerminalPanes) -> Any?) -> Any?,
+): TerminalPanes = object : TerminalPanes {
+    @Suppress("UNCHECKED_CAST")
+    private suspend fun <T> call(machineId: String, block: suspend (TerminalPanes, String) -> T): T =
+        use(GroupKeys.namespaceOf(machineId)) { target -> block(target, GroupKeys.raw(machineId)) } as T
+
+    override val available: Flow<Boolean> = available
+    override fun lists(machineId: String): Boolean = lists(machineId)
+    override fun opensNewSpaces(machineId: String): Boolean = opensNewSpaces(machineId)
+    override fun canWrite(machineId: String): Boolean = canWrite(machineId)
+
+    override suspend fun panes(machineId: String): PanesResponse =
+        call(machineId) { target, raw -> target.panes(raw) }
+            .also { response -> onPanesRead(machineId, response) }
+
+    override suspend fun newTab(machineId: String, workspaceId: String, kind: String?, cwd: String?): NewPaneTab =
+        call(machineId) { target, raw -> target.newTab(raw, workspaceId, kind, cwd) }
+
+    override suspend fun close(machineId: String, pane: String) {
+        call(machineId) { target, raw -> target.close(raw, pane) }
+    }
+
+    override suspend fun closeFinished(machineId: String, preview: Boolean, panes: List<String>): FinishedPanes =
+        call(machineId) { target, raw -> target.closeFinished(raw, preview, panes) }
+
+    override suspend fun splitPane(machineId: String, pane: String, direction: PaneSplitDirection): PaneSplitResult =
+        call(machineId) { target, raw -> target.splitPane(raw, pane, direction) }
+
+    override suspend fun runAgentInPane(machineId: String, pane: String, launcher: String): PaneAgentResult =
+        call(machineId) { target, raw -> target.runAgentInPane(raw, pane, launcher) }
+
+    override suspend fun gitPaneAction(
+        machineId: String,
+        op: PaneGitOp,
+        pane: String?,
+        workspaceId: String?,
+        kind: String?,
+    ): PaneGitResult = call(machineId) { target, raw -> target.gitPaneAction(raw, op, pane, workspaceId, kind) }
+
+    override suspend fun closeTab(machineId: String, tabId: String, kind: String?) {
+        call(machineId) { target, raw -> target.closeTab(raw, tabId, kind) }
+    }
+
+    override suspend fun renameTab(machineId: String, tabId: String, label: String, kind: String?) {
+        call(machineId) { target, raw -> target.renameTab(raw, tabId, label, kind) }
+    }
+}
+
+/**
  * [MergedShellServices.files]: each call goes to the files of the group [lookup] finds for its machine, in merged ids;
  * no open group fails as offline. Every method is forwarded, the ones with a default implementation too, or the app
  * would get the default ("not supported") for them.
@@ -476,8 +537,29 @@ internal fun routedFiles(lookup: (machineId: String) -> SessionFiles?): SessionF
         of(machineId).move(machineId, cwd, path, directory, conflict)
     override suspend fun trash(machineId: String, cwd: String, paths: List<String>) = of(machineId).trash(machineId, cwd, paths)
     override suspend fun restore(machineId: String, trashIds: List<String>) = of(machineId).restore(machineId, trashIds)
+    override fun createsFolders(machineId: String) = lookup(machineId)?.createsFolders(machineId) == true
+    override suspend fun makeFolder(machineId: String, cwd: String, directory: String, name: String) =
+        of(machineId).makeFolder(machineId, cwd, directory, name)
+    override fun writesTextFiles(machineId: String) = lookup(machineId)?.writesTextFiles(machineId) == true
+    override suspend fun writeTextFile(
+        machineId: String,
+        cwd: String,
+        path: String,
+        text: String,
+        options: SessionFileWriteOptions,
+    ) = of(machineId).writeTextFile(machineId, cwd, path, text, options)
     override fun reviewsChanges(machineId: String) = lookup(machineId)?.reviewsChanges(machineId) == true
     override suspend fun review(machineId: String, cwd: String, target: GitReviewTargetSpec) = of(machineId).review(machineId, cwd, target)
+    override fun previewsArchives(machineId: String) = lookup(machineId)?.previewsArchives(machineId) == true
+    override suspend fun archiveList(machineId: String, cwd: String, path: String) = of(machineId).archiveList(machineId, cwd, path)
+    override suspend fun downloadArchiveEntry(
+        machineId: String, cwd: String, path: String, entry: String, revision: String,
+        into: java.io.File, inline: Boolean, onProgress: (downloaded: Long, total: Long) -> Unit,
+    ) = of(machineId).downloadArchiveEntry(machineId, cwd, path, entry, revision, into, inline, onProgress)
+    override suspend fun downloadArchiveEntry(
+        machineId: String, cwd: String, path: String, entry: String, revision: String,
+        into: java.io.OutputStream, inline: Boolean, onProgress: (downloaded: Long, total: Long) -> Unit,
+    ) = of(machineId).downloadArchiveEntry(machineId, cwd, path, entry, revision, into, inline, onProgress)
 }
 
 /**
@@ -544,6 +626,19 @@ internal fun mergedAgentsState(list: List<GroupNames>, states: List<AgentsWiring
             operationsFor(key.machineId).startCodexContinuation(key, info, operationId, todoId)
         override suspend fun codexContinuationOperation(key: SessionKey, operationId: String) =
             operationsFor(key.machineId).codexContinuationOperation(key, operationId)
+        override suspend fun fullDeviceAccess(machineId: String) = try {
+            operationsFor(machineId).fullDeviceAccess(machineId)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+        override suspend fun previewSpaceClose(machineId: String, request: SpaceClosePreviewRequest) =
+            operationsFor(machineId).previewSpaceClose(machineId, request)
+        override suspend fun confirmSpaceClose(machineId: String, token: String) =
+            operationsFor(machineId).confirmSpaceClose(machineId, token)
+        override suspend fun undoSpaceClose(machineId: String, undoToken: String) =
+            operationsFor(machineId).undoSpaceClose(machineId, undoToken)
     }
     val assistant = states[chosen].operations?.assistant ?: states.firstNotNullOfOrNull { it.operations?.assistant }
     val creations = states.map { it.creation }

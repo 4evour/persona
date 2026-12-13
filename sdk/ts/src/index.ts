@@ -14,7 +14,7 @@ import { PageBridge, isComponentPage, componentSnapshot, type ComponentPage } fr
 export { componentPage } from "./page-bridge.ts";
 
 export type * from "./wire.ts";
-export { COMPONENT_TYPES, ERROR_CODES, TONES } from "./wire.ts";
+export { COMPONENT_TYPES, ERROR_CODES, TONES, usageMachineID } from "./wire.ts";
 
 /** The version of the process protocol this SDK speaks. */
 export const PROTOCOL = 1;
@@ -321,6 +321,14 @@ export class Hub {
     });
   }
 
+  machineUsageSnapshot(params: wire.MachineUsageParams): Promise<wire.MachineUsageSnapshot> {
+    return this.call<wire.MachineUsageSnapshot>("machines.usage_snapshot", params);
+  }
+
+  runReview(params: wire.ReviewRunParams): Promise<wire.ReviewRunResult> {
+    return this.call<wire.ReviewRunResult>("review.run", params);
+  }
+
   /** Sends the hub an event (connector.changed, …). */
   notify(event: string, params: unknown = {}) {
     if (!this.closed) this.write(JSON.stringify({ event, params }));
@@ -334,6 +342,15 @@ export class Hub {
   /** Tells the apps a ui contribution's data changed ("" is all of this extension's): the pages on screen draw again. */
   invalidate(contribution = "") {
     this.notify("ui.invalidate", contribution ? { contribution } : {});
+  }
+
+  /**
+   * How many long-lived sessions the program serves that the hub cannot see (a media session in another service, for
+   * example; 0 when none). While the last count is above zero, the hub's automatic upgrades and idle stops wait; a count
+   * holds for 30 minutes, so report again well within that while sessions go on. The count ends with the process.
+   */
+  busy(sessions: number) {
+    this.notify("host.busy", { sessions: Math.max(0, Math.floor(sessions) || 0) });
   }
 
   /** @internal */

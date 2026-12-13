@@ -140,6 +140,199 @@ final class AssistantModelPickerUITests: XCTestCase {
         }
     }
 
+    /// MOCK_MODEL_PICK=switch on a loopback mock. Confirm through the native dialog and the large-text alert.
+    @MainActor func testConnectionSwitchTapAndRetryAtBothTextSizes() throws {
+        guard let host = URL(string: hub)?.host, ["127.0.0.1", "localhost", "::1"].contains(host),
+              try mock("model_pick")["switch_requests"] != nil else {
+            throw XCTSkip("needs a loopback mock_hub.py with MOCK_MODEL_PICK=switch")
+        }
+        for largest in [false, true] {
+            _ = try mock("model_pick?reset=1")
+            let size = largest ? ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] : []
+            let app = launch("light", english + size)
+            defer { app.terminate() }
+            let modes = modelButton(app, largest ? "largest" : "default")
+            modes.tap()
+            let change = changeModel(app)
+            XCTAssertTrue(change.waitForExistence(timeout: 10))
+            change.tap()
+
+            let row = app.buttons["assistantModel.codex.gpt-5.5-codex"].firstMatch
+            XCTAssertTrue(reveal(row, app))
+            row.tap()
+
+            let confirm = app.buttons.matching(NSPredicate(
+                format: "identifier == %@ OR label == %@", "assistantModel.switch.confirm", "Switch connection")).firstMatch
+            XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+            if largest {
+                app.alerts.buttons["Cancel"].firstMatch.tap()
+                XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
+                XCTAssertEqual(try (mock("model_pick")["switch_requests"] as? [[String: Any]])?.count, 0)
+                reveal(row, app)
+                row.tap()
+                XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+            }
+            confirm.tap()
+            XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
+
+            let error = app.descendants(matching: .any)["assistantModel.switch.error"].firstMatch
+            XCTAssertTrue(error.waitForExistence(timeout: 10), "A lost reply should show an error in the model sheet.")
+            let attempts = try XCTUnwrap(mock("model_pick")["switch_requests"] as? [[String: Any]])
+            XCTAssertEqual(attempts.count, 1)
+            let request = try XCTUnwrap(attempts.first)
+            XCTAssertEqual(request["launcher"] as? String, "codex")
+            XCTAssertEqual(request["model"] as? String, "gpt-5.5-codex")
+            XCTAssertEqual(request["effort"] as? String, "high")
+            XCTAssertEqual(request["expected_epoch"] as? Int, 1)
+
+            app.buttons["assistantModel.switch.retry"].firstMatch.tap()
+            // The toast shows for 2.5 s from the moment the switch is saved, just before the sheet closes, so it is looked
+            // for first: waiting for the sheet to close first left the search starting after the toast had gone.
+            let toast = app.descendants(matching: .any).matching(NSPredicate(
+                format: "identifier == %@ AND label CONTAINS %@", "toast",
+                "Connection switch saved for your next message.")).firstMatch
+            XCTAssertTrue(toast.waitForExistence(timeout: 5))
+            XCTAssertTrue(row.waitForNonExistence(timeout: 10))
+            let replayed = try XCTUnwrap(mock("model_pick")["switch_requests"] as? [[String: Any]])
+            XCTAssertEqual(replayed.map { NSDictionary(dictionary: $0) }, [request, request].map { NSDictionary(dictionary: $0) })
+        }
+    }
+
+    @MainActor func testStaleConnectionSwitchCanBeReplacedAfterReopeningThePanel() throws {
+        guard let host = URL(string: hub)?.host, ["127.0.0.1", "localhost", "::1"].contains(host),
+              try mock("model_pick")["switch_requests"] != nil else {
+            throw XCTSkip("needs a loopback mock_hub.py with MOCK_MODEL_PICK=switch")
+        }
+        let app = launch("light", english)
+        defer { app.terminate() }
+        let modes = modelButton(app, "stale switch")
+        let row = app.buttons["assistantModel.codex.gpt-5.5-codex"].firstMatch
+        let prompt = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ OR label == %@", "assistantModel.switch.confirm", "Switch connection")).firstMatch
+        func openPicker() {
+            modes.tap()
+            let change = changeModel(app)
+            XCTAssertTrue(change.waitForExistence(timeout: 10))
+            change.tap()
+            XCTAssertTrue(scrollTo(row, app))
+        }
+        func submitChoice() {
+            reveal(row, app)
+            row.tap()
+            XCTAssertTrue(prompt.waitForExistence(timeout: 5))
+            prompt.tap()
+            XCTAssertTrue(prompt.waitForNonExistence(timeout: 5))
+        }
+
+        openPicker()
+        submitChoice()
+        // The feedback is a Label: its icon and its text both carry the identifier; the text is the static text.
+        let error = app.staticTexts["assistantModel.switch.error"].firstMatch
+        XCTAssertTrue(error.waitForExistence(timeout: 10))
+        app.buttons["sheet-close"].firstMatch.tap()
+        XCTAssertTrue(row.waitForNonExistence(timeout: 10))
+
+        _ = try mock("model_pick?advance_switch_epoch=1")
+        openPicker()
+        let retry = app.buttons["assistantModel.switch.retry"].firstMatch
+        XCTAssertTrue(retry.waitForExistence(timeout: 5))
+        retry.tap()
+        XCTAssertTrue(retry.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(error.label.contains("Choose a connection again."), error.label)
+        let firstAttempts = try XCTUnwrap(mock("model_pick")["switch_requests"] as? [[String: Any]])
+        XCTAssertEqual(firstAttempts.count, 1)
+
+        reveal(row, app)
+        row.tap()
+        XCTAssertTrue(prompt.waitForExistence(timeout: 5))
+        XCTAssertEqual(try (mock("model_pick")["switch_requests"] as? [[String: Any]])?.count, 1)
+        prompt.tap()
+        XCTAssertTrue(row.waitForNonExistence(timeout: 10))
+        let attempts = try XCTUnwrap(mock("model_pick")["switch_requests"] as? [[String: Any]])
+        XCTAssertEqual(attempts.compactMap { $0["expected_epoch"] as? Int }, [1, 2])
+        XCTAssertNotEqual(attempts.first?["operation_id"] as? String, attempts.last?["operation_id"] as? String)
+    }
+
+    /// Both presentation styles must share the original operation across the real composer and title menu.
+    @MainActor func testUnverifiedSwitchIsSharedAcrossPickerEntrancesAtBothTextSizes() throws {
+        guard let host = URL(string: hub)?.host, ["127.0.0.1", "localhost", "::1"].contains(host),
+              try mock("model_pick")["switch_requests"] != nil else {
+            throw XCTSkip("needs a loopback mock_hub.py with MOCK_MODEL_PICK=switch")
+        }
+        for largest in [false, true] {
+            _ = try mock("model_pick?reset=1")
+            let size = largest ? ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] : []
+            let app = launch("light", english + ["-app.navigation", "sidebar"] + size)
+            defer { app.terminate() }
+            let modes = modelButton(app, largest ? "largest" : "default")
+            let row = app.buttons["assistantModel.codex.gpt-5.5-codex"].firstMatch
+            // The feedback is a Label: its icon and its text both carry the identifier; the text is the static text.
+            let feedback = app.staticTexts["assistantModel.switch.error"].firstMatch
+            let retry = app.buttons["assistantModel.switch.retry"].firstMatch
+            let prompt = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@",
+                                                          "assistantModel.switch.confirm", "Switch connection")).firstMatch
+
+            func closePicker() {
+                app.buttons["sheet-close"].firstMatch.tap()
+                XCTAssertTrue(row.waitForNonExistence(timeout: 10))
+            }
+            func openComposerPicker() {
+                modes.tap()
+                let change = changeModel(app)
+                XCTAssertTrue(change.waitForExistence(timeout: 10))
+                change.tap()
+                XCTAssertTrue(scrollTo(row, app))
+            }
+            func openTitlePicker() {
+                let title = app.buttons["persona-avatar"].firstMatch
+                XCTAssertTrue(title.waitForExistence(timeout: 10))
+                title.tap()
+                let actions = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@",
+                                                               "assistant-session-actions", "Conversation Actions")).firstMatch
+                XCTAssertTrue(actions.waitForExistence(timeout: 5))
+                actions.tap()
+                let entry = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@",
+                                                             "assistantModel.openFromTopBar", "Switch model")).firstMatch
+                XCTAssertTrue(entry.waitForExistence(timeout: 5), app.debugDescription)
+                entry.tap()
+                XCTAssertTrue(scrollTo(row, app))
+            }
+            func attempts() throws -> [[String: Any]] {
+                try XCTUnwrap(mock("model_pick")["switch_requests"] as? [[String: Any]])
+            }
+
+            openComposerPicker()
+            reveal(row, app)
+            row.tap()
+            XCTAssertTrue(prompt.waitForExistence(timeout: 5))
+            XCTAssertEqual(app.alerts.buttons["Switch connection"].firstMatch.exists, largest)
+            prompt.tap()
+            XCTAssertTrue(feedback.waitForExistence(timeout: 10))
+            closePicker()
+
+            openTitlePicker()
+            XCTAssertTrue(retry.waitForExistence(timeout: 5))
+            XCTAssertFalse(row.isEnabled)
+            XCTAssertEqual(try attempts().count, 1)
+            _ = try mock("model_pick?first_switch_phase=accepted&advance_switch_epoch=1&fail_segments=1")
+            retry.tap()
+            XCTAssertTrue(app.buttons["Check switch status"].firstMatch.waitForExistence(timeout: 10))
+            XCTAssertTrue(feedback.label.contains("The switch was accepted."), feedback.label)
+            closePicker()
+
+            openComposerPicker()
+            let check = app.buttons["Check switch status"].firstMatch
+            XCTAssertTrue(check.waitForExistence(timeout: 5))
+            XCTAssertFalse(row.isEnabled)
+            _ = try mock("model_pick?advance_switch_epoch=1&fail_segments=0")
+            check.tap()
+            XCTAssertTrue(check.waitForNonExistence(timeout: 10))
+            XCTAssertTrue(feedback.label.contains("Choose a connection again."), feedback.label)
+            XCTAssertEqual(try attempts().count, 1)
+            XCTAssertTrue(row.isEnabled)
+        }
+    }
+
     // MARK: Codex speed (#10244)
 
     /// Standard → Fast → Standard in the main conversation. Merely opening Speed sends nothing; each pick is its own
@@ -200,7 +393,13 @@ final class AssistantModelPickerUITests: XCTestCase {
 
             effortChoice(app, "High").tap()
             sent = try await waitForModeRequests(2)
-            XCTAssertEqual(try speedBody(sent.last), ["effort": "high"], "\(scheme): effort carried a speed or model patch")
+            // The app queues an effort change between turns, so `"queue_effort": true` rides along (#10443); a speed or
+            // a model patch must not.
+            let effort = try XCTUnwrap(sent.last?["body"] as? [String: Any],
+                                       "missing recorded JSON body: \(String(describing: sent.last))")
+            XCTAssertEqual(effort["effort"] as? String, "high", "\(scheme): effort payload: \(effort)")
+            XCTAssertNil(effort["service_tier"], "\(scheme): effort carried a speed patch: \(effort)")
+            XCTAssertNil(effort["model"], "\(scheme): effort carried a model patch: \(effort)")
             rows = openSpeed(app, modes)
             assertSpeedSelected(rows.fast, true, scheme)
             sent = try await modeRequests()
@@ -438,9 +637,13 @@ final class AssistantModelPickerUITests: XCTestCase {
     /// `-openDraftsFresh` would start with it in the box. After the test (a failed one too, unlike `defer`) a launch with
     /// that switch drops every draft and stays up for the debounced save of the empty list. Typing deletes is not enough:
     /// on a relaunch the caret can sit before the draft, and they delete nothing.
+    /// The block is synchronous on purpose. With `continueAfterFailure = false`, a failed assertion in an async test
+    /// runs the teardown blocks at once, on the main actor the test still holds, and waits for them: an async block
+    /// that awaits the main actor never starts, and the run hangs until something kills it. Teardown blocks run on the
+    /// main thread, so `MainActor.assumeIsolated` holds.
     private func dropDraftsAfterwards() {
         addTeardownBlock {
-            await MainActor.run {
+            MainActor.assumeIsolated {
                 let app = XCUIApplication()
                 app.launchArguments = ["-openDraftsFresh", "YES", "-dev.openChat", ""]
                 app.launchPinned()
@@ -458,14 +661,39 @@ final class AssistantModelPickerUITests: XCTestCase {
             .firstMatch
     }
 
-    /// Up the sheet's list until `row` takes a tap: the first drag grows the sheet to its large height.
-    @MainActor private func reveal(_ row: XCUIElement, _ app: XCUIApplication) {
-        let list = app.collectionViews.containing(.button, identifier: row.identifier).firstMatch
-        for _ in 0..<3 where !row.isHittable && list.exists {
-            list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
-                .press(forDuration: 0.1, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)))
+    /// Drags the sheet's list until `row` exists, for up to 15 s. The list makes its rows lazily, so a row below the
+    /// half-height sheet does not exist until a drag brings it near (the first drag grows the sheet to its large
+    /// height). Returns whether `row` exists; a disabled row exists without taking a tap.
+    @discardableResult
+    @MainActor private func scrollTo(_ row: XCUIElement, _ app: XCUIApplication) -> Bool {
+        if row.exists { return true }
+        let deadline = Date().addingTimeInterval(15)
+        let rows = app.collectionViews.containing(NSPredicate(format: "identifier BEGINSWITH %@", "assistantModel."))
+            .firstMatch
+        guard rows.waitForExistence(timeout: 15) else { return false }
+        while !row.exists && Date() < deadline {
+            // Most of the list's height a drag: at the largest text size, or under the switch feedback, half of it
+            // three times fell short of the Codex section.
+            rows.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
+                .press(forDuration: 0.1, thenDragTo: rows.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)))
             sleep(1)
         }
+        return row.exists
+    }
+
+    /// Up the sheet's list until `row` takes a tap, once `scrollTo` has brought it into the list. Returns whether it does.
+    @discardableResult
+    @MainActor private func reveal(_ row: XCUIElement, _ app: XCUIApplication) -> Bool {
+        guard scrollTo(row, app) else { return false }
+        let list = app.collectionViews.containing(.button, identifier: row.identifier).firstMatch
+        for _ in 0..<3 where !row.isHittable && list.exists { dragUp(list) }
+        return row.isHittable
+    }
+
+    @MainActor private func dragUp(_ list: XCUIElement) {
+        list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
+            .press(forDuration: 0.1, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)))
+        sleep(1)
     }
 
     /// Waits until `element`'s value (the model button's spoken title) contains `text`.

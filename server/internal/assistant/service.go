@@ -25,6 +25,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"github.com/nwverse/persona/server/internal/assistant/asktimeout"
 	"github.com/nwverse/persona/server/internal/assistant/autopull"
+	"github.com/nwverse/persona/server/internal/assistant/briefingadapt"
 	"github.com/nwverse/persona/server/internal/assistant/commandgate"
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
 	"github.com/nwverse/persona/server/internal/assistant/convtags"
@@ -60,6 +61,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/reviews"
 	"github.com/nwverse/persona/server/internal/assistant/saved"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistant/secondopinionadapt"
 	"github.com/nwverse/persona/server/internal/assistant/sessionauth"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
@@ -126,6 +128,7 @@ type Options struct {
 	// RemoteImageCache is where the remote image route keeps the pictures it fetched (remoteimagehttp; a cache the
 	// directory of which may be deleted at any time); "" keeps them in no file (tests).
 	RemoteImageCache string
+	HealthCatalogDir string // Manager-owned directory for the optional public exercise library.
 	// DecisionScratchRoot is the manager-host directory whose images a decision may read when the request targets
 	// this manager. Production sets it under HostDataDir; "" disables the scratch allowance.
 	DecisionScratchRoot string
@@ -262,6 +265,7 @@ type Service struct {
 	todoCategoriesComponent atomic.Pointer[categories.Component]
 	// Background components are shared by their loops, routes and recovery, including on a zero-value Service.
 	backgroundComponents struct {
+		briefing    *briefingadapt.Runner
 		schedule    atomic.Pointer[schedule.Component]
 		memoryDream atomic.Pointer[memorydream.Component]
 	}
@@ -463,9 +467,9 @@ type Service struct {
 	// with none set up. Tests turn tagging off unless they are about it: a model's socket inside a synctest bubble
 	// never counts as blocked.
 	noInfoTag      bool
-	background     backgroundBook         // supervise_background.go
-	autoRuns       autoReviewBook         // supervise_autoreview.go
-	sessionReviews sessionReviewRef       // sessionreview_wire.go: the independent session reviews (assistant/sessionreview)
+	background     backgroundBook // supervise_background.go
+	autoRuns       autoReviewBook // supervise_autoreview.go
+	sessionReviews sessionReviewRef
 	reports        reportBook             // reports.go
 	dispatch       dispatchBook           // dispatch.go: dispatch_start, dispatch_read
 	admission      admissionBook          // admission.go: execution-agent resource and direction gate
@@ -593,11 +597,12 @@ type Service struct {
 
 	// rec is the recording module (recording.go, internal/recordinghost); nil without it. meetingModel stands in for
 	// the meeting.answer model in tests (nil: the configured one).
-	rec          recordingLayer
-	healthMod    healthhost.Layer   // the Health module, nil without it (health_layer.go)
-	execPools    execpoolhost.Layer // the execution pools module, nil without it (execpool_layer.go)
-	recOpts      recordingOptions   // Options' recording knobs, for the module's Host
-	meetingModel kb.Model
+	rec              recordingLayer
+	healthMod        healthhost.Layer // the Health module, nil without it (health_layer.go)
+	healthCatalogDir string
+	execPools        execpoolhost.Layer // the execution pools module, nil without it (execpool_layer.go)
+	recOpts          recordingOptions   // Options' recording knobs, for the module's Host
+	meetingModel     kb.Model
 	// speakerTurnsImport is kb.speaker_turns_import read once at start (off by default); no app or PUT /api/v1/assistant
 	// can change it.
 	speakerTurnsImport atomic.Bool
@@ -626,6 +631,7 @@ func New(o Options) *Service {
 	s := &Service{moduleSwitch: moduleswitch.Off(o.ModulesOff...), hub: o.Hub, logf: o.Logf, epoch: randomHex(8), tasks: newTasksState(), born: time.Now(),
 		devs: o.Devices, trustSrc: o.Trust, agentDirs: o.AgentDirs, herdrSessions: o.HerdrSessions, orcaChats: o.OrcaChats, id: o.ID, build: o.Build, repositoryConfig: o.RepositoryConfig,
 		decisionScratchRoot: o.DecisionScratchRoot,
+		healthCatalogDir:    o.HealthCatalogDir,
 		machineHandoffWake:  make(chan struct{}, 1), a2aWake: make(chan struct{}, 1), a2aLogicalWrites: make(chan struct{}, 4),
 		devicesList: devicelist.New[devicesListReply](time.Now)}
 	s.knowledge = newKnowledge(s, o.KB) // the knowledge base (knowledge_wire.go); it opens when first needed
@@ -677,7 +683,7 @@ func New(o Options) *Service {
 	s.alwaysRoutes()
 	s.infoAccessRoutes()
 	s.trackRoutes()
-	s.captureRoutes()      // captures.go: quick capture
+	s.captureRoutes()      // captures/captures.go: quick capture
 	s.notifyLog().Routes() // notifylog/notifications_log.go: unified notification log
 	s.healthTell().Routes()
 	s.keptMessages().Routes()
@@ -751,6 +757,7 @@ func New(o Options) *Service {
 	s.taskReadRoutes()
 	s.handle("POST /api/v1/later/{id}/handled", schedule.LaterHandledHandler(s.laterHandled))
 	reviews.BindWeekly(s.weeklyReviews, s.handle, s.store)
+	s.sessionReviews.scoped = secondopinionadapt.Bind(secondOpinionHost{s}, func() any { return s.ext }, s.lang, s.handle)
 	s.handleTask(assistantwire.RouteTaskQuiet, s.putTaskQuiet)
 	s.taskLinkRoutes()
 	s.agentRoutes()
@@ -784,7 +791,6 @@ func New(o Options) *Service {
 	s.models().LauncherImportRoutes()
 	s.models().LauncherHealthRoutes()
 	remoteimagehttp.Routes(s.handle, s.remoteImages, s.logf)
-	s.moduleSwitchRoutes()
 	// Core routes form the reserved namespace for module routes. Runtime module access starts only after New returns.
 	s.loadModules(o.Modules, o.ModulesOff)
 	return s
@@ -1428,6 +1434,10 @@ func (s *Service) broadcastEvent(ctx context.Context, ev any) {
 
 // publish reports the whole snapshot (manager.snapshot) after a change; the hub shows it.
 func (s *Service) publish(ctx context.Context) {
+	s.publishSnapshot(ctx, true)
+}
+
+func (s *Service) publishSnapshot(ctx context.Context, directions bool) {
 	s.seedFleetSessionViews(ctx)
 	s.pubMu.Lock()
 	snap := s.snapshot(ctx)
@@ -1437,7 +1447,9 @@ func (s *Service) publish(ctx context.Context) {
 	if finishFleet != nil {
 		snap.Interactions = nil
 	}
-	s.directionTreeSoon() // invalidate before the hub can announce the snapshot (direction_tree.go)
+	if directions {
+		s.directionTreeSoon()
+	}
 	_, err := s.currentHub().Snapshot(ctx, snap)
 	s.pubMu.Unlock()
 	if err != nil && !errors.Is(err, ErrStaleSnapshot) {
@@ -1447,7 +1459,9 @@ func (s *Service) publish(ctx context.Context) {
 		s.fleet.followUps.Add(1)
 		go func() { defer s.fleet.followUps.Add(-1); finishFleet() }()
 	}
-	s.directionsSoon() // a leader, its title or its tasks may have changed (directions.go)
+	if directions {
+		s.directionsSoon()
+	}
 }
 
 func (s *Service) Resync(ctx context.Context) {

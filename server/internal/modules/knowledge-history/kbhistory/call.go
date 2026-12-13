@@ -28,8 +28,16 @@ func (d *historyDriver) gate(ctx context.Context) error {
 	if !cfg.On() {
 		return halt(false, "disabled")
 	}
-	if _, ok := cfg.Source(d.source); !ok {
+	src, ok := cfg.Source(d.source)
+	if !ok {
 		return halt(false, "not_listed")
+	}
+	// Refresh only the threshold. Keep the active profile, rest, watch window and samples.
+	if pc := d.remotePacer; pc != nil {
+		pc.pace.VerySlow = verySlowThreshold(src.VerySlowMS, historyProfile(pc.pace.Profile).VerySlow)
+	}
+	if pc := d.localPacer; pc != nil {
+		pc.pace.VerySlow = localPaceFor(src).VerySlow
 	}
 	e, err := d.eng(ctx)
 	if err != nil {
@@ -127,6 +135,9 @@ func (d *historyDriver) preparePacer(pc *historyPacer, now time.Time) (time.Time
 	return pc.nextCall, ""
 }
 
+// An anchor wait can yield to newly available local work without clearing the remote deadline.
+var errLocalWorkReady = errors.New("local history work ready")
+
 // wait waits dur in steps, going through the gate at each: a stop, or the import turned off, ends it early. A wait
 // with a state (a rest, a pause, a quiet period) is kept in status.json, so a restart waits out what is left of it.
 // Source-level pauses ("paused") apply to both pacers while preserving any longer per-pacer quiet/rest deadline;
@@ -171,6 +182,21 @@ func (d *historyDriver) wait(ctx context.Context, pc *historyPacer, dur time.Dur
 	for {
 		if err := d.gate(ctx); err != nil {
 			return err
+		}
+		if d.pollDeferred != nil && (state != "" || dur >= historyWaitStep) {
+			ready, err := d.pollDeferred(ctx)
+			if err != nil {
+				return err
+			}
+			if ready {
+				if state == "retry_wait" {
+					break
+				}
+				if d.inAnchorStep && pc == d.remotePacer && (state == "quiet" || state == "resting") && d.useLocalHistoryPace() {
+					d.setStatus(d.source, func(st *SourceStatus) { st.State, st.Until = "running", time.Time{} })
+					return errLocalWorkReady
+				}
+			}
 		}
 		left := end.Sub(d.now())
 		if left <= 0 {
@@ -344,8 +370,18 @@ func (d *historyDriver) call(ctx context.Context, pc *historyPacer, method, fili
 	d.setStatus(d.source, func(st *SourceStatus) {
 		st.LastCall = &line
 		st.Calls++
-		if v.note.Code != "" {
-			st.LastSlow = &Event{At: d.now().UTC(), historyReason: v.note}
+		slow := v.note
+		if v.stop.Code != "" {
+			slow = v.stop // The second very slow request stops the import without another backoff.
+		}
+		if slow.Code != "" {
+			st.LastSlow = &Event{At: d.now().UTC(), historyReason: slow}
+			// Use the pacer charged by observe, including a local read redirected to remote.
+			if pc == d.localPacer {
+				st.LocalLastSlow = st.LastSlow
+			} else {
+				st.RemoteLastSlow = st.LastSlow
+			}
 		}
 		d.savePaceStates(st)
 	})

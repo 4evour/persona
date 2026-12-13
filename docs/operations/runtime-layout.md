@@ -68,6 +68,8 @@ example, a note named `meeting.log` stays in the archive. Socket and FIFO entrie
 | `extensions/run/` | [Extension Manager](../../server/internal/extmgr/extension_sandbox.go) | No | No | Extension sockets and work directories are recreated on launch. |
 | `plugins/cache/` | [Extension Manager](../../server/internal/extmgr/extension_market.go) | No | No | Download cache at the former extension location. |
 | `plugins/run/` | [Extension Manager](../../server/internal/extmgr/extension_sandbox.go) | No | No | Transient process directories at the former extension location. |
+| `health-assets/catalog/` | [Health module](../../server/internal/modules/health/offline_catalog.go) | No | No | Downloaded public exercise demonstrations survive in place. |
+| `managers/*/health-assets/catalog/` | [Health module](../../server/internal/modules/health/offline_catalog.go) | No | No | Downloaded public exercise demonstrations for a local Manager survive in place. |
 | `managers/*/cache/` | [Manager image and media services](../../server/internal/assistant/main.go) | No | No | Derived images and other rebuildable Manager caches. |
 | `managers/*/manager.log*` | [Manager service](../../server/internal/manager/service.go) | No | No | Local Manager service logs are operational diagnostics. |
 | `managers/*/manager.json.tmp-*` | [Manager configuration](../../server/internal/managerconf/object.go) | No | No | An unfinished atomic write of the Manager configuration. |
@@ -141,6 +143,7 @@ older deployment paths such as `releases/`, `deps/`, and `hub.json.bak-*` on exi
 | `node-switch.*` | [Persona Link Node switch](../../server/cmd/persona-link/nodeswitch.go) | No | No | Local Node service switch lock and retained service preimage. |
 | `machine-uid` | [Node](../../server/internal/node/machineuid.go) | No | No | Stable machine identity that belongs to the Node. |
 | `node-signing.json` | [Node signing](../../server/internal/update/macsign.go) | No | No | Local Node signing preferences belong to that computer. |
+| `cwd-todos.json` | [To-do CLI](../../server/internal/todocli/bindings.go) | No | No | Local directory bindings (0600). Hub and Manager upgrades leave them in place. |
 | `report-outbox/` | [Worker report transport](../../server/internal/nodeclient/report_queue.go) | No | No | Node-local worker reports, including accepted read-only reports, retry after reconnect. Permanently refused files stay in the private `dead-letter/` subdirectory and are excluded from replay. |
 | `node-spool.jsonl*` | [Node delivery](../../server/internal/node/spool.go) | No | No | Resident Node delivery queue is replayed by that Node. |
 | `owner-lines.json*` | [Node line report](../../server/internal/node/ownerlines.go) | No | No | Node queue of Agent session lines for its Manager and its transcript read positions; replayed by that Node. |

@@ -2,6 +2,10 @@
 
 Pitfalls, odd behavior and the trade-offs made at the time (formerly in `CLAUDE.md`; index in `docs/lessons/README.md`). Put new lessons in the matching section; if none fits, start a new one.
 
+- A host-wide union of placement IDs missed a phone-only binding moving to tablet and could not detect a changed
+  menu default (#28869). Compare each device scope after overlaying binding and visibility independently. Check
+  the same projection against the current target branch even when clients and the recommendation change together.
+
 - Permission-mode audits must observe each actual writer (#10308): assistant calls can bypass the hub, and plan
   hooks return `setMode` directly with a recorded `plan_then` fallback. Preserve authenticated actor metadata outside
   client bodies, and distinguish a returned hook decision from runtime confirmation.
@@ -497,3 +501,11 @@ above the merge base's, so it took the failure for `main`'s own, though `main` p
 ratchet count the base alone and refuses a failure the base does not have. Lower a baseline as the last commit, on the
 current `main`; when `main` moves before the merge, drop the lowering commit, rebase and run
 `python3 scripts/ci/lower_baselines.py --only assistant-root` again.
+
+## Freeze placement exceptions by target, not line or file total (#28869)
+
+A new component outside the migrated host inventory could sign its own `ui-placement-ok:` comment (#31234), while
+the same guard counted a conditional link to a related task as a permanent toolbar action (#31265). Check comments
+across Web Core, but keep raw-action checks scoped to migrated hosts. The frozen inventory counts comments and
+their protected targets separately: removing just a comment must neither create an action nor authorize another
+comment. Use `python3 scripts/ci/ui_placement_ratchet.py --update` to drop unused allowances, not to add one.

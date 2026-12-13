@@ -54,12 +54,14 @@
 /sdk/go/ @chyroc @szupzj18
 /server/ @chyroc @szupzj18
 /server/extensions/
+/server/cmd/briefing/
+/server/cmd/second-opinion/
+/server/cmd/volc/
+/server/cmd/web-publishing/
 /server/cmd/weekly-review/
 /server/internal/lark/
 /server/internal/orcart/
 /server/internal/protectedapps/
-/server/internal/modules/briefing/
-/server/internal/modules/cache-monitor/
 /server/internal/modules/engines-extra/
 /server/internal/modules/execution-pools/
 /server/internal/modules/github/
@@ -73,11 +75,9 @@
 /server/internal/modules/phone-extra/
 /server/internal/modules/recording/
 /server/internal/modules/screen-share/
-/server/internal/modules/second-opinion/
 /server/internal/modules/task-workspace/
 /server/internal/modules/voice/
-/server/internal/modules/volc/
-/server/internal/modules/web-publishing/
+/server/internal/node/orcahost/
 /server/scripts/transcribelive/
 /web/eslint.modules.config.mjs @chyroc @szupzj18
 /web/src/core/module-boundary.lint.test.ts @chyroc @szupzj18

@@ -1,6 +1,8 @@
 package uiplacementshttp
 
 import (
+	"slices"
+
 	"github.com/nwverse/persona/server/internal/assistant/uiplacements/uiplacementsadapt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
@@ -95,7 +97,7 @@ func globalChatBuckets() []assistantwire.UIPlacementBucket {
 				hostedPlacement(messageCopy, pinned, "web", "android", "harmony", "ios"),
 				hostedPlacement(messageFork, pinned, "web", "android", "harmony", "ios"),
 				hostedPlacement(messageQuote, pinned, "web", "android", "harmony", "ios"),
-				hostedPlacement("core/message.translate", pinned, "web", "harmony", "ios"),
+				hostedPlacement("core/message.translate", pinned, "web", "android", "harmony", "ios"),
 				hostedPlacement("core/message.turn-usage", pinned, "web", "android", "harmony", "ios"),
 				web("core/message.pin", more),
 				hostedPlacement("core/message.forward", more, "web", "android", "harmony", "ios"),
@@ -162,7 +164,9 @@ func globalChatBuckets() []assistantwire.UIPlacementBucket {
 // accepted bindings: opening settings or changing a single leaf never opts in the whole region.
 func presentationRecommendation(public assistantwire.UIPlacementRecommendation) assistantwire.UIPlacementRecommendation {
 	const composerRegion = "core/composer.actions"
-	rec := assistantwire.UIPlacementRecommendation{Baseline: uiplacementsadapt.ComposerBaseline(public.Baseline)}
+	rec := assistantwire.UIPlacementRecommendation{
+		Baseline: uiplacementsadapt.ComposerBaseline(public.Baseline), IndentChoices: navigationIndentChoices(),
+	}
 	menu := []assistantwire.UIPlacementVisibility{pinned, more, hidden}
 	toggle := []assistantwire.UIPlacementVisibility{pinned, hidden}
 	add := func(defaults *assistantwire.UIPlacementBucket, id assistantwire.UIPlacementID, slot assistantwire.UIPlacementSlotID,
@@ -185,9 +189,15 @@ func presentationRecommendation(public assistantwire.UIPlacementRecommendation) 
 
 		footer := assistantwire.UIPlacementBucket{Scope: scope, RegionID: messageFooter}
 		add(&footer, "core/message.turn-usage", "", menu, "summary", "compact")
-		header := assistantwire.UIPlacementBucket{Scope: scope, RegionID: ConversationHeader}
+		header := slices.IndexFunc(rec.Baseline, func(bucket assistantwire.UIPlacementBucket) bool {
+			return bucket.Scope == scope && bucket.RegionID == ConversationHeader
+		})
+		if header < 0 {
+			header = len(rec.Baseline)
+			rec.Baseline = append(rec.Baseline, assistantwire.UIPlacementBucket{Scope: scope, RegionID: ConversationHeader})
+		}
 		for _, id := range []assistantwire.UIPlacementID{ConversationTasks, conversationLocate, conversationOverview, conversationFiles, conversationNewChat, conversationTerminal} {
-			add(&header, id, "", menu, "icon", "icon-label")
+			add(&rec.Baseline[header], id, "", menu, "icon", "icon-label")
 		}
 		sidebarHeader := assistantwire.UIPlacementBucket{Scope: scope, RegionID: "core/navigation.sidebar-header"}
 		add(&sidebarHeader, "core/navigation.search-chats", "", toggle, "icon", "icon-label")
@@ -197,7 +207,7 @@ func presentationRecommendation(public assistantwire.UIPlacementRecommendation) 
 		sidebarFooter := assistantwire.UIPlacementBucket{Scope: scope, RegionID: "core/navigation.sidebar-footer"}
 		add(&sidebarFooter, "core/navigation.sidebar-spaces", "", toggle, "icon-label", "icon", "icon-badge")
 		add(&sidebarFooter, "core/navigation.sidebar-usage", "", toggle, "summary", "compact", "icon")
-		rec.Baseline = append(rec.Baseline, composer, footer, header, sidebarHeader, sidebarFooter)
+		rec.Baseline = append(rec.Baseline, composer, footer, sidebarHeader, sidebarFooter)
 	}
 	for _, scope := range []assistantwire.UIPlacementScope{
 		"android:compact", "android:regular", "harmony:compact", "harmony:regular", "ios:compact", "ios:regular",
@@ -211,7 +221,7 @@ func presentationRecommendation(public assistantwire.UIPlacementRecommendation) 
 	return withDigest(rec)
 }
 
-func compactHeaderDefaults() []assistantwire.UIPlacementBucket {
+func scopedHeaderDefaults() []assistantwire.UIPlacementBucket {
 	return []assistantwire.UIPlacementBucket{
 		{
 			Scope: "compact", RegionID: ConversationHeader,
@@ -223,6 +233,10 @@ func compactHeaderDefaults() []assistantwire.UIPlacementBucket {
 				{ID: conversationNewChat, Visibility: more},
 			},
 		},
+		{
+			Scope: "web:regular", RegionID: ConversationHeader,
+			Entries: []assistantwire.UIPlacementEntry{web("core/conversation.chat-width", hidden)},
+		},
 	}
 }
 
@@ -233,6 +247,10 @@ func nativeChatDefaults() []assistantwire.UIPlacementBucket {
 		{ID: messageFork, Visibility: more},
 		{ID: messageQuote, Visibility: more},
 		{ID: messageEdit, Visibility: more},
+	}
+	// Newly supported on Android: opt-in through Interface Layout (#28869).
+	androidMessageDefaults := []assistantwire.UIPlacementEntry{
+		{ID: "core/message.translate", Visibility: hidden},
 	}
 	return []assistantwire.UIPlacementBucket{
 		{
@@ -269,13 +287,14 @@ func nativeChatDefaults() []assistantwire.UIPlacementBucket {
 			Scope: "ios:regular", RegionID: ConversationHeader,
 			Entries: []assistantwire.UIPlacementEntry{
 				{ID: conversationFiles, Visibility: more},
-				{ID: conversationShare, Visibility: pinned},
 			},
 		},
 		{
 			Scope: "macos:regular", RegionID: ConversationHeader,
 			Entries: []assistantwire.UIPlacementEntry{{ID: conversationTerminal, Visibility: pinned}},
 		},
+		{Scope: "android:compact", RegionID: messageFooter, Entries: androidMessageDefaults},
+		{Scope: "android:regular", RegionID: messageFooter, Entries: androidMessageDefaults},
 		{Scope: "harmony:compact", RegionID: messageFooter, Entries: messageMenuDefaults},
 		{Scope: "harmony:regular", RegionID: messageFooter, Entries: messageMenuDefaults},
 		{Scope: "ios:compact", RegionID: messageFooter, Entries: messageMenuDefaults},

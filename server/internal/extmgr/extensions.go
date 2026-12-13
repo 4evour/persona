@@ -162,7 +162,9 @@ type hubExtension struct {
 	contributions    map[string][]extension.ExportedContribution
 	invalid          invalidations
 	modelChannel     modelChannelDebouncer
+	memChangedWarned atomic.Bool
 	webBundleActions checkLimiter
+	reviewTickets    sync.Map
 
 	id     string
 	kind   string
@@ -172,18 +174,18 @@ type hubExtension struct {
 	// proxyTransport is proxy's: closeIdle closes its idle connections.
 	proxyTransport *http.Transport
 
-	pending   bool // made before the plugins start (newExtensions): startExtensions runs it
-	builtinUI func(context.Context, extension.UIParams) *extension.View
-	proc      *host.Proc   // nil while it does not run (disabled, needs setup, incompatible, nothing to run)
-	conns     []*proc.Conn // its connectors
-	links     []*proc.Link // theirs, to proc
-	status    string       // when proc is nil
-	err       string
+	pending bool         // made before the plugins start (newExtensions): startExtensions runs it
+	proc    *host.Proc   // nil while it does not run (disabled, needs setup, incompatible, nothing to run)
+	conns   []*proc.Conn // its connectors
+	links   []*proc.Link // theirs, to proc
+	status  string       // when proc is nil
+	err     string
 
 	// standIn: its program is the built-in voice standing in for an outdated official voice package (voice_standin.go),
 	// decided when the program was started; it runs outside any sandbox and is restarted as the built-in is. Atomic:
 	// the voice upstreams' restart check reads it while a start may be setting it.
-	standIn atomic.Bool
+	standIn     atomic.Bool
+	speechReady atomic.Bool
 
 	// gateCommands are the commands of its assistant gates (the gate files' command), read when it starts, for an enabled
 	// extension without a problem whether or not it runs a program (the ones assistantGates reads): which writes the
@@ -252,6 +254,8 @@ type extensions struct {
 	runtimeLocks map[string]*runtimeApplyLock
 	// messaging coalesces the messaging sources' changes before they reach the apps (extension_messaging.go).
 	messaging messagingChanges
+	// memory tracks per-source memory.changed invalidations and targeted single-source refreshes (memory_sources.go).
+	memory memorySourcesTracker
 	// dropLogs folds repeated contribution-mismatch drop lines per (extension, gate, target)
 	// (drop_log_ratelimit.go); it only aggregates log output, the drop gates themselves are unchanged.
 	dropLogs dropLogLimiter
@@ -480,8 +484,8 @@ func (ps *extensions) summaryView(ctx context.Context, p *extension.Extension) E
 		v.Status, v.NeedsSetup = extensionNeedsSetup, append(v.NeedsSetup, needsTriageModelSetup(ps.h.contextLang(ctx)))
 	}
 	if ps.h != nil {
+		ps.speechProviderView(ctx, p, &v)
 		ps.voiceView(ctx, p, &v)    // runs, but no conversation starts without an upstream (voice_extension.go)
-		ps.volcView(ctx, p, &v)     // runs, but nothing transcribes or reads aloud without a key (volc_extension.go)
 		ps.imessageView(ctx, p, &v) // no connector until its one Mac is picked (imessage_extension.go)
 	}
 	if m.NodeProgram() != nil {
@@ -521,7 +525,7 @@ func (ps *extensions) view(ctx context.Context, p *extension.Extension) Extensio
 	for _, t := range ps.reg.Tools(p.Record.ID, p.Record.Version) {
 		v.Tools = append(v.Tools, ExtensionToolView{Name: t.Name, Title: t.Title, Version: t.Version, Reused: t.Reused})
 	}
-	if st := ps.sandboxOf(ctx, p); st.applies {
+	if st := ps.sandboxOf(ctx, sandboxProfile(p)); st.applies {
 		sv := st.SandboxView
 		v.Sandbox = &sv
 		if st.Why != "" {
@@ -612,7 +616,8 @@ func (h *Manager) attachExtensions(ctx context.Context) {
 	// do not: they stay when its addresses change (#28946).
 	reg.BoundSecrets = directUsageKeysToClear
 	reg.SecretNeeds = directUsageKeyNeedsURL
-	reg.SettingsCheck = ps.settingsCheck // settings_check (extension_settings_check.go)
+	reg.SettingsCheck = ps.checkProviderSettings
+	reg.MeetingTranscription = ps.meetingTranscription
 	// The official imessage package is the built-in Messages connector's hand-off successor with the same inbox
 	// admission (its Inbox items enter through the host's built-in path, not extension triage), and its manifest
 	// carries only the machines setting by the hand-off shape; exempt that verified official-market package from the
@@ -654,9 +659,7 @@ func (h *Manager) attachExtensions(ctx context.Context) {
 			reg.AllowBuiltinHandoff(imessageExtensionID)
 		}
 	}
-	h.addCacheMonitor(reg)
 	h.addVoiceExtension(ctx, reg, store) // `personad voice`, taking hub.json's entry of it over (voice_extension.go)
-	h.addVolcExtension(ctx, reg, store)  // `personad volc`, off until the owner turns it on (volc_extension.go)
 	// The rows of a module an installed extension may supply wait unread while nothing may serve them: a built-in's
 	// row on a build without it, or any row of a module the modules setting switched off (module_providers.go).
 	for _, m := range modapi.ExtensionModules() {
@@ -743,7 +746,7 @@ func (ps *extensions) changed(c extension.Change) {
 		}
 		ps.h.webBundleInstallationChanged(ctx, c.ID, prune)
 	}
-	memorySourcesChanged()                                               // the memory sources are read again at the next assembly (memory_sources.go)
+	ps.memorySourcesConfigChanged(c)                                     // the memory sources are read again at the next assembly (memory_sources.go)
 	go ps.refreshLeaseReadiness(ps.runtimeContext(context.Background())) // read the readiness again off the lease round's path
 	if ps.h != nil && ps.h.opts.TranscriptionChanged != nil {
 		defer ps.h.opts.TranscriptionChanged()
@@ -774,6 +777,9 @@ func (ps *extensions) changed(c extension.Change) {
 		rollbackFrom = c.Old
 	}
 	p, hp := ps.applyRuntime(ctx, c.ID, rollbackFrom)
+	if ps.h != nil && (hasUIPlaces(c.Old) || hasUIPlaces(p)) {
+		ps.h.broadcast(assistantwire.ChangedEvent{Type: assistantwire.AssistantPagesChanged})
+	}
 	ps.notifyAssistantGateChange(ctx, c, p, hp)
 	ps.notifyModelChannelsLifecycle(ctx, c, p, hp)
 	if vid := ps.voiceUpstreamsID(); vid != "" && c.ID != vid {
@@ -1057,7 +1063,6 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 		l := ps.h.contextLang(ctx)
 		hp.status, hp.err = extensionNeedsSetup, i18n.T(l, "hub-extensions.missing", i18n.Args{"fields": strings.Join(missing, i18n.T(l, "hub-extensions.list_separator"))})
 	case p.Manifest.Runtime == nil:
-		hp.builtinUI = ps.cacheMonitorUI(p)
 		hp.status = host.StateRunning // nothing to run: its declarations are in effect
 	default:
 		spec, err := ps.spec(ctx, p, hp)
@@ -1066,7 +1071,14 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 			hp.status, hp.err = host.StateError, err.Error()
 			break
 		}
-		if spec.OnEvent != nil || spec.OnUp != nil {
+		if ps.h != nil {
+			name := func(l i18n.Lang) string { return p.L10n.Name(l, p.Full.Name) }
+			spec.OnPaused = func(health host.RestartHealth) {
+				oom, count, signal := pausedBy(health)
+				ps.h.extensionPaused(id, name, oom, count, signal, func() bool { return ps.runtimeAt(id) == hp })
+			}
+		}
+		if spec.OnEvent != nil || spec.OnUp != nil || spec.OnPaused != nil {
 			published = make(chan struct{})
 			if onEvent := spec.OnEvent; onEvent != nil {
 				spec.OnEvent = func(event string, params json.RawMessage) {
@@ -1084,6 +1096,19 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 					}
 				}
 			}
+			if onPaused := spec.OnPaused; onPaused != nil {
+				spec.OnPaused = func(health host.RestartHealth) {
+					go func() { // off the supervisor: the push waits on the hub
+						<-published
+						if ps.runtimeAt(id) == hp {
+							onPaused(health)
+						}
+					}()
+				}
+			}
+		}
+		if p.SpeechProvider() != nil {
+			ps.bindSpeechProvider(p, hp, &spec, published)
 		}
 		hp.proc = host.Start(ctx, spec)
 		for _, l := range hp.links {
@@ -1092,6 +1117,9 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 	}
 	if hp.socket != "" {
 		hp.setProxy(id)
+		if p.SpeechProvider() != nil {
+			ps.fenceSpeechHTTP(p, hp)
+		}
 	}
 	ps.addAgentSources(id, p.Manifest, hp) // before hp is published: its agentsrc.updated finds them
 	ps.mu.Lock()
@@ -1224,8 +1252,16 @@ func (ps *extensions) spec(ctx context.Context, p *extension.Extension, hp *hubE
 	if err == nil {
 		ps.applyResourcePolicy(p, &s)
 		if !hp.standIn.Load() { // the built-in standing in was chosen on the sandbox state read then (voiceStandIn)
-			err = ps.confine(ctx, p, hp, &s) // its sandbox and the egress proxy (extension_sandbox.go)
+			err = ps.confine(ctx, sandboxProfile(p), hp, &s)
+			if err == nil && p.SpeechProvider() != nil {
+				err = ps.restrictSpeechEgress(p.Record.ID, &s)
+			}
 		}
+	}
+	// The machine programs it reuses (manifest.tools), as install found them; in a Linux sandbox (Wrap set), still ones
+	// the sandbox shows. Not for a built-in, which never runs a package's tools (specOf).
+	if err == nil && p.Record.Source != extension.SourceBuiltin && p.Record.Remote == nil {
+		err = ps.reusedToolsUsable(p.Record.ID, p.Record.Version, s.Wrap != nil && runtime.GOOS == "linux")
 	}
 	// The HTTP socket the manager hands out, where confine left it; the program binds it itself. One that serves only
 	// HTTP has nothing to run without it. One that speaks the protocol still starts and its log says why its HTTP side
@@ -1247,6 +1283,9 @@ func (ps *extensions) specOf(ctx context.Context, p *extension.Extension, hp *hu
 		if snapshot, epoch := ps.reg.SnapshotExactWithSettingsEpoch(p.Record.ID); snapshot != nil {
 			p, settingsEpoch = snapshot, &epoch
 		}
+	}
+	if !p.SpeechAllowed() {
+		return host.Spec{}, extension.ErrSettingsMoved
 	}
 	standIn := false
 	if q := ps.voiceStandIn(ctx, p); q != nil { // an outdated official voice package: the built-in in its slot (voice_standin.go)
@@ -1391,7 +1430,7 @@ func (ps *extensions) specOf(ctx context.Context, p *extension.Extension, hp *hu
 		}
 		if full := p.Record.Granted.FullHub(); full && !relayed {
 			s.Env = append(s.Env, hubEnv...)
-		} else if (full || len(p.Record.Granted.Hub) > 0) && ps.h != nil {
+		} else if (full || len(p.Record.Granted.Hub) > 0) && ps.h != nil && p.SpeechProvider() == nil {
 			start, err := ps.hubStartEnv(&hubToken, p, full)
 			if err != nil {
 				return s, err
@@ -1420,6 +1459,9 @@ func (ps *extensions) specOf(ctx context.Context, p *extension.Extension, hp *hu
 			return extension.InitializeParams{}, extension.ErrSettingsMoved
 		}
 		info := extension.ExtensionInfo{ID: id, Version: p.Record.Version}
+		if p.PendingBuiltin != nil {
+			info.Version = p.PendingBuiltin.Version
+		}
 		if p.Record.Remote == nil { // paths on the manager's machine, for the program it runs
 			info.Dir, info.DataDir = p.Dir, ps.reg.DataDir(id)
 		}
@@ -1454,7 +1496,7 @@ func (ps *extensions) specOf(ctx context.Context, p *extension.Extension, hp *hu
 		// An attached package granted the full token the old way (hub_api) gets one of every scope instead: never the
 		// hub's own, whatever runs on its sockets. One installed from remote: gets none, as before.
 		attachedFull := p.Record.AttachedPackage() && p.Record.Granted.FullHub()
-		if g := p.Record.Granted; (attachedFull || !g.FullHub() && len(g.Hub) > 0) && ps.h != nil {
+		if g := p.Record.Granted; (attachedFull || !g.FullHub() && len(g.Hub) > 0) && ps.h != nil && p.SpeechProvider() == nil {
 			url, err := ps.hubURL()
 			if err != nil {
 				return extension.InitializeParams{}, err
@@ -1543,6 +1585,10 @@ func (ps *extensions) specOf(ctx context.Context, p *extension.Extension, hp *hu
 		case assistantwire.MethodStyleResolve, assistantwire.MethodStyleCurrent, assistantwire.MethodStylePropose,
 			assistantwire.MethodStyleProposal: // style.read / style.write (extension_style.go)
 			return ps.extensionStyleCall(ctx, id, method, params)
+		case "review.run":
+			return ps.runReview(ctx, p, hp, settingsEpoch, params)
+		case "machines.usage_snapshot":
+			return ps.machineUsageSnapshot(ctx, p, hp, settingsEpoch, params)
 		case "machines.pair_link", "machines.status": // machines.pair / machines.read (extension_machines.go)
 			return ps.extensionMachinesCall(ctx, id, method, params)
 		case "browser.machines", "browser.run": // browser.run (extension_browser.go)
@@ -1633,6 +1679,10 @@ func (ps *extensions) specOf(ctx context.Context, p *extension.Extension, hp *hu
 		}
 		if event == extwire.EventModelChannelChanged {
 			ps.modelChannelChangedEvent(hp, p, params)
+			return
+		}
+		if event == extwire.EventMemoryChanged {
+			ps.memoryChanged(hp, p, params)
 			return
 		}
 		if rest, ok := strings.CutPrefix(event, serve.Namespace+"."); ok {

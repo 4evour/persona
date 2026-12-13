@@ -258,7 +258,7 @@ Apply in order; on a match, do not call the model:
    - A subscription's usage limit (`usage_limit`) → an `external` wait for its reset, or a card when the reset is not known ("Usage limits" below); never `transient`;
    - Transient (408, 429, 500, 502, 503, 504, 529, `overloaded`, `Connection error`, `Connection lost mid-response`, `timed out`, `socket hang up`, `ECONNRESET`, `ECONNREFUSED`, `fetch failed`, `no eligible upstream`, `upstream`) → `transient`, subject to the automatic continuation policy below;
    - Other errors (`Failed to authenticate`, `OAuth token has expired`, `Invalid API key`, `Not logged in · Please run /login`—Claude Code's synthetic reply when not logged in—400 / 401 / 403 / 413, `invalid_request_error`, a prompt or context too long, selected model unavailable, `Request was aborted` after a user interrupt) → `blocked · user`, with a card "The model service needs your attention: <original text>" and options "Fixed, continue" / "Leave it for now". These words win when an error also has transient ones (`models.TransientError`).
-   - The model service's bare generic 400 its runtime vouches for (`upstream_invalid_argument`) → `blocked · user` in every tier, with its own card ("Upstream invalid argument" below); never `transient`.
+   - The model service's bare generic 400 its runtime vouches for (`upstream_invalid_argument`) → `blocked · user` with its own card in the default tier; the autonomous tier runs bounded 1+1 automatic recovery first and falls back to that card if it still fails ("Upstream invalid argument" below).
 
    **Codex error types** (`transcript/codex_error.go`; `server_overloaded` in rollout and `serverOverloaded` in app-server mean the same thing):
 
@@ -490,11 +490,20 @@ later without sending.
 - The hub (`upstreamInvalidArgument`, words in `assistant/turnrecovery`) keeps the structured code ahead of the text classes
   and `modelretry.Permanent`; the same words without the code stay as before. Readiness ignores it, and it never selects a
   backup launcher (`assistant.limit_fallbacks`): a handoff carries only a summary, so a call that already ran could run again.
-- No tier continues it by itself: `turnErrorTransient` is false for it, the triage stops on a `blocked · user` card
-  (`upstream_invalid_argument_stopped`, `upstream_invalid_argument_ask`) in guided and autonomous alike, and a
-  node outage does not wake it. Persona chats on the web show the code as its own card with "Switch model" (the chat's own
-  model panel) beside Retry, never model_route's "Fix it". An older client does not know the code and shows its generic
-  model-error card.
+- The default tier never continues it by itself: `turnErrorTransient` is false for it, the triage stops on a
+  `blocked · user` card (`upstream_invalid_argument_stopped`, `upstream_invalid_argument_ask`), and a node outage does
+  not wake it.
+- Only the autonomous tier runs bounded automatic recovery (with `transient_retry` enabled): at most one continue on the
+  same model, then at most one continue on another healthy model of the same launcher (not in capacity cooldown, not out
+  of quota, never a custom typed-in row), passed as `model` on that single send only (`session_work.retries` persists
+  the count across restarts). The conversation's saved pick is never changed, and fixed-model conversations (the main
+  conversation, a direction's lead, the background supervisor, or a user-picked/pinned model) never switch model—they
+  stop after the first continue. Continuations use `agents/upstream_invalid_argument_continue`, marked `auto-continue`.
+  When the 1+1 bound is spent, or no healthy alternative model exists, the turn stops immediately and falls back to the
+  existing Switch model / Retry card (`blocked · user` with `upstream_invalid_argument_ask` for ordinary Agent
+  conversations, and the chat's `upstream_invalid_argument` card). Persona chats on the web show the code as its own
+  card with "Switch model" (the chat's own model panel) beside Retry, never model_route's "Fix it". An older client
+  does not know the code and shows its generic model-error card.
 
 ### Placeholder-only turns of a supervised task (#18675)
 
@@ -919,14 +928,14 @@ Pre-launch baseline (evening of 2026-11-04, non-assistant sessions on the hub): 
 
 - Web (#1837): the list preview (`sessionPreview`: overview, Machines page, knowledge-base details, sidebar hover tooltip) switches to work state when the session is stopped and the hub has triaged it:
   "✓ Conclusion" for completed work, "What it is waiting for (wake in N minutes / retrying now)" for waits. Sessions the hub will wait for go into "Waiting" (`hubWaits`, `web/src/lib/work.ts`).
-  The switches are under **Settings › General › Session triage**, with a footer link to **Model settings › Session triage** to choose the model. Screenshots use a fake hub with `MOCK_WORK=1`.
+  The switches are under **Settings › Automation › Automatic Agent check-ins**, with a footer link to **Models & engines › Agent check-ins** to choose the model. Screenshots use a fake hub with `MOCK_WORK=1`.
   A subscription usage limit (`turn_error_kind` `usage_limit`) is not shown as Interrupted: task cards, agent rows and the chat say "Usage limit · resumes <time>" when the CLI or the hub will continue it, and "Usage limit · resets <time>" when nothing will (the user's time zone; the date as well when that is another day). An older hub that does not send the fields keeps the interrupted text. Screenshots use `MOCK_USAGE_LIMIT=1`.
 - Android (#1837): the Agents list and knowledge-base "Agents working on this project" rows use the same preview (`Session.workLine`, `WorkLine.kt` in `core:domain`). Sessions the hub waits for go into "Waiting";
-  **Settings › AI › Session triage** has the main switch, triage model (link to model settings), and three action switches.
+  **Settings › Automation › Session triage** has the main switch, triage model (link to model settings), and three action switches.
   Closeout (#3612, `docs/android/android.md` "Closeout, decisions and tasks nobody works on"): a stopped Agent's page has the closeout card above its transcript, with the hub's finding beside merged and deployed, and the reply is drawn without the block the card shows; a list row keeps its line and says "merged ✓", "not deployed" as facts under it, with a mark beside the title for a claim the hub found untrue and for a turn that is not finished; **Session triage** has the **Ask for a closeout** switch on a hub that sends it and **Ask for the status afterwards** (`closeout_ask`) beside it when the hub sends that field, both disabled while triage is off or a save is in flight.
 - iOS / Mac (#2895): Agents-list and space-page card previews (`Session.listPreview`) switch to the same line when the session is stopped and the hub has triaged it (`Session.workLine`, `apple/Shared/Models.swift`).
   Host-provided reasons for needing the user (botmux) and failure notices still take precedence. Sessions the hub waits for go into "Waiting", not collapsed into idle (`WorkState.hubWaits`, `Session.isWaiting`). Unit tests: `SessionWorkTests`.
-  **Settings › Session Triage** (below the assistant, `TriageSettingsView` / `TriageSettingsModel`) has the main switch, triage model (opens `agent.triage` in Model Settings), and three action switches (disabled when the main switch is off). Failed changes revert to the old value with an explanation; old hubs (404) report unsupported. Unit tests: `TriageSettingsTests`; DEBUG `-tab settings -openTriageSettings YES`.
+  **Settings › Automation & Safety › Session Triage** (`TriageSettingsView` / `TriageSettingsModel`) has the main switch, triage model (opens `agent.triage` in Model Settings), and three action switches (disabled when the main switch is off). Failed changes revert to the old value with an explanation; old hubs (404) report unsupported. Unit tests: `TriageSettingsTests`; DEBUG `-tab settings -openTriageSettings YES`.
 - iOS (#3612; iPad and Vision through the same views, not the frozen Mac app): a stopped Agent session's closeout is a card in its chat's header, above the transcript (`CloseoutCard`): the status, "The agent's own report", what changed, artifacts, merged and deployed each with the hub's finding (confirmed, contradicted in the caution color with the warning mark, or not checked), verified and still needs. While it shows, the last reply is drawn without its raw closeout record (`ChatLines.hidingCloseout`). List rows keep their line and add where the closeout stands ("merged ✓ · not deployed", "✗ says merged, isn't"; `Session.closeoutPreview`); a turn with an empty phase and a line shows that line. **Settings › Session Triage** has **Ask for a Closeout** (`closeout`; no row on a hub that does not name the switch), followed by **Ask for the Status Afterwards** (`closeout_ask`, #3616): a stopped → one question → report example, disabled only by the main switch rather than by `closeout`, and likewise hidden and unencoded when its field is absent. Details, tests and the DEBUG samples: `docs/apple/ios.md` ("Closeout, orphaned tasks and answerable decisions (#3612, #3618, #3804)").
 - Watch: list rows do not show last words; work previews are not displayed yet.
 
