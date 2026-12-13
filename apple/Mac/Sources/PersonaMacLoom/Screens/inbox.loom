@@ -42,15 +42,15 @@ exclusive on done(id) {
 Page(title: l10n("Nav.Inbox"), subtitle: l10n("Inbox.Pending", count(pending()))) {
     slot actions {
         if layout.history == "pinned" {
-            Button(l10n("Inbox.History")) { app.openWeb("/inbox?view=history") }.id("history")
+            SecondaryButton(title: l10n("Inbox.History")).onTap { app.openWeb("/inbox?view=history") }.id("history")
         } else if layout.history == "more" {
-            Button(l10n("Settings.More")) { showMore = !showMore }.id("inbox-more")
+            SecondaryButton(title: l10n("Settings.More")).onTap { showMore = !showMore }.id("inbox-more")
         }
     }
     if showMore && layout.history == "more" {
         HStack {
             Spacer()
-            Button(l10n("Inbox.History")) { app.openWeb("/inbox?view=history") }.id("history")
+            SecondaryButton(title: l10n("Inbox.History")).onTap { app.openWeb("/inbox?view=history") }.id("history")
         }.padding(h: 16, v: 8)
     }
     if error != "" { ErrorBanner(text: l10n("Error.\(error)")).id("error") }
@@ -63,10 +63,10 @@ Page(title: l10n("Nav.Inbox"), subtitle: l10n("Inbox.Pending", count(pending()))
                     HStack(spacing: 8) {
                         Row(title: i.title ?? "", subtitle: "\(i.sender ?? i.account_name ?? "") · \(i.where ?? i.source ?? "")").grow()
                             .onTap { app.openWeb("/inbox/\(seg(i.id))") }
-                        Button(l10n("Inbox.Done")) { emit("done", i.id) }.id("done-\(i.id)")
+                        SecondaryButton(title: l10n("Inbox.Done")).onTap { emit("done", i.id) }.id("done-\(i.id)")
                     }.padding(trailing: 12).id("item-\(i.id)")
                 }
-            }
+            }.background(cSurface).cornerRadius(14).clip().margin(h: pageInset, top: 20, bottom: 24)
         }.grow().id("list")
     }
 }

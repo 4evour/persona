@@ -201,7 +201,8 @@
     },
     "sidebar": {
       "status": "native",
-      "screen": "sidebar"
+      "screen": "sidebar",
+      "note": "The web sidebar's layout: assistant header, Overview / Inbox / To-dos, More (its web-only pages open in the browser), Persona chats with the recent-chat card, Agents grouped by to-do with state filters, History."
     },
     "island": {
       "status": "native",

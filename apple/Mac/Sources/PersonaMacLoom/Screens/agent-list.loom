@@ -17,24 +17,67 @@ state layout = ["search": "pinned", "filters": "pinned"]
 state showMore = false
 
 func agents() = filter(sessions, s => s.assistant != true && s.deleted != true)
-func stateTone(s) = s.state == "needs_you" ? "orange" : s.state == "working" ? "accent" : s.state == "unread" ? "green" : "secondary"
+// The web's order: what needs you, then what runs, then unread results, then the rest.
+func rank(s) = s.state == "needs_you" ? 0 : s.state == "working" ? 1 : s.state == "unread" ? 2 : s.state == "offline" ? 4 : 3
+func stateTone(s) = s.state == "needs_you" ? "accent" : s.state == "working" ? "orange" : s.state == "unread" ? "green" : "secondary"
 func stateTitle(s) = s.state == "needs_you" ? l10n("State.NeedsYou") : s.state == "working" ? l10n("State.Working") : s.state == "unread" ? l10n("State.Unread") : s.state == "offline" ? l10n("State.Offline") : l10n("State.Idle")
 func matches(s) = layout.search == "hidden" || query == "" || contains(lower(s.title ?? ""), lower(query)) || contains(lower(s.cwd ?? ""), lower(query))
-func shown() = filter(agents(), s => matches(s) && (layout.filters == "hidden" || filterBy == 0 || (filterBy == 1 && s.state == "needs_you") || (filterBy == 2 && s.state == "working") || (filterBy == 3 && s.state == "unread")))
+func inFilter(s, f) = f == 0 || (f == 1 && s.state == "needs_you") || (f == 2 && s.state == "working") || (f == 3 && s.state == "unread")
+func shown() = sortBy(filter(agents(), s => matches(s) && (layout.filters == "hidden" || inFilter(s, filterBy))), s => rank(s))
 func hasMore() = layout.search == "more" || layout.filters == "more"
+func folder(s) = s.space_name ?? last(split(s.cwd ?? "", "/")) ?? ""
 
 component DirectoryControls(placement) {
     if layout.search == placement || layout.filters == placement {
         HStack(spacing: 10) {
+            Text(l10n("Agents.Count", count(agents()))).font(size: 13, weight: .medium).color(cInk2)
             if layout.filters == placement {
-                Segments(titles: [l10n("Filter.All"), l10n("State.NeedsYou"), l10n("State.Working"), l10n("State.Unread")], binding: $filterBy).id("filter")
+                Segments(titles: [l10n("Filter.All"), "\(l10n("State.NeedsYou")) \(count(filter(agents(), s => inFilter(s, 1))))",
+                                  "\(l10n("State.Working")) \(count(filter(agents(), s => inFilter(s, 2))))",
+                                  "\(l10n("State.Unread")) \(count(filter(agents(), s => inFilter(s, 3))))"], binding: $filterBy).id("filter")
             }
+            Spacer()
             if layout.search == placement {
                 SearchField(l10n("Agents.Search"), text: $query).frame(width: 220).id("search")
             }
-            Spacer()
-        }.padding(h: 16, v: 10)
+            SecondaryButton(title: l10n("Agents.Archived"), symbol: "archivebox").onTap { app.open("/agents/archived") }.id("archived")
+        }.padding(h: 38, top: 20, bottom: 16)
     }
+}
+
+component AgentGlyph(agent) {
+    ZStack {
+        if agent == "codex" { Image("circle.hexagongrid").frame(width: 24, height: 24).color(cInk) }
+        else { Image("staroflife.fill").frame(width: 24, height: 24).color("#d97757|#e08a6c") }
+        Rectangle().fill("#4338ca|#6366f1").frame(width: 12, height: 12).cornerRadius(3).offset(x: 9, y: 9)
+    }.frame(width: 27, height: 27)
+}
+
+component AgentCard(s) {
+    HStack(spacing: 14, alignment: .top) {
+        AgentGlyph(agent: s.agent ?? "claude")
+        VStack(spacing: 6, alignment: .leading) {
+            HStack(spacing: 8) {
+                Text(s.title ?? s.session_id).font(size: 14.5, weight: .medium).color(cInk).lineLimit(1)
+                Pill(text: stateTitle(s), tone: stateTone(s))
+                if (s.pending_interactions ?? 0) > 0 { Pill(text: l10n("Agents.Pending", s.pending_interactions), tone: "accent") }
+                if s.todo != nil { Pill(text: s.todo.title ?? "") }
+            }
+            HStack(spacing: 10) {
+                HStack(spacing: 4) {
+                    Image("display").frame(width: 12, height: 12).color(cInk3)
+                    Text(s.machine_id ?? "").font(size: 12).color(cInk2).lineLimit(1)
+                }
+                if folder(s) != "" {
+                    HStack(spacing: 4) {
+                        Image("folder").frame(width: 12, height: 12).color(cInk3)
+                        Text(folder(s)).font(size: 12).color(cInk3).lineLimit(1)
+                    }
+                }
+            }
+            if (s.last_text ?? "") != "" { Text(s.last_text).font(size: 13).color(cInk2).lineLimit(1) }
+        }.grow()
+    }.padding(leading: 19, trailing: 19, top: 12, bottom: 14).fillWidth().background(cSurface).cornerRadius(14).hoverColor(cInset)
 }
 
 on appear() {
@@ -51,12 +94,11 @@ on hubEvent(type, event) {
     if type == "sessions" || type == "session" || type == "sessions_delta" { emit("appear") }
 }
 
-Page(title: l10n("Nav.Agents"), subtitle: l10n("Agents.Count", count(agents()))) {
+Page(title: l10n("Nav.Agents")) {
     slot actions {
-        HStack(spacing: 8) {
-            if hasMore() { Button(l10n("Settings.More")) { showMore = !showMore }.id("agents-more") }
-            Button(l10n("Agents.Archived")) { app.open("/agents/archived") }.id("archived")
-            Button(l10n("Action.Refresh")) { emit("appear") }.id("refresh")
+        HStack(spacing: 4) {
+            if hasMore() { QuietButton(title: l10n("Settings.More")).onTap { showMore = !showMore }.id("agents-more") }
+            IconButton(symbol: "arrow.clockwise", label: l10n("Action.Refresh")).onTap { emit("appear") }.id("refresh")
         }
     }
     DirectoryControls(placement: "pinned")
@@ -66,13 +108,12 @@ Page(title: l10n("Nav.Agents"), subtitle: l10n("Agents.Count", count(agents())))
         EmptyState(text: l10n("Agents.Empty")).id("empty")
     } else {
         ScrollView {
-            List(spacing: 0) {
+            List(spacing: 8) {
                 for s in shown() key "\(s.machine_id)/\(s.session_id)" {
-                    Row(title: s.title ?? s.session_id, subtitle: "\(s.machine_id) · \(s.cwd ?? "")") {
-                        slot leading { Pill(text: stateTitle(s), tone: stateTone(s)) }
-                    }.onTap { app.open("/s/\(seg(s.machine_id))/\(seg(s.session_id))") }.id("agent-\(s.session_id)")
+                    AgentCard(s: s).onTap { app.open("/s/\(seg(s.machine_id))/\(seg(s.session_id))") }
+                        .accessibilityLabel(s.title ?? s.session_id).accessibilityValue(stateTitle(s)).id("agent-\(s.session_id)")
                 }
-            }
+            }.padding(h: 38, bottom: 24)
         }.grow().id("list")
     }
 }

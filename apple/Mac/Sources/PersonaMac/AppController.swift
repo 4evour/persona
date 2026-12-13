@@ -42,6 +42,13 @@ final class AppController {
     private(set) var sessionTerminalPlacement: UIPlacementVisibility = .pinned
     private var placementHello: UIPlacementHello?
     private var promptManagerRead: Task<Void, Never>?
+    /// The sidebar's Inbox / To-dos badges and Resources hint (`SidebarCounts`): the default manager, its inbox count and
+    /// the last machine list, from `GET /api/v1/managers` / `GET /api/v1/machines` and `machines` events.
+    private var sidebarCountsRead: Task<Void, Never>?
+    private var countsManager: String?
+    private var countsInbox = 0
+    private var lastMachines: Data?
+    private var lastWindows: Data?
     private var selectedPromptManager: String?
     private var defaultPromptManager: String?
     private var promptManagerNames: [String: String] = [:]
@@ -248,6 +255,7 @@ final class AppController {
         switch event.type {
         case "hello":
             refreshSessions()
+            refreshSidebarCounts()
             refreshSidebarPages()
             refreshSidebarTree()
             refreshSidebarAssistant()
@@ -283,6 +291,10 @@ final class AppController {
             return
         case "managers":
             refreshPromptManagers()
+            refreshSidebarCounts()
+        case "machines":
+            lastMachines = event.json
+            publishSidebarCounts()
         default: break
         }
         if event.type == "counts", counts.take(event: event.json) { countsChanged() }
@@ -448,6 +460,31 @@ final class AppController {
         island.update(model: incompatibility == nil ? model : .empty,
                       sessions: incompatibility == nil ? live.filter { state(of: $0) == "needs_you" || state(of: $0) == "working" } : [])
         window.needsYouChanged(needsYou)
+        publishSidebarCounts()
+    }
+
+    private func refreshSidebarCounts() {
+        guard let client else { return }
+        sidebarCountsRead?.cancel()
+        sidebarCountsRead = Task { [weak self] in
+            let roster = try? await client.get("/api/v1/managers")
+            let machines = try? await client.get("/api/v1/machines")
+            let windows = try? await client.get("/api/v1/usage/windows")
+            guard !Task.isCancelled, let self, self.client === client else { return }
+            if let roster { (self.countsManager, self.countsInbox) = SidebarCounts.roster(roster) }
+            if let machines { self.lastMachines = machines }
+            if let windows { self.lastWindows = windows }
+            self.publishSidebarCounts()
+        }
+    }
+
+    private func publishSidebarCounts() {
+        let shown = incompatibility == nil && client != nil
+        let quota = shown ? lastWindows.flatMap(SidebarCounts.quota) : nil
+        window.sidebarCountsChanged(shown ? SidebarCounts(inbox: countsInbox, todos: counts.todosNeedsYou(manager: countsManager),
+                                                          machinesHint: lastMachines.map { SidebarCounts.machinesHint($0, manager: countsManager) } ?? "",
+                                                          quotaName: quota?.name ?? "", quotaLeft: quota?.left ?? -1)
+                                          : SidebarCounts())
     }
 
     private func refreshStatusMenu() {
@@ -516,6 +553,11 @@ final class AppController {
         sessions = []
         resetConversationSidebar()
         counts = CountsBook()
+        sidebarCountsRead?.cancel()
+        countsManager = nil
+        countsInbox = 0
+        lastMachines = nil
+        lastWindows = nil
         countsChanged()
         window.showSetup()
     }
@@ -649,6 +691,8 @@ final class AppController {
         case .search: window.focusSearch()
         case .refresh: window.reload()
         case .toggleSidebar: window.toggleSidebar()
+        case .togglePanel: window.togglePanel()
+        case .toggleTerminal: if let path = window.currentRoute.chatTerminalCounterpart { open(path: path) }
         case .openInBrowser: openWeb(path: window.currentRoute.path)
         case .signOut: Task { await signOut() }
         case .showMainWindow: window.show()

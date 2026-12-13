@@ -1,6 +1,147 @@
 {
-  "width": 220,
-  "height": 640,
-  "state": {"needsYou": 2, "link": "live"},
-  "scenarios": {"dark": {"theme": "dark"}, "offline": {"state": {"link": "retrying"}}}
+  "width": 284,
+  "height": 800,
+  "state": {
+    "current": "todos",
+    "needsYou": 1,
+    "inboxCount": 2,
+    "todosCount": 6,
+    "link": "live",
+    "quotaName": "Claude",
+    "quotaLeft": 14,
+    "now": 1796709600,
+    "conversations": {
+      "main": {
+        "id": "main",
+        "path": "/persona/main",
+        "title": "",
+        "running": false,
+        "needsYou": 2,
+        "stuck": 0,
+        "review": 0,
+        "userCheck": 0,
+        "updated": 1796709540,
+        "agents": [],
+        "tasks": [
+          {
+            "id": "todo_orders",
+            "path": "/todos/todo_orders",
+            "title": "排查 /orders 接口变慢",
+            "state": "working",
+            "agents": [
+              {
+                "id": "/s/a1",
+                "path": "/s/studio/a1",
+                "title": "Agent 1",
+                "agent": "codex",
+                "state": "working",
+                "depth": 0,
+                "updated": 1796709180
+              }
+            ]
+          },
+          {
+            "id": "todo_blog",
+            "path": "/todos/todo_blog",
+            "title": "博客迁移到 Astro",
+            "state": "unread",
+            "agents": [
+              {
+                "id": "/s/a2",
+                "path": "/s/studio/a2",
+                "title": "Agent 1",
+                "agent": "claude",
+                "state": "unread",
+                "depth": 0,
+                "updated": 1796708520
+              }
+            ]
+          },
+          {
+            "id": "todo_photos",
+            "path": "/todos/todo_photos",
+            "title": "照片同步脚本支持 HEIC",
+            "state": "needs_you",
+            "agents": [
+              {
+                "id": "/s/a3",
+                "path": "/s/studio/a3",
+                "title": "Agent 1",
+                "agent": "claude",
+                "state": "needs_you",
+                "depth": 0,
+                "updated": 1796708100
+              }
+            ]
+          }
+        ]
+      },
+      "pinned": [],
+      "recent": [
+        {
+          "id": "c1",
+          "path": "/persona/c1",
+          "title": "早报 · 周三",
+          "running": false,
+          "needsYou": 0,
+          "stuck": 0,
+          "review": 0,
+          "userCheck": 0,
+          "updated": 1796691600,
+          "tasks": [],
+          "agents": []
+        },
+        {
+          "id": "c2",
+          "path": "/persona/c2",
+          "title": "帮我约周五和韩梅梅吃饭",
+          "running": false,
+          "needsYou": 0,
+          "stuck": 0,
+          "review": 0,
+          "userCheck": 0,
+          "updated": 1796614200,
+          "tasks": [],
+          "agents": []
+        },
+        {
+          "id": "c3",
+          "path": "/persona/c3",
+          "title": "整理这个季度的读书笔记",
+          "running": false,
+          "needsYou": 0,
+          "stuck": 0,
+          "review": 0,
+          "userCheck": 0,
+          "updated": 1796533200,
+          "tasks": [],
+          "agents": []
+        }
+      ]
+    },
+    "hubName": "服务器",
+    "machinesHint": "2/3"
+  },
+  "scenarios": {
+    "dark": {
+      "theme": "dark"
+    },
+    "offline": {
+      "state": {
+        "link": "retrying"
+      }
+    },
+    "empty": {
+      "state": {
+        "conversations": {
+          "main": null,
+          "pinned": [],
+          "recent": []
+        },
+        "needsYou": 0,
+        "inboxCount": 0,
+        "todosCount": 0
+      }
+    }
+  }
 }

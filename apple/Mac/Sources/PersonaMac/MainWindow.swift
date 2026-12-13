@@ -4,7 +4,8 @@ import LoomUI
 import PersonaMacKit
 import PersonaWire
 
-/// The main window: the sidebar screen on the left, the current route's screen on the right.
+/// The main window: the sidebar screen on the left, the current route's screen in the middle and, beside a session,
+/// the side panel screen on the right (⌘B; docs/web/web.md "Side panels").
 @MainActor
 final class MainWindow: NSObject, NSWindowDelegate {
     private unowned let controller: AppController
@@ -12,6 +13,11 @@ final class MainWindow: NSObject, NSWindowDelegate {
     private let split = NSSplitViewController()
     private let sidebarItem: NSSplitViewItem
     private let detail = NSViewController()
+    private let panelItem: NSSplitViewItem
+    private var panel: HostedScreen?
+    private var panelSession: String?
+    /// Whether the user wants the side panel beside sessions; ⌘B and × change it, other pages keep it.
+    private var panelWanted = false
     private var sidebar: HostedScreen?
     private var conversationSidebar: Value?
     private var current: HostedScreen?
@@ -28,8 +34,11 @@ final class MainWindow: NSObject, NSWindowDelegate {
         let manager: String?
     }
 
+    /// Height of the title bar strip the traffic lights take at the top of the sidebar.
+    static let trafficLightInset = 22
+
     static func makeWindow() -> NSWindow {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 720),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 800),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
         window.title = "Persona"
@@ -43,24 +52,39 @@ final class MainWindow: NSObject, NSWindowDelegate {
         self.controller = controller
         self.window = window
         let side = NSViewController()
-        side.view = NSView(frame: NSRect(x: 0, y: 0, width: 220, height: 720))
+        // The web sidebar is 284 pt wide (web/src/views/Sidebar.tsx); the window may narrow or widen it a little.
+        side.view = NSView(frame: NSRect(x: 0, y: 0, width: 284, height: 720))
         sidebarItem = NSSplitViewItem(sidebarWithViewController: side)
-        sidebarItem.minimumThickness = 200
-        sidebarItem.maximumThickness = 280
-        detail.view = NSView(frame: NSRect(x: 0, y: 0, width: 880, height: 720))
+        sidebarItem.minimumThickness = 240
+        sidebarItem.maximumThickness = 320
+        detail.view = NSView(frame: NSRect(x: 0, y: 0, width: 996, height: 800))
+        // The web panel is a 544 pt column beside the page, which keeps at least 440 pt (web/src/views/SidePanel.tsx).
+        let side2 = NSViewController()
+        side2.view = NSView(frame: NSRect(x: 0, y: 0, width: 550, height: 800))
+        panelItem = NSSplitViewItem(viewController: side2)
+        panelItem.minimumThickness = 320
+        panelItem.canCollapse = true
+        panelItem.isCollapsed = true
         super.init()
         split.addSplitViewItem(sidebarItem)
-        split.addSplitViewItem(NSSplitViewItem(viewController: detail))
+        let page = NSSplitViewItem(viewController: detail)
+        page.minimumThickness = 440
+        split.addSplitViewItem(page)
+        split.addSplitViewItem(panelItem)
         window.contentViewController = split
         window.delegate = self
         if let screen = HostedScreen.make("sidebar", controller: controller) {
             sidebar = screen
+            // The sidebar header sits below the window's traffic lights, which share its top edge.
+            screen.set("chromeInset", .int(Self.trafficLightInset))
             embed(screen.view, in: side.view)
             screen.view.onEmit = { [weak self] name, args in
                 if name == "showCompatibility" {
                     self?.controller.openCompatibilityGuide()
                     return
                 }
+                if name == "search" { self?.focusSearch(); return }
+                if name == "toggleSidebar" { self?.toggleSidebar(); return }
                 guard let target = args.first?.asString else { return }
                 if name == "navigate" { self?.controller.navigate(routeName: target) }
                 if name == "openPath" { self?.controller.open(path: target) }
@@ -70,6 +94,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
             Task { @MainActor in
                 self?.sidebar?.followAppearance()
                 self?.current?.followAppearance()
+                self?.panel?.followAppearance()
                 self?.compatibilityGuideView?.needsDisplay = true
             }
         }
@@ -112,6 +137,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
 
     func showSetup(link: String = "") {
         sidebarItem.isCollapsed = true
+        panelItem.isCollapsed = true
         activeCompatibilityGuide = nil
         compatibilityGuideView = nil
         updateSidebarVisibility()
@@ -187,6 +213,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
         if route.name == "session" { state["terminalPlacement"] = .string(controller.sessionTerminalPlacement.rawValue) }
         if route.name == "inbox" { state["layout"] = controller.secondaryPlacementValue(in: .inboxList) }
         if route.name == "agent-list" { state["layout"] = controller.secondaryPlacementValue(in: .agentDirectory) }
+        if route.name == "routines" { state["timeZone"] = .string(TimeZone.current.identifier) }
         if route.name == "settings" {
             state["placements"] = controller.placementEditorValue()
             state["secondaryLayout"] = controller.secondaryEditorValue()
@@ -203,6 +230,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
         sidebar?.set("currentChat", .string(route.name == "persona" ? route.params["sid"] ?? "" : ""))
         controller.updateConversationSidebar()
         updateSidebarVisibility()
+        updatePanel()
         screen.view.onEmit = { [weak self] name, args in
             if name == "open", args.count >= 2, let mid = args[0].asString, let sid = args[1].asString {
                 self?.controller.open(path: AppRoute.sessionPath(machineID: mid, sessionID: sid))
@@ -306,6 +334,14 @@ final class MainWindow: NSObject, NSWindowDelegate {
 
     func needsYouChanged(_ n: Int) { sidebar?.set("needsYou", .int(n)) }
 
+    func sidebarCountsChanged(_ counts: SidebarCounts) {
+        sidebar?.set("inboxCount", .int(counts.inbox))
+        sidebar?.set("todosCount", .int(counts.todos))
+        sidebar?.set("machinesHint", .string(counts.machinesHint))
+        sidebar?.set("quotaName", .string(counts.quotaName))
+        sidebar?.set("quotaLeft", .int(counts.quotaLeft))
+    }
+
     func sidebarOmissionsChanged(_ keys: [String]) {
         sidebar?.set("sidebarOmitted", .list(keys.map(Value.string)))
     }
@@ -313,6 +349,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
     func conversationsChanged(_ projection: Value) {
         guard projection != conversationSidebar else { return }
         conversationSidebar = projection
+        sidebar?.set("now", .int(Int(Date().timeIntervalSince1970)))
         sidebar?.set("conversations", projection)
     }
 
@@ -326,6 +363,34 @@ final class MainWindow: NSObject, NSWindowDelegate {
         let collapsed = !sidebarItem.isCollapsed
         sidebarItem.animator().isCollapsed = collapsed
         sidebar?.set("sidebarVisible", .bool(window.occlusionState.contains(.visible) && !collapsed))
+    }
+
+    /// ⌘B: show or hide the side panel beside a session; elsewhere there is no panel to show.
+    func togglePanel() {
+        guard currentRoute.panelSession != nil else { NSSound.beep(); return }
+        panelWanted.toggle()
+        updatePanel()
+    }
+
+    /// The panel follows the session page: shown beside it when wanted, rebuilt for another session, hidden elsewhere.
+    private func updatePanel() {
+        guard panelWanted, let target = currentRoute.panelSession else {
+            panelItem.isCollapsed = true
+            return
+        }
+        let key = target.machine + "\u{0}" + target.session
+        if panel == nil || panelSession != key,
+           let screen = HostedScreen.make("panel", controller: controller,
+                                          state: ["params": HostedScreen.params(["mid": target.machine, "sid": target.session])]) {
+            panel = screen
+            panelSession = key
+            embed(screen.view, in: panelItem.viewController.view)
+            screen.view.onEmit = { [weak self] name, _ in
+                if name == "closePanel" { self?.panelWanted = false; self?.updatePanel() }
+            }
+            screen.appear()
+        }
+        panelItem.isCollapsed = false
     }
 
     func windowDidChangeOcclusionState(_ notification: Notification) { updateSidebarVisibility() }

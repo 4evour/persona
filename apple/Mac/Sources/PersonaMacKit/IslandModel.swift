@@ -52,5 +52,12 @@ public struct CountsBook: Sendable {
 
     public var needsYou: Int { views.values.reduce(0) { $0 + ($1.counts.agentsNeedsYou?.n ?? 0) + ($1.counts.todosNeedsYou?.n ?? 0) } }
 
+    /// One manager's to-dos waiting on the user (the sidebar's To-dos badge; 0 before its view came), or every
+    /// manager's while the current one is not known.
+    public func todosNeedsYou(manager: String?) -> Int {
+        guard let manager else { return views.values.reduce(0) { $0 + ($1.counts.todosNeedsYou?.n ?? 0) } }
+        return views[manager]?.counts.todosNeedsYou?.n ?? 0
+    }
+
     public var personaCards: Int { views.values.reduce(0) { $0 + ($1.counts.personaCards?.n ?? 0) } }
 }
