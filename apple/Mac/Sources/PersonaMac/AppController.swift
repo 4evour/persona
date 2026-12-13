@@ -649,6 +649,7 @@ final class AppController {
         case .search: window.focusSearch()
         case .refresh: window.reload()
         case .toggleSidebar: window.toggleSidebar()
+        case .toggleTerminal: if let path = window.currentRoute.chatTerminalCounterpart { open(path: path) }
         case .openInBrowser: openWeb(path: window.currentRoute.path)
         case .signOut: Task { await signOut() }
         case .showMainWindow: window.show()

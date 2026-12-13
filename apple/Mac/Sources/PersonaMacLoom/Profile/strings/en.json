@@ -9,6 +9,7 @@
   "Action.ShowMainWindow": "Show Persona",
   "Action.SignOut": "Sign Out",
   "Action.ToggleSidebar": "Toggle Sidebar",
+  "Action.ToggleTerminal": "Switch Chat and Terminal",
   "Agents.Archived": "Archived",
   "Agents.Count": "{0} sessions",
   "Agents.Empty": "No agent sessions yet.",

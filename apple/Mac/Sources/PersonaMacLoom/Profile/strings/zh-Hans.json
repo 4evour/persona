@@ -9,6 +9,7 @@
   "Action.ShowMainWindow": "显示 Persona",
   "Action.SignOut": "退出登录",
   "Action.ToggleSidebar": "显示/隐藏边栏",
+  "Action.ToggleTerminal": "切换对话和终端",
   "Agents.Archived": "已归档",
   "Agents.Count": "{0} 个会话",
   "Agents.Empty": "还没有智能体会话。",

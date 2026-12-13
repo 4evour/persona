@@ -40,6 +40,15 @@ final class RouteTests: XCTestCase {
         XCTAssertEqual(AppRoute.deepLink(URL(string: "persona://open/s/m%201/s%2F2")!)?.params, ["mid": "m 1", "sid": "s/2"])
     }
 
+    func testCommandJSwitchesASessionBetweenChatAndTerminal() {
+        XCTAssertEqual(AppRoute.parse(path: "/s/laptop/s-1").chatTerminalCounterpart, "/terminal/laptop/s-1")
+        XCTAssertEqual(AppRoute.parse(path: "/terminal/laptop/s-1").chatTerminalCounterpart, "/s/laptop/s-1")
+        XCTAssertEqual(AppRoute.parse(path: "/s/my%20mac/a%2Fb").chatTerminalCounterpart, "/terminal/my%20mac/a%2Fb")
+        XCTAssertNil(AppRoute.parse(path: "/agents").chatTerminalCounterpart)
+        XCTAssertNil(AppRoute.parse(path: "/terminal").chatTerminalCounterpart)
+        XCTAssertTrue(Shortcuts.all.contains { $0.key == "j" && $0.modifiers == [.command] && $0.target == .action(.toggleTerminal) })
+    }
+
     func testShortcutsDoNotClash() {
         XCTAssertEqual(Shortcuts.conflicts(), [])
         XCTAssertEqual(Shortcuts.conflicts([Shortcut("1", [.command], .route("a"), title: "A"), Shortcut("1", [.command], .route("b"), title: "B")]).count, 1)

@@ -24,7 +24,7 @@ public struct Shortcut: Equatable, Sendable {
 }
 
 public enum AppAction: String, Sendable, CaseIterable {
-    case newChat, search, refresh, toggleSidebar, openInBrowser, signOut, showMainWindow
+    case newChat, search, refresh, toggleSidebar, toggleTerminal, openInBrowser, signOut, showMainWindow
 }
 
 public enum Shortcuts {
@@ -40,6 +40,7 @@ public enum Shortcuts {
         Shortcut("k", [.command], .action(.search), title: "Action.Search"),
         Shortcut("r", [.command], .action(.refresh), title: "Action.Refresh"),
         Shortcut("s", [.command, .control], .action(.toggleSidebar), title: "Action.ToggleSidebar"),
+        Shortcut("j", [.command], .action(.toggleTerminal), title: "Action.ToggleTerminal"),
         Shortcut("o", [.command, .shift], .action(.openInBrowser), title: "Action.OpenInBrowser"),
     ]
 
