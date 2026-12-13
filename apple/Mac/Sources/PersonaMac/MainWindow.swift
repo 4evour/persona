@@ -314,6 +314,12 @@ final class MainWindow: NSObject, NSWindowDelegate {
 
     func needsYouChanged(_ n: Int) { sidebar?.set("needsYou", .int(n)) }
 
+    func sidebarCountsChanged(_ counts: SidebarCounts) {
+        sidebar?.set("inboxCount", .int(counts.inbox))
+        sidebar?.set("todosCount", .int(counts.todos))
+        sidebar?.set("machinesHint", .string(counts.machinesHint))
+    }
+
     func sidebarOmissionsChanged(_ keys: [String]) {
         sidebar?.set("sidebarOmitted", .list(keys.map(Value.string)))
     }

@@ -114,4 +114,26 @@ final class IslandTests: XCTestCase {
         XCTAssertTrue(book.take(event: event(1, 0, epoch: "e2")), "a new epoch replaces")
         XCTAssertEqual(book.needsYou, 1)
     }
+
+    func testSidebarCountsAreTheDefaultAssistants() {
+        let roster = Data(#"{"managers":[{"id":"a","inbox_needs_you":2},{"id":"b","default":true,"inbox_needs_you":5},{"id":"c"}],"default":"a"}"#.utf8)
+        XCTAssertEqual(SidebarCounts.roster(roster).manager, "a")
+        XCTAssertEqual(SidebarCounts.roster(roster).inbox, 2)
+        XCTAssertEqual(SidebarCounts.roster(Data(#"{"managers":[{"id":"b","default":true}]}"#.utf8)).manager, "b")
+        XCTAssertEqual(SidebarCounts.roster(Data(#"{"managers":[{"id":"b","default":true}]}"#.utf8)).inbox, 0, "not known is 0")
+        XCTAssertNil(SidebarCounts.roster(Data("nope".utf8)).manager)
+
+        let machines = Data(#"{"machines":[{"online":true,"manager":"a"},{"online":true,"manager":"b"},{"online":true,"manager":"a"},{"online":false,"manager":"a"}]}"#.utf8)
+        XCTAssertEqual(SidebarCounts.machinesHint(machines, manager: "a"), "2/3")
+        XCTAssertEqual(SidebarCounts.machinesHint(machines, manager: nil), "3/4")
+        XCTAssertEqual(SidebarCounts.machinesHint(Data(#"{"machines":[{"online":false}]}"#.utf8), manager: "a"), "0/1")
+        XCTAssertEqual(SidebarCounts.machinesHint(Data(#"{"machines":[]}"#.utf8), manager: "a"), "")
+
+        var book = CountsBook()
+        book.take(event: Data(#"{"manager":"a","view":{"epoch":"e","rev":1,"as_of":0,"build":"b","counts":{"todos_needs_you":{"n":6}}}}"#.utf8))
+        book.take(event: Data(#"{"manager":"b","view":{"epoch":"e","rev":1,"as_of":0,"build":"b","counts":{"todos_needs_you":{"n":1}}}}"#.utf8))
+        XCTAssertEqual(book.todosNeedsYou(manager: "a"), 6)
+        XCTAssertEqual(book.todosNeedsYou(manager: nil), 7)
+        XCTAssertEqual(book.todosNeedsYou(manager: "z"), 0, "nothing before its view came")
+    }
 }
