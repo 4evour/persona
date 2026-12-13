@@ -4,6 +4,8 @@ meta height = 640
 import hub
 import app
 import scroll
+import "./Shared/chat.loom"
+import "./Shared/cards.loom"
 
 // An id as one path segment, or as one query value: reserved characters escaped so it cannot split the path or the
 // query (docs/protocol/deep-links.md: an id holding "/" is one escaped segment). Other characters the host escapes.
@@ -13,8 +15,29 @@ func qv(t) = replace(replace(replace(seg(t), "&", "%26"), "=", "%3D"), "+", "%2B
 state params = ["mid": "", "sid": ""]
 state info = ["cwd": ""]
 state title = ""
+state working = false
 state items = []
+state hasMore = false
 state cards = []
+state openWork = []
+state loaded = []
+state cardIndex = 0
+state qPage = 0
+state picks = []
+state customs = []
+state custom = ""
+state choosing = false
+state revising = false
+state feedback = ""
+state field0 = ""
+state field1 = ""
+state field2 = ""
+state field3 = ""
+state busy = ""
+// The transcript's scroll extents: a short transcript sits at the top as on the web, and a refresh follows the newest
+// row only while the reader is at the bottom (or on the first load).
+state scrollBox = ["fromBottom": 0]
+state shownOnce = false
 state draft = ""
 state error = ""
 state sending = false
@@ -22,18 +45,21 @@ state terminalPlacement = "pinned"
 state savedPromptChoices = []
 
 func base() = "/api/v1/sessions/\(seg(params.mid))/\(seg(params.sid))"
+func webPath() = "/s/\(seg(params.mid))/\(seg(params.sid))"
 func terminalPath() = "/terminal/\(seg(params.mid))/\(seg(params.sid))"
-// The transcript's words (proto.Item text items); thoughts, tool calls and notices are not bubbles.
-func itemText(it) = it.text ?? ""
-func mine(it) = it.role == "user"
-func bubble(it) = it.kind == "text" && (it.role == "user" || it.role == "assistant") && trim(it.text ?? "") != ""
-// A bare Allow / Deny settles only a permission card that asks for nothing more, as the web's quick answers
-// (web/src/lib/quick-answers.ts needsFieldValues, lib/supervisor-held.ts) and CardAnswers.quickPermission: no field
-// values, no sender choice, no editable outbound text, no voice-lint hard blocks, not a password run, secret hand-off
-// or command line, and not held by a task's supervisor. Those are answered in the session.
+// The session's own cards in the hub's order, as the web's tray pages them; a mirror copy is not drawn, and a card its
+// task's supervisor holds shows as waiting on the web page (lib/supervisor-held.ts).
+func ownCards() = filter(cards, c => c.session_id == params.sid && c.machine_id == params.mid && c.mirror_of == nil)
+func shownIndex() = min(cardIndex, max(0, count(ownCards()) - 1))
+func currentCard() = ownCards()[shownIndex()]
+func pagerText() = count(ownCards()) > 0 ? l10n("Card.Pending", shownIndex() + 1, count(ownCards())) : ""
+// A bare Allow / Deny settles only a permission card that asks for nothing more (CardAnswers.quickPermission); a card
+// with fields is allowed once each field it needs is filled.
 func quickPermission(c) = c.kind == "permission" && c.delegating != true && count(c.fields ?? []) == 0 && count(c.sender_options ?? []) == 0 && c.editable_text == nil && count(c.lint_report?.hard_blocks ?? []) == 0 && !contains(["secret_run", "secret_handoff", "command_input"], c.tool_name ?? "")
-// This screen answers permission cards only (parity.json); questions, plans and forms are answered on the web page.
-func ownCard(c) = c.kind == "permission" && c.session_id == params.sid && c.machine_id == params.mid
+func fieldValue(i) = [field0, field1, field2, field3][i]
+func fieldsFilled(c) = count(filter(range(min(count(c.fields ?? []), 4)), i => c.fields[i].optional != true && trim(fieldValue(i)) == "")) == 0
+func fieldValues(c) = jsonParse("{" + join(map(slice(c.fields ?? [], 0, 4), (f, i) => "\(jsonEncode(f.key)):\(jsonEncode(fieldValue(i)))"), ",") + "}")
+func rows() = chatRows(items, working, info.cwd, hasMore)
 
 on appear() {
     // live items reach hubEvent only for the session this connection watches; leaving the screen stops it
@@ -46,10 +72,13 @@ on appear() {
         let row = first(filter(r[3].sessions ?? [], s => s.session_id == params.sid && s.machine_id == params.mid))
         if row != nil { app.selectPromptConversation(params.mid, params.sid, row.manager ?? "") }
         title = row?.title ?? info.title ?? ""
-        items = filter(r[1].items ?? [], it => bubble(it))
-        cards = filter(r[2].interactions ?? [], c => ownCard(c))
+        working = row?.state == "working"
+        items = r[1].items ?? []
+        hasMore = r[1].has_more == true
+        cards = r[2].interactions ?? []
         error = ""
-        scroll.to("items", "bottom")
+        if !shownOnce || (scrollBox.fromBottom ?? 0) < 60 { scroll.to("items", "bottom") }
+        shownOnce = true
     } catch err {
         error = str(err)
     }
@@ -60,13 +89,118 @@ on hubEvent(type, event) {
     if (type == "items" && ours) || type == "interaction" || type == "interaction_resolved" { emit("appear") }
 }
 
-exclusive on resolve(id, allow) {
-    try {
-        let r = await hub.post("/api/v1/interactions/\(seg(id))/resolve", ["allow": allow])
-        cards = filter(cards, c => c.id != id)
-    } catch err {
-        error = str(err)
+// Opening a work group reads the steps of each folded stretch in it once (the items API's from_seq / through_seq).
+on toggleWork(id) {
+    if contains(openWork, id) {
+        openWork = filter(openWork, w => w != id)
+    } else {
+        openWork.append(id)
+        let row = first(where(rows(), "id", id))
+        for m in filter(row?.members ?? [], m => m.kind == "fold" && count(where(loaded, "id", m.id)) == 0) {
+            try {
+                let r = await hub.get(base() + "/items?from_seq=\(m.seq)&through_seq=\(m.fold?.through_seq ?? m.seq)&lazy_images=1")
+                loaded.append(["id": m.id, "items": r.items ?? []])
+            } catch err {
+                error = str(err)
+            }
+        }
     }
+}
+
+func resetCard() {
+    picks = []
+    customs = []
+    custom = ""
+    qPage = 0
+    choosing = false
+    revising = false
+    feedback = ""
+    field0 = ""
+    field1 = ""
+    field2 = ""
+    field3 = ""
+}
+
+// Every answer re-reads the card first: it can be answered elsewhere, or replaced, while its buttons are still shown.
+exclusive on submit(id, body) {
+    let shown = first(where(cards, "id", id))
+    if shown != nil {
+        busy = id
+        try {
+            let r = await hub.get("/api/v1/interactions")
+            let latest = first(where(r.interactions ?? [], "id", id))
+            if latest != nil && (latest.created_at ?? "") == (shown.created_at ?? "") {
+                let done = await hub.post("/api/v1/interactions/\(seg(id))/resolve", body)
+                cards = filter(cards, c => c.id != id)
+                resetCard()
+            } else {
+                cards = r.interactions ?? []
+            }
+            error = ""
+        } catch err {
+            error = str(err)
+        }
+        busy = ""
+    }
+}
+
+on resolve(id, allow) { emit("submit", id, ["allow": allow]) }
+on allowWith(id) {
+    let c = first(where(cards, "id", id))
+    if c != nil && count(c.fields ?? []) > 0 {
+        if fieldsFilled(c) { emit("submit", id, ["allow": true, "values": fieldValues(c)]) }
+    } else if c != nil && quickPermission(c) {
+        emit("submit", id, ["allow": true])
+    }
+}
+on pick(id, qi, label) {
+    let card = first(where(cards, "id", id))
+    let qs = card?.questions ?? []
+    let q = qi < count(qs) ? qs[qi] : nil
+    if q != nil {
+        let have = picked(picks, qi)
+        let next = q.multi_select == true ? (contains(have, label) ? filter(have, l => l != label) : have + [label]) : [label]
+        picks = filter(picks, p => p.q != qi) + [["q": qi, "labels": next]]
+        customs = filter(customs, t => t.q != qi)
+        custom = ""
+        if singleChoice(card) {
+            emit("submit", id, ["answers": answersRecord(card, picks, customs)])
+        } else if q.multi_select != true && qi < count(card.questions) - 1 {
+            qPage = qi + 1
+            custom = typed(customs, qPage)
+        }
+    }
+}
+on customTyped(id, qi, text) {
+    customs = filter(customs, t => t.q != qi) + [["q": qi, "text": text]]
+    if trim(text) != "" { picks = filter(picks, p => p.q != qi) }
+}
+on customEntered(id, qi) {
+    let card = first(where(cards, "id", id))
+    if card != nil && answeredQ(picks, customs, qi) {
+        if qi == count(card.questions ?? []) - 1 { emit("sendAnswers", id) } else { emit("nextQuestion", id) }
+    }
+}
+on nextQuestion(id) {
+    qPage = qPage + 1
+    custom = typed(customs, qPage)
+}
+on sendAnswers(id) {
+    let card = first(where(cards, "id", id))
+    if card != nil && count(filter(range(count(card.questions ?? [])), i => !answeredQ(picks, customs, i))) == 0 {
+        emit("submit", id, ["answers": answersRecord(card, picks, customs)])
+    }
+}
+// Hand back: the card goes away and the Agent waits for an answer typed on the computer (web: { dismiss: true }).
+on handBack() { if currentCard() != nil { emit("submit", currentCard().id, ["dismiss": true]) } }
+on planChoose() { choosing = !choosing }
+on planApprove(id, mode) { emit("submit", id, ["approve": true, "mode": mode]) }
+on planRevising() { revising = !revising }
+on planRevise(id) { if trim(feedback) != "" { emit("submit", id, ["approve": false, "feedback": trim(feedback)]) } }
+on answerOnWeb(id) { app.openWeb(webPath()) }
+on cardPage(delta) {
+    cardIndex = count(ownCards()) > 0 ? (shownIndex() + delta + count(ownCards())) % count(ownCards()) : 0
+    resetCard()
 }
 
 on fillSavedPrompt(choice) {
@@ -101,34 +235,36 @@ Page(title: title != "" ? title : params.sid, subtitle: "\(params.mid) · \(info
                     app.openTerminalMenu(terminalPath())
                 }.accessibilityLabel(l10n("Session.MoreActions")).id("session-more")
             }
-            Button(l10n("Action.OpenInBrowser")) { app.openWeb("/s/\(seg(params.mid))/\(seg(params.sid))") }.id("web")
+            Button(l10n("Action.OpenInBrowser")) { app.openWeb(webPath()) }.id("web")
         }
     }
     if error != "" { ErrorBanner(text: l10n("Error.\(error)")).id("error") }
-    for c in slice(cards, 0, 20) key c.id {
-        HStack(spacing: 8) {
-            Pill(text: l10n("Card.Permission"), tone: "orange")
-            Text(c.summary ?? c.tool_name ?? "").lineLimit(2).grow()
-            if quickPermission(c) {
-                Button(l10n("Card.Allow")) { emit("resolve", c.id, true) }.id("allow-\(c.id)")
-                Button(l10n("Card.Deny")) { emit("resolve", c.id, false) }.id("deny-\(c.id)")
+    ScrollView {
+        List(spacing: 14) {
+            for r in rows() key r.id {
+                ChatRow(row: r, open: contains(openWork, r.id), loaded: loaded).id("row-\(r.id)")
+            }
+        }.padding(h: 41, top: 28, bottom: 20)
+    }.geometry($scrollBox).grow().background(cCanvas()).id("items")
+    if count(ownCards()) > 0 {
+        let c = currentCard()
+        VStack(spacing: 0) {
+            if c.kind == "question" && answersHere(c) {
+                QuestionCard(card: c, page: qPage, picks: picks, customs: customs, custom: $custom, pager: pagerText(), busy: busy == c.id).id("card-\(c.id)")
+            } else if c.kind == "plan" {
+                PlanCard(card: c, choosing: choosing, revising: revising, feedback: $feedback, pager: pagerText(), busy: busy == c.id).id("card-\(c.id)")
+            } else if c.kind == "permission" && answersHere(c) {
+                PermissionCard(card: c, quick: quickPermission(c) || (count(c.fields ?? []) > 0 && fieldsFilled(c)), values: [], pager: pagerText(), busy: busy == c.id) {
+                    if count(c.fields ?? []) > 0 { TextField(c.fields[0].label ?? c.fields[0].key, text: $field0).font(size: 13).accessibilityLabel(c.fields[0].label ?? c.fields[0].key).id("field-0") }
+                    if count(c.fields ?? []) > 1 { TextField(c.fields[1].label ?? c.fields[1].key, text: $field1).font(size: 13).accessibilityLabel(c.fields[1].label ?? c.fields[1].key).id("field-1") }
+                    if count(c.fields ?? []) > 2 { TextField(c.fields[2].label ?? c.fields[2].key, text: $field2).font(size: 13).accessibilityLabel(c.fields[2].label ?? c.fields[2].key).id("field-2") }
+                    if count(c.fields ?? []) > 3 { TextField(c.fields[3].label ?? c.fields[3].key, text: $field3).font(size: 13).accessibilityLabel(c.fields[3].label ?? c.fields[3].key).id("field-3") }
+                }.id("card-\(c.id)")
             } else {
-                Button(l10n("Action.OpenInBrowser")) { app.openWeb("/s/\(seg(params.mid))/\(seg(params.sid))") }.id("answer-\(c.id)")
+                WebOnlyCard(card: c, pager: pagerText()).id("card-\(c.id)")
             }
-        }.padding(h: 16, v: 8).background(.orange, opacity: 0.08).id("card-\(c.id)")
+        }.padding(h: 37, bottom: 8).background(cCanvas())
     }
-    ScrollView(anchor: .bottom) {
-        List(spacing: 6) {
-            for it, i in items key it.id ?? i {
-                HStack {
-                    if mine(it) { Spacer() }
-                    Text(itemText(it)).selectable().color(mine(it) ? .accentText : .text).padding(h: 12, v: 8)
-                        .frame(maxWidth: 620).background(mine(it) ? .accent : .card).cornerRadius(12)
-                    if !mine(it) { Spacer() }
-                }.padding(h: 16).fillWidth().id("item-\(i)")
-            }
-        }.padding(v: 10)
-    }.grow().id("items")
     SavedPromptStrip(choices: savedPromptChoices, draft: draft)
     HStack(spacing: 8, alignment: .bottom) {
         TextField(l10n("Session.Composer"), text: $draft).onTap { emit("send") }.lineLimit(6)

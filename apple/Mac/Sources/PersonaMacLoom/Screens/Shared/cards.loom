@@ -1,0 +1,164 @@
+// The interaction cards a chat answers in place, as the web's card tray draws them (web/src/views/chat/Interactions.tsx
+// QuestionCard / PlanCard / the permission card, views/chat/Card.tsx): questions with one or many choices and their
+// own words, plans approved in a mode or sent back with feedback, permissions with fields. The screen owns the state
+// and the requests; these components draw and emit. Rules: lib/quick-answers.ts, lib/supervisor-held.ts, lib/card-answer.ts.
+import "./chat.loom"
+
+func supervisorHeld(c) = c.delegating == true && c.kind != "question"
+func cardOnlyTool(c) = contains(["secret_run", "secret_handoff", "command_input"], c.tool_name ?? "")
+func secretFields(c) = count(filter(c.fields ?? [], f => f.secret == true)) > 0
+// What this app answers in place: questions, plans, and permissions whose fields (at most four, none secret) it can fill.
+// Password runs, secret hand-offs and command lines stay on the web page, which says why.
+func answersHere(c) = !supervisorHeld(c) && c.mirror_of == nil && (c.kind == "question" && count(c.questions ?? []) > 0
+    || c.kind == "plan" || c.kind == "permission" && !cardOnlyTool(c) && !secretFields(c) && count(c.fields ?? []) <= 4
+        && count(c.sender_options ?? []) == 0 && c.editable_text == nil && count(c.lint_report?.hard_blocks ?? []) == 0)
+func webReason(c) = cardOnlyTool(c) || secretFields(c) ? l10n("Card.SecretOnWeb") : l10n("Card.MoreOnWeb")
+func picked(picks, qi) = first(where(picks, "q", qi))?.labels ?? []
+func typed(customs, qi) = first(where(customs, "q", qi))?.text ?? ""
+func answeredQ(picks, customs, qi) = count(picked(picks, qi)) > 0 || trim(typed(customs, qi)) != ""
+// proto.Resolution.Answers: keyed by each question's own words; a multi-select answer is its labels joined by ", ".
+func answerText(picks, customs, qi) = trim(typed(customs, qi)) != "" ? trim(typed(customs, qi)) : join(picked(picks, qi), ", ")
+func answersRecord(card, picks, customs) = jsonParse("{" + join(map(card.questions ?? [], (q, i) => "\(jsonEncode(q.question)):\(jsonEncode(answerText(picks, customs, i)))"), ",") + "}")
+func singleChoice(card) = count(card.questions ?? []) == 1 && first(card.questions)?.multi_select != true && count(first(card.questions)?.options ?? []) > 0
+func recommended(q, o) = q.recommend == o.label || endsWith(o.label ?? "", "(Recommended)")
+func optionLabel(o) = trim(replace(o.label ?? "", "(Recommended)", ""))
+
+component CardShell(kicker, detail = "", tone = "needs", pager = "", handBack = true) {
+    VStack(spacing: 0, alignment: .leading) {
+        VStack(spacing: 6, alignment: .leading) {
+            HStack(spacing: 6) {
+                if tone == "plan" { Circle().fill(cNeeds()).frame(width: 6, height: 6) } else { Image("hand.raised").frame(width: 12, height: 12).color(cNeeds()) }
+                Text(kicker).font(size: tone == "plan" ? 11 : 12, weight: tone == "plan" ? .medium : .semibold).color(cNeeds())
+                if detail != "" { Text("· \(detail)").font(size: 12).color(cInk2()).lineLimit(1) }
+                Spacer()
+                if pager != "" {
+                    // the web's position chip: one card at a time, a tap goes on to the next (after the last, the first)
+                    Text(pager).font(size: 11.5, weight: .medium).color(cInk2()).padding(h: 8, v: 2).background(cWell()).cornerRadius(10)
+                        .onTap { emit("cardPage", 1) }.accessibilityLabel(l10n("Card.Next")).id("card-next")
+                }
+                if handBack {
+                    HStack(spacing: 5) { Image("desktopcomputer").frame(width: 13, height: 13).color(cInk3()); Text(l10n("Card.HandBack")).font(size: 14).color(cInk3()) }
+                        .padding(h: 8, v: 4).onTap { emit("handBack") }.accessibilityLabel(l10n("Card.HandBack")).id("hand-back")
+                }
+            }
+            content
+        }.padding(h: 14, top: 12, bottom: 10)
+        slot footer { Spacer().frame(width: 1, height: 0) }
+    }.background(cCard()).cornerRadius(14).border(cHair(), 1).shadow(color: .black, radius: 8, y: 2, opacity: 0.04).fillWidth()
+}
+
+component CardFooter() {
+    HStack(spacing: 8) { content }.padding(h: 12, v: 4).frame(minHeight: 26).fillWidth().background(cWell()).border(cHair(), top: 1)
+}
+
+component QuestionCard(card, page, picks, customs, custom, pager = "", busy = false) {
+    let qs = card.questions ?? []
+    let qi = min(page, count(qs) - 1)
+    let q = qs[qi]
+    let last = qi == count(qs) - 1
+    let ready = last ? count(filter(range(count(qs)), i => !answeredQ(picks, customs, i))) == 0 : answeredQ(picks, customs, qi)
+    CardShell(kicker: l10n("Card.Ask"), detail: q.header ?? "", pager: pager) {
+        Text(q.question ?? "").markdown(.rich).font(size: 14.5, weight: .semibold).lineHeight(points: 20).color(cInk())
+        if trim(q.body ?? "") != "" { Markdown(text: q.body, small: true) }
+        VStack(spacing: 6, alignment: .leading) {
+            for o, oi in slice(q.options ?? [], 0, 9) key o.label {
+                let on = contains(picked(picks, qi), o.label)
+                HStack(spacing: 8) {
+                    if q.multi_select == true { Image(on ? "checkmark.square.fill" : "square").frame(width: 14, height: 14).color(on ? cLink() : cInk3()) }
+                    Text(optionLabel(o)).font(size: 13, weight: .semibold).lineHeight(points: 19.5).color(cInk())
+                    if recommended(q, o) { Text(l10n("Card.Recommended")).font(size: 11, weight: .medium).color(cLink()).padding(h: 4).background(cTag()).cornerRadius(4) }
+                    if trim(o.description ?? "") != "" { Text(o.description).font(size: 12).lineHeight(points: 18).color(cInk2()).lineLimit(2).grow() } else { Spacer() }
+                }.padding(h: 12, v: 6).frame(minHeight: 44).fillWidth().background(cInset()).cornerRadius(8)
+                    .border(on || (recommended(q, o) && count(picked(picks, qi)) == 0) ? cLink() : cInset(), on ? 2 : recommended(q, o) && count(picked(picks, qi)) == 0 ? 1.5 : 0)
+                    .onTap { emit("pick", card.id, qi, o.label) }.disabled(busy).accessibilityLabel(optionLabel(o)).id("option-\(card.id)-\(qi)-\(oi)")
+            }
+            HStack(spacing: 10) {
+                Image("pencil").frame(width: 14, height: 14).color(cInk3())
+                TextField(l10n("Card.Custom"), text: custom).font(size: 13).onChange { emit("customTyped", card.id, qi, newValue) }.onTap { emit("customEntered", card.id, qi) }.grow()
+                    .accessibilityLabel(l10n("Card.Custom")).id("custom-\(card.id)")
+            }.padding(h: 12, v: 6).frame(minHeight: 44).fillWidth()
+        }.padding(top: 6)
+        slot footer {
+            CardFooter {
+                if count(qs) > 1 { Text(l10n("Card.QuestionOf", qi + 1, count(qs))).font(size: 11.5).color(cInk3()) }
+                if q.multi_select == true { Text(l10n("Card.MultiSelect")).font(size: 11.5).color(cInk3()) }
+                if singleChoice(card) { Text(l10n("Card.SingleChoiceHint")).font(size: 11.5).color(cInk3()) }
+                Spacer()
+                if !singleChoice(card) {
+                    Button(last ? l10n("Card.SendAnswer") : l10n("Card.NextQuestion")) { if last { emit("sendAnswers", card.id) } else { emit("nextQuestion", card.id) } }
+                        .disabled(!ready || busy).font(size: 12.5, weight: .medium).color(cOnPrimary()).background(cPrimary()).cornerRadius(8).id("send-answer-\(card.id)")
+                }
+            }
+        }
+    }
+}
+
+component PlanCard(card, choosing, revising, feedback, pager = "", busy = false) {
+    CardShell(kicker: l10n("Card.PlanKicker"), tone: "plan", pager: pager, handBack: false) {
+        Text(l10n("Card.PlanTitle")).font(size: 13.5, weight: .medium).lineHeight(points: 20).color(cInk())
+        VStack(spacing: 0, alignment: .leading) { Markdown(text: card.plan ?? "", small: true) }.padding(12).fillWidth().background(cWell()).cornerRadius(8)
+        if choosing {
+            VStack(spacing: 6, alignment: .leading) {
+                for m in [["key": "default", "label": l10n("Card.ModeDefault"), "means": l10n("Card.ModeDefaultMeans")],
+                          ["key": "acceptEdits", "label": l10n("Card.ModeAcceptEdits"), "means": l10n("Card.ModeAcceptEditsMeans")],
+                          ["key": "bypassPermissions", "label": l10n("Card.ModeBypass"), "means": l10n("Card.ModeBypassMeans")]] key m.key {
+                    HStack(spacing: 8) {
+                        Text(m.label).font(size: 13, weight: .semibold).color(cInk())
+                        Text(m.means).font(size: 12).color(cInk2()).grow()
+                    }.padding(h: 12, v: 6).frame(minHeight: 40).fillWidth().background(cInset()).cornerRadius(8)
+                        .onTap { emit("planApprove", card.id, m.key) }.disabled(busy).accessibilityLabel(m.label).id("plan-mode-\(m.key)")
+                }
+            }
+        } else {
+            HStack(spacing: 0) { Spacer(); Text(l10n("Card.ChooseMode")).font(size: 12.5, weight: .medium).color(cOnPrimary()); Spacer() }
+                .frame(height: 44).fillWidth().background(cPrimary()).cornerRadius(8)
+                .onTap { emit("planChoose") }.disabled(busy).accessibilityLabel(l10n("Card.ChooseMode")).id("plan-choose")
+        }
+        HStack(spacing: 5) { Image("desktopcomputer").frame(width: 12, height: 12).color(cInk2()); Text(l10n("Card.HandBack")).font(size: 12.5).color(cInk2()) }
+            .padding(h: 8, v: 4).background(cWell()).border(cHair(), 1).cornerRadius(6).onTap { emit("handBack") }.id("plan-hand-back")
+        if revising {
+            HStack(spacing: 8) {
+                TextField(l10n("Card.PlanFeedback"), text: feedback).font(size: 13).lineLimit(4).grow().accessibilityLabel(l10n("Card.PlanFeedback")).id("plan-feedback")
+                Button(l10n("Card.SendBack")) { emit("planRevise", card.id) }.disabled(busy).id("plan-send-back")
+            }.padding(h: 10, v: 6).background(cWell()).cornerRadius(8)
+        }
+        slot footer {
+            CardFooter {
+                Text(l10n("Card.RequestChanges")).font(size: 12.5, weight: .medium).color(cInk2()).padding(v: 6)
+                    .onTap { emit("planRevising") }.accessibilityLabel(l10n("Card.RequestChanges")).id("plan-revise")
+                Spacer()
+            }
+        }
+    }
+}
+
+component PermissionCard(card, quick, values, pager = "", busy = false) {
+    CardShell(kicker: l10n("Card.Permission"), detail: card.tool_name ?? "", pager: pager, handBack: card.no_hand_back != true) {
+        Text(card.summary ?? card.tool_name ?? "").font(size: 14.5, weight: .semibold).lineHeight(points: 20).color(cInk()).lineLimit(3)
+        if trim(card.tool_input?.command ?? "") != "" {
+            Text(card.tool_input.command).monospaced().font(size: 12.5).color(cInk()).lineLimit(6).padding(h: 12, v: 8).fillWidth().background(cWell()).cornerRadius(8)
+        }
+        content
+        slot footer {
+            CardFooter {
+                Spacer()
+                Button(l10n("Card.Deny")) { emit("resolve", card.id, false) }.disabled(busy).font(size: 12.5, weight: .medium).id("deny-\(card.id)")
+                Button(l10n("Card.Allow")) { emit("allowWith", card.id) }.disabled(busy || !quick).font(size: 12.5, weight: .medium)
+                    .color(cOnPrimary()).background(cPrimary()).cornerRadius(8).id("allow-\(card.id)")
+            }
+        }
+    }
+}
+
+component WebOnlyCard(card, pager = "") {
+    CardShell(kicker: card.kind == "question" ? l10n("Card.Ask") : l10n("Card.Permission"), detail: card.tool_name ?? "", pager: pager, handBack: false) {
+        Text(card.summary ?? card.session_title ?? card.tool_name ?? "").font(size: 14.5, weight: .semibold).color(cInk()).lineLimit(2)
+        Text(webReason(card)).font(size: 12).color(cInk2())
+        slot footer {
+            CardFooter {
+                Spacer()
+                Button(l10n("Action.OpenInBrowser")) { emit("answerOnWeb", card.id) }.font(size: 12.5, weight: .medium).id("answer-\(card.id)")
+            }
+        }
+    }
+}

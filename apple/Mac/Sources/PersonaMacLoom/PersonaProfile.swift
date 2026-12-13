@@ -109,8 +109,12 @@ public final class PersonaProfile {
     /// Loom's recursive code generation can exhaust the stack of a Swift concurrency worker thread.
     @MainActor
     public func compile(_ screen: String, libraries: LoomLibraries? = nil) throws -> Document {
-        try LoomCompiler.compile(try source(of: screen), prelude: prelude, libraries: libraries ?? self.libraries(),
-                                 trust: .app, sourceID: "\(screen).loom")
+        // Screens share views through document modules (Screens/Shared/*.loom, `import "./Shared/chat.loom"`), resolved
+        // inside the Screens folder the way `loomc` resolves them, so the app and `loomc test|shot` compile alike.
+        let root = screensRoot.standardizedFileURL.resolvingSymlinksInPath()
+        return try LoomCompiler.compile(try source(of: screen), prelude: prelude, libraries: libraries ?? self.libraries(),
+                                        trust: .app, modules: LoomScreenBuild.moduleFiles(root: root),
+                                        sourceID: root.appendingPathComponent("\(screen).loom").path)
     }
 
     /// The strings for a language, falling back key by key to English.
