@@ -6,10 +6,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/feedwindow"
-	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 const quietBriefingWorkdays = 3
@@ -41,70 +39,12 @@ func quietBriefingReason(lang i18n.Lang) string {
 // quietBriefingPreflight lets the briefing module gather its facts once. The callback checks the inputs outside
 // the fixed facts and permits a skip only when the existing schedule store has saved its history row.
 func (c *Component) quietBriefingPreflight(ctx context.Context, t Task, run ScheduleRun, loc *time.Location) func() bool {
-	if run.Manual || run.Retried || run.Due.IsZero() || !t.stockBriefing() {
+	if c.briefing == nil || run.Manual || run.Retried || run.Due.IsZero() || !t.stockBriefing() {
 		return nil
 	}
 	return func() bool {
-		return c.otherBriefingInputsQuiet(ctx, t, run.At) && c.recordQuietBriefingSkip(ctx, run, loc)
+		return c.briefing.InputsQuiet(ctx, t, run.At) && c.recordQuietBriefingSkip(ctx, run, loc)
 	}
-}
-
-func (s *Component) otherBriefingInputsQuiet(ctx context.Context, t Task, at time.Time) bool {
-	if !s.host.AcceptLoaded() || !s.host.TodosLoaded() || !s.host.InboxBookLoaded() {
-		return false
-	}
-	if s.host.InboxHasBriefingUpdates(at.Add(-24 * time.Hour)) {
-		return false
-	}
-	// The stock prompts can query calendars, messages and mail beyond the fixed snapshot. The connector snapshot
-	// omits unreadable providers and has no history or tomorrow coverage. Only skip when those external inputs
-	// are absent. Calling a phone calendar could wake the phone, so read only its advertised capabilities here.
-	var connectors struct {
-		Connectors []string `json:"connectors"`
-		LarkCLI    bool     `json:"lark_cli"`
-	}
-	if err := s.host.AppCall(ctx, assistantwire.AppConnectors, assistantwire.ConnectorsSignedIn, struct{}{}, &connectors); err != nil ||
-		connectors.Connectors == nil || len(connectors.Connectors) != 0 || connectors.LarkCLI {
-		return false
-	}
-	var phone struct {
-		Tools []proto.Tool `json:"tools"`
-	}
-	if err := s.host.AppCall(ctx, assistantwire.AppPhone, assistantwire.PhoneTools, struct{}{}, &phone); err != nil || phone.Tools == nil ||
-		slices.ContainsFunc(phone.Tools, func(tool proto.Tool) bool { return tool.Name == "phone_calendar_events" }) {
-		return false
-	}
-	if alerts, err := s.host.ReadSourceSyncFacts(ctx, at, s.host.BotLang(ctx), true); err != nil || len(alerts) != 0 {
-		return false
-	}
-	if t.ID == "evening" && s.host.KbReady(ctx) {
-		if _, err := s.host.Knowledge().Get(ctx); err != nil {
-			return false
-		}
-	}
-	if t.RunSessionID != "" && s.SessionBusy(ctx, t.RunMachineID, t.RunSessionID) {
-		return false
-	}
-	devices := s.host.DeviceList(ctx)
-	if len(devices) == 0 {
-		return false
-	}
-	for _, d := range devices {
-		list, muted, err := s.host.SessionsMuted(ctx, d.ID)
-		if err != nil {
-			return false
-		}
-		for _, c := range list {
-			if c.Assistant || muted[c.SessionID] || c.HiddenByDirectory() || c.FoldedUnder() != "" || c.IsSubagent || c.IsCodexSubagent() {
-				continue
-			}
-			c.State = c.FoldedState()
-			if !s.host.AgentOutside(c, at) {
-				return false
-			}
-		}
-	}
-	return ctx.Err() == nil
 }
 
 // quietBriefingFloorDue requires three distinct consecutive scheduled weekdays in the owner's time zone.

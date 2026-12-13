@@ -314,6 +314,9 @@ type PlanTask struct {
 	rememberKind bool
 	// task_spawn preserves the caller's mode instead of applying a fresh task's Claude-family permission default.
 	preservePermission bool
+	// spawnedSubagent marks a worker-spawned child session (task_spawn): never serialized, and suppresses
+	// parent-feed startup notices that belong only to primary task starts.
+	spawnedSubagent bool
 	// freshRerun is set only by the owner handoff route after resolving the task's original request.
 	freshRerun bool
 	// handoffLauncherSwitch marks a continuation whose launcher or agent kind changed (not only machine);
@@ -1489,7 +1492,7 @@ func (s *Service) taskRoutes() {
 			s.writePlanStartErr(w, r, err)
 			return
 		}
-		s.recordSecondOpinionPlanOutcome(ctx, p, modapi.SecondOpinionActionApprovedAsIs)
+		s.recordSecondOpinionPlanOutcome(ctx, p, assistantwire.SecondOpinionActionApprovedAsIs)
 		out := map[string]any{"plan": s.planWithSpace(r.Context(), p)}
 		if p.State == planDismissed && p.Resolution == planResolutionCovered {
 			out["auto_covered"] = true
@@ -1517,7 +1520,7 @@ func (s *Service) taskRoutes() {
 			planErr(w, err)
 			return
 		}
-		s.recordSecondOpinionPlanOutcome(r.Context(), p, modapi.SecondOpinionActionRejected)
+		s.recordSecondOpinionPlanOutcome(r.Context(), p, assistantwire.SecondOpinionActionRejected)
 		apierr.WriteJSON(w, map[string]any{"plan": s.planWithSpace(r.Context(), p)})
 	})
 	s.handleTodoAndTask("POST /api/v1/todos/{id}/retry", assistantwire.RouteTaskRetry, func(w http.ResponseWriter, r *http.Request) {

@@ -97,6 +97,9 @@ private val TabbedChatScrollEdgeStyle = ScrollEdgeStyle.Gradient.copy(overlap = 
 /** Guidance supplied by the Assistant host for its main conversation's composer. */
 val LocalMainChatGuidance = androidx.compose.runtime.compositionLocalOf<(@Composable () -> Unit)?> { null }
 
+/** Whether the Assistant host's setup gate currently blocks sending in this conversation. */
+val LocalMainChatBlocked = androidx.compose.runtime.compositionLocalOf { false }
+
 /** Optional composer placeholder override supplied by the Assistant host (e.g. a pinned leader conversation). */
 val LocalAssistantChatPlaceholder = androidx.compose.runtime.compositionLocalOf<String?> { null }
 
@@ -266,9 +269,24 @@ private fun ChatCanSendState(canSend: Boolean) = rememberUpdatedState(canSend)
 private fun ChatReadOnlyState(readOnly: Boolean) = rememberUpdatedState(readOnly)
 
 @Composable
-private fun ChatUserSendStarted(sendFlight: ChatSendFlightController): (String, ChatComposerDraft, List<ChatLinkContext>, String) -> Unit =
-    remember(sendFlight) {
+private fun ChatUserSendStarted(
+    key: SessionKey,
+    sendFlight: ChatSendFlightController,
+    compactResend: CompactResendController,
+    ownSendStore: OwnSendStore,
+    appContext: android.content.Context,
+): (String, ChatComposerDraft, List<ChatLinkContext>, String) -> Unit =
+    remember(key, sendFlight, compactResend, ownSendStore, appContext) {
         { id: String, draft: ChatComposerDraft, contexts: List<ChatLinkContext>, wireText: String ->
+            compactResend.recordUserSend(id, OutgoingPayload(wireText))
+            ownSendStore.record(
+                chatKey = key.path,
+                clientMessageId = id,
+                text = wireText,
+                imageCount = draft.attachments.count { it.image },
+                attachments = draft.attachments,
+                context = appContext,
+            )
             sendFlight.beginSend(
                 clientMessageId = id,
                 displayText = draft.text,
@@ -297,6 +315,7 @@ private class ChatPageActions {
     }
     val onFreezeTimeline: () -> Unit = { current.freezeTimeline() }
     val onFollowTimeline: () -> Unit = { current.followTimeline() }
+    val onRevealWithheldTimeline: () -> Unit = { current.advanceTimeline() }
     val onFollowEnd: () -> Unit = { current.followEnd() }
     val onExpand: (Item) -> Unit = { item -> current.expand(item) }
     val onToggle: (String) -> Unit = { id -> current.toggle(id) }
@@ -434,6 +453,7 @@ private class ChatPageContext(
     val imageLimits: ImageLimits,
     val pageFolds: ChatPageFolds,
     val currentSnapshotItems: State<List<Item>>,
+    val currentViewItems: State<List<Item>>,
     val currentLive: State<Boolean>,
     val currentOpenWork: State<Set<String>>,
     val currentProjectedFrom: State<List<Item>?>,
@@ -517,6 +537,15 @@ private class ChatPageContext(
         ) {
             pageAwait.projectionVersion.intValue++
         }
+    }
+
+    fun advanceTimeline() {
+        if (!timeline.isFrozen()) return
+        val viewItems = currentViewItems.value
+        val live = if (viewItems === currentSnapshotItems.value) pageReader.currentItems() else viewItems
+        if (!timeline.advanceChanged(live)) return
+        pageAwait.timelineVersion.intValue++
+        pageAwait.projectionVersion.intValue++
     }
 
     fun followEnd() {
@@ -750,10 +779,44 @@ private fun ChatPage(inputs: ChatPageInputs) {
     }
     val openBackgroundList = remember(openBackground) { openBackground?.let { open -> { open(BackgroundDestination.List) } } }
     val feedback = persona.core.designsystem.LocalAppFeedback.current
+    val ownSendStore = LocalOwnSendStore.current
+    val appContext = LocalContext.current.applicationContext
     val deliveryActions = remember(sender) { ChatDeliveryActions(sender) }
     val sendFlight = rememberChatSendFlightController(key)
-    val onUserSendStarted = ChatUserSendStarted(sendFlight)
-    val onUserSendCancelled = remember(sendFlight) { { id: String -> sendFlight.cancelSend(id) } }
+    val compactResendController = rememberChatCompactResend(
+        key = key,
+        scope = scope,
+        resources = res,
+        repository = repository,
+        sender = sender,
+        session = session,
+        items = snapshot.items,
+        assistantManagement = chrome.assistantManagement,
+        refreshSessions = {
+            try { sessions.refresh() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { }
+            try { pageSession.refreshDetail() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { }
+        },
+        followEnd = actions.onFollowEnd,
+        onNotice = { message -> if (feedback?.notice(message) != true) actions.onNotice(message) },
+        onOwnSend = { resendId, payload ->
+            ownSendStore.record(
+                chatKey = key.path,
+                clientMessageId = resendId,
+                text = payload.text,
+                imageCount = payload.images.size,
+                images = payload.images,
+                context = appContext,
+            )
+        },
+    )
+    val onUserSendStarted = ChatUserSendStarted(key, sendFlight, compactResendController, ownSendStore, appContext)
+    val onUserSendCancelled = remember(key, sendFlight, compactResendController, ownSendStore, appContext) {
+        { id: String ->
+            compactResendController.discardUserSend(id)
+            ownSendStore.discard(key.path, id, appContext)
+            sendFlight.cancelSend(id)
+        }
+    }
     val interactionController = rememberChatInteractionController(
         key, sender, interactions, sessions, composer, composerService, scope, res, feedback, pageSources.haptics,
         pageRequests, pageTrays, ChatCanSendState(canSend), ChatReadOnlyState(readOnly), flags.statusSheet,
@@ -829,6 +892,7 @@ private fun ChatPage(inputs: ChatPageInputs) {
         awaiting = pageAwait.awaitingStatus,
         submittingId = interactionController.sendingId.value.takeIf { sending } ?: interactionController.submittedDraft.value?.first,
         receipts = sendReceipts,
+        withdrawnTail = pageAwait.withdrawnTail,
     )
     val assistantFooterStatus = if (renderStyle == ChatRenderStyle.Assistant) {
         assistantListTailStatus(
@@ -856,11 +920,31 @@ private fun ChatPage(inputs: ChatPageInputs) {
         pageReader.context, composerService, feedback, interactionController.submittedDraft, flags.submittedContexts,
         pageRequests.taps,
     )
+    WithdrawnMessageRestoreEffect(
+        key = key,
+        snapshot = snapshot,
+        session = session,
+        readOnly = readOnly,
+        canSend = canSend,
+        messages = messages,
+        composer = composer,
+        repository = repository,
+        imageLimits = imageLimits,
+        sendFlight = sendFlight,
+        ownSendStore = ownSendStore,
+        linkContexts = saveables.linkContexts,
+        notice = interactionController.notice,
+        feedback = feedback,
+        res = res,
+        context = pageReader.context,
+        scope = scope,
+    )
     val pageFolds = rememberChatPageFolds(
         key, inputs.onTerminal, renderStyle, readOnly, canTerminal, pageReader.pairingLoader, pageReader.loader,
         inputs.onResumeInTerminal, snapshot.history,
     )
     val currentSnapshotItems = rememberUpdatedState(snapshot.items)
+    val currentViewItems = rememberUpdatedState(viewSnapshot.items)
     val currentLive = rememberUpdatedState(pageAwait.live)
     val currentOpenWork = rememberUpdatedState(pageHeaderFold.openWork)
     val currentProjectedFrom = rememberUpdatedState(flags.projectedFrom.value)
@@ -879,13 +963,31 @@ private fun ChatPage(inputs: ChatPageInputs) {
         interactionController.notice, res, scope, sessions, snapshot.history, rewindEdit.branchView.viewingHistory, viewSnapshot.canonicalItemIds,
     )
     val pageSubagents = rememberChatPageSubagents(key, chrome, readOnly, session, openBackground)
+    val compactBlocked = LocalMainChatBlocked.current
+    val compactOffline = connection == ConnectionState.WaitingForNetwork ||
+        pageSession.managerOffline ||
+        pageRequests.machine?.online == false
+    val compactRouted = pageRequests.tasks?.let { store ->
+        routedTask(store.routes.value, store.todos.value, key.sessionId) != null
+    } == true
     val messageActions = rememberChatRowActionPreparation(
         key, repository, chrome, scope, renderStyle, session, pageProjection.projection, readOnly, canSend,
-        session?.isForegroundWorking == true || messages.isNotEmpty(), pageReader.currentItems, messageMenuState,
+        (!pageAwait.withdrawnTail && session?.isForegroundWorking == true) || messages.isNotEmpty(), pageReader.currentItems, messageMenuState,
         pageProjection.emptyGuards, snapshot.ended, snapshot.replaced,
         actions.onSendCommandUnit,
+        compactResendController = compactResendController,
+        blocked = compactBlocked,
+        offline = compactOffline,
+        routed = compactRouted,
+        working = (!pageAwait.withdrawnTail && session?.isForegroundWorking == true) || pageAwait.live,
+        outgoing = sending || messages.isNotEmpty() || interactionController.submittedDraft.value != null,
+        conversationLauncher = saveables.conversationLauncher.value.takeUnless { persistModelPick },
+        conversationModel = saveables.conversationModel.value.takeUnless { persistModelPick },
     )
-    val lastUserId = remember(viewSnapshot.items) { viewSnapshot.items.lastOrNull { it.role == "user" && it.kind == "text" }?.id }
+    val lastUserId = remember(viewSnapshot.items) {
+        val hidden = persona.core.domain.WithdrawnMessages.hiddenItemIds(viewSnapshot.items)
+        viewSnapshot.items.lastOrNull { it.role == "user" && it.kind == "text" && it.id !in hidden }?.id
+    }
     val continueText = stringResource(R.string.chat_screen_continue_message)
     val taskState = rememberChatPageTaskHost(
         key, chrome, pageRequests.tasks, pageRequests.taskKeys, pageRequests.taskTodos.value,
@@ -951,7 +1053,7 @@ private fun ChatPage(inputs: ChatPageInputs) {
         glass = glass, agentChat = agentChat, compactAgentPhone = compactAgentPhone, compactGlassAgent = compactGlassAgent, errorLine = errorLine,
         status = status, assistantFooterStatus = assistantFooterStatus, personaName = personaName,
         readyLine = readyLine, pageRecap = pageRecap, pageReader = pageReader, imageLimits = imageLimits,
-        pageFolds = pageFolds, currentSnapshotItems = currentSnapshotItems, currentLive = currentLive,
+        pageFolds = pageFolds, currentSnapshotItems = currentSnapshotItems, currentViewItems = currentViewItems, currentLive = currentLive,
         currentOpenWork = currentOpenWork, currentProjectedFrom = currentProjectedFrom, computer = computer,
         computerLine = computerLine, persistModelPick = persistModelPick, messageMenu = messageMenuState,
         forkRewind = forkRewind, pageSubagents = pageSubagents, messageActions = messageActions,
@@ -993,9 +1095,16 @@ private fun ChatPage(inputs: ChatPageInputs) {
             virtualReplies.prepareNavigation(lineKey, reply.id)
         } else reply?.let { virtualReplies.firstKey(lineKey, it.id) } ?: lineKey
     }
+    val hasWithheldState = remember(pageAwait.timeline, pageAwait.timelineVersion, viewSnapshot.items) {
+        derivedStateOf {
+            val _ = pageAwait.timelineVersion.intValue
+            pageAwait.timeline.hasWithheld(viewSnapshot.items)
+        }
+    }
     ChatPageListEffects(
         key, repository, chatList, pageHeaderFold.search, pageLines.lines, listKeys,
         ready = !viewSnapshot.loading && (viewSnapshot.items.isEmpty() || pageLines.lines.isNotEmpty() ||
+            viewSnapshot.items.none { !it.withdrawn } ||
             (renderStyle.compactToolSummary && flags.projectedFrom.value === viewSnapshot.items && pageLines.assistantPresentation.foreground.isEmpty())) &&
             (unreadEntry == null || pageFolds.markdownReadyFor.value == viewSnapshot.items) && replyReady,
         entry = unreadEntry,
@@ -1013,6 +1122,8 @@ private fun ChatPage(inputs: ChatPageInputs) {
             lifecycle != Lifecycle.State.RESUMED || !snapshot.verified,
         currentLinesByKey = pageReader.currentLinesByKey, reportedSeen = pageReader.reportedSeen, canonicalItemIds = viewSnapshot.canonicalItemIds,
         navigationKey = navigationKey,
+        hasWithheld = hasWithheldState,
+        onRevealWithheld = actions.onRevealWithheldTimeline,
     )
     ChatPageBodyHost(ctx)
 }
@@ -1064,6 +1175,13 @@ private fun ChatPageBodyHost(ctx: ChatPageContext) {
     }
     val rewindEdit = ctx.rewindEdit
     val jumpToCall = remember(pageLinks.callJumps) { pageLinks.callJumps::jump }
+    val replyAnswers = rememberReplyAnswers(ctx.viewSnapshot.items, ctx.liveAnswerId)
+    val replyTranslation = rememberReplyTranslationHost(
+        transport = chrome.translation,
+        preferredTarget = chrome.translationTarget,
+        defaultMode = chrome.replyTranslationMode,
+        onModeChanged = chrome.onReplyTranslationModeChange,
+    )
     CompositionLocalProvider(
         LocalChatMarkdownCache provides ctx.pageReader.markdownCache,
         LocalChatRowActions provides ctx.messageActions.actions,
@@ -1081,6 +1199,8 @@ private fun ChatPageBodyHost(ctx: ChatPageContext) {
         LocalChatJumpToCall provides jumpToCall,
         LocalToolNames provides pageLinks.toolNames,
         LocalReplyUsage provides ctx.replyUsage,
+        LocalReplyAnswers provides replyAnswers,
+        LocalReplyTranslation provides replyTranslation,
         LocalMessageFooterPlacement provides rememberChatActionPlacement(MessageFooterAction.region),
         LocalLiveAnswerId provides ctx.liveAnswerId,
         LocalChatChildren provides ctx.childCards,
@@ -1335,6 +1455,7 @@ private fun ChatPageTopBar(
                     assistantManagement = chrome.assistantManagement,
                     reviewApi = chrome.review,
                     pendingInteractions = ctx.pageRequests.requests,
+                    withdrawnTail = ctx.pageAwait.withdrawnTail,
                 )
                 if (tabs && session != null && onOpenSibling != null) {
                     ChatSiblingTabs(session, siblingSessions, onOpenSibling, trailing = activityPill)
@@ -1351,6 +1472,7 @@ private fun ChatPageTopBar(
                     session, ctx.status, ctx.connection, inputs.onBack,
                     onMore = if (ctx.compactAgentPhone) ({ flags.headerMenuOpen.value = true }) else null,
                     preferHerdrTabName = preferHerdrTabName,
+                    withdrawnTail = ctx.pageAwait.withdrawnTail,
                     onOpen = headerFold::open,
                 )
             },
@@ -1422,6 +1544,7 @@ private fun ChatPageBottomBar(
             items = ctx.viewSnapshot.items,
             recordedTurnDurations = ctx.viewSnapshot.recordedTurnDurations,
             turnDurationSeconds = ctx.viewSnapshot.turnDurationSeconds,
+            withdrawnTail = ctx.pageAwait.withdrawnTail,
         )
         val interactionFeedback = ctx.pageRequests.interactionFeedback.value
         AnimatedVisibility(interactionFeedback != null, exit = fadeOut()) {
@@ -1667,7 +1790,7 @@ private fun ChatPageActiveFooter(
         ctx.openBackground?.let { open -> { open(BackgroundDestination.LatestWorkflow) } }
     }
     LargeWindowComposer(
-        ctx.key, composer, session?.isForegroundWorking == true && !(ctx.agentChat && ctx.pageRequests.machine?.online == false),
+        ctx.key, composer, !ctx.pageAwait.withdrawnTail && session?.isForegroundWorking == true && !(ctx.agentChat && ctx.pageRequests.machine?.online == false),
         ctx.interactionController.sending.value || ctx.interactionController.submittedDraft.value != null,
         canClear = saveables.clearingPane.value == null && session?.canTypeClaudeCommands == true,
         service = inputs.composerService,

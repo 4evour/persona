@@ -48,6 +48,75 @@ test('stepsToItems maps /compact and CHECKPOINT to divider notices without clear
   assert.equal(transcriptStatus(steps, { status: 'CASCADE_RUN_STATUS_IDLE', step_count: 4 }), 'done')
 })
 
+test('post-checkpoint PLANNER_RESPONSE after standalone /compact preserves prior lastText across full, summary and cached prefix runs', () => {
+  const AT4 = '2026-11-27T01:15:15Z'
+  const AT5 = '2026-11-27T01:15:20Z'
+  const AT6 = '2026-11-27T01:16:00Z'
+  const baseSteps = [
+    { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: AT, content: '<USER_REQUEST>\nhi\n</USER_REQUEST>' },
+    { step_index: 1, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: AT, content: 'Previous reply.', input_tokens: 4000, cache_read_tokens: 475000, output_tokens: 150 },
+    { step_index: 2, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: AT2, content: '<USER_REQUEST>\n/compact\n</USER_REQUEST>', client_msg_id: 'cmp-1' },
+    { step_index: 3, type: 'CHECKPOINT', source: 'SYSTEM', status: 'DONE', created_at: AT3, content: '# Resuming from compaction', input_tokens: 3797, cache_read_tokens: 478978, output_tokens: 6696 },
+  ]
+  const withPostCompact = [
+    ...baseSteps,
+    { step_index: 4, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: AT4, thinking: 'Reviewing summary', content: '', tool_calls: [{ name: 'run_command', args: { CommandLine: 'pwd' } }] },
+    { step_index: 5, type: 'GENERIC', source: 'MODEL', status: 'DONE', created_at: AT4, content: '/tmp/work' },
+    { step_index: 6, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: AT5, content: 'Context compaction completed.', input_tokens: 1200, cache_read_tokens: 15000, output_tokens: 20 },
+  ]
+
+  const parsed = stepsToItems(withPostCompact, { turnEnded: true })
+  assert.equal(parsed.lastText, 'Previous reply.')
+  // The prior turn's turn_duration stays bound to the user message; any post-compact turn_duration omits user_item_id.
+  const durations = parsed.items.filter((it) => it.kind === 'turn_duration')
+  assert.equal(durations[0].seq, 2)
+  assert.ok(durations[0].turn_duration.user_item_id)
+  if (durations[1]) assert.equal(durations[1].turn_duration.user_item_id, undefined)
+
+  // Summary-only and incremental summaryState reuse keep the prior lastText.
+  const baseSummary = stepsToItems(baseSteps, { summaryOnly: true })
+  assert.equal(baseSummary.lastText, 'Previous reply.')
+  const incSummary = stepsToItems(withPostCompact, { summaryOnly: true, startIndex: baseSteps.length, summaryState: baseSummary.summaryState })
+  assert.equal(incSummary.lastText, 'Previous reply.')
+
+  // Cached prefix reuse preserves compactTurn across step appends.
+  const cacheKey = 'compact-post-checkpoint-prefix'
+  const cachedBase = stepsToItems(baseSteps, { cacheKey, immutablePrefix: baseSteps.length })
+  assert.equal(cachedBase.lastText, 'Previous reply.')
+  const cachedExtended = stepsToItems(withPostCompact, { cacheKey, immutablePrefix: withPostCompact.length })
+  assert.equal(cachedExtended.lastText, 'Previous reply.')
+
+  // A subsequent real user message (including steered) clears compactTurn and updates lastText normally.
+  const nextTurn = [
+    ...withPostCompact,
+    { step_index: 7, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: AT6, content: '<USER_REQUEST>\nnext question\n</USER_REQUEST>' },
+    { step_index: 8, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: AT6, content: 'Next real reply.' },
+  ]
+  assert.equal(stepsToItems(nextTurn).lastText, 'Next real reply.')
+  assert.equal(stepsToItems(nextTurn, { summaryOnly: true }).lastText, 'Next real reply.')
+
+  // A CHECKPOINT immediately after a completed reply (without exported /compact USER_INPUT) also preserves lastText.
+  const omittedInput = [
+    baseSteps[0],
+    baseSteps[1],
+    { step_index: 2, type: 'CHECKPOINT', source: 'SYSTEM', status: 'DONE', created_at: AT3, content: '# Resuming from compaction' },
+    { step_index: 3, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: AT5, content: 'Context compaction completed.' },
+  ]
+  assert.equal(stepsToItems(omittedInput).lastText, 'Previous reply.')
+  assert.equal(stepsToItems(omittedInput, { summaryOnly: true }).lastText, 'Previous reply.')
+
+  // Mid-turn auto-compaction (no /compact and prior step was mid-work tool execution) still updates lastText.
+  const midTurnAuto = [
+    { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: AT, content: '<USER_REQUEST>\ndo work\n</USER_REQUEST>' },
+    { step_index: 1, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: AT, content: 'Checking...', tool_calls: [{ name: 'run_command', args: { CommandLine: 'ls' } }] },
+    { step_index: 2, type: 'GENERIC', source: 'MODEL', status: 'DONE', created_at: AT, content: 'ok' },
+    { step_index: 3, type: 'CHECKPOINT', source: 'SYSTEM', status: 'DONE', created_at: AT3, content: '# Auto checkpoint' },
+    { step_index: 4, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: AT5, content: 'All done after auto-compact.' },
+  ]
+  assert.equal(stepsToItems(midTurnAuto).lastText, 'All done after auto-compact.')
+  assert.equal(stepsToItems(midTurnAuto, { summaryOnly: true }).lastText, 'All done after auto-compact.')
+})
+
 test('sending /compact with CHECKPOINT export does not retry or report No response returned', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-compact-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
@@ -321,6 +390,15 @@ function compactThenKeepWorking({ msg, idx, text, send, ctx }) {
         send({ id: msg.id, result: { stopReason: 'end_turn' } })
       }
       if (existsSync(ctx.transcriptPath + '.answer-at-checkpoint')) return answer()
+      if (existsSync(ctx.transcriptPath + '.wrap-up')) {
+        step({ step_index: globalThis.nextStep++, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', content: '', tool_calls: [{ name: 'run_command', args: { CommandLine: 'pwd' } }] })
+        step({ step_index: globalThis.nextStep++, type: 'GENERIC', source: 'MODEL', status: 'DONE', content: '/tmp/work' })
+        step({ step_index: globalThis.nextStep++, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', content: 'Context compacted.' })
+        const db = new ctx.DatabaseSync(ctx.dbPath)
+        db.prepare('UPDATE conversation_summaries SET step_count = ?, last_modified_time = ?').run(globalThis.nextStep, at())
+        db.close()
+        return once('.release', answer)
+      }
       once('.work', () => {
         step({ step_index: globalThis.nextStep++, type: 'SYSTEM_MESSAGE', source: 'SYSTEM', status: 'DONE', content: 'All your background tasks have been stopped due to server restart.' })
         const call = globalThis.nextStep++
@@ -352,6 +430,45 @@ function compactFlags({ transcriptPath: transcript }) {
   }
   return { flag: (name) => writeFileSync(transcript + name, ''), prompts, answered }
 }
+
+test('silent /compact keeps checkpoint, tool work and acknowledgement in one maintenance turn', async (t) => {
+  const setup = await setupCompactRuntime(t, { promptHandler: compactThenKeepWorking })
+  const { node, row } = setup
+  const { flag, answered } = compactFlags(setup)
+  flag('.wrap-up')
+  await node.peer.call('session.send', { session_id: SESSION, text: '/compact', silent_compaction: true })
+  await until('compaction running', () => row()?.compaction?.state === 'running')
+  flag('.checkpoint')
+  await until('checkpoint observed', () => node.last('session.compaction.checkpoint') || node.last('session.compaction.settled'))
+  assert.deepEqual(node.all('session.compaction.settled'), [])
+  assert.deepEqual(node.all('session.compaction.checkpoint'), [{ session_id: SESSION }])
+  assert.equal(row().compaction?.state, 'running')
+  flag('.release')
+  await answered()
+  await until('prompt finished', () => !row()?.compaction && row()?.status === 'done')
+  assert.deepEqual(node.all('session.compaction.settled'), [{ session_id: SESSION }])
+  assert.equal(row().last_text, 'Before compact.')
+})
+
+test('silent /compact settles once when queued input reaches the open prompt after its checkpoint', async (t) => {
+  const setup = await setupCompactRuntime(t, { promptHandler: compactThenKeepWorking })
+  const { node, row } = setup
+  const { flag, prompts, answered } = compactFlags(setup)
+  await node.peer.call('session.send', { session_id: SESSION, text: '/compact', silent_compaction: true })
+  await until('compaction running', () => row()?.compaction?.state === 'running')
+  flag('.checkpoint')
+  await until('checkpoint observed', () => node.last('session.compaction.checkpoint'))
+  const queued = await node.peer.call('session.send', { session_id: SESSION, text: 'follow-up' })
+  assert.equal(queued.queued, true)
+  assert.deepEqual(node.all('session.compaction.settled'), [])
+  flag('.work')
+  await until('input steered', () => prompts().length === 1 && !row()?.compaction)
+  assert.deepEqual(prompts(), [{ text: 'follow-up', compactOpen: true }])
+  assert.deepEqual(node.all('session.compaction.settled'), [{ session_id: SESSION }])
+  flag('.release')
+  await answered()
+  assert.equal(node.all('session.compaction.settled').length, 1)
+})
 
 test('a /compact turn settles its compaction at the checkpoint while agy keeps the prompt open (#28400)', async (t) => {
   const setup = await setupCompactRuntime(t, { promptHandler: compactThenKeepWorking })

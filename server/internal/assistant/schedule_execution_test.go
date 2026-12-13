@@ -138,31 +138,12 @@ func TestTaskExecutionUnavailableDoesNotSend(t *testing.T) {
 }
 
 type taskDirectoryWaitHub struct {
-	*fakeHub
+	Hub
 	entered chan struct{}
 	release chan struct{}
 }
 
 type taskEditReadKey struct{}
-
-type taskEditReadStore struct {
-	*memStore
-	entered chan struct{}
-	release chan struct{}
-	once    sync.Once
-}
-
-func (st *taskEditReadStore) Setting(ctx context.Context, key string, out any) (bool, error) {
-	if ctx.Value(taskEditReadKey{}) == true && key == models.ModelRecordKey("task.job") {
-		st.once.Do(func() { close(st.entered) })
-		select {
-		case <-st.release:
-		case <-ctx.Done():
-			return false, ctx.Err()
-		}
-	}
-	return st.memStore.Setting(ctx, key, out)
-}
 
 func TestTaskExecutionLegacyEditMergesConcurrentRun(t *testing.T) {
 	for _, tc := range []struct {
@@ -175,8 +156,21 @@ func TestTaskExecutionLegacyEditMergesConcurrentRun(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := readyHub()
-			st := &taskEditReadStore{memStore: &memStore{}, entered: make(chan struct{}), release: make(chan struct{})}
-			release := sync.OnceFunc(func() { close(st.release) })
+			entered, released := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			st := &memOver{memStore: &memStore{}}
+			st.setting = func(ctx context.Context, key string, out any) (bool, error) {
+				if ctx.Value(taskEditReadKey{}) == true && key == models.ModelRecordKey("task.job") {
+					once.Do(func() { close(entered) })
+					select {
+					case <-released:
+					case <-ctx.Done():
+						return false, ctx.Err()
+					}
+				}
+				return st.memStore.Setting(ctx, key, out)
+			}
+			release := sync.OnceFunc(func() { close(released) })
 			defer release()
 			s := withSettings(t, f, New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t)}))
 			now := time.Now().UTC()
@@ -188,7 +182,7 @@ func TestTaskExecutionLegacyEditMergesConcurrentRun(t *testing.T) {
 			done := make(chan struct{})
 			go func() { s.ServeHTTP(response, r); close(done) }()
 			select {
-			case <-st.entered:
+			case <-entered:
 			case <-done:
 				t.Fatalf("edit returned before its snapshot was held: %d %s", response.Code, response.Body)
 			case <-time.After(3 * time.Second):
@@ -251,7 +245,7 @@ func (h taskDirectoryWaitHub) DeviceCall(ctx context.Context, call DeviceCall) (
 			return nil, ctx.Err()
 		}
 	}
-	return h.fakeHub.DeviceCall(ctx, call)
+	return h.Hub.DeviceCall(ctx, call)
 }
 
 func TestTaskExecutionSaveAllowsConcurrentScheduleActivity(t *testing.T) {
@@ -560,7 +554,7 @@ func TestTaskRunResolvesItsDefaultDirectory(t *testing.T) {
 	}
 }
 
-type olderTaskNodeHub struct{ *fakeHub }
+type olderTaskNodeHub struct{ Hub }
 
 func (h olderTaskNodeHub) DeviceCall(ctx context.Context, call DeviceCall) (json.RawMessage, error) {
 	if call.Method == DeviceAssistantSend || call.Method == assistantwire.DeviceAssistantDirectory {
@@ -581,7 +575,7 @@ func (h olderTaskNodeHub) DeviceCall(ctx context.Context, call DeviceCall) (json
 		}
 		call.Params, _ = json.Marshal(params)
 	}
-	return h.fakeHub.DeviceCall(ctx, call)
+	return h.Hub.DeviceCall(ctx, call)
 }
 
 func TestTaskExecutionStrictContextsRefuseAnOlderNode(t *testing.T) {

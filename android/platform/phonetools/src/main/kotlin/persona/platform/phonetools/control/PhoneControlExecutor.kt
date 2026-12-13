@@ -90,6 +90,9 @@ class PhoneControlExecutor(
     val hasActiveSession: Boolean
         get() = _controlState.value.taskId != null
 
+    val isUsingVirtualDisplay: Boolean
+        get() = screenRef.get()?.isUsingVirtualDisplay() == true
+
     private fun screen(): ScreenPort {
         screenRef.get()?.let { return it }
         val created = screenFactory()
@@ -204,7 +207,7 @@ class PhoneControlExecutor(
             put("width", snap.width)
             put("height", snap.height)
             snap.topPackage?.let { put("top_package", it) }
-            put("using_virtual_display", false)
+            put("using_virtual_display", snap.usingVirtualDisplay)
             put("has_password_field", snap.hasPasswordField)
             put("ime_visible", snap.imeVisible)
             if (snap.imeVisible) putJsonArray("ime_bounds") {
@@ -560,6 +563,10 @@ class PhoneControlExecutor(
     fun takeOverFromPhone(): Boolean {
         val cur = _controlState.value
         if (cur.taskId == null || cur.stopRequested) return false
+        val currentScreen = screenRef.get()
+        if (currentScreen?.isUsingVirtualDisplay() == true) {
+            val _ = currentScreen.bringVirtualTaskToForeground()
+        }
         // A request that needs the full screen gets it at once; anything else is handled in place first.
         val phase = if (attention?.fullscreen == true) HandoverPhase.FULLSCREEN else HandoverPhase.INLINE
         setControl(cur.copy(takeoverRequested = true, resumedFromPhone = false, handoverPhase = phase))
@@ -603,6 +610,7 @@ class PhoneControlExecutor(
         setAttention(null)
         publish(status = "cancelled", summary = copy.stopped, active = false)
         lastSnapshot = null
+        screenRef.get()?.releaseVirtualDisplay()
         screenRef.get()?.clearCaches()
         onSessionLifecycle(false, true)
         return true
@@ -629,6 +637,7 @@ class PhoneControlExecutor(
         lastKnownStep = 0
         lastSnapshot = null
         lastApp = null
+        screenRef.get()?.releaseVirtualDisplay()
         screenRef.get()?.clearCaches()
     }
 

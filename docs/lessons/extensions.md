@@ -1,5 +1,35 @@
 # Lessons: extension settings lifecycle
 
+- A retired Web page grant does not tell you whether the owner disabled the page (#31301). Package replacement
+  retires grants too. Keep the decision outside the activation row, test pruning before reopening, and check an
+  old confirmation against the new grant even when the same bytes return.
+
+- A usable marketplace is not proof of a signed installation (#31301). Test removing the last trusted key with
+  both a staged preview and an installed package: the catalog can become unsigned, but neither package may
+  inherit that status. Test stricter page confirmation through installation too: an exact digest comparison
+  after download can accidentally block an upgrade the marketplace correctly classified as safe.
+
+- A protected drawing must reach cache eviction even when a draft or a pushed page prevents saving (#31301).
+  Check both page indexes and watch writes, not just the final storage contents. A later cacheable redraw must
+  not inherit loaded diff lines from a protected drawing.
+
+- A routine's installation and its delivery receipt have different lifetimes (#30994). Check the installation
+  again before accepting a plan, not when delivering a snapshot it already produced. A switch between dispatch
+  and completion must neither lose the card nor give a retry a second receipt for the same UTC occurrence.
+
+- A provider's meeting switch is a view of Recording settings, not an extension preference (#30994). Keep it out of
+  configuration, credential checks and program initialization. Test a stale settings save and a different provider
+  selected elsewhere. Check consent again after reading sealed data: a key read can finish after a grant is revoked.
+
+- A live program is not proof of a live tool call (#30994). Concurrent calls share a process. Bind the caller and
+  selected source to a one-use ticket on that exact run, cancel it with the originating call, and check the grant
+  again before releasing the result. Test the real transport: an ordinary byte slice encodes as base64, not a JSON object.
+
+- A migration marker only stops readers that know about it (#30447). Test a writer handoff to the previous
+  Manager after editing and after purge. Its archive and scheduler must not see old settings, even when the
+  current installation is enabled. Test private reads again with the program disabled or absent: those requests
+  do not pass through the program's caller checks.
+
 - An RPC initialization reply does not prove that a program's HTTP listener has bound its socket (#30447).
   Call `ext.BindHTTP` before starting RPC, then run the returned serve function. Test a single dial on the
   first `initialize` reply, not a loop that eventually sees the socket.
@@ -46,13 +76,9 @@
 
 - A built-in manager running as its own service or in a separate network namespace must not derive extension Hub access from a shared `hub.json` copy's `listen` (#27964). Only the Hub child is direct; every other deployment sets `extmgr.Options.HubRemote` and uses the manager-scoped relay, whose target is `Options.HubURL`. `hubURL()` is the single source for `PERSONA_HUB_URL`, initialize and the sandbox egress `HubAddr`; never add a `127.0.0.1:18660` fallback for a manager. The Hub's proof and `extensions.authorize` path treats `assistant` like any other manager, so test the real relay request and its proof for that id.
 
-- Record the previous sealed page when producing Web bundle review lineage (#24161). A privileged first install
+- Record the previous sealed page when producing Web bundle upgrade lineage (#24161). A privileged first install
   adds all its actions, and an upgrade that only adds files has no previous file digests. Test both cases through
-  the installed package's review snapshot.
-
-- A model-only Web bundle review pick must clear inherited effort through the API call (#24146). The catalog clears
-  the previous model's selection, but the connection resolver can restore its configured effort. Assert the model
-  and effort in the outgoing provider request. A provider catalog can also report a level its review protocol cannot encode.
+  the installed package's sealed snapshot.
 
 - Set up fake computers before connector startup, since the first connection check reads the computer map. For
   extension restart tests that need an official market, persist a signed fixture catalog through the market API.
@@ -105,28 +131,27 @@
 
 ## Custom Web page authorization
 
-- A package can return to an earlier digest after rollback or reinstall. Fence review completions by activation and
-  grants by receipt and revision. A confirmation carries the grant that opened it, including across revocation and
+- Check the size of a page before encoding and the size of its response after encoding. Go's JSON encoder can turn
+  a single `<` into six bytes. Relative imports and `url()` belong to the file that refers to them; resolve them
+  against the seal before the stylesheet loses its directory in the sandbox. Never copy an arbitrary URL into the frame.
+- A package can return to an earlier digest after rollback or reinstall. Bind each grant to its activation and
+  revision. A confirmation carries the grant that opened it, including across revocation and
   reauthorization of the same digest. Persist package lineage with the registry transaction so a disconnected manager
   can prove that a restored digest is a new activation. Keep the revision of each page whose sealed contents and
   backend binding are unchanged.
 - Resolve the live owner credential at the Hub and carry a one-use proof bound to the exact page decision across
   the manager relay. A personal Hub uses the `hub:` subject namespace. Serialize its page transactions with the
   first subject insertion so admissions and leases captured before enrollment fail once enrollment commits.
-- Send the Hub status's opaque revision and digest with every decision. The receipt stays bound to its page
-  activation when owner revocation advances the revision. A client can still show the verified report after revoke.
-- Bind an explicit reviewer choice to the same one-use proof (#23259). Require the manager to echo it before
-  creating the job so an older manager cannot start the automatic reviewer for that request. An in-manager API
-  review has an empty machine ID in the ledger. A node receipt still has to match its original machine binding.
-- Check isolated CLI setup against the model request as well as the command line (#23259). Codex model metadata
-  can enable patching, clocks and delegation independently of feature flags. Antigravity's init event lists its
-  process inventory. Check the selected agent and permission mode there and reject tool and subagent steps in the turn.
+- Send the Hub status's opaque revision and digest with every decision. Retiring a runtime grant on upgrade is
+  different from disabling a page. Persist the owner's revocation separately so even a signed official page stays
+  off until explicitly enabled. Revocations imported from old grants have no consent digest or provenance. Treat
+  a missing match as false and read the revocation separately: a SQL `NULL` cannot scan into a Go `bool` (#31301).
 - Keep a custom page's declarative alias on the declarative renderer and action route. Dispatch its privileged
   actions only with the running instance's exact grant. A frame's browser-trusted click can authorize one
   synchronous worker callback. Startup, hover, timers and promise continuations cannot borrow it.
 - Use the manager's full discovery list to resolve a pushed Web bundle by extension and page ID. The sidebar
   projection only has `nav_page` places. Handle the push in both Web renderers so a custom subpage opens with the
-  review and authorization gate.
+  same authorization gate.
 - A local surface directory can be a link even if every file under it is regular (#23336). Check the package root and
   the declared directory's components before discovery. Open files without following links when reading the payload
   because a development folder can change between discovery and opening.

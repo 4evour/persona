@@ -26,6 +26,7 @@ import {
 } from "../../lib/conversation-topics";
 import { conversationPage } from "../../lib/conversation-page";
 import { setConversationTopicsBarShown } from "../../lib/conversation-topics-bar";
+import type { DisplayLayout } from "../display-placement-edits";
 import { navigate } from "../../lib/router";
 import { onHubEvent } from "../../lib/store";
 import { PHONE, useMedia } from "../../lib/viewport";
@@ -37,6 +38,7 @@ import { lazyDialog } from "../LazyOverlay";
 const ResolveDialog = lazyDialog(() => import("./ConversationTopicsResolveDialog").then((m) => m.default));
 
 export interface ConversationTopicsBarProps {
+  layout?: DisplayLayout;
   sid: string;
   mid: string;
   manager?: string;
@@ -98,6 +100,7 @@ function isResumedHello(msg: Record<string, unknown>): boolean {
 }
 
 export default function ConversationTopicsBar({
+  layout,
   sid,
   mid,
   manager,
@@ -108,6 +111,10 @@ export default function ConversationTopicsBar({
   onOpenTodo,
 }: ConversationTopicsBarProps) {
   const drawerId = useId();
+  const hide = () => {
+    if (!layout) return setConversationTopicsBarShown(false);
+    void import("../display-placement-edits").then(({ saveTopicsBar }) => saveTopicsBar(layout, false)).catch((error) => toast(errorText(error), "error"));
+  };
   const isPhone = useMedia(PHONE);
   const [state, setState] = useState<TopicsViewState>({ kind: "loading" });
   const [open, setOpen] = useState(false);
@@ -450,7 +457,7 @@ export default function ConversationTopicsBar({
         data-conversation-topics-bar="unavailable"
         className="shrink-0 border-b border-line bg-inset/70"
       >
-        <div className="mx-auto flex w-full max-w-[880px] items-center gap-2 px-5 py-1.5 text-xs text-ink-2 sm:px-8">
+        <div className="mx-auto flex w-full reading items-center gap-2 px-5 py-1.5 text-xs text-ink-2 sm:px-8">
           <Icon name="info" size={14} stroke={1.9} className="shrink-0 text-ink-3" />
           <span className="min-w-0 flex-1 truncate">{unavailableText}</span>
           <Button size="sm" tone="quiet" onClick={handleRetryUnavailable} busy={retrying} testId="topics-unavailable-retry">
@@ -463,7 +470,7 @@ export default function ConversationTopicsBar({
             testId="topics-bar-hide"
             title={t("conversation-topics.hide_bar_label")}
             aria-label={t("conversation-topics.hide_bar_label")}
-            onClick={() => setConversationTopicsBarShown(false)}
+            onClick={hide}
           >
             {t("conversation-topics.hide_bar")}
           </Button>
@@ -493,7 +500,7 @@ export default function ConversationTopicsBar({
       onKeyDown={handleKeyDown}
       className="relative z-10 shrink-0 border-b border-line bg-surface"
     >
-      <div className="mx-auto flex w-full max-w-[880px] items-center gap-1 px-5 sm:px-8">
+      <div className="mx-auto flex w-full reading items-center gap-1 px-5 sm:px-8">
         <button
           ref={toggleRef}
           type="button"
@@ -557,7 +564,7 @@ export default function ConversationTopicsBar({
           testId="topics-bar-hide"
           title={t("conversation-topics.hide_bar_label")}
           aria-label={t("conversation-topics.hide_bar_label")}
-          onClick={() => setConversationTopicsBarShown(false)}
+          onClick={hide}
           className="shrink-0"
         >
           {t("conversation-topics.hide_bar")}
@@ -570,7 +577,7 @@ export default function ConversationTopicsBar({
           data-testid="topics-drawer"
           className="border-t border-line bg-surface"
         >
-          <div className="mx-auto max-h-[min(56dvh,28rem)] w-full max-w-[880px] overflow-y-auto overscroll-contain px-5 py-3 sm:px-8">
+          <div className="mx-auto max-h-[min(56dvh,28rem)] w-full reading overflow-y-auto overscroll-contain px-5 py-3 sm:px-8">
             <div className="flex flex-col gap-2 pb-2.5 sm:flex-row sm:items-start sm:justify-between">
               <div className="min-w-0 flex-1">
                 {board.goal.trim() && (

@@ -1198,7 +1198,7 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 		}
 		// As the assistant only for one of the assistant's conversations that this runtime runs.
 		owned := rh.reg.owns(h, p.SessionID)
-		if p.Name == assistantwire.ExpandEventTool && (!owned || p.SessionID == "") {
+		if (p.Name == assistantwire.ExpandEventTool || assistantwire.IsResourceLaneTool(p.Name)) && (!owned || p.SessionID == "") {
 			return proto.TextResult(verifiedSessionRequiredMsg(p.Name), true), nil
 		}
 		var isGuest bool
@@ -1256,6 +1256,9 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 		}
 		params := map[string]any{"name": p.Name, "args": p.Args, "session_id": mcpSID, "assistant": assistant, "guest": isGuest,
 			"op_id": p.OpID}
+		if assistantwire.IsResourceLaneTool(p.Name) {
+			params["verified_lane_caller"] = true
+		}
 		if p.Name == assistantwire.ExpandEventTool {
 			params["verified_event_caller"] = true
 		}
@@ -1337,13 +1340,17 @@ func (rh *RuntimeHost) event(h *runtimeConn, event string, params json.RawMessag
 		}
 		return
 	}
-	if event == "session.compaction.settled" {
+	if event == "session.compaction.settled" || event == "session.compaction.checkpoint" {
 		var p struct {
 			SessionID string `json:"session_id"`
 			Error     string `json:"error"`
 		}
 		if json.Unmarshal(params, &p) == nil && p.SessionID != "" {
-			rh.reg.settleCompaction(h, p.SessionID, p.Error)
+			if event == "session.compaction.checkpoint" {
+				rh.reg.compactionCheckpoint(h, p.SessionID)
+			} else {
+				rh.reg.settleCompaction(h, p.SessionID, p.Error)
+			}
 		}
 		return
 	}
@@ -1498,8 +1505,9 @@ func runtimeRowExtras(params json.RawMessage, rows int) rowExtras {
 	p.Sessions = make([]extras, 0, rows)
 	if json.Unmarshal(params, &p) != nil {
 		unlisted, said := unlistedTranscripts(params)
-		return rowExtras{resume: resumeArgvs(params), transcripts: runtimeTranscripts(params),
-			earlier: earlierTranscripts(params), threads: runtimeCodexThreads(params), unlisted: unlisted, unlistedSaid: said}
+		return rowExtras{resume: resumeArgvs(params), transcripts: runtimeextras.Transcripts(params, namesTranscript),
+			earlier: runtimeextras.EarlierTranscripts(params, namesTranscript, validID), threads: runtimeCodexThreads(params),
+			unlisted: unlisted, unlistedSaid: said}
 	}
 	x := rowExtras{resume: map[string][]string{}, transcripts: map[string]string{}, unlisted: unlistedSet(p.Unlisted), unlistedSaid: p.Unlisted != nil}
 	for _, s := range p.Sessions {
@@ -1508,7 +1516,7 @@ func runtimeRowExtras(params json.RawMessage, rows int) rowExtras {
 		}
 		if namesTranscript(s.SessionID, s.Transcript) {
 			x.transcripts[s.SessionID] = s.Transcript
-			if e := cleanEarlier(s.Transcript, s.Earlier); e != nil {
+			if e := runtimeextras.CleanEarlier(s.Transcript, s.Earlier, validID); e != nil {
 				if x.earlier == nil { // few rows name one: no map until a row does
 					x.earlier = map[string][]string{}
 				}

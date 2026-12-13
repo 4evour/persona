@@ -348,12 +348,21 @@ func (s *Tools) ListChats(ctx context.Context, data, source string) ([]connector
 	d.log(line)
 	line.At, line.Source = d.now().UTC(), source
 	d.setStatus(source, func(st *SourceStatus) { st.LastCall = &line; st.Calls++ })
-	if took > VerySlow {
+	limit := VerySlow
+	if d.cfg != nil {
+		if src, ok := d.cfg(ctx).Source(source); ok {
+			limit = verySlowThreshold(src.VerySlowMS, limit)
+		}
+	}
+	if took > limit {
 		why := NewReason("very_slow", "method", "history_chats", "ms", strconv.FormatInt(took.Milliseconds(), 10), "limit",
-			strconv.FormatInt(VerySlow.Milliseconds(), 10), "minutes", "0")
+			strconv.FormatInt(limit.Milliseconds(), 10), "minutes", "0")
 		why.Code = "very_slow_list"
 		d.log(LogLine{Event: "slow", historyReason: why})
-		d.setStatus(source, func(st *SourceStatus) { st.LastSlow = &Event{At: d.now().UTC(), historyReason: why} })
+		d.setStatus(source, func(st *SourceStatus) {
+			st.LastSlow = &Event{At: d.now().UTC(), historyReason: why}
+			st.RemoteLastSlow = st.LastSlow
+		})
 	}
 	if err != nil {
 		if o, code := Classify(err); o == StopIt {
@@ -550,7 +559,7 @@ func (s *Tools) historyResume(ctx context.Context, l i18n.Lang, e *kb.Engine, sr
 	}
 	requeued := 0
 	requeueRequested := len(requeue) > 0 && requeue[0]
-	requeueDirect, requeuePending := false, false
+	requeuePending := false
 	if requeueRequested {
 		// Never write chat state files while the driver holds its single-writer lock. A busy import consumes the
 		// marker at its next safe requeue point; only a free lock lets this call requeue directly.
@@ -558,15 +567,20 @@ func (s *Tools) historyResume(ctx context.Context, l i18n.Lang, e *kb.Engine, sr
 		switch {
 		case errors.Is(lerr, errHistoryLocked), errors.Is(lerr, errHistoryLeased):
 			requeuePending = true
-			UpdateStatus(data, src.Name, func(st *SourceStatus) { st.RequeueDeferred = true })
+			if err := updateStatus(data, src.Name, (*SourceStatus).requestRequeue); err != nil {
+				return "", err
+			}
 		case lerr != nil:
 			return "", lerr
 		default:
-			requeueDirect = true
+			observed := ReadStatus(data)[src.Name]
 			_ = lock.beat(now, src.Name)
 			func() {
 				defer lock.release()
 				requeued, err = requeueDeferredChats(e, src.Name, *p, sel, ret, now)
+				if err == nil && observed.RequeueDeferred {
+					err = updateStatus(data, src.Name, func(st *SourceStatus) { st.acknowledgeRequeue(observed) })
+				}
 			}()
 			if err != nil {
 				return "", err
@@ -579,12 +593,6 @@ func (s *Tools) historyResume(ctx context.Context, l i18n.Lang, e *kb.Engine, sr
 	UpdateStatus(data, src.Name, func(st *SourceStatus) {
 		// slow: the slowest pace for two hours from the first call (it may come later: a quiet period, a rest).
 		st.SlowUntil, st.SlowPending = time.Time{}, slow
-		if requeueDirect {
-			st.RequeueDeferred = false
-		}
-		if requeuePending {
-			st.RequeueDeferred = true
-		}
 		if st.Pace != nil { // a person looked: the two hours of pausing count from now; rests asked for still hold
 			st.Pace.PausedSince = time.Time{}
 		}
@@ -619,30 +627,58 @@ func (s *Tools) historyResume(ctx context.Context, l i18n.Lang, e *kb.Engine, sr
 // requeueDeferredChats returns deferred conversations of the approved plan to running with the read/write counters intact. Only a deferred state whose saved plan still covers what the
 // selection reads now is requeued; a widened selection already starts over on its own.
 func requeueDeferredChats(e *kb.Engine, source string, p Plan, sel *kb.Selection, ret kb.Retention, now time.Time) (int, error) {
-	n := 0
+	released, err := releaseDeferredChats(context.Background(), e, source, p, sel, ret, now)
+	return len(released), err
+}
+
+func releaseDeferredChats(ctx context.Context, e *kb.Engine, source string, p Plan, sel *kb.Selection, ret kb.Retention, now time.Time) ([]historyWork, error) {
+	var released []historyWork
 	key, err := LogKey(e.Store.Dir)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	d := &historyDriver{data: e.Store.Dir, source: source, key: key}
 	for _, r := range planReading(p, sel, ret) {
+		if err := ctx.Err(); err != nil {
+			return released, err
+		}
 		id := kb.ChatID(r.chat.FiledAs, r.chat.ID)
 		st, ok, err := e.Store.HistoryState(id)
 		if err != nil {
-			return n, err
+			return released, err
 		}
 		if !ok || st.State != kb.HistoryDeferred || !Covers(st.Plan, r.need) {
 			continue
 		}
+		if !d.matchesCheckpoint(st, r.chat) {
+			return released, errCheckpointOwner
+		}
 		releaseDeferred(&st)
 		st.UpdatedAt = now
 		if err := e.Store.PutHistoryState(id, st); err != nil {
-			return n, err
+			return released, err
 		}
 		d.recordChatProgress(r.chat.FiledAs, r.chat.ID, st)
-		n++
+		released = append(released, historyWork{chat: r.chat, id: id, need: r.need})
 	}
-	return n, nil
+	return released, nil
+}
+
+func writeHistoryPace(b *strings.Builder, l i18n.Lang, at func(time.Time) string, label string, pace *historyPaceState, slow *Event) {
+	if pace == nil && slow == nil {
+		return
+	}
+	interval := i18n.T(l, "assistant-kb_history.status_interval_unknown")
+	if pace != nil && pace.Mult > 0 {
+		interval = i18n.T(l, "assistant-kb_history.status_interval", i18n.Args{"mult": strconv.FormatFloat(pace.Mult, 'g', 5, 64)})
+	}
+	last := i18n.T(l, "assistant-kb_history.status_no_slow")
+	if slow != nil {
+		// A slow reason can include the multiplier at the time. Only show the current one.
+		last = i18n.T(l, "assistant-kb_history.status_slow_request", i18n.Args{
+			"method": slow.Args["method"], "ms": slow.Args["ms"], "at": at(slow.At)})
+	}
+	b.WriteString(label + " " + interval + " " + last + "\n")
 }
 
 // historyStatusText is each configured source's state, progress, pace and last events.
@@ -720,10 +756,17 @@ func (s *Tools) historyStatusText(ctx context.Context, l i18n.Lang, e *kb.Engine
 		case st.SlowUntil.After(time.Now()):
 			b.WriteString(i18n.T(l, "assistant-kb_history.status_slow_until", i18n.Args{"at": at(st.SlowUntil)}) + "\n")
 		}
+		writeHistoryPace(&b, l, at, i18n.T(l, "assistant-kb_history.status_remote"), st.Pace, st.RemoteLastSlow)
+		writeHistoryPace(&b, l, at, i18n.T(l, "assistant-kb_history.status_local"), st.LocalPace, st.LocalLastSlow)
+		// Older snapshots have no track attribution. Never infer it from the current fill mode.
+		var legacySlow *Event
+		if st.RemoteLastSlow == nil && st.LocalLastSlow == nil {
+			legacySlow = st.LastSlow
+		}
 		for _, ev := range []struct {
 			key string
 			e   *Event
-		}{{"status_last_slow", st.LastSlow}, {"status_last_pause", st.LastPause}, {"status_last_stop", st.LastStop}} {
+		}{{"status_last_slow", legacySlow}, {"status_last_pause", st.LastPause}, {"status_last_stop", st.LastStop}} {
 			if ev.e != nil {
 				b.WriteString(i18n.T(l, "assistant-kb_history."+ev.key, i18n.Args{"reason": historyReasonText(l, ev.e.historyReason), "at": at(ev.e.At)}) + "\n")
 			}

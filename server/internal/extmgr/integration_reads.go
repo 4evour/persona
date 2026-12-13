@@ -51,6 +51,9 @@ func (h *Manager) CapabilityExtensions(ctx context.Context) ([]assistantwire.Int
 		item.Blocker = h.extensions.capabilityBlocker(p, view.NodeStatus)
 		item.Categories = p.Full.CatalogCategories()
 		item.Provider = h.integrationModuleProvider(ctx, p)
+		if item.Provider.HotAlias && p.Record.Enabled && !item.Provider.Loaded && item.Availability.State == assistantwire.IntegrationStateAvailable {
+			item.Availability = integrationUnavailable(assistantwire.IntegrationReasonNotConnected)
+		}
 		out = append(out, item)
 	}
 	for _, row := range dormant {
@@ -101,10 +104,51 @@ func integrationExtension(p *extension.Extension, v ExtensionView) assistantwire
 	return item
 }
 
+func (h *Manager) aliasRuntime(row extension.Record) *hubExtension {
+	runtime := h.extensions.runtimeAt(row.ID)
+	if !row.Enabled || runtime == nil || runtime.proc == nil || !runtime.recallNotBefore.Equal(row.InstalledAt) ||
+		!runtime.recordUpdatedAt.Equal(row.UpdatedAt) || !runtime.proc.Ready() ||
+		runtime.settingsEpoch != nil && h.extensions.reg.SettingsMoved(row.ID, *runtime.settingsEpoch) {
+		return nil
+	}
+	return runtime
+}
+
+func (h *Manager) ProjectModuleAliases(ctx context.Context, view *assistantwire.ModuleSwitchView) error {
+	if h == nil || len(h.opts.BuiltinModuleAliases) == 0 {
+		return nil
+	}
+	if !h.Available() || h.extensions == nil || h.extensions.loadFailed.Load() {
+		return errAssistantOffline
+	}
+	for _, id := range h.opts.BuiltinModuleAliases {
+		if _, compiled := builtinext.LookupProgram(id); !compiled && h.extensions.reg.GetExact(id) == nil {
+			continue
+		}
+		slot, err := h.BuiltinInstallation(ctx, id)
+		if err != nil {
+			return err
+		}
+		set := func(values []string, present bool) []string {
+			values = slices.DeleteFunc(slices.Clone(values), func(value string) bool { return value == id })
+			if present {
+				values = append(values, id)
+				slices.Sort(values)
+			}
+			return values
+		}
+		view.Disabled = set(view.Disabled, !slot.Enabled())
+		view.Enabled = set(view.Enabled, slot.Enabled() && slices.Contains(view.OptIn, id))
+		view.Loaded = set(view.Loaded, h.aliasRuntime(slot.provider.Record) != nil)
+		view.HotReload = set(view.HotReload, true)
+	}
+	return nil
+}
+
 func (h *Manager) integrationModuleProvider(ctx context.Context, p *extension.Extension) assistantwire.IntegrationModuleProvider {
 	row := p.Record
 	if slices.Contains(h.opts.BuiltinModuleAliases, row.ID) && row.TrustedBuiltin() && p.Full != nil && p.Problem == "" {
-		return assistantwire.IntegrationModuleProvider{Module: assistantwire.CapabilityModuleID(row.ID), Official: true, Loaded: row.Enabled, HotAlias: true}
+		return assistantwire.IntegrationModuleProvider{Module: assistantwire.CapabilityModuleID(row.ID), Official: true, Loaded: h.aliasRuntime(row) != nil, HotAlias: true}
 	}
 	switch row.Source {
 	case extension.SourceBuiltin:
@@ -115,10 +159,12 @@ func (h *Manager) integrationModuleProvider(ctx context.Context, p *extension.Ex
 			return assistantwire.IntegrationModuleProvider{Module: "imessage"}
 		case row.ID == iphoneExtensionID:
 			return assistantwire.IntegrationModuleProvider{Module: "phone-extra"}
-		case isVolc(h.modules(), p):
-			return assistantwire.IntegrationModuleProvider{Module: "volc"}
-		case row.ID == builtinext.CacheMonitorID:
-			return assistantwire.IntegrationModuleProvider{Module: "cache-monitor"}
+		case row.UsesPublicRuntime():
+			for _, module := range modapi.ExtensionModules() {
+				if string(module.ID) == row.ID {
+					return assistantwire.IntegrationModuleProvider{Module: assistantwire.CapabilityModuleID(module.ID)}
+				}
+			}
 		}
 	case extension.SourceHubJSON:
 		if row.ID == h.extensions.voiceConfigID {
