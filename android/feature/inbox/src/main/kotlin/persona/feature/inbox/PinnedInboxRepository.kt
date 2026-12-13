@@ -41,6 +41,33 @@ internal class PinnedInboxRepository(val base: InboxRepository, val pins: Manage
         withContext(pins) { base.unlinkTaskLink(itemId, task) }
     override suspend fun rebindTaskLink(itemId: String, task: persona.core.contracts.InboxLinkedTask, toTaskId: String) =
         withContext(pins) { base.rebindTaskLink(itemId, task, toTaskId) }
+    override suspend fun listActiveTasks(itemId: String) =
+        withContext(pins) { base.listActiveTasks(itemId) }
+    override suspend fun linkTaskToItem(
+        itemId: String,
+        taskId: String,
+        markDone: Boolean,
+        forwardOnce: Boolean,
+        entity: persona.core.contracts.InboxExternalEntity?,
+    ) = withContext(pins) { base.linkTaskToItem(itemId, taskId, markDone, forwardOnce, entity) }
+    override suspend fun createTaskFromItem(
+        itemId: String,
+        title: String,
+        notes: String?,
+        directionId: String?,
+        partOf: String?,
+        markDone: Boolean,
+        bindEntity: persona.core.contracts.api.ExternalRef?,
+    ) = withContext(pins) { base.createTaskFromItem(itemId, title, notes, directionId, partOf, markDone, bindEntity) }
+    override suspend fun createPersonalTodoFromItem(
+        itemId: String,
+        title: String?,
+        dueAt: String?,
+        dueDate: String?,
+        section: String?,
+    ) = withContext(pins) { base.createPersonalTodoFromItem(itemId, title, dueAt, dueDate, section) }
+    override suspend fun listPersonalTodoSections(itemId: String) =
+        withContext(pins) { base.listPersonalTodoSections(itemId) }
     override fun peekInboxSenders(itemId: String, version: Long?, manager: String?) =
         base.peekInboxSenders(itemId, version, manager ?: pins.manager(listOf("inbox", InboxItemKey.hubId(itemId), "senders")))
     override suspend fun inboxSenders(itemId: String, version: Long?, force: Boolean) =
@@ -84,6 +111,8 @@ internal class PinnedInboxRepository(val base: InboxRepository, val pins: Manage
     override suspend fun saveDraft(target: ReplyTarget, draft: ReplyDraft) = withContext(pins) { base.saveDraft(target, draft) }
     override suspend fun reply(target: ReplyTarget, request: ReplyRequest) = withContext(pins) { base.reply(target, request) }
     override suspend fun downloadFile(file: LarkPart.File) = withContext(pins) { base.downloadFile(file) }
+    override suspend fun sendLarkAttachment(feedId: String, upload: persona.core.contracts.api.LarkAttachmentUpload) =
+        withContext(pins) { base.sendLarkAttachment(feedId, upload) }
     override suspend fun momentsPost(postId: String, manager: String?) = withContext(pins) { base.momentsPost(postId, manager) }
     override suspend fun momentsComments(postId: String, manager: String?) = withContext(pins) { base.momentsComments(postId, manager) }
     override suspend fun urlPreview(messageId: String, url: String) = withContext(pins) { base.urlPreview(messageId, url) }

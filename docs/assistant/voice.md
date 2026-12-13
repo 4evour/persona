@@ -45,7 +45,7 @@ Phase one is done and this document follows the code; how it was split into issu
 
 **Meeting calls** (#3862 phase 4, `meeting` in `features`): a call bound to a recorded meeting's room conversation (`start` with `mode: "meeting"` and `recording_id`, checked with the hub's `GET …/live`: else `not_meeting_room`), connected for the whole meeting on the recorder's own capture, hearing only what the user says while holding Talk (`talk` frames: between them the extension feeds the upstream silence itself and drops the app's audio; Talk's audio goes in either transcription mode), with `delegate_task` to the room as its only tool, the room's own last questions and answers as its snapshot, `voice/meeting.md` as its instructions (the owner's name only, never their notes), no observed runs and no pausing. A room takes no other call (`meeting_room`). The contract is [meeting-minutes.md](./meeting-minutes.md) "Phase 4: realtime voice in the meeting"; how the extension does it, 4.16.
 
-**Not yet** (phase two, unscheduled): saved captions interleaved by time in the thread; switching chats by voice; voice on the Mac and the watch; Android's entry for agents; an entry without a chat (`ShellHome`); dedicated realtime-voice settings with `POST /test` (5.6); other upstream protocols (decision 3) and several upstreams in the App.
+**Not yet** (phase two, unscheduled): saved captions interleaved by time in the thread; switching chats by voice; voice on the Mac and the watch; Android's entry for agents; an entry without a chat on the iPhone, Android and HarmonyOS (`ShellHome`; the web has one, 6.14); dedicated realtime-voice settings with `POST /test` (5.6); other upstream protocols (decision 3) and several upstreams in the App.
 
 **GPT-Live constraints** (upstream docs and existing code, expanded through tests in #3495)
 
@@ -247,6 +247,7 @@ the hub forwards App HTTP / WS unchanged through `/api/v1/bus/relay` to the mana
 | Selected model / voice | Model-config purpose `plugin.<id>` / local App (by hub group + extension id) | Yes |
 | Captions, runs, currently asked card | Extension memory + App memory; App returns via `resume` on reconnect | **No** (caption persistence in phase two) |
 | A call's lines for its archive (#13249) | Extension memory during the call; then one Markdown file on the `archive_machine` computer | Only on that computer, only with `archive_machine` set (4.19) |
+| The expressions and looks the avatar service last declared (#31140) | Extension memory, and `avatar_controls.json` in the extension's data directory (`PERSONA_EXTENSION_DATA`), by service | Yes, until the service declares others or none (5.13 "Controls", "Kept across restarts") |
 
 ## 3. Protocol changes
 
@@ -393,6 +394,7 @@ ext  → run …"sent" → …"working" → {"type":"link","state":"paused"} →
   - kind: `assistant` sessions are `main` (the main chat from `GET /api/v1/assistant`) or `assistant`; others are `agent`. `agent_label` uses session `agent_label`, otherwise Claude Code / Codex / compatible Codex forks from `agent`; Persona's own chats use Persona (main chat empty).
   - Offline sessions can bind; hub uses `--resume` on send. Offline machines can also bind, followed by nonfatal `machine_offline`.
   - Read-only sources return `target_read_only`; sessions absent from the list return `target_gone`.
+  - A conversation opened for the call with an empty prompt (6.14) is listed, idle and without a line, and binds like any other: its recent turns are none, and the first instruction is its first message.
   - A meeting's room (session `origin` `meeting`) binds only a meeting call (4.17): any other start bound to it is fatal `meeting_room`. A meeting call's room is checked with the hub beside the session lookup (`not_meeting_room`).
 - **Protocol 1**: main chat, resolved before each delegation; if none exists, use `startMain` (existing behavior).
 - One target per call. `VoiceCalls` guarantees one call across the App.
@@ -782,6 +784,7 @@ How #3505 does it (`suspend.go`; constants from lessons "Recommended constants",
 | `meeting.md` | New (#3862 phase 4; #17843: optional `TTS` includes `tts_after_ack.md`) | A meeting call's instructions instead of `instructions.md` (4.17): others in the room hear it; it hears only Talk; every question about the meeting (earlier meetings, people, projects, anything to look up or do) goes to the meeting conversation with `delegate_task` (or a delegation without tools), and it says only the answer that comes back, nothing of its own; short answers; no prefixes. Only the owner's name and the language (`VoiceMeeting` has no `Notes`); the room's title and last questions and answers in `<agent_output>`; a resumed or reconnected session's "The conversation so far" (the call's own captions) and "Still waiting" |
 | `tts_after_ack.md` | New (#17843) | Included only when `TTS` is true on `instructions.md` and `meeting.md`: after a brief acknowledgement following an interruption, stop and wait for the user instead of adding an unprompted second line |
 | `avatar.md` | New (#29854) | Included only when `Avatar` is true on `instructions.md` (5.13, "What the model is told"): the user's screen shows its image, an animated face made from a portrait whose lips move with its voice while the video plays; it cannot see the screen or change the face, does not know the portrait, never says it is voice only, and brings it up only when asked or relevant |
+| `avatar_tags.md` | New (#31140) | Included from `avatar.md` only when `Tags` is set (5.13, "Expressions, which"): English in every language, as the tag is a parser-bound marker; to show an expression as a reply begins, open it with one of the declared names in square brackets; the tag is not spoken or shown; at most one, only at the very start; a neutral reply needs no tag |
 | `handoff.md` | Removed (#3501) | Nothing returned on delegation receipt (4.5 first "During the call" row) |
 | `delegated.md` | Changed (#3501) | Main-chat message: task first, then `<persona-context kind="context" title="语音对话">` (Voice chat) block (relayed speech, recognition errors possible, brief reply, recent original utterances) |
 | `agent_message.md` | New (#3502) | Agent message: "User speech relayed by voice assistant, possible recognition errors; ask for clarification if ambiguous" + originals |
@@ -1326,7 +1329,7 @@ for it, a call is exactly as before. The iPhone side is #29298; this section is 
 | `avatar_dialect` | Form | How the session is started and ended: `generic` (the default, below). Cloud services get their own dialect later; an unknown one warns (`avatar_dialect`) and turns the avatar off. |
 | `avatar_id` | Form | The service's avatar id, sent as is; empty: the service's default. `^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`, else warns (`avatar_id`) and is not sent. |
 | `avatar_room_url` | Form | The LiveKit server, `ws://` or `wss://`. Its RoomService is called at the same host over `http(s)://`. A remote avatar service must be able to reach it too. |
-| `avatar_video` | Form | `<max side>@<fps>`, default `720@25` (max side 128–1920, fps 1–60); sent to the service as a wish, not enforced. A bad value warns (`avatar_video`) and the default is used. |
+| `avatar_video` | Form | `<max side>@<fps>` or `<width>x<height>@<fps>` (such as `448x768@25`, portrait), default `720@25` (each side 128–1920, width and height multiples of 16, fps 1–60); sent to the service as a wish, not enforced ("Video size" below). A bad value warns (`avatar_video`) and the default is used. |
 | Secret `avatar_key` | Extension secret | Optional; sent only to `avatar_url` (`generic`: `Authorization: Bearer`). |
 | Secrets `avatar_room_api_key`, `avatar_room_api_secret` | Extension secrets | The LiveKit API key and secret. They only sign tokens on the extension's machine (HS256 JWTs) and never leave it. |
 
@@ -1340,9 +1343,9 @@ extension and its calls run as before.
   lists name `h264` and `opus` and the avatar is on; otherwise the field is ignored.
 - Taken, `ready.features` adds `"avatar"` and `ready` carries `"avatar": {"state": "starting", "token": "<32 hex>"}`
   (`state` and `reason` as the `avatar` frame below, as they are when `ready` goes: usually `starting`, `off` with its
-  reason if the session already failed; the token names this call's video socket), and `"poster": "<16 hex>"` while
-  the extension has the avatar's portrait ("Poster" below). Not taken, `ready` is byte for byte
-  as before, and so is everything after it.
+  reason if the session already failed; the token names this call's video socket), `"poster": "<16 hex>"` while
+  the extension has the avatar's portrait ("Poster" below), and `"video": {"width": W, "height": H}` while the video's
+  size is known ("Video size" below). Not taken, `ready` is byte for byte as before, and so is everything after it.
 - Everything below applies only to a call whose `ready.features` lists `avatar`, for the whole call, whatever the
   avatar's state.
 
@@ -1362,9 +1365,30 @@ below); within one, a gap in `pts_us` (the avatar's encoder sends nothing for si
 
 | Frame | Direction | What |
 | --- | --- | --- |
-| `{"type":"avatar","state":"starting"\|"live"\|"off","reason":"…","poster":"…"}` | ext → app | The avatar's state when it changes after `ready`. `starting`: a session is being set up (at the start and on a wake), or the app does not show the avatar and the call keeps none for it ("Shown or not" below); `live`: its first video frame came; `off`: the call goes on with voice only. `reason` comes only with `off`, for logs: `create_failed`, `create_timeout`, `join_failed`, `no_video`, `lost`, `paused`. `poster` is the current poster's version, absent when there is none; a change of poster alone sends the frame again with the state unchanged ("Poster" below). Whenever the state is not `live` the app shows the poster, or without one its own avatar (`CallAvatar`). |
+| `{"type":"avatar","state":"starting"\|"live"\|"off","reason":"…","poster":"…","video":{"width":W,"height":H}}` | ext → app | The avatar's state when it changes after `ready`. `starting`: a session is being set up (at the start and on a wake), or the app does not show the avatar and the call keeps none for it ("Shown or not" below); `live`: its first video frame came; `off`: the call goes on with voice only. `reason` comes only with `off`, for logs: `create_failed`, `create_timeout`, `join_failed`, `no_video`, `lost`, `paused`. `poster` is the current poster's version, absent when there is none; a change of poster alone sends the frame again with the state unchanged ("Poster" below). `video` is the video's expected size, absent when not known; a change of it alone sends the frame again with the state unchanged ("Video size" below). Whenever the state is not `live` the app shows the poster, or without one its own avatar (`CallAvatar`). |
 | `{"type":"avatar_view","on":true\|false}` | app → ext | Whether the app shows the video (the call page is visible). After negotiation the extension relays no video until `on: true`, and stops at `on: false`. While the app says it does not show it, the replies are voice (PCM) and the call keeps no avatar session ("Shown or not" below). Ignored on a call that did not negotiate. |
 | `{"type":"clear","gen":N}` | ext → app | `clear` gains `gen`: N is the highest reply generation begun so far (0 when none). As before, the app drops all audio it has queued (PCM and Opus); from then on it also drops Opus frames, and hides video frames, whose `gen` is not 0 and is ≤ N. A call that did not negotiate gets `{"type":"clear"}` as before. |
+
+**Video size.** The avatar's video need not be square: a service may send any size, such as 448x768 portrait at 25 fps,
+and the apps lay it out by its real aspect ratio. Everything here is optional on both sides: a service and an app that
+know nothing of it are as before, and a square video looks as it did.
+
+- `avatar_video` `<width>x<height>@<fps>` asks for that size: the `generic` dialect's start sends `video.width` and
+  `video.height` beside `max_side` (the longer of the two), `fps` and `codec` ("The session" below). A service that
+  knows them renders exactly that size; one that does not ignores them and goes by `max_side`. `<max side>@<fps>` asks
+  for the longer side only, as before, and sends no `width` or `height`.
+- The service may say in its start's answer the size it will actually send: `"video": {"width": W, "height": H}`
+  (each side 1–4096; anything else names no size).
+- The video's **expected size** is that answer's when the current session gave one, else the setting's
+  `<width>x<height>`, else unknown. `ready.avatar.video` and every `avatar` frame carry it as
+  `{"width": W, "height": H}` while it is known, whatever the state, and leave it out while it is not. A session that
+  answers with another size than the app was last told (it joins after `ready` when it is slower than the upstream's
+  connect) sends the app an `avatar` frame with the state as it is and the new `video`, before its first video frame.
+- **In the app**: the avatar's box has the video's aspect ratio: by `video` until the first decodable frame, then by
+  the decoded frame's real size (which can change at a keyframe, and the box follows it); with neither, a square (a
+  service from before this sends square video). The video is fitted in the box (aspect-fit, centred), and so is the
+  poster, which has the video's aspect ratio and framing ("Poster" below), so the box keeps its shape from the poster to
+  the first frame.
 
 **Reply generations (`gen`).** Each reply the extension pushes to the avatar gets the call's next generation, 1, 2, 3
 and so on, never reused and never 0. Opus frames carry their reply's `gen`. Video frames carry the `gen` of the reply
@@ -1449,13 +1473,15 @@ avatar. It follows the service by itself: whatever portrait the service is switc
 and nobody uploads a picture. A service without it gives no poster, and every call is exactly as before.
 
 - **At the service** (`generic`): `GET <avatar_url>/poster` (`avatar_url` without its trailing `/`, then `/poster`),
-  with `?avatar_id=<avatar_id>` when one is set, `Authorization: Bearer <avatar_key>` when set,
+  with `?avatar_id=<avatar_id>` when one is set, `width=<width>&height=<height>` when `avatar_video` names the video's
+  width and height (so a portrait video gets a portrait poster; with only its longer side the service picks the
+  poster's shape), `Authorization: Bearer <avatar_key>` when set,
   `Accept: image/png, image/jpeg, image/webp`, and `If-None-Match: <the ETag it last answered>` when it gave one. The
   same client as the dialect's start: no redirect is followed, so the key goes to `avatar_url`'s origin only.
 
   | Answer | What the extension does |
   | --- | --- |
-  | `200` with `Content-Type` `image/png`, `image/jpeg` or `image/webp`, bytes of that type, at most 4 MiB and 4096 pixels a side; optional `ETag` (any form, sent back as is) | The picture a session started now would render for that avatar is the poster |
+  | `200` with `Content-Type` `image/png`, `image/jpeg` or `image/webp`, bytes of that type, at most 4 MiB and 4096 pixels a side; optional `ETag` (any form, sent back as is) | The picture a session started now would render for that avatar is the poster: the same aspect ratio and framing as its video (the same crop of the same character), at any scale |
   | `304` | Unchanged |
   | `5xx`, no answer within 5 s, no connection | The poster it has stays (none stays none) |
   | Anything else: `404` or `405` (a service without the endpoint), another `4xx`, a redirect, a `200` the first row refuses | No poster |
@@ -1466,8 +1492,10 @@ and nobody uploads a picture. A service without it gives no poster, and every ca
   `ready` never waits for it. One request at a time: a call that starts while one is under way takes that one's answer.
 - **What it keeps**: the picture, its type and the service's ETag, in memory only (a restart asks again). Its version
   is the first 16 hex digits of the picture's SHA-256, so the same picture keeps its version whatever the ETag says.
-  The log says what changed, never the address or the key: `avatar: poster <version> (png, N bytes, WxH)`,
-  `avatar: no poster (HTTP 404)`, `avatar: poster kept (timed out)` (`no poster yet` when it had none).
+  The log says what changed, never the address or the key: `avatar: poster <version> (png, N bytes, WxH)`, with
+  `, not the video's aspect <width>x<height>` added when `avatar_video` names a size whose aspect ratio the picture's
+  is not (within 1%), `avatar: no poster (HTTP 404)`, `avatar: poster kept (timed out)` (`no poster yet` when it had
+  none).
 - **To a call**: `ready.avatar.poster` and every `avatar` frame carry `"poster": "<version>"` while the extension has
   one (absent: none). When the poster changes while a call is on (its start's request brought another picture, or
   none), the call gets an `avatar` frame with its state and reason as they are and the new `poster` (absent when it is
@@ -1482,14 +1510,153 @@ and nobody uploads a picture. A service without it gives no poster, and every ca
   `304`; no poster, `404 {"code":"avatar_poster_none"}`. An app may add `?v=<version>` to key its own cache: it is
   ignored, the answer is the current poster, and its ETag says which. Each extension keeps and serves its own; the
   hub's route reaches only the extension its id names.
-- **In the app**: with a poster, the square video frame shows it wherever it showed the app's own avatar on a call that
+- **In the app**: with a poster, the avatar's box shows it wherever it showed the app's own avatar on a call that
   negotiated the avatar: before the first decodable frame, after more than 1 s without one, during a reply spoken as
   PCM, after a `clear`, while the state is `starting` or `off`, and where the device shows no video at all (Reduce
-  Motion, Low Power Mode). It is fitted as the video is (aspect-fit in the same square, centred), so video and poster
+  Motion, Low Power Mode). It is fitted as the video is (aspect-fit in the same box at the video's aspect ratio, centred;
+  "Video size" above), so video and poster
   change by a cross-fade in place, nothing moving. While its version is known but its picture is still loading the
   frame shows its plain backdrop, not the app's own avatar; a picture that does not load, or no poster, is the app's
   own avatar as before. An app may keep the last poster for its next call, but forgets it when a call names none or
   its version does not load. The user's switch that hides the avatar still hides the whole frame.
+
+**Controls** (`avatar_controls.go`, `avatar_expression.go`; avatar controls v1, optional for the service). A service
+may declare the expressions it can show and the looks (appearance variants) it has, and the extension then drives
+them: an expression with each reply, an expression or a look when the user asks for one. A service that declares none is sent none,
+and its calls are exactly as before; so are calls that did not negotiate the avatar, dictation and meeting calls, and
+calls while the avatar is off.
+
+- **Declared**: the generic dialect's start answer may carry `"controls": {"version": 1, "expressions": [...],
+  "variants": [{"id", "label"}], "variant": "<id>"}`. Only version 1 is read; expression names outside
+  `^[a-z][a-z0-9_]{0,31}$` and variant ids outside `^[a-z0-9][a-z0-9_-]{0,31}$` are left out (at most 32 of each), and
+  labels are not used. Each session is sent only what its own start answer declared; a dialect without that answer
+  declares none.
+- **How**: LiveKit RPC from the extension to the avatar participant, the same way as `lk.clear_buffer` (the SDK's
+  `PerformRpc` on a goroutine of its own: nothing waits for the answer): `persona.avatar.expression` `{"name"}` and
+  `persona.avatar.variant` `{"variant"}`, put on the session's sender in order with the replies' streams. The service
+  starts a message's effect where the session's `lk.audio_stream` had reached when the message came (both travel on
+  the reliable data channel); the SDK publishes the request from its own goroutine, so it may trail the stream's next
+  packet or two, about a frame of audio. A name the session did not declare is never sent; at most 10 messages a
+  second go to a session (more are dropped, and logged); an answer is waited for at most 2 s.
+- **Answers**: `{"ok": true}` is done. Any other answer (`unknown_expression`, `unknown_variant`, `busy`, …), no answer
+  in time, or a failure drops that one message. LiveKit's RPC error 1400 (the method is not supported there) stops
+  every control message for the rest of that session, logged once; the next session (a wake) is read again. None of
+  this ends the call or changes anything else in it.
+- **Expressions, which** (#31140): at most one per reply the avatar speaks, chosen by the voice model itself where it
+  can, and by a fixed rule otherwise (an expression the user asks for is the tool's, "Expressions on request" below).
+  - **The model's tag**: an upstream session whose text output the call's streaming TTS speaks (5.10: text only, not a
+    service that refused it) on a call that negotiated the avatar is told, once an avatar session declared expressions
+    (in this run or, kept, an earlier one: "Kept across restarts" below), those names (`VoiceInstructions.Tags`, `voice/avatar_tags`, "What the model is told" below): to show one as a reply
+    begins, it opens the reply with the name in square brackets, `[smile] Sure!`; a neutral reply has no tag. The tag
+    may carry a weight, `[nod:0.7]` (0 to 1), which is read and dropped: controls v1 sends a name only. On every call
+    that negotiated the avatar, a tag the model's line opens with (after any spaces; `[` + a name of letters, digits
+    and `_` in any case + optional `:weight` + `]`, and the spaces after it) is cut from its words before anything
+    takes them: the TTS, the app's captions, the call's lines (history, a resumed or reconnected session's
+    "Previous conversation") and its archive. The words come as they did: what may still be a tag (a line that so far
+    is `[` and the start of a name, at most 48 bytes) is held until it is one or is not, and nothing else is, so a line
+    without one goes on at once, and the TTS gets the words after the tag with the same pieces it would have spoken.
+    Each source of the model's words (transcript, text) is cut on its own; a reply's start, end or cut begins them
+    again (half a tag then goes nowhere); a line whose opening was still undecided as it ended goes on as it came. A
+    tag whose name the current avatar session declared is the reply's expression, whatever the rule would say; one it
+    did not declare is cut all the same, and the rule chooses.
+  - **The rule** (the fallback: no tag, an undeclared tag, a session not told, and every call whose upstream speaks
+    itself, which is never told, as a tag would be spoken there): from the reply's opening, its first sentence (at most
+    80 characters) after the interjections it opens with (`嗯，`, `啊，`, `Oh,`, `Um,`, `あ、`, each before a pause; a <!-- i18n-ignore -->
+    bare interjection is the opening itself). It knows tones by cues in English, Chinese and Japanese and a few emoji:
+    an apology or bad news shows nothing; a surprise shows `surprised` (else `eyes_wide`); joy, thanks or a laugh
+    `smile`; a greeting at the start (`Hi`, `你好`, `您好`, `こんにちは`) `smile` (else `nod`); an answer that begins <!-- i18n-ignore -->
+    with yes, takes it on or says it is there (`Sure`, `好的`, `对的`, `知道了`, `我在呢`, `はい`) `nod` (else `smile`), <!-- i18n-ignore -->
+    a one-character answer (`好`, `对`, `在`) only before a pause or a particle (`呢`, `的`, `啊`…), so `行程` and <!-- i18n-ignore -->
+    `我在想` are not; thinking it over or hedging `thinking` (else `tilt`); an opening that asks the user something <!-- i18n-ignore -->
+    `tilt` (else `thinking`). The first of a tone's names the service declared is sent; a tone none of whose names it
+    declared gives way to the next tone with a cue (`哇，太好了！` smiles where the service has no `surprised`), while <!-- i18n-ignore -->
+    an apology still ends the search; a reply with no cue sends none. Japanese cues count only in an opening with kana,
+    as some are Chinese words too (`最高十二度` is a temperature, `十多分钟` a time). <!-- i18n-ignore -->
+- **Expressions, when**: nothing waits for the expression, tag or rule. With streaming TTS (5.10) the tag and the text
+  are the TTS turn's, which come before its audio: the expression goes on the sender right before the reply's stream
+  opens, so it lands on the reply's first audio and no audio waits for it. On a call without TTS it is the upstream's
+  caption of the reply, read only on a service that marks its replies: when the caption's tag (a declared name) or its
+  first sentence came before the reply's first audio, the expression goes right before the stream as with TTS;
+  otherwise it goes as soon as they come, onto the stream already open, and starts where the reply's audio has reached
+  at the avatar. A reply that waits for a clear's answer takes its expression with it when it goes. A cut reply's
+  expression that has not started is dropped at the avatar, as its audio is. A reply that begins at the avatar within
+  3 s of an expression the model sent on request shows none of its own (tag or rule), so the reply that answers the
+  request ("Sure!", which the rule would nod to) does not replace the face the user asked for.
+- **Expressions on request** (#31102): an avatar call's upstream sessions declare the function tool `avatar_expression`
+  (`mcp/voice/avatar_expression`, English single-source) when the service's last session declared expressions, with
+  those names as its `name` choices (`enum`); with the avatar on screen the instructions' avatar line says that its
+  expression follows its words by itself and that an expression or a gesture the user asks for is that tool's, instead
+  of that the expression cannot change ("What the model is told" below). It is for an explicit request ("smile",
+  "give me a nod"), which the model would otherwise hand over to the conversation and the face show tens of seconds
+  late; its description tells the model never to call it for its own replies, whose expressions follow its words (its
+  tag, else the rule). When
+  the model calls it, the extension puts `persona.avatar.expression` `{"name"}` on the current session's sender at
+  once, right after what was queued for it (it lands where the speech already sent to the avatar has reached), within
+  the 10-a-second limit, and answers the call at once, without waiting for the avatar's answer, so the model speaks
+  while the face moves (`voice/tool_result`): sent; no such expression (`unknown_expression`, with the ones the current
+  session declared: the model may call again with one of them); not now (`unavailable`: no session up, its controls
+  stopped, or it declared none); not sent (`failed`: the limit was reached); or `bad_args`. A name is never sent unless
+  the current session declared it; the avatar's answer is only logged. Like `change_look` it is learnt from an avatar
+  session's start answer and offered only to the upstream sessions that start after it, and the names are kept across
+  the extension's restarts ("Kept across restarts" below): only on the first avatar call with a service never seen
+  before, and on the first after the service is switched to a character with other expressions, is it declared from
+  that call's next session (a reconnect, a wake); a name of the earlier character that the current session did not
+  declare is answered `unknown_expression`. Which upstream dialects carry it:
+  - `live`: declared in `session.start`; the model calls it inside a client delegation (`response.event`
+    `function_call`), answered by that delegation's `session.commentary.append`.
+  - `realtime`: declared in `session.update`; called with `response.function_call_arguments.done`, answered by a
+    `function_call_output` item and `response.create`.
+  - Volcengine (`volc`): declared in `session.create`; called with `response.function_call_arguments.done`, answered by
+    a tool item.
+  - `codex` and `fake` take no function tools (codex's model hands work over only as delegations), so they have no such
+    tool, nor does a provider whose `tools` is off or whose service refused function tools at a session's start: there
+    a request for an expression is handed over to the conversation as before.
+  - The avatar side: the `generic` dialect's start answer is what declares expressions; a dialect without that answer
+    declares none, and no session then declares the tool.
+- **Looks**: an avatar call's upstream sessions declare the function tool `change_look` (`mcp/voice/change_look`) when
+  the service's last session declared more than one look, with those looks' ids as its `variant` choices (`enum`); with
+  the avatar on screen the instructions' avatar line adds that what it wears and the background can change when the
+  user asks ("What the model is told" below). A service that declared fewer, a session without tools (the provider
+  declares none, or refused them) or a call without the avatar has no such tool. When the model calls it (the user
+  asked for glasses, another background), the extension sends `persona.avatar.variant` at once if the current session
+  declared that look (it lands after the speech already sent to the avatar), and answers the call once the avatar has
+  answered (`voice/tool_result`): done; no such look (`unknown_look`, with the looks there are); not now
+  (`unavailable`: no session up, or its controls stopped); or not changed (`failed`, also when no answer came in 3 s).
+  The extension keeps no look of its own and asks for none at a session's start: the service keeps the last one as its
+  current variant, which its later sessions begin with and its poster shows. Looks are learnt from an avatar
+  session's start answer and offered only to the upstream sessions that start after it, and a call's first upstream
+  session starts beside its avatar session, nearly always before that answer: it declares the looks of the avatar's
+  session before (an earlier call's, kept across the extension's restarts: "Kept across restarts" below). So only on
+  the first avatar call with a service never seen before, and on the first call after the service is switched to a
+  character with more than one look, the model cannot change looks: `change_look` is declared only from that call's
+  next session (a reconnect, a wake). From the second call it is declared from the start. A switch from one character
+  with several looks to another offers the earlier character's looks on that first call; a look the current session
+  did not declare is answered `unknown_look`, with the looks it did.
+- **Poster**: a look's answer naming a `poster` ETag other than the poster's the extension keeps asks for the poster
+  again, as at a call's start ("Poster" above), and the `avatar` frame then carries its new version.
+- **Kept across restarts** (#31140, `avatar_controls_kept.go`): what the last avatar session declared (its expressions,
+  and its looks when more than one) is also written to `avatar_controls.json` in the extension's own data directory
+  (`PERSONA_EXTENSION_DATA`, which the host makes for every extension under its `extensions/` directory, backed up
+  with it), by avatar service: a digest of `avatar_dialect`, `avatar_url` and `avatar_id`, so the file holds no address
+  and another service or character is never offered these names. As the extension starts (a deploy, a settings change)
+  it reads them for its configured service, so the first call's first upstream session is told the tags and declares
+  `avatar_expression` and `change_look` with them at once; nothing waits for the avatar service. A session whose
+  declaration differs replaces them, one that declares none removes them, the write going in the background (a
+  temporary file renamed over the last, mode 0600), and at most 8 services are kept, the oldest going first. What a
+  call sends is still checked against its own avatar session's declaration, so a kept name the current session did
+  not declare is never sent (a tag of it falls back to the rule; the tool answers `unknown_expression` or
+  `unknown_look`). Without a data directory nothing is kept, as before; a file that cannot be read is logged and not
+  taken, and the next write replaces it.
+- **Log** (names and numbers only, never the reply's words): `avatar: session N takes controls: E expressions, L
+  looks`, `avatar: controls kept from before: E expressions, L looks` (as it starts),
+  `avatar: controls kept for the next start: E expressions, L looks` or `avatar: no controls kept for the next start:
+  the service declared none` (when what is kept changes), `avatar: the controls kept from before could not be read
+  (<error>): …` and `avatar: could not keep the controls for the next start (<error>)` (never the path), one line per message `avatar ctl: <method> <name> -> ok|<error> in Nms`, `avatar: session N does not take
+  controls (RPC error 1400): none are sent to it from now on`, `call C: change_look <id>: ok|<code>`,
+  `call C: avatar_expression <name>: sent|<code>`, and one line per reply the avatar speaks while its session declared
+  expressions and takes controls, saying where its expression came from: `avatar: reply N expression: tag <name>`,
+  `rule <name>` or `none`, with ` (tag <name> not declared)` when the model's tag named one the session did not
+  declare, or `none (an asked one shows)` within 3 s of an expression on request.
 
 **The session** (`avatar_stage.go`, `avatar_link.go`, `avatar_dialects.go`):
 
@@ -1502,8 +1669,9 @@ and nobody uploads a picture. A service without it gives no poster, and every ca
   reliable user packets (at most 15,000 bytes each) to the avatar on topic `persona.warmup`, stopping if the session
   closes. The room is deleted when the session ends.
 - `generic` dialect: `POST <avatar_url>` with `Authorization: Bearer <avatar_key>` when set and JSON
-  `{"room_name","url","token","agent_identity","avatar_id","audio":{"sample_rate","channels":1},"video":{"max_side","fps","codec":"h264"}}`;
-  2xx with an optional `{"session_id"}`. It ends with `DELETE <avatar_url>/<session_id>` when a session id came
+  `{"room_name","url","token","agent_identity","avatar_id","audio":{"sample_rate","channels":1},"video":{"max_side","fps","codec":"h264","width","height"}}`
+  (`width` and `height` only when `avatar_video` names them; "Video size" above);
+  2xx with an optional `{"session_id","video":{"width","height"}}` and `"controls"` ("Controls" above). It ends with `DELETE <avatar_url>/<session_id>` when a session id came
   (best effort, at most 2 s, beside the room's calls), then `RemoveParticipant` and `DeleteRoom` (each with its own
   5 s, so a hung service never keeps the room), which end any service. Redirects are not followed (the key goes to
   `avatar_url` only). LiveKit's example dispatcher (`POST /launch {room_name,url,token}`) takes it as is; extra fields
@@ -1531,8 +1699,11 @@ and nobody uploads a picture. A service without it gives no poster, and every ca
   - **None yet**: as if shown. The apps send their first after `ready`, so nothing at `start` says whether a call will
     be shown: the session is dialed then, beside the upstream's (above), and a call shown from the start keeps its
     first reply on the avatar. Both apps say right after `ready`, on or off, so a call that starts hidden drops the
-    dial it began and speaks its replies as voice. The iPhone app's `off` comes up to 1 s after `ready` when only the
-    call page's visibility explains it, so that a shown call never says `off` first. An iPhone app from before #30338
+    dial it began and speaks its replies as voice. An `off` that only the call page's visibility explains comes up to
+    1 s after `ready` (the iPhone app's call screen and the web page's stage both say whether they show the video only
+    after `ready`), so that a shown call never says `off` first: an `off` and then `on` would end the call's first
+    session and dial another. Voice only, Reduce Motion and an avatar that is `off` are known at `ready` and say `off`
+    at once. An iPhone app from before #30338
     says nothing until it shows the video: on its calls that start with Show Avatar off, Reduce Motion or the call page
     hidden, the avatar speaks as before until the app first shows it.
   - **`off`** (hidden): every reply that begins from then on is voice (PCM, `0x01`) straight to the app, and the call
@@ -1549,8 +1720,16 @@ and nobody uploads a picture. A service without it gives no poster, and every ca
   user's screen, the upstream session's instructions say so, in words that also hold for the still image the app
   shows without video: the screen shows its image, an animated face made from a portrait whose lips move with its
   voice while the video plays; it cannot see the screen or change the face, does not know what the portrait looks
-  like, never says it is voice only, and mentions it only when asked or relevant. Without that, the instructions are
-  byte for byte a call's without the avatar, which say nothing about a face or about being voice only. When a session
+  like, never says it is voice only, and mentions it only when asked or relevant; a session that declares
+  `change_look` ("Controls" above) is also told that what it wears and the background can change when the user asks,
+  and one that declares `avatar_expression` that its expression follows its words by itself and that an expression or
+  a gesture the user asks for is that tool's (its line then no longer says the expression cannot change). A session
+  told to tag its replies ("Expressions, which" above: `Tags`, a text-only session the TTS speaks once an avatar
+  session declared expressions) is told, in English in every language, to open a reply that shows an expression with
+  its name in square brackets, the names it may use, that the tag is not spoken or shown, and that a neutral reply
+  needs none; its line then neither says the expression cannot change nor that it follows by itself.
+  Without that, the instructions are byte for byte a call's without the avatar, which say nothing about a face or
+  about being voice only. When a session
   learns it depends on its dialect:
   - **Realtime** takes new instructions within a session: the line is in while the video is shown (the avatar `live`
     and the app's last `avatar_view` `on`), and the session is told again at each change by a `session.update` with
@@ -1572,7 +1751,8 @@ and nobody uploads a picture. A service without it gives no poster, and every ca
   the one place every speech source counts). The start of the speech for the barge-in rule's settle window (#29002)
   is the reply's first relayed audio only: the avatar's packets come at real time, so the app running out between two
   of them (jitter, the encoder's silence) is not a new start, as it is for PCM sent ahead of time.
-- **Log** (numbers only, never text, addresses or keys): per session `avatar: session N joined in …` and `first video …
+- **Log** (numbers only, never text, addresses or keys): per session `avatar: session N joined in …` (with `, video WxH` when its answer
+  named a size) and `first video …
   after its join`, or why it did not start (`create_failed`, `create_timeout`, `join_failed`, with an HTTP status or
   `timed out` / `could not connect`); when the app does not show it
   `avatar: session N ended: the app does not show the avatar; voice from now on` (`stopped while starting` for a dial
@@ -1837,7 +2017,7 @@ The web app's voice chat follows this section's design; `docs/web/web.md` ("Voic
 
 - **HTTPS is required**: browsers give the microphone only to secure contexts (HTTPS, or `localhost` on the same computer). A hub reached over plain HTTP on another address cannot record, so the voice button explains that and offers the hub's HTTPS address when its `hello` advertises one (`public_url` if https, else an https endpoint, by name first); it never fails silently. A hub meant for voice in the browser needs TLS (its own, or a reverse proxy: `docs/operations/network.md`).
 - **The credential rides in the query**: a browser cannot set `Authorization` on a WebSocket, so the socket is `…/extensions/<id>/ws?token=<the browser's device token>`; the hub accepts `?token=` on every route and strips it before forwarding (`hub/extensions_link.go`). A refused handshake's status is invisible to a browser: a socket that never opened asks `GET …/info` and treats its status as the handshake's (401, 403 end the call; 404 only before a first `ready`), as 6.5 says.
-- **Entry**: the composer's voice button only; the web's **+** picks files directly, so where the user can act (set the extension up, update it, open the HTTPS address, use another browser) the button stays and its click explains (1.3's words). With no voice extension, an answer-only credential (`/info` 403) or a read-only chat there is no button. The main conversation's task dock and route chip step aside during a call, as 1.2 A.2 says.
+- **Entry**: the composer's voice button only, on a conversation's page and on the new-conversation page, which opens the conversation for the call (6.14); the web's **+** picks files directly, so where the user can act (set the extension up, update it, open the HTTPS address, use another browser) the button stays and its click explains (1.3's words). With no voice extension, an answer-only credential (`/info` 403) or a read-only chat there is no button. The main conversation's task dock and route chip step aside during a call, as 1.2 A.2 says.
 - **Audio**: `getUserMedia` with the browser's echo cancellation, noise suppression and gain control (`echo_cancellation` in `start` comes from the track's settings); an AudioWorklet resamples to `input_rate` with an anti-aliasing low-pass and sends 20 ms PCM16 frames (zero frames muted), 50 a second for the whole call (the capture context's output is kept just above zero so Chrome never moves it to a slower sink after 30 s of silence: docs/lessons/voice.md); a second AudioContext at `output_rate` plays the voice back to back and drops everything queued on `clear`. No pre-microphone probe like 6.4's simulator one: `getUserMedia` either answers or is refused. Both contexts are created inside the click that starts the call.
 - **Lifecycle**: leaving the conversation keeps the call (#20622: it goes on, shown by the shell's live strip on every page, until the conversation's page takes it back); closing the tab ends it, after the browser asks; a hidden tab keeps it (people work in other windows while an agent runs), unless the browser suspends the audio, which ends it with Continue. Idle, reconnect and resume as 6.5. No screen lock to hold, no phone calls, no haptics.
 - **Send anyway** (#5904): the bar's line for a run the user-speech gate held back quotes it and has "Send anyway" (`sendAnyway`, a `resend`) when the call's `ready` lists `speech_gate` and the run has a task, as on iOS; every `start` says `speech_gate: true` (no switch on the web), which tells the hub the page has the button; `web/e2e/voice.mjs` shoots it (`<chat>-<lang>-<theme>-unprompted.png`) through the mock's `/mock/voice2?unprompted=1`.
@@ -1898,3 +2078,21 @@ The iPhone's side of 5.13; the call screen's behaviour is in `docs/apple/calls.m
   `avatar_reply=on|off|pcm|late`, `avatar_answer=<ms>|none`, `avatar_pause=<ms>` (the pause between words 1 s into each
   reply's voice, 500 ms by default; `/mock/voice2` says `avatar_pausing` while one is in it), `avatar_state=lost`,
   `avatar_loss=1`, `avatar=failed`), from `scripts/mock/avatar/fixture.bin` (abstract shapes and a hum, `make_fixture.sh`).
+
+### 6.14 Calling from a new conversation (#31254)
+
+Where there is no conversation to bind yet (the new-conversation page, and the main page before there is a main conversation), the composer offers the same call button, and its press opens the conversation and calls it there: the call, its captions and what it hands over are in a conversation listed like any other.
+
+**The hub contract (every client)**: no endpoint of its own. `POST /api/v1/assistant/conversations` with an empty `prompt` and no `images` (a call-first start), with the picks the page would send with a first message (`launcher`, `model`, `effort`, `service_tier`, `machine_id`), and `main: true` on the main page. The conversation starts idle: nothing goes to the model and no turn runs (`assistant.send` with empty text; the node keeps the process waiting for its first message), and its `session` comes back as from any start, `status: "idle"`. With `main` it becomes the main conversation, and what an earlier main conversation left goes before its first message. The durable start takes it the same way (`?defer_start=<uuid>` with `X-Persona-Op-Id`, then `GET /api/v1/assistant/turns/{id}` until `done` with the session; docs/protocol/protocol.md "Operation receipts (client_ops)").
+The client then binds the call to that `session` as to any conversation (protocol 2 `start` with `target: {machine_id, session_id}`, 4.2): it is listed by `GET /api/v1/sessions?machine_id=` and in the assistant's conversations from the start (Persona's, idle, no line yet). The first instruction the call hands over (`POST …/messages` with a `voice-` id) is the conversation's first message and turn, and the conversation is titled when that turn ends, as one started with a typed message is after its first (docs/assistant/assistant.md "Chat titles"). A call that hands nothing over leaves the conversation empty and untitled in the list. Tests: `server/internal/assistant/start_voice_test.go` (plain, `defer_start` and `main`; listed; titled after the first turn) and `server/internal/modules/voice/empty_target_test.go` (a call bound to such a conversation, its first instruction the conversation's first line).
+
+**Press to connected (the web, `web/src/modules/voice/dialing.ts`, docs/web/web.md "Voice chat")**:
+
+1. **The press**, inside the click: the call's two AudioContexts are made (the browser's gesture), the call's code starts loading, and "Calling Persona…" shows over the box with a hang-up button (Cancel). The box waits while the call is on its way, so a typed first message never makes a second start beside it. Hung up, the call lets go of the box at once on `/persona/new`; on the main page only once its start is over and the page has read the main conversation it may have made, since a second main start would replace it (the empty one having taken what the old main conversation left). The page holds its box from what the voice module tells it (`calling`, from the press on; `open` itself holds nothing), so a page opened again while the call is on its way (the user left and came back) holds it too, and a module switched off meanwhile lets it go. The conversation page's own call button pressed meanwhile on another conversation, or a call asked for from elsewhere (an urgent call answered, a missed one called back), ends the call on its way as a new press does. A call live elsewhere is asked about and ended first, as from a conversation's page. If the user goes to another page meanwhile, the shell's live strip shows "Calling Persona…" with Cancel; when the conversation opens, the page moves to it and the call connects.
+2. **Opening the conversation**: the page starts it with its picks (core `starter.trailingAction` `open`: the same path as a typed first message, without the message, `web/src/views/assistant/start-conversation.ts`, a chunk the page asks for as it shows). It takes as long as the conversation's process needs to start on its computer: usually seconds, at most the start's own limits (the hub waits 110 s, the web follows a receipt up to 4 minutes). "Opening the conversation…" becomes "Still opening the conversation…" after 8 s. A refused start shows the page's failure card (without Retry: there is no message to send again; the call button calls again), closes the audio and leaves nothing calling. A start whose code does not load gets the same card. **Cancel** meanwhile stops the call, not the start: once the request is out, the hub opens the conversation all the same. The card says "Hanging up…" until the start is over, the page does not move, and the start writes nothing on it (no failure card, no quiet retry after Cancel). The conversation it opened is in the list, empty and untitled, on `/persona/new`; on the main page it is the main conversation now (it took what the old one left), and the page shows it once the assistant is read again.
+3. **Open**: the page moves to the conversation and only then asks for the call there (`lib/voice-request.ts` `requestVoiceCall(mid, sid, 30 s)`). The window counts from the conversation being open, not from the press, so a slow start never uses it up: the conversation's page has its full 30 s (a hand-off from elsewhere keeps 20 s) to read the new conversation's row and start. "Calling…" stays in the composer's place there, now "Connecting…".
+4. **The call**: the conversation's page, as soon as it can call (its row is in, the voice extension answers as before), takes the request and starts the call with the press's AudioContexts (`takeDialing`), so the press is the gesture even where a browser wants one for audio; the bar takes the place and connects as any call does. A page that cannot call there after all (its voice needs setting up, the conversation takes no messages) hangs up and says why at once: the voice button's own explanation, or "Voice isn't available in this chat". Not taken in 30 s for another reason, "Calling…" goes, the audio is closed, and a message says the call didn't start.
+
+Press to connected is therefore the conversation's start (the only part that varies much, now outside any hand-off window) plus the row reaching the page (the hub pushes it, and the page asks for it by id; normally under a second) plus the call's own connect from a conversation's page (model, socket, upstream; about a second or two).
+
+**Other clients**: iOS (`StarterComposer`'s `ShellComposerBar` has no `voice:` and `VoiceAvailability` answers `.noConversation` without a session; `OwnerCall` already shows "Calling…" before it resolves the main conversation), Android and HarmonyOS have no entry there yet; each follows with this contract in its own issue.

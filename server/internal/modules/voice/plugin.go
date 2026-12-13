@@ -53,6 +53,15 @@ type Plugin struct {
 	avatarDial  avatarDialer
 	// posters is the avatar's poster (avatar_poster.go; nil without an avatar).
 	posters *avatarPosters
+	// avatarLooks are the looks the avatar service's last session declared when it had more than one (nil: none
+	// known), which the upstream sessions of avatar calls declare change_look with; avatarExpressions the expressions
+	// it declared (nil: none known), which they declare avatar_expression with and are told to tag their replies with
+	// (avatar_controls.go). Both are kept in the data directory across restarts (avatar_controls_kept.go): kept guards
+	// the file, and keptNow is what it has for the configured service.
+	avatarLooks       atomic.Pointer[[]string]
+	avatarExpressions atomic.Pointer[[]string]
+	kept              sync.Mutex
+	keptNow           avatarKeptDeclared
 }
 
 func New(cfg Config, hubURL, hubToken string, logger *log.Logger) *Plugin {
@@ -66,6 +75,7 @@ func New(cfg Config, hubURL, hubToken string, logger *log.Logger) *Plugin {
 	if pl.posters != nil {
 		pl.posters.base = func() context.Context { return pl.stop } // Run sets stop: a request ends with the extension
 	}
+	pl.loadAvatarKept() // what the avatar service declared before this start, for the first call's first session
 	return pl
 }
 
@@ -258,7 +268,7 @@ func Run(ctx context.Context) error {
 		logger.Printf("tts: enabled (model %s, key set: %t)", tts.Model(), tts.Key() != "")
 	}
 	if av := cfg.Avatar(); av.Configured() {
-		logger.Printf("avatar: enabled (%s dialect, %d@%d, key set: %t)", av.dialect, av.maxSide, av.fps, av.key != "")
+		logger.Printf("avatar: enabled (%s dialect, %s, key set: %t)", av.dialect, av.video(), av.key != "")
 		pl.posters.refresh() // its poster, asked again from nothing each start: a settings change restarts the extension
 	}
 	if cfg.ArchiveMachine != "" {

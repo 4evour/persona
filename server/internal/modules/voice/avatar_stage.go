@@ -111,6 +111,22 @@ type avatarStage struct {
 	// poster is the poster's version the app was last told (ready.avatar, the avatar frame; "" none): a new one sends
 	// the avatar frame again (avatar_poster.go).
 	poster string
+	// video is the video's size the app was last told (ready.avatar, the avatar frame; zero: none); said is the size the
+	// last session that started said it sends (zero: it did not say); setting is avatar_video's <W>x<H> (zero: none).
+	video, said, setting avatarVideoSize
+	// ctl is what the current session's service declared it takes (avatar_controls.go; zero: nothing, and nothing is
+	// sent); ctlOff: it answered that it takes no controls (RPC error 1400), so none go to it any more; ctlSent: when
+	// the control messages of the last second went (at most avatarCtlPerSecond); asked: when the model last sent it an
+	// expression the user asked for (avatar_expression; zero: none), which the rule's next one does not replace.
+	ctl     avatarControls
+	ctlOff  bool
+	ctlSent []time.Time
+	asked   time.Time
+	// upLead is the opening of the upstream's reply under way, as its caption says it (a call without TTS whose
+	// service marks its replies), and upTag the expression tag its caption opened with ("" none), read for its
+	// expression (avatar_expression.go); upLeadDone: enough of it came.
+	upLead, upTag string
+	upLeadDone    bool
 }
 
 // avatarTurn is one reply pushed to the avatar.
@@ -132,6 +148,10 @@ type avatarTurn struct {
 	finished time.Time // the avatar's lk.playback_finished
 	answer   *time.Timer
 	drain    *time.Timer
+	// expr is the expression chosen for it, sent right before its stream opens (avatarOpenTurn); exprSet: it was chosen
+	// (or none was), once.
+	expr    string
+	exprSet bool
 	// For its log line.
 	firstVideo            time.Time
 	frames, dropped       int
@@ -139,9 +159,19 @@ type avatarTurn struct {
 	pushedLogged, settled bool
 }
 
-// newAvatarStage is the stage of a call that negotiated the avatar.
-func newAvatarStage() *avatarStage {
-	return &avatarStage{token: randomHex(16), state: avatarStarting}
+// newAvatarStage is the stage of a call that negotiated the avatar; setting is avatar_video's <W>x<H> (zero: none).
+func newAvatarStage(setting avatarVideoSize) *avatarStage {
+	return &avatarStage{token: randomHex(16), state: avatarStarting, setting: setting}
+}
+
+// expected is the video's size the app lays out by before its first frame: what the last session that started said it
+// sends, else the setting's <W>x<H>; zero when neither says (the app then lays out by the decoded frames, and assumes
+// a square before the first).
+func (a *avatarStage) expected() avatarVideoSize {
+	if a.said.known() {
+		return a.said
+	}
+	return a.setting
 }
 
 // randomHex is n random bytes in hex.
@@ -151,7 +181,7 @@ func randomHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
-// readyFrame is ready.avatar, with poster, the poster's version ("" none).
+// readyFrame is ready.avatar, with poster, the poster's version ("" none), and the video's expected size when known.
 func (a *avatarStage) readyFrame(poster string) map[string]any {
 	f := map[string]any{"state": a.state, "token": a.token}
 	if a.state == avatarOff && a.reason != "" {
@@ -159,6 +189,9 @@ func (a *avatarStage) readyFrame(poster string) map[string]any {
 	}
 	if a.poster = poster; poster != "" {
 		f["poster"] = poster
+	}
+	if a.video = a.expected(); a.video.known() {
+		f["video"] = a.video.frame()
 	}
 	return f
 }
@@ -222,6 +255,7 @@ var avatarUpGap = 1500 * time.Millisecond
 func (c *conversation) avatarUpReply(now time.Time) {
 	a := c.av
 	c.avatarEnd(0)
+	a.upLead, a.upTag, a.upLeadDone = "", "", false
 	if c.avatarRoutes() {
 		a.upRoute = avatarRouteAvatar
 		return
@@ -286,7 +320,8 @@ func (c *conversation) avatarState(state, reason string) {
 	c.sendApp(c.avatarFrame())
 }
 
-// avatarFrame is the avatar frame of the state as it is, with the poster's version as it is now (mu held).
+// avatarFrame is the avatar frame of the state as it is, with the poster's version as it is now and the video's
+// expected size when known (mu held).
 func (c *conversation) avatarFrame() map[string]any {
 	a := c.av
 	f := map[string]any{"type": "avatar", "state": a.state}
@@ -295,6 +330,9 @@ func (c *conversation) avatarFrame() map[string]any {
 	}
 	if a.poster = c.pl.posters.version(); a.poster != "" {
 		f["poster"] = a.poster
+	}
+	if a.video = a.expected(); a.video.known() {
+		f["video"] = a.video.frame()
 	}
 	return f
 }
@@ -371,7 +409,15 @@ func (c *conversation) avatarJoined(s int, began time.Time, link avatarLink, ev 
 	}
 	a.link, a.send, a.joined = link, newAvatarSender(link, ev, c.logf), time.Now()
 	a.first = time.AfterFunc(avatarFirstVideoMost, func() { c.avatarNoVideo(s) })
-	c.logf("avatar: session %d joined in %v", s, took)
+	sends := ""
+	if a.said = link.videoSize(); a.said.known() {
+		sends = ", video " + a.said.String()
+	}
+	c.logf("avatar: session %d joined in %v%s", s, took, sends)
+	c.avatarCtlJoined(s, link)
+	if c.started && a.expected() != a.video {
+		c.sendApp(c.avatarFrame()) // the size the app lays out by, before the session's first frame: the state is unchanged
+	}
 }
 
 // avatarEventsFor are session s's callbacks.
@@ -417,6 +463,8 @@ func (c *conversation) avatarStopLocked(reason string, flush bool) {
 	}
 	a.clearing, a.clearTimer, a.tail, a.tailUntil, a.clearAt = 0, nil, 0, time.Time{}, time.Time{}
 	a.keyOwed, a.lastKey = false, time.Time{}
+	// The next session declares its own controls.
+	a.ctl, a.ctlOff, a.ctlSent, a.asked = avatarControls{}, false, nil, time.Time{}
 	outcome := "dropped" // the call pauses or ends
 	if flush {
 		outcome = "the avatar went away"
@@ -504,8 +552,9 @@ func (c *conversation) avatarPush(tts uint64, pcm []byte, now time.Time) bool {
 		if tts == 0 {
 			a.up = t
 		}
+		c.avatarExpressNew(t)
 		if !t.waiting {
-			a.send.add(avatarOp{kind: opOpen, turn: t, rate: t.rate})
+			c.avatarOpenTurn(t)
 		}
 	}
 	b := bytes.Clone(pcm)
@@ -677,7 +726,7 @@ func (c *conversation) avatarCleared(s int, k uint64, answered bool) {
 			continue // they all waited; one that went already must not go twice
 		}
 		t.waiting, t.first = false, now
-		a.send.add(avatarOp{kind: opOpen, turn: t, rate: t.rate})
+		c.avatarOpenTurn(t)
 		for _, b := range t.held {
 			a.send.add(avatarOp{kind: opWrite, turn: t, pcm: b})
 		}

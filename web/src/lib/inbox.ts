@@ -425,23 +425,6 @@ export function docTypeName(type?: string): string {
   }
 }
 
-/** Who wrote what: the row's line under the summary (or its second line before triage); `preview` is the hub's
- * translation of a foreign mail's when it is shown. */
-export function fromLine(it: InboxItem, preview?: string): string {
-  if (it.source === "assistant") return it.preview; // the assistant's own row: the tag already says who, so no "Assistant:" prefix
-  if (it.doc) return `${docTypeName(it.doc.type)} · ${it.preview}`; // the preview names who: "<name> mentioned you"
-  if (it.moment) return t("lib-inbox.sender_line", { sender: it.sender ?? "", text: it.preview });
-  if (it.connector) {
-    // example-org/example-repo#12 · bob: please take a look (full-width colon)
-    const who = [it.sender ?? "", it.preview].filter(Boolean).join(t("lib-inbox.sender_separator"));
-    return [connectorReference(it) ?? "", who].filter(Boolean).join(" · ");
-  }
-  if (preview && it.sender) return t("lib-inbox.sender_line", { sender: it.sender, text: preview });
-  // a Feishu direct chat's title already is the sender
-  if (!it.sender || (isLark(it) && it.lark && !it.lark.is_group)) return it.preview;
-  return t("lib-inbox.sender_line", { sender: it.sender, text: it.preview });
-}
-
 /** The mail's IMAP folder. The default inbox needs no label. */
 export function sourceMailbox(it: InboxItem): string | undefined {
   const mailbox = it.mail?.mailbox;
@@ -977,6 +960,10 @@ let stopWatching: (() => void) | undefined;
 let deferredRead: { promise: Promise<void>; launch: () => void } | undefined;
 let inFlight: Promise<void> | null = null;
 let again = false;
+// A push can wait for a visible tab. An explicit read still runs in the background.
+let hinted = false;
+const hidden = () => globalThis.document?.visibilityState === "hidden";
+const readDue = () => again || (hinted && !hidden());
 let fullInbox = false;
 
 /** The hub's last list as it came (before the marks were laid over it) and what names it: its cursor, so a reload asks
@@ -993,9 +980,20 @@ let deltaRetry: { at: number; delay: number } | undefined;
 
 function start() {
   if (stopWatching) return;
-  const stopInbox = onHubEvent("inbox", () => void reloadInbox());
-  const stopHello = onHubEvent("hello", (msg) => !isResumed(msg) && void reloadInbox()); // resumed: the missed inbox pushes are replayed
-  stopWatching = () => { stopInbox?.(); stopHello?.(); };
+  const tab = globalThis.document;
+  const flush = () => { if (!inFlight && readDue()) void reloadInbox(); };
+  const hint = () => {
+    hinted = true;
+    flush();
+  };
+  const stopInbox = onHubEvent("inbox", hint);
+  const stopHello = onHubEvent("hello", (msg) => !isResumed(msg) && hint()); // resumed: the missed inbox pushes are replayed
+  tab?.addEventListener("visibilitychange", flush);
+  stopWatching = () => {
+    stopInbox?.();
+    stopHello?.();
+    tab?.removeEventListener("visibilitychange", flush);
+  };
   if (fullInbox || !isMainFirstScreenPending()) {
     void reloadInbox();
     return;
@@ -1050,7 +1048,8 @@ export function reloadInbox(): Promise<void> {
     set({ loading: true });
     try {
       do {
-        again = false;
+        const coveringHiddenHint = hinted && hidden();
+        again = hinted = false;
         const seq = beginList();
         const full = fullInbox;
         try {
@@ -1086,13 +1085,13 @@ export function reloadInbox(): Promise<void> {
           if (list) set({ items: keepSameItems(state.items, withPending(list.items, seq)), triage: list.triage, storedSources: list.storedSources, loaded: true, fullPending: false, error: "",
             uncertainReplies: replyHintsAfterRead(status === 304 ? [] : r.items ?? [], observed) });
         } catch (e) {
-          if (full === fullInbox) throw e;
+          // A failed GET cannot cover a hidden hint or a push that arrived during the read.
+          if (coveringHiddenHint) hinted = true;
+          if (full === fullInbox) set({ error: errorText(e), loaded: true });
         } finally {
           endList(seq);
         }
-      } while (again);
-    } catch (e) {
-      set({ error: errorText(e), loaded: true });
+      } while (readDue());
     } finally {
       set({ loading: false });
       inFlight = null;
@@ -1461,27 +1460,44 @@ export function bulkMessage(action: BulkAction | boolean, r: BulkResult): string
 /** What the managers answered, put together, and the items of those that did not answer (with why). */
 type BulkOutcome = { result: BulkResult; failed: { items: InboxItem[]; error: unknown }[] };
 
+/** The most items one bulk request carries: a hub from before #31188 refuses more (413 "too many items in one
+ * request"), so a manager's share goes out in requests of at most this many, as Android's does. */
+export const BULK_BATCH = 1000;
+
 /** One bulk request. A hub from before /api/v1/inbox/bulk (404 / 405) gets it the old way (POST /api/v1/inbox/done):
  * it has no Dismiss, so Clean up all there files the items as done (done_by=user), which still clears them out of the list. */
 async function bulkRequest(action: BulkAction, targets: InboxItem[]): Promise<BulkOutcome> {
   // Each manager files its own items (the merged list stamps them; the hub sends /inbox/bulk to the manager the request
-  // names, docs/protocol/protocol.md "Per-manager routing"): one request per manager, the answers put together, each one's items
-  // and skips stamped with its manager (it answers unstamped) so the same id of two managers stays apart. One manager
-  // failing (offline) leaves the others' done.
+  // names, docs/protocol/protocol.md "Per-manager routing"): its requests one after another, at most BULK_BATCH items in
+  // each, the answers put together, each one's items and skips stamped with its manager (it answers unstamped) so the same
+  // id of two managers stays apart. A request failing (a manager offline) leaves the others' done and keeps its own items.
   const byManager = new Map<string, InboxItem[]>();
   for (const it of targets) {
     const m = otherManager(it.manager) ?? "";
-    byManager.set(m, [...(byManager.get(m) ?? []), it]);
+    const list = byManager.get(m);
+    if (list) list.push(it);
+    else byManager.set(m, [it]);
   }
-  const groups = [...byManager];
-  const settled = await Promise.allSettled(groups.map(([m, list]) => bulkOne(action, list, m || undefined)));
+  type Sent = { items: InboxItem[] } & ({ ok: true; answer: BulkResult } | { ok: false; error: unknown });
+  const sent = (await Promise.all([...byManager].map(async ([m, list]) => {
+    const out: Sent[] = [];
+    for (let i = 0; i < list.length; i += BULK_BATCH) {
+      const items = list.slice(i, i + BULK_BATCH);
+      try {
+        out.push({ items, ok: true, answer: await bulkOne(action, items, m || undefined) });
+      } catch (error) {
+        out.push({ items, ok: false, error });
+      }
+    }
+    return out;
+  }))).flat();
   const answers: BulkResult[] = [];
   const failed: BulkOutcome["failed"] = [];
-  settled.forEach((s, i) => {
-    if (s.status === "rejected") return void failed.push({ items: groups[i][1], error: s.reason });
+  sent.forEach((s) => {
+    if (!s.ok) return void failed.push({ items: s.items, error: s.error });
     // whose each answered item is: the manager asked (its own items carry their stamp; the default's may have none)
-    const own = new Map(groups[i][1].map((it) => [it.id, it.manager]));
-    const r = s.value;
+    const own = new Map(s.items.map((it) => [it.id, it.manager]));
+    const r = s.answer;
     answers.push({
       changed: (r.changed ?? []).map((it) => (it.manager || !own.get(it.id) ? it : { ...it, manager: own.get(it.id) })),
       unchanged: r.unchanged ?? [],
@@ -1510,9 +1526,10 @@ async function bulkOne(action: BulkAction, targets: InboxItem[], manager: string
 }
 
 /** Clean up all (the view's open items), Mark all as seen / Clear all (a section), and their Undo: one request for
- * them all, each with the version it was listed at, so the hub leaves one that took new messages since open (it goes
- * back here too, and the list is pulled again). Shown at once; a failure puts them all back. Filing ends with "Undo" on
- * the toast. `action` true / false is done / reopen. */
+ * them all (per manager, at most BULK_BATCH items in each), each with the version it was listed at, so the hub leaves
+ * one that took new messages since open (it goes back here too, and the list is pulled again). Shown at once; a
+ * failure puts them all back, and a failed batch its own items. Filing ends with "Undo" on the toast. `action` true /
+ * false is done / reopen. */
 export async function setAllDone(items: InboxItem[], action: BulkAction | boolean, undoable = true): Promise<void> {
   const a: BulkAction = action === true ? "done" : action === false ? "reopen" : action;
   const done = a !== "reopen";
@@ -1788,7 +1805,7 @@ export function resetInboxForTests() {
   deferredRead = undefined;
   fullInbox = false;
   inFlight = null;
-  again = false;
+  again = hinted = false;
   lastList = null;
   deltaRetry = undefined;
   pendingDone.clear();

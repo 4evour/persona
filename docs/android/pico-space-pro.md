@@ -5,6 +5,8 @@ Persona supports PICO Space Pro (PICO OS 6 / Android 16 / B3110) through two coo
 1. **Native Spatial APK (`android/spacepro`)**: Kotlin + Jetpack Spatial Compose (PICO Spatial BOM `6.3.4`), `compileSdk = 37` (for the Android App Functions library), `targetSdk = 35` (so PICO OS 6 behaviour changes are not opted in), `arm64-v8a`, 16 KB ELF page alignment (`0x4000`), layered 3D launcher icon (`PXRC-Package-R1001`), and `android/spacepro/vibelab.yaml` publishing config.
 2. **WebSpatial React 2.0 (`web/`)**: Progressive spatial upgrade powered by `@webspatial/react-sdk@2.0.0` and `@webspatial/core-sdk@2.0.0` for PICO OS 6 Chromium M138 (`WebRouterActivity`), with zero static SDK weight on 2D browsers and automatic graceful fallback.
 
+A separate prototype, the Persona Spatial Cockpit (`pico/spatial-cockpit/README.md`), explores directional alerts, 3D status orbs and gaze-plus-pinch approvals for people running several Agents. It has its own Gradle build and does not change `android/spacepro`.
+
 ## Product positioning and spatial UX
 
 Both tracks preserve Persona's highest-priority product rules and follow PICO OS 6 spatial design guidelines (Cloud Crystal adaptive materials, ~1.75 m reading comfort, avoiding nested glass panels and hover noise):
@@ -236,7 +238,7 @@ You can also preview spatial CSS and multi-window affordances in a desktop brows
 
 ### 1. Regenerate layered 3D launcher icons (`PXRC-Package-R1001`)
 
-When updating the 1024 × 1024 background and foreground icon layers, regenerate the layer PNGs, their SDF maps and the `icon_3d_list` / `icon_sdf_list` arrays with PICO's official spatial icon tooling (see the PICO developer documentation for the current tool and its options), and replace the files under `android/spacepro/src/main/res/` in place.
+When updating the three 1024 × 1024 icon layers, regenerate the layer PNGs, their SDF maps and the `icon_3d_list` / `icon_sdf_list` arrays with PICO's official spatial icon tooling (see the PICO developer documentation for the current tool and its options), and replace the files under `android/spacepro/src/main/res/` in place.
 
 Confirm `array/icon_3d_list`, `array/icon_sdf_list`, `icon_3d_layer_{0,1,2}.png`, `icon_3d_sdf_{0,1,2}.png`, and `mipmap-xxxhdpi/ic_spatial_launcher.png` are present in the release APK via `aapt2 dump resources`.
 

@@ -466,44 +466,36 @@ func TestFeishuCardOfAnEndedQuestionIsNotLeftOpen(t *testing.T) {
 	})
 }
 
-// A run keeps its answer until the hub takes it: the hub not answering where the channel is, or the send failing, is
-// tried again with the same ref.
+// A run keeps its answer until the hub takes it: the hub not answering where the channel is, the channel not listed for
+// now (its extension between two starts) or the send failing is tried again with the same ref. A channel that stays
+// away is given up on after channelAnswerTries, and the log says the answer was not sent: never dropped unsaid (#31323).
 func TestChannelAnswerWaitsForTheHub(t *testing.T) {
-	f := newFakeHub().withMachine()
-	down := true
-	f.answerApp(AppChannels, ChannelsList, func(json.RawMessage) (any, error) {
-		if down {
-			return nil, errors.New("the hub is restarting")
+	// away: the hub's error for the list, nil for a list without the channel; the last one never comes back.
+	for i, away := range []error{errors.New("the hub is restarting"), nil, nil} {
+		back := i < 2
+		f := newFakeHub().withMachine()
+		sent := exampleChannelSink(f, 0)
+		f.answerApp(AppChannels, ChannelsList, func(json.RawMessage) (any, error) { return map[string]any{}, away })
+		s := newTestService(t, f)
+		logged, now := logCounter(s), time.Now()
+		s.chans.now = func() time.Time { return now }
+		r := &channel.Run{ID: "examplechat_m1", Channel: "examplechat", MachineID: "server", SessionID: "c1", ReplyTo: "m1", Base: 3, Started: now}
+		liveRun(s, r, &chanLive{})
+		s.finishChannelRun(r, &channel.Result{Answer: "answer"})
+		if n := len(s.channelRuns("examplechat")); n != 1 || len(*sent) != 0 || logged("where to answer") != 1 || logged("trying again") != 1 {
+			t.Fatalf("%d (%v), away: %d runs, sent %v, %d lines", i, away, n, *sent, logged("where to answer"))
 		}
-		return map[string]any{"channels": []channel.View{{ID: "examplechat", Name: "Example Chat", Kind: channel.KindIM, Source: channel.SourcePlugin,
-			Installed: true, State: channel.StateConnected}}}, nil
-	})
-	var sent []map[string]any
-	f.answerApp(AppChannels, ChannelsSend, func(p json.RawMessage) (any, error) {
-		var m map[string]any
-		_ = json.Unmarshal(p, &m)
-		sent = append(sent, m)
-		return map[string]any{}, nil
-	})
-	s := newTestService(t, f)
-	r := &channel.Run{ID: "examplechat_m1", Channel: "examplechat", MachineID: "server", SessionID: "c1", ReplyTo: "m1", Base: 3, Started: time.Now()}
-	prog := &chanLive{mu: newChanMutex(), checking: newChanMutex(), done: make(chan struct{})}
-	s.chans.mu.Lock()
-	s.loadChannelStateLocked(context.Background())
-	s.chans.st.Runs = append(s.chans.st.Runs, r)
-	s.chans.live = map[string]*chanLive{r.ID: prog}
-	s.chans.mu.Unlock()
-	s.finishChannelRun(r, &channel.Result{Answer: "答案"})
-	if n := len(s.channelRuns("examplechat")); n != 1 || len(sent) != 0 {
-		t.Fatalf("with the hub away: %d runs, sent %v", n, sent)
-	}
-	f.mu.Lock()
-	down = false
-	f.mu.Unlock()
-	s.forgetChannelList()
-	s.finishChannelRun(r, &channel.Result{Answer: "答案"})
-	if n := len(s.channelRuns("examplechat")); n != 0 || len(sent) != 1 || sent[0]["ref"] != "examplechat_m1:3" || sent[0]["text"] != "答案" {
-		t.Fatalf("back: %d runs, sent %v", n, sent)
+		if back {
+			sent = exampleChannelSink(f, 0)
+			s.forgetChannelList()
+		}
+		now = now.Add(channelAnswerTries)
+		s.finishChannelRun(r, &channel.Result{Answer: "answer"})
+		delivered := len(*sent) == 1 && (*sent)[0]["ref"] == "examplechat_m1:3" && (*sent)[0]["text"] == "answer"
+		gaveUp := logged("where to answer: no channel; giving up on it: its answer (6 bytes) is not sent") == 1
+		if n := len(s.channelRuns("examplechat")); n != 0 || delivered != back || gaveUp == back {
+			t.Fatalf("%d (%v), after: %d runs, sent %v, gave up %v", i, away, n, *sent, gaveUp)
+		}
 	}
 }
 
@@ -535,7 +527,7 @@ func TestBusDeltasAreTakenTogether(t *testing.T) {
 // found, the answer's cut item read whole.
 func TestReadTurnOverTheBus(t *testing.T) {
 	f := newFakeHub().withMachine()
-	h := &pagedHub{fakeHub: f, page: 2, full: map[string]string{"a4": "the whole answer"}, items: []proto.Item{
+	h := &pagedHub{Hub: f, page: 2, full: map[string]string{"a4": "the whole answer"}, items: []proto.Item{
 		{ID: "u1", Seq: 1, Role: "user", Kind: proto.KindText, Text: "earlier"},
 		{ID: "u2", Seq: 2, Role: "user", Kind: proto.KindText, Text: "ours", ClientMsgID: "wechat-1"},
 		{ID: "t3", Seq: 3, Role: "assistant", Kind: proto.KindToolUse},
@@ -924,7 +916,7 @@ func TestHeldRunsNextTurnStartsItsCountsAgain(t *testing.T) {
 // slowReactHub is a fake hub on which putting the "OnIt" reaction on message slow takes a while (Feishu slow to
 // answer, as it is now and then).
 type slowReactHub struct {
-	*fakeHub
+	Hub
 	slow string
 }
 
@@ -936,7 +928,7 @@ func (h slowReactHub) AppCall(ctx context.Context, p AppCall) (json.RawMessage, 
 			time.Sleep(300 * time.Millisecond)
 		}
 	}
-	return h.fakeHub.AppCall(ctx, p)
+	return h.Hub.AppCall(ctx, p)
 }
 
 // Messages sent to the bot one right after another go into the conversation in the order they came, and the one
@@ -954,7 +946,7 @@ func TestFeishuMessagesGoInInTheOrderTheyCame(t *testing.T) {
 	})
 	f.answerApp(AppFeishu, FeishuUnreact, func(json.RawMessage) (any, error) { return map[string]any{}, nil })
 	st := &memStore{}
-	s := withSettings(t, f, New(Options{Hub: slowReactHub{fakeHub: f, slow: "om_1"}, Store: func() Store { return st }, Logf: testLogf(t)}))
+	s := withSettings(t, f, New(Options{Hub: slowReactHub{Hub: f, slow: "om_1"}, Store: func() Store { return st }, Logf: testLogf(t)}))
 	ctx := context.Background()
 	for _, m := range []struct{ id, text string }{{"om_1", "一"}, {"om_2", "二"}, {"om_3", "三"}} {
 		raw, _ := json.Marshal(map[string]any{"message": map[string]any{"message_id": m.id, "chat_id": "oc_1", "chat_type": "p2p",
@@ -1094,7 +1086,7 @@ func TestFeishuMessageNotHandledPassesTheTurnOn(t *testing.T) {
 
 // stuckHub is a fake hub on which downloading message stuck's picture does not answer until let go.
 type stuckHub struct {
-	*fakeHub
+	Hub
 	stuck   string
 	letGo   chan struct{}
 	pending chan struct{}
@@ -1113,7 +1105,7 @@ func (h stuckHub) AppCall(ctx context.Context, p AppCall) (json.RawMessage, erro
 			return nil, errors.New("too slow")
 		}
 	}
-	return h.fakeHub.AppCall(ctx, p)
+	return h.Hub.AppCall(ctx, p)
 }
 
 // A message stuck before it goes into the conversation (a picture slow to download) holds the next one up only so
@@ -1125,7 +1117,7 @@ func TestFeishuStuckMessageHoldsTheNextOnlySoLong(t *testing.T) {
 	f.answerApp(AppFeishu, FeishuReact, func(json.RawMessage) (any, error) { return map[string]any{"reaction_id": "rx"}, nil })
 	f.answerApp(AppFeishu, FeishuUnreact, func(json.RawMessage) (any, error) { return map[string]any{}, nil })
 	f.answerApp(AppFeishu, FeishuText, func(json.RawMessage) (any, error) { return map[string]any{}, nil })
-	h := stuckHub{fakeHub: f, stuck: "om_pic", letGo: make(chan struct{}), pending: make(chan struct{})}
+	h := stuckHub{Hub: f, stuck: "om_pic", letGo: make(chan struct{}), pending: make(chan struct{})}
 	defer close(h.letGo)
 	st := &memStore{}
 	s := withSettings(t, f, New(Options{Hub: h, Store: func() Store { return st }, Logf: testLogf(t)}))
@@ -1151,7 +1143,7 @@ func TestFeishuStuckMessageHoldsTheNextOnlySoLong(t *testing.T) {
 // one answer still holds the first message's answer (#4746).
 func TestNewConversationsFirstMessageFoldedIsAnswered(t *testing.T) {
 	f := newFakeHub().withMachine()
-	h := &pagedHub{fakeHub: f, page: 3, items: []proto.Item{
+	h := &pagedHub{Hub: f, page: 3, items: []proto.Item{
 		{ID: "u1", Seq: 1, Role: "user", Kind: proto.KindText, Text: "first"},
 		{ID: "t2", Seq: 2, Role: "assistant", Kind: proto.KindToolUse, ToolName: "Bash"},
 		{ID: "a3", Seq: 3, Role: "assistant", Kind: proto.KindText, Text: "first answer"},

@@ -146,6 +146,16 @@ type assistantKeeper struct {
 	recoveryOwners map[string]*Node              // each kept process's previous Node, holding any recovery under its mu
 	fallbacks      map[string]*assistantFallback // the conversations' holds on a fallback (assistant_fallback_hold.go)
 	unavailable    map[string]time.Time          // models a recovery found the gateway does not serve, by launcher
+
+	// writeSeed says the policy handed to the next connection is one taken from the record (write_boundary_seed.go),
+	// so that connection still checks it against its manager; larkCfgFetched, that what it holds came from a fetch.
+	writeSeed      writeSeedState
+	larkCfgFetched bool
+
+	// writeLaunchKept is the boundaries kept for replacements of the Claude and Codex processes that ended
+	// (Node.writeLaunchKept), handed to the next connection's Node.
+	writeLaunchKept map[string]proto.AssistantWriteBoundary
+
 	// gp is the process's gate proxy: the conversations kept hold their addresses at it (Node.gates, gateproxy.go).
 	gp *gateProxy
 	// larkCfg is deny-only command metadata handed to the next connection, never the previous connection's allow rules.
@@ -164,12 +174,17 @@ func (k *assistantKeeper) keep(owner *Node, procs map[string]*assistantProc) (st
 	defer k.mu.Unlock()
 	// handOverAssistants holds owner.mu. Preserve recognition of existing gate and CLI commands, but none of their allows.
 	k.larkCfg, k.larkCfgKept = denyAssistantLark(owner.larkCfg), true
+	k.writeSeed = owner.writeSeed
+	k.larkCfgFetched = owner.larkCfgFetched
+	// A copy: a start of owner's still under way (it may be waiting for the policy) reads owner's own.
+	k.writeLaunchKept = mergeWriteLaunchKept(k.writeLaunchKept, owner.writeLaunchKept)
 	for id, p := range procs {
 		if (p.agent == "claude" || p.agent == "codex" || p.agent == traexAgent) && p.attributable() {
 			k.procs[id] = p
 			k.recoveryOwners[id] = owner
 		} else {
 			k.rememberPendingTaskStopLocked(p)
+			k.writeLaunchKept = keptWriteLaunchPolicy(k.writeLaunchKept, p)
 			stop = append(stop, p)
 			delete(k.recoveryOwners, id)
 		}
@@ -213,14 +228,24 @@ func (k *assistantKeeper) adopt(n *Node) []*assistantProc {
 	recoveryOwners := maps.Clone(k.recoveryOwners)
 	fallbacks, unavailable := k.fallbacks, k.unavailable
 	k.fallbacks, k.unavailable = nil, nil
-	larkCfg, larkCfgKept := k.larkCfg, k.larkCfgKept
-	k.larkCfg, k.larkCfgKept = proto.AssistantLark{}, false
+	larkCfg, larkCfgKept, seed, fetched := k.larkCfg, k.larkCfgKept, k.writeSeed, k.larkCfgFetched
+	k.larkCfg, k.larkCfgKept, k.writeSeed, k.larkCfgFetched = proto.AssistantLark{}, false, writeSeedState{}, false
 	k.mu.Unlock()
 	if larkCfgKept {
 		n.mu.Lock()
 		n.larkCfg = larkCfg
+		switch {
+		case n.writeSeed.active && (seed.active || larkCfg.WriteBoundary.IsZero()):
+			// This Node's own reading of the record is the fresher one, and a connection that held none drops nothing.
+			n.larkCfg.WriteBoundary = n.writeSeed.policy
+		case seed.active: // still the record's: checked against this connection's manager too
+			n.writeSeed = seed
+		default:
+			n.writeSeed = writeSeedState{} // this process's own last fetched policy goes first
+		}
 		n.larkCfgAt, n.larkCfgTryAt = time.Time{}, time.Time{}
-		n.larkCfgInvalid = true
+		n.larkCfgFetched = fetched
+		n.larkCfgInvalid = fetched || !n.writeSeed.active // as invalidateAssistantLarkLocked
 		n.larkCfgGen++
 		n.mu.Unlock()
 	}
@@ -259,6 +284,7 @@ func (k *assistantKeeper) adopt(n *Node) []*assistantProc {
 		if k.procs[id] != p || !p.attributable() {
 			if k.procs[id] == p {
 				k.rememberPendingTaskStopLocked(p)
+				n.writeLaunchKept = keptWriteLaunchPolicy(n.writeLaunchKept, p)
 				delete(k.procs, id)
 				delete(k.recoveryOwners, id)
 			}
@@ -289,6 +315,7 @@ func (k *assistantKeeper) adopt(n *Node) []*assistantProc {
 		installed := n.installAdoptedLocked(id, p, r)
 		if !installed {
 			k.rememberPendingTaskStopLocked(p)
+			n.writeLaunchKept = keptWriteLaunchPolicy(n.writeLaunchKept, p)
 		}
 		delete(k.procs, id)
 		delete(k.recoveryOwners, id)
@@ -309,6 +336,12 @@ func (k *assistantKeeper) adopt(n *Node) []*assistantProc {
 		}
 	}
 	n.mu.Lock()
+	k.mu.Lock()
+	// Last, so a process that exited while this ran (forget) is in it too.
+	// The keeper's, from this process's own connections, goes first over what the new Node read from the record.
+	n.writeLaunchKept = mergeWriteLaunchKept(k.writeLaunchKept, n.writeLaunchKept)
+	k.writeLaunchKept = nil
+	k.mu.Unlock()
 	n.adoptedFailures = append(n.adoptedFailures, resume...)
 	n.mu.Unlock()
 	return out
@@ -374,6 +407,7 @@ func (k *assistantKeeper) forget(p *assistantProc) {
 	defer k.mu.Unlock()
 	if k.procs[p.id] == p {
 		k.rememberPendingTaskStopLocked(p)
+		k.writeLaunchKept = keptWriteLaunchPolicy(k.writeLaunchKept, p)
 		delete(k.procs, p.id)
 		delete(k.recoveryOwners, p.id)
 	}

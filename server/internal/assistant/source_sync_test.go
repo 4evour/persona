@@ -5,11 +5,46 @@ package assistant
 import (
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/connectorwire"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
+
+// syncHostExt is what sourceSyncLoop asks of the extension host.
+type syncHostExt interface {
+	ExtensionTools
+	sourceSyncQueue
+	Started() <-chan struct{}
+}
+
+type abortingSyncHost struct {
+	syncHostExt
+	stopped chan struct{}
+}
+
+func (host abortingSyncHost) Stopped() <-chan struct{} { return host.stopped }
+
+func TestSourceSyncLoopExitsBeforeHostReady(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		host := abortingSyncHost{new(extmgr.Manager), make(chan struct{})}
+		service := &Service{hub: &BusHub{out: newOutbox(new(db.DB))}, ext: host}
+		exited := false
+		go func() { service.sourceSyncLoop(t.Context()); exited = true }()
+		synctest.Wait()
+		if exited {
+			t.Fatal("did not wait for the host")
+		}
+		close(host.stopped)
+		synctest.Wait()
+		if !exited {
+			t.Fatal("still waiting for an aborted host")
+		}
+	})
+}
 
 func TestSourceSyncSnapshotReadsCurrentOutage(t *testing.T) {
 	ctx := t.Context()
