@@ -28,15 +28,16 @@ let pageInset = 32
 
 // The page: the web's framed main panel (6 pt of canvas on the top, trailing and bottom edges, a hairline and 14 pt
 // corners) with a 56 pt header (title, optional subtitle, trailing actions) above the content.
-component Page(title, subtitle = "") {
+// compact: a chat's one-line header (40 pt, 13.5 medium, no subtitle). The default stays the 56 pt header.
+component Page(title, subtitle = "", compact = false) {
     VStack(spacing: 0, alignment: .leading) {
         VStack(spacing: 0, alignment: .leading) {
             HStack(spacing: 8) {
-                Text(title).font(size: 14, weight: .semibold).color(cInk).lineLimit(1)
-                if subtitle != "" { Text(subtitle).font(size: 12).color(cInk3).lineLimit(1) }
+                Text(title).font(size: compact ? 13.5 : 14, weight: compact ? .medium : .semibold).color(cInk).lineLimit(1)
+                if !compact && subtitle != "" { Text(subtitle).font(size: 12).color(cInk3).lineLimit(1) }
                 Spacer()
                 slot actions { Spacer().frame(width: 1, height: 1) }
-            }.padding(h: 16).frame(height: 56).fillWidth().border(cLine, bottom: 1)
+            }.padding(h: 16).frame(height: compact ? 40 : 56).fillWidth().border(cLine, bottom: 1)
             content
         }.background(cPage).cornerRadius(14).border(cLine, 1).clip().fillWidth().fillHeight()
     }.padding(top: 6, trailing: 6, bottom: 6).background(cCanvas).fillWidth().fillHeight()

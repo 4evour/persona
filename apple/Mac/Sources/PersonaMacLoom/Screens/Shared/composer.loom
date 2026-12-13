@@ -1,0 +1,50 @@
+// The chat composer's card, shared by a session, a Persona chat and new chat (web/src/views/chat/Composer.tsx): a
+// bordered card, the field, a "+" that opens the web page, read-only permission and model chips, and a round send
+// button. The pickers, attachments and the microphone stay on the web page. Colours match the prelude tokens.
+
+func composerInk() = color(light: "#111113", dark: "#F5F5F7")
+func composerInk2() = color(light: "#505059", dark: "#A3A3AB")
+func composerInk3() = color(light: "#5A5A63", dark: "#92929B")
+func composerSurface() = color(light: "#FFFFFF", dark: "#161618")
+func composerLine() = color(light: "#E4E4E9", dark: "#202024")
+func composerField() = color(light: "#EFEFF3", dark: "#1B1B1E")
+func composerPage() = color(light: "#F7F7F9", dark: "#111113")
+
+func modeLabel(mode) = mode == "acceptEdits" ? l10n("Composer.Mode.AcceptEdits") : mode == "plan" ? l10n("Composer.Mode.Plan")
+    : mode == "bypassPermissions" ? l10n("Composer.Mode.Bypass") : mode == "default" ? l10n("Composer.Mode.Default") : ""
+
+func contextStatus(tokens, window) {
+    if (tokens ?? 0) <= 0 { return "" }
+    if (window ?? 0) > 0 { return l10n("Composer.ContextShare", compact(tokens), round(min(100, tokens / window * 100))) }
+    return l10n("Composer.Context", compact(tokens))
+}
+
+component ComposerChip(text) {
+    HStack(spacing: 4) {
+        Text(text).font(size: 12).color(composerInk2()).lineLimit(1)
+        Image("chevron.down").frame(width: 8, height: 8).color(composerInk3())
+    }.padding(h: 8).frame(height: 26).background(composerField()).cornerRadius(8)
+}
+
+// draft is the screen's text binding. enabled: the send button is live. plus opens the web page (the screen handles
+// composerPlus). mode and model are read-only labels; status is the line under the card (folder, context).
+component Composer(placeholder, draft, enabled, attachLabel, mode = "", model = "", status = "") {
+    VStack(spacing: 0, alignment: .leading) {
+        VStack(spacing: 8, alignment: .leading) {
+            TextField(placeholder, text: draft).onTap { emit("send") }.lineLimit(6).font(size: 14).fillWidth()
+                .accessibilityLabel(placeholder).id("composer")
+            HStack(spacing: 8) {
+                Button { Image("plus").frame(width: 14, height: 14).color(composerInk2()) }
+                    .frame(width: 26, height: 26).cornerRadius(13)
+                    .onTap { emit("composerPlus") }.accessibilityLabel(attachLabel).tooltip(attachLabel).id("attach")
+                if mode != "" { ComposerChip(text: mode) }
+                Spacer()
+                if model != "" { ComposerChip(text: model) }
+                Button { Image("arrow.up").frame(width: 13, height: 13).color(enabled ? composerPage() : composerInk3()) }
+                    .frame(width: 28, height: 28).background(enabled ? composerInk() : composerField()).cornerRadius(14)
+                    .disabled(!enabled).onTap { emit("send") }.accessibilityLabel(l10n("Action.Send")).id("send")
+            }
+        }.padding(leading: 14, trailing: 14, top: 12, bottom: 10).fillWidth().background(composerSurface()).border(composerLine(), 1).cornerRadius(16)
+        if status != "" { Text(status).font(size: 12).color(composerInk3()).lineLimit(1).padding(top: 6, leading: 4) }
+    }.fillWidth()
+}

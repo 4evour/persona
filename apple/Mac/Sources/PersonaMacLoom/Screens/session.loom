@@ -7,6 +7,7 @@ import scroll
 import time
 import "./Shared/chat.loom"
 import "./Shared/cards.loom"
+import "./Shared/composer.loom"
 
 // An id as one path segment, or as one query value: reserved characters escaped so it cannot split the path or the
 // query (docs/protocol/deep-links.md: an id holding "/" is one escaped segment). Other characters the host escapes.
@@ -67,6 +68,17 @@ func fieldValue(i) = [field0, field1, field2, field3][i]
 func fieldsFilled(c) = count(filter(range(min(count(c.fields ?? []), 4)), i => c.fields[i].optional != true && trim(fieldValue(i)) == "")) == 0
 func fieldValues(c) = jsonParse("{" + join(map(slice(c.fields ?? [], 0, 4), (f, i) => "\(jsonEncode(f.key)):\(jsonEncode(fieldValue(i)))"), ",") + "}")
 func rows() = chatRows(items, working, info.cwd, hasMore)
+func leafName(p) {
+    let parts = filter(split(homePath(p), "/"), s => s != "")
+    return last(parts) ?? ""
+}
+func sessionStatus() = join(filter([leafName(info.cwd ?? ""), contextStatus(info.context_tokens, info.context_window)], s => s != ""), " · ")
+func sessionModel() {
+    let launcher = info.launcher ?? ""
+    let model = info.model ?? ""
+    if launcher != "" && model != "" { return "\(launcher) · \(model)" }
+    return launcher != "" ? launcher : model
+}
 
 on appear() {
     // live items reach hubEvent only for the session this connection watches; leaving the screen stops it
@@ -245,6 +257,7 @@ on interrupt() {
 on openLink(url) {
     if startsWith(url, "http://") || startsWith(url, "https://") { app.openURL(url) }
 }
+on composerPlus() { app.openWeb(webPath()) }
 
 on fillSavedPrompt(choice) {
     if choice.machine == params.mid && choice.session == params.sid {
@@ -268,17 +281,15 @@ exclusive on send() {
     }
 }
 
-Page(title: title != "" ? title : params.sid, subtitle: "\(params.mid) · \(info.cwd ?? "")") {
+Page(title: title != "" ? title : params.sid, compact: true) {
     slot actions {
-        HStack(spacing: 8) {
+        HStack(spacing: 4) {
             if terminalPlacement == "pinned" {
-                Button(l10n("Session.Terminal")) { app.open(terminalPath()) }.id("terminal")
+                IconButton(symbol: "terminal", label: l10n("Session.Terminal")).onTap { app.open(terminalPath()) }.id("terminal")
             } else if terminalPlacement == "more" {
-                Button(l10n("Settings.More")) {
-                    app.openTerminalMenu(terminalPath())
-                }.accessibilityLabel(l10n("Session.MoreActions")).id("session-more")
+                IconButton(symbol: "ellipsis", label: l10n("Session.MoreActions")).onTap { app.openTerminalMenu(terminalPath()) }.id("session-more")
             }
-            Button(l10n("Action.OpenInBrowser")) { app.openWeb(webPath()) }.id("web")
+            IconButton(symbol: "safari", label: l10n("Action.OpenInBrowser")).onTap { app.openWeb(webPath()) }.id("web")
         }
     }
     if error != "" { ErrorBanner(text: l10n("Error.\(error)")).id("error") }
@@ -312,9 +323,5 @@ Page(title: title != "" ? title : params.sid, subtitle: "\(params.mid) · \(info
         }.padding(h: 37, bottom: 8).background(cCanvas())
     }
     SavedPromptStrip(choices: savedPromptChoices, draft: draft)
-    HStack(spacing: 8, alignment: .bottom) {
-        TextField(l10n("Session.Composer"), text: $draft).onTap { emit("send") }.lineLimit(6)
-            .padding(h: 4).background(.surface).cornerRadius(10).grow().id("composer")
-        Button(l10n("Action.Send")) { emit("send") }.disabled(trim(draft) == "" || sending).id("send")
-    }.padding(12).background(.card)
+    Composer(placeholder: l10n("Session.Composer"), draft: $draft, enabled: trim(draft) != "" && !sending, attachLabel: l10n("Composer.AttachOnWeb"), mode: modeLabel(info.permission_mode ?? ""), model: sessionModel(), status: sessionStatus()).padding(12)
 }

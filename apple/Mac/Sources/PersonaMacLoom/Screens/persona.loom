@@ -7,6 +7,7 @@ import scroll
 import time
 import "./Shared/chat.loom"
 import "./Shared/cards.loom"
+import "./Shared/composer.loom"
 
 // An id as one path segment, or as one query value: reserved characters escaped so it cannot split the path or the
 // query (docs/protocol/deep-links.md: an id holding "/" is one escaped segment). Other characters the host escapes.
@@ -282,6 +283,7 @@ on interrupt() {
 on openLink(url) {
     if startsWith(url, "http://") || startsWith(url, "https://") { app.openURL(url) }
 }
+on composerPlus() { app.openWeb("/persona/\(seg(selected.session_id))") }
 
 on fillSavedPrompt(choice) {
     if choice.machine == selected.machine_id && choice.session == selected.session_id {
@@ -330,6 +332,10 @@ HStack(spacing: 0) {
         }.grow().id("chats")
     }.frame(width: 240).background(.surface)
     VStack(spacing: 0) {
+        HStack(spacing: 8) {
+            Text(selected.title ?? l10n("Persona.Untitled")).font(size: 13.5, weight: .medium).color(cInk).lineLimit(1).grow()
+            IconButton(symbol: "safari", label: l10n("Action.OpenInBrowser")).onTap { app.openWeb("/persona/\(seg(selected.session_id))") }.id("web")
+        }.padding(h: 16).frame(height: 40).fillWidth().border(cLine, bottom: 1)
         if error != "" { ErrorBanner(text: l10n("Error.\(error)")).id("error") }
         ScrollView {
             List(spacing: 14) {
@@ -362,10 +368,6 @@ HStack(spacing: 0) {
             }.padding(h: 37, bottom: 8).background(cCanvas())
         }
         SavedPromptStrip(choices: savedPromptChoices, draft: draft)
-        HStack(spacing: 8, alignment: .bottom) {
-            TextField(l10n("Persona.Composer"), text: $draft).onTap { emit("send") }.lineLimit(6)
-                .padding(h: 4).background(.surface).cornerRadius(10).grow().accessibilityLabel(l10n("Persona.Composer")).id("composer")
-            Button(l10n("Action.Send")) { emit("send") }.disabled(trim(draft) == "" || sending || selected.session_id == "").id("send")
-        }.padding(12).background(.card)
+        Composer(placeholder: l10n("Persona.Composer"), draft: $draft, enabled: trim(draft) != "" && !sending && selected.session_id != "", attachLabel: l10n("Composer.AttachOnWeb")).padding(12)
     }.grow().background(cCanvas())
 }.fillWidth().fillHeight()
