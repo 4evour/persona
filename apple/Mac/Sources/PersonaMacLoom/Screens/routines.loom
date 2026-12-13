@@ -14,11 +14,12 @@ state now = 0 from time.now(60000)
 // The Mac's time zone (an IANA name, set by the window), so times read as on the web: 24-hour, the local day.
 state timeZone = ""
 
-func cadence(t) = t.repeat == "daily" ? l10n("Routines.Daily", t.time ?? "") : t.repeat == "interval" ? l10n("Routines.Interval") : t.repeat == "once" ? l10n("Routines.Once") : (t.cron ?? t.repeat ?? "")
+func everyLabel(m) = m >= 1440 && m % 1440 == 0 ? (m == 1440 ? l10n("Routines.EveryDay") : l10n("Routines.EveryDays", m / 1440)) : m >= 60 ? (m % 60 == 0 ? l10n("Routines.EveryHours", m / 60) : l10n("Routines.EveryHoursMinutes", floor(m / 60), m % 60)) : l10n("Routines.EveryMinutes", m)
+func cadence(t) = t.repeat == "daily" ? l10n("Routines.Daily", t.time ?? "") : t.repeat == "interval" ? everyLabel(t.every_minutes ?? 0) : t.repeat == "once" ? l10n("Routines.Once") : (t.cron ?? t.repeat ?? "")
 // Title keywords the web matches for the row's glyph (views/assistant/Routines.tsx taskIcon).
 func taskIcon(t) = contains(str(t.title ?? ""), "早") || contains(lower(str(t.title ?? "")), "morning") ? "sun.max" : contains(str(t.title ?? ""), "巡检") || contains(lower(str(t.title ?? "")), "patrol") ? "magnifyingglass" : contains(str(t.title ?? ""), "报告") || contains(str(t.title ?? ""), "周报") || contains(lower(str(t.title ?? "")), "report") ? "doc.text" : t.repeat == "once" ? "bell" : "clock" // i18n-ignore: title keywords
 func daysWord(t) = count(t.weekdays ?? []) == 0 ? l10n("Routines.EveryDay") : join(t.weekdays ?? [], ",") == "1,2,3,4,5" ? l10n("Routines.EveryWeekday") : l10n("Routines.EveryDay")
-func rule(t) = t.repeat == "once" ? ((t.session_id ?? "") != "" ? l10n("Routines.FollowUpSame") : l10n("Routines.FollowUpNew")) : t.repeat == "interval" ? l10n("Routines.Interval") : l10n("Routines.RuleDaily", daysWord(t), t.time ?? "") + (t.inbox == "every" ? " · " + l10n("Routines.InboxEvery") : t.inbox == "worthy" ? " · " + l10n("Routines.InboxWorthy") : "")
+func rule(t) = t.repeat == "once" ? ((t.session_id ?? "") != "" ? l10n("Routines.FollowUpSame") : l10n("Routines.FollowUpNew")) : t.repeat == "interval" ? everyLabel(t.every_minutes ?? 0) : l10n("Routines.RuleDaily", daysWord(t), t.time ?? "") + (t.inbox == "every" ? " · " + l10n("Routines.InboxEvery") : t.inbox == "worthy" ? " · " + l10n("Routines.InboxWorthy") : "")
 func lastFailed(t) = (t.last_status ?? t.last_phase ?? "") == "failed"
 func gearLine(t) = join(filter([(t.permission_mode ?? "") == "auto" || (t.permission_mode ?? "") == "bypassPermissions" ? l10n("Routines.AutoApprove") : "", (t.effort ?? "") == "" ? "" : l10n("Routines.Effort", t.effort ?? "")], x => x != ""), " · ")
 
