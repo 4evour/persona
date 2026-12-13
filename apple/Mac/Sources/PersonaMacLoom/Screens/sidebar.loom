@@ -40,6 +40,7 @@ func sel(route) = current == route || (route == "machines" && current == "machin
 func moreShown() = moreOpen || indexOf(morePages, current) >= 0 || current == "machine"
 func chats() = filter([conversations.main] + (conversations.pinned ?? []) + (conversations.recent ?? []), row => row != nil)
 func work() = reduce(chats(), [], (acc, row) => acc + map(row.tasks ?? [], task => ["key": "chat-\(row.id)-\(task.id)", "task": task]))
+func attentionRank(state) = state == "needs_you" ? 0 : state == "working" ? 1 : 2
 func looseAgents() = reduce(chats(), [], (acc, row) => acc + map(row.agents ?? [], agent => ["key": "chat-\(row.id)-\(agent.id)", "agent": agent]))
 func workState(task) = task.state ?? ""
 func countState(state) = count(filter(work(), w => workState(w.task) == state)) + count(filter(looseAgents(), a => (a.agent.state ?? "") == state))
@@ -103,7 +104,10 @@ component RecentRow(row) {
 component AgentRow(agent, key) {
     let title = named(agent.title, "Sidebar.Agent")
     HStack(spacing: 8) {
-        Image("terminal").frame(width: 13, height: 13).color(cInk3)
+        ZStack {
+            Rect().fill(contains(lower(str(agent.agent ?? agent.launcher ?? "")), "claude") ? "#d97757|#e08a6c" : contains(lower(str(agent.agent ?? agent.launcher ?? "")), "codex") ? cInk : cHover2).cornerRadius(5)
+            Image(contains(lower(str(agent.agent ?? agent.launcher ?? "")), "claude") ? "staroflife.fill" : "terminal").frame(width: 11, height: 11).color(.white)
+        }.frame(width: 20, height: 20)
         StateDot(state: agent.state ?? "")
         Text(title).font(size: 13, weight: (agent.state ?? "") == "" ? .regular : .medium).color(cInk).lineLimit(1).grow()
         if (agent.state ?? "") == "needs_you" { CountBadge(n: 1) }
@@ -120,7 +124,7 @@ component TaskGroup(task, key) {
                 .onTap { toggleWork(key) }.frame(width: 12, height: 26)
                 .accessibilityLabel(isOpen(key) ? l10n("Sidebar.CollapseWork", title) : l10n("Sidebar.ExpandWork", title)).id("fold-\(key)")
             HStack(spacing: 6) {
-                Image("checklist").frame(width: 11, height: 11).color(cInk3)
+                Image("square").frame(width: 11, height: 11).color(cInk3)
                 Text(title).font(size: 12, weight: .medium).color(cInk).lineLimit(1).grow()
                 if stateLabel(workState(task)) != "" { Text(stateLabel(workState(task))).font(size: 11, weight: .semibold).color(stateInk(workState(task))).lineLimit(1) }
             }.frame(height: 26).grow().onTap { emit("openPath", task.path) }
@@ -137,14 +141,16 @@ component GroupTitle(text, top) {
         Text(text).font(size: 16, weight: .semibold).color(cInk).lineLimit(1)
         Image("chevron.down").frame(width: 10, height: 10).color(cInk3)
         Spacer()
-    }.padding(leading: 8, trailing: 8).frame(height: 28).fillWidth().margin(top: top)
+        slot actions { Spacer().frame(width: 1, height: 1) }
+    }.padding(leading: 8, trailing: 4).frame(height: 28).fillWidth().margin(top: top)
 }
 
 component FilterChip(value, n = 0) {
     HStack(spacing: 4) {
         if value == "all" { Text(l10n("Sidebar.All")).font(size: 11.5, weight: .medium).color(agentFilter == value ? cInk : cInk3) }
         else {
-            StateDot(state: value)
+            if value == "needs_you" { Circle().border(dotColor(value), width: 1.5).frame(width: 8, height: 8) }
+            else { StateDot(state: value) }
             Text("\(n)").font(size: 11.5).color(cInk3)
         }
     }.padding(h: 8).frame(height: 24).background(agentFilter == value ? cSurface : "clear").cornerRadius(12)
@@ -157,6 +163,7 @@ VStack(spacing: 0, alignment: .leading) {
             Circle().fill("#f4eadf|#332a26").frame(width: 32, height: 32)
             PersonaAvatar(size: 26)
             Circle().fill(linkColor()).border(cCanvas, width: 2).frame(width: 11, height: 11).offset(x: 12, y: 12)
+            if needsYou > 0 { Circle().fill("#007aff|#0a84ff").border(cCanvas, width: 2).frame(width: 9, height: 9).offset(x: 12, y: -12) }
         }.frame(width: 32, height: 32)
         VStack(spacing: 0, alignment: .leading) {
             Text(l10n("Sidebar.Assistant")).font(size: 13, weight: .medium).color(cInk).lineLimit(1)
@@ -196,7 +203,14 @@ VStack(spacing: 0, alignment: .leading) {
             }
             if showsEntry("persona") {
                 VStack(spacing: 0, alignment: .leading) {
-                    GroupTitle(text: l10n("Sidebar.PersonaChats"), top: 9)
+                    GroupTitle(text: l10n("Sidebar.PersonaChats"), top: 9) {
+                        slot actions {
+                            HStack(spacing: 0) {
+                                IconButton(symbol: "slider.horizontal.3", label: l10n("Sidebar.RowDisplay")).onTap { emit("openPath", "/settings") }.id("chats-display")
+                                IconButton(symbol: "square.and.pencil", label: l10n("Sidebar.NewChat")).onTap { emit("openPath", "/persona/new") }.id("chats-new")
+                            }
+                        }
+                    }
                     if conversations.main != nil {
                         let main = conversations.main
                         let attention = main.needsYou + main.stuck + main.review + main.userCheck
@@ -225,16 +239,29 @@ VStack(spacing: 0, alignment: .leading) {
             }
             if showsEntry("agent-list") {
                 VStack(spacing: 0, alignment: .leading) {
-                    GroupTitle(text: l10n("Sidebar.Agents"), top: 17).onTap { current = "agent-list"; emit("navigate", "agent-list") }.id("agents-title")
+                    GroupTitle(text: l10n("Sidebar.Agents"), top: 17) {
+                        slot actions {
+                            HStack(spacing: 0) {
+                                IconButton(symbol: "flag", label: l10n("State.NeedsYou")).onTap { agentFilter = "needs_you" }.id("agents-flag")
+                                IconButton(symbol: "ellipsis", label: l10n("Sidebar.More")).onTap { emit("navigate", "agent-list") }.id("agents-more")
+                                IconButton(symbol: "plus", label: l10n("Sidebar.NewAgent")).onTap { emit("openPath", "/agents/new") }.id("agents-new")
+                            }
+                        }
+                    }.onTap { current = "agent-list"; emit("navigate", "agent-list") }.id("agents-title")
                     HStack(spacing: 0) {
                         FilterChip(value: "all")
                         FilterChip(value: "needs_you", n: countState("needs_you"))
                         FilterChip(value: "unread", n: countState("unread"))
                         FilterChip(value: "working", n: countState("working"))
                     }.padding(2).background("#11111312|#f5f5f712").cornerRadius(14).margin(leading: 4, top: 6, bottom: 5)
-                    for w in slice(filter(work(), w => passes(workState(w.task))), 0, 30) key w.key { TaskGroup(task: w.task, key: w.key) }
-                    for a in slice(filter(looseAgents(), a => passes(a.agent.state ?? "")), 0, 30) key a.key { AgentRow(agent: a.agent, key: a.key) }
-                    NavItem(route: "agent-list", title: l10n("Sidebar.History"), symbol: "waveform.path.ecg")
+                    for w in slice(sortBy(filter(work(), w => passes(workState(w.task))), w => attentionRank(workState(w.task))), 0, 30) key w.key { TaskGroup(task: w.task, key: w.key) }
+                    for a in slice(sortBy(filter(looseAgents(), a => passes(a.agent.state ?? "")), a => attentionRank(a.agent.state ?? "")), 0, 30) key a.key { AgentRow(agent: a.agent, key: a.key) }
+                    HStack(spacing: 8) {
+                        Image("waveform.path.ecg").frame(width: 14, height: 14).color(cNav)
+                        Text(l10n("Sidebar.History")).font(size: 13).color(cNav).lineLimit(1).grow()
+                    }.padding(h: 8).frame(height: 32).fillWidth().cornerRadius(7).hoverColor(cHover)
+                        .onTap { current = "agent-list"; emit("navigate", "agent-list") }
+                        .accessibilityLabel(l10n("Sidebar.History")).id("nav-agent-list")
                 }.border(cLine, top: 1).margin(top: 16).fillWidth()
             }
         }.padding(top: 14, bottom: 12).fillWidth()
