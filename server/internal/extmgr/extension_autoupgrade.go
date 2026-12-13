@@ -374,7 +374,7 @@ func (u *extensionUpgrades) candidateIn(p *extension.Extension, l i18n.Lang) (up
 		return up, rec, nil, false
 	}
 	rec, e, err := u.h.marketEntry(mid, p.Record.ID)
-	if err != nil {
+	if err != nil || p.Record.MarketKey != "" && !rec.HasTrustedSignature() {
 		return up, rec, nil, false
 	}
 	m := e.Parsed

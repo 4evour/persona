@@ -1,5 +1,10 @@
 # Lessons: extension settings lifecycle
 
+- A usable marketplace is not proof of a signed installation (#31301). Test removing the last trusted key with
+  both a staged preview and an installed package: the catalog can become unsigned, but neither package may
+  inherit that status. Test stricter page confirmation through installation too: an exact digest comparison
+  after download can accidentally block an upgrade the marketplace correctly classified as safe.
+
 - A provider's meeting switch is a view of Recording settings, not an extension preference (#30994). Keep it out of
   configuration, credential checks and program initialization. Test a stale settings save and a different provider
   selected elsewhere. Check consent again after reading sealed data: a key read can finish after a grant is revoked.
