@@ -1,0 +1,196 @@
+{
+  "width": 550,
+  "height": 800,
+  "state": {
+    "params": {
+      "mid": "macbook",
+      "sid": "s-1"
+    }
+  },
+  "libraries": {
+    "hub.get": {
+      "sequence": [
+        {
+          "value": {
+            "machines": [
+              {
+                "id": "macbook",
+                "name": "MacBook",
+                "home": "/Users/me",
+                "online": true
+              }
+            ]
+          },
+          "delayMs": 2
+        },
+        {
+          "value": {
+            "sessions": [
+              {
+                "machine_id": "macbook",
+                "session_id": "s-1",
+                "cwd": "/Users/me/code/weather",
+                "title": "Widget"
+              }
+            ]
+          },
+          "delayMs": 2
+        },
+        {
+          "value": {
+            "path": "/Users/me/code/weather",
+            "entries": [
+              {
+                "name": "docs",
+                "dir": true
+              },
+              {
+                "name": "Sources",
+                "dir": true
+              },
+              {
+                "name": "Tests",
+                "dir": true
+              },
+              {
+                "name": "WeatherWidget",
+                "dir": true
+              },
+              {
+                "name": ".gitignore",
+                "dir": false
+              },
+              {
+                "name": "Package.swift",
+                "dir": false
+              },
+              {
+                "name": "README.md",
+                "dir": false
+              }
+            ],
+            "truncated": false
+          },
+          "delayMs": 2
+        },
+        {
+          "value": {
+            "is_repo": true,
+            "root": "/Users/me/code/weather",
+            "branch": "main",
+            "ahead": 1,
+            "behind": 0,
+            "files": [
+              {
+                "path": "README.md",
+                "index": " ",
+                "worktree": "M"
+              },
+              {
+                "path": "Package.swift",
+                "index": "A",
+                "worktree": " "
+              }
+            ]
+          },
+          "delayMs": 2
+        },
+        {
+          "value": {
+            "path": "/Users/me/code/weather/Sources",
+            "entries": [
+              {
+                "name": "WeatherKit",
+                "dir": true
+              },
+              {
+                "name": "Forecast.swift",
+                "dir": false
+              }
+            ],
+            "truncated": false
+          },
+          "delayMs": 2
+        },
+        {
+          "value": {
+            "path": "/Users/me/code/weather",
+            "entries": [
+              {
+                "name": "docs",
+                "dir": true
+              },
+              {
+                "name": "Sources",
+                "dir": true
+              },
+              {
+                "name": "Tests",
+                "dir": true
+              },
+              {
+                "name": "WeatherWidget",
+                "dir": true
+              },
+              {
+                "name": ".gitignore",
+                "dir": false
+              },
+              {
+                "name": "Package.swift",
+                "dir": false
+              },
+              {
+                "name": "README.md",
+                "dir": false
+              }
+            ],
+            "truncated": false
+          },
+          "delayMs": 2
+        },
+        {
+          "value": {
+            "path": "/Users/me/code/weather/Sources",
+            "entries": [
+              {
+                "name": "WeatherKit",
+                "dir": true
+              },
+              {
+                "name": "Forecast.swift",
+                "dir": false
+              }
+            ],
+            "truncated": false
+          },
+          "delayMs": 2
+        }
+      ]
+    },
+    "app.openWeb": null
+  },
+  "scenarios": {
+    "loaded": {
+      "actions": [
+        {
+          "handle": "appear"
+        },
+        {
+          "advance": 30
+        }
+      ]
+    },
+    "dark": {
+      "theme": "dark",
+      "actions": [
+        {
+          "handle": "appear"
+        },
+        {
+          "advance": 30
+        }
+      ]
+    }
+  }
+}

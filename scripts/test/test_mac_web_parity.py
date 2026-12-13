@@ -58,7 +58,7 @@ def protocol_paths():
     text = (ROOT / "docs" / "protocol" / "protocol.md").read_text(encoding="utf-8")
     out = []
     for path in re.findall(r"^\| (?:GET|POST|PUT|PATCH|DELETE) \| `(/api/v1/[^`]*)`", text, re.M):
-        path = path.split("?")[0]
+        path = path.split("?")[0].split("[")[0]  # an optional query written `[?ref=<id>]`
         pattern = re.sub(r"\\\{[^}]*\\\.\\\.\\\.\\\}", ".+", re.escape(path))
         pattern = re.sub(r"\\\{[^}]*\\\}", "[^/]+", pattern)
         out.append(re.compile(pattern + "$"))

@@ -1,0 +1,162 @@
+title "Files"
+meta width = 550
+meta height = 800
+import hub
+import app
+
+// The right-hand panel beside a session (docs/web/web.md "Side panels", web/src/views/SidePanel.tsx): the session's
+// files, framed like the web panel (6 pt of canvas around it, a hairline, 14 pt corners). The window shows it with ⌘B
+// beside a session page and hides it elsewhere; × emits `closePanel`. One folder at a time (the web's tree opens folders
+// in place); back, forward and up walk the folders, the breadcrumb jumps, and the field filters this folder's names.
+func seg(t) = replace(replace(replace(replace(replace(replace(str(t ?? ""), "%", "%25"), "/", "%2F"), "?", "%3F"), "#", "%23"), "\\", "%5C"), " ", "%20")
+func qv(t) = replace(replace(replace(seg(t), "&", "%26"), "=", "%3D"), "+", "%2B")
+
+state params = ["mid": "", "sid": ""]
+state home = ""
+state cwd = ""
+state dir = ""
+state entries = []
+state back = []
+state forward = []
+state query = ""
+state error = ""
+state git = [:]
+state gitLoaded = false
+
+func tilde(p) = home != "" && startsWith(p, home) ? "~" + substring(p, count(home)) : p
+func parent(p) = count(split(p, "/") ?? []) <= 2 ? "/" : join(slice(split(p, "/") ?? [], 0, count(split(p, "/") ?? []) - 1), "/")
+func child(p, name) = endsWith(p, "/") ? p + name : p + "/" + name
+func underHome(p) = home != "" && startsWith(p, home)
+func crumbs(p) = filter(split(underHome(p) ? substring(p, count(home)) : p, "/") ?? [], s => s != "")
+func crumbPath(p, i) = (underHome(p) ? home : "") + "/" + join(slice(crumbs(p), 0, i + 1), "/")
+func shown() = filter(entries, e => !startsWith(e.name ?? "", ".") && (query == "" || contains(lower(e.name ?? ""), lower(query))))
+func icon(e) = e.dir == true ? "folder" : endsWith(e.name ?? "", ".md") ? "book.closed" : contains(["swift", "ts", "tsx", "js", "py", "go", "rs", "json", "loom"], last(split(e.name ?? "", ".") ?? []) ?? "") ? "chevron.left.forwardslash.chevron.right" : "doc"
+// The listing (GET …/fs) does not carry git state. Dots come from GET …/git/status for this folder.
+func gitAdded(f) = (f.worktree ?? "") == "?" || (f.index ?? "") == "?" || (f.worktree ?? "") == "A" || (f.index ?? "") == "A"
+func gitUnder(name) = filter(git.files ?? [], f => f.path == name || startsWith(str(f.path ?? ""), str(name) + "/"))
+func gitTone(name) = count(gitUnder(name)) == 0 ? "" : count(filter(gitUnder(name), f => !gitAdded(f))) == 0 ? "new" : "mod"
+
+on appear() {
+    try {
+        let machines = await hub.get("/api/v1/machines")
+        let sessions = await hub.get("/api/v1/sessions?machine_id=\(qv(params.mid))")
+        home = (first(filter(machines.machines ?? [], m => m.id == params.mid)) ?? [:]).home ?? ""
+        cwd = (first(filter(sessions.sessions ?? [], s => s.session_id == params.sid)) ?? [:]).cwd ?? home
+        back = []
+        forward = []
+        gitLoaded = false
+        emit("load", cwd)
+    } catch err {
+        error = str(err)
+    }
+}
+
+on load(path) {
+    try {
+        let r = await hub.get("/api/v1/machines/\(seg(params.mid))/fs?path=\(qv(path))&cwd=\(qv(cwd))")
+        dir = r.path ?? path
+        entries = r.entries ?? []
+        query = ""
+        error = ""
+        if gitLoaded != true {
+            gitLoaded = true
+            try {
+                git = await hub.get("/api/v1/machines/\(seg(params.mid))/git/status?cwd=\(qv(dir))")
+            } catch err { git = [:] }
+        }
+    } catch err {
+        error = str(err)
+    }
+}
+
+on go(path) {
+    if path != dir {
+        back = slice(back + [dir], 0, 50)
+        forward = []
+        emit("load", path)
+    }
+}
+
+on goBack() {
+    if count(back) > 0 {
+        forward = [dir] + forward
+        let to = last(back)
+        back = slice(back, 0, count(back) - 1)
+        emit("load", to)
+    }
+}
+
+on goForward() {
+    if count(forward) > 0 {
+        back = back + [dir]
+        let to = first(forward)
+        forward = slice(forward, 1)
+        emit("load", to)
+    }
+}
+
+component NavButton(symbol, label, enabled = true) {
+    Button { Image(symbol).frame(width: 14, height: 14).color(enabled ? cInk2 : color(cInk3, opacity: 0.35)) }
+        .frame(width: 26, height: 26).cornerRadius(6).hoverColor(cHover).accessibilityLabel(label).tooltip(label)
+}
+
+VStack(spacing: 0, alignment: .leading) {
+    VStack(spacing: 0, alignment: .leading) {
+        HStack(spacing: 8) {
+            ZStack { Image("folder").frame(width: 14, height: 14).color(cInk2) }.frame(width: 28, height: 28).background(cField).cornerRadius(8)
+            VStack(spacing: 0, alignment: .leading) {
+                Text(l10n("Panel.Files")).font(size: 13.5, weight: .semibold).color(cInk).lineLimit(1)
+                Text(tilde(cwd)).font(size: 11.5).color(cInk3).lineLimit(1).id("cwd")
+            }.grow()
+            if git.is_repo == true {
+                HStack(spacing: 4) {
+                    Image("arrow.triangle.branch").frame(width: 12, height: 12).color(cInk2)
+                    Text(l10n("Panel.Git")).font(size: 11.5, weight: .medium).color(cInk2).lineLimit(1)
+                    Text("↑\(git.ahead ?? 0)").font(size: 11, weight: .medium).color(cInk2).lineLimit(1)
+                    Text("\(count(git.files ?? []))").font(size: 10.5, weight: .semibold).color(cBadge).padding(h: 4).frame(minWidth: 16, height: 16).background(cField).cornerRadius(8)
+                }.padding(h: 6).frame(height: 24).background(cInset).cornerRadius(6).accessibilityLabel(l10n("Panel.Git")).id("git")
+            }
+            IconButton(symbol: "ellipsis", label: l10n("Panel.More")).id("more")
+            IconButton(symbol: "arrow.up.left.and.arrow.down.right", label: l10n("Panel.OpenInBrowser")).onTap { app.openWeb("/s/\(seg(params.mid))/\(seg(params.sid))") }.id("expand")
+            IconButton(symbol: "xmark", label: l10n("Panel.Close")).onTap { emit("closePanel") }.id("close")
+        }.padding(h: 12).frame(height: 56).fillWidth().border(cLine, bottom: 1)
+        HStack(spacing: 4) {
+            NavButton(symbol: "chevron.left", label: l10n("Panel.Back"), enabled: count(back) > 0).onTap { emit("goBack") }.disabled(count(back) == 0).id("back")
+            NavButton(symbol: "chevron.right", label: l10n("Panel.Forward"), enabled: count(forward) > 0).onTap { emit("goForward") }.disabled(count(forward) == 0).id("forward")
+            NavButton(symbol: "arrow.up", label: l10n("Panel.Up")).onTap { emit("go", parent(dir)) }.disabled(dir == "/").id("up")
+            NavButton(symbol: "house", label: l10n("Panel.Home")).onTap { emit("go", home) }.disabled(home == "").id("home")
+            for i in slice(range(count(crumbs(dir))), 0, 12) key i {
+                Image("chevron.right").frame(width: 8, height: 8).color(cInk3)
+                Button {
+                    HStack(spacing: 6) {
+                        Text(crumbs(dir)[i]).font(size: 12.5, weight: i == count(crumbs(dir)) - 1 ? .semibold : .regular).color(i == count(crumbs(dir)) - 1 ? cInk : cInk2).lineLimit(1)
+                        if i == count(crumbs(dir)) - 1 && dir == cwd { Pill(text: l10n("Panel.Session"), tone: "accent") }
+                    }
+                }.padding(h: 6).frame(height: 24).background(i == count(crumbs(dir)) - 1 ? cField : "clear").cornerRadius(6).hoverColor(cHover).onTap { emit("go", crumbPath(dir, i)) }.id("crumb-\(i)")
+            }
+            Spacer()
+        }.padding(h: 10).frame(height: 40).fillWidth().border(cLine, bottom: 1)
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Image("magnifyingglass").frame(width: 13, height: 13).color(cInk3)
+                TextField(l10n("Panel.Find", tilde(dir) == "~" ? "~" : last(crumbs(dir)) ?? "/"), text: $query).font(size: 12.5).background(cSurface).grow().id("find")
+            }.padding(h: 10).frame(height: 32).fillWidth().background(cSurface).border(cLine, 1).cornerRadius(8)
+        }.padding(h: 8, v: 6).frame(height: 45).fillWidth().border(cLine, bottom: 1)
+        if error != "" { ErrorBanner(text: l10n("Error.\(error)")).id("error") }
+        ScrollView {
+            VStack(spacing: 0, alignment: .leading) {
+                for e in slice(shown(), 0, 500) key e.name {
+                    HStack(spacing: 6) {
+                        if e.dir == true { Image("chevron.right").frame(width: 9, height: 9).color(cInk3).frame(width: 12) } else { Spacer().frame(width: 12, height: 1) }
+                        Image(icon(e)).frame(width: 14, height: 14).color(cInk2)
+                        Text(e.name ?? "").font(size: 12.5).color(cInk).lineLimit(1).grow()
+                        if gitTone(e.name) != "" { Circle().fill(gitTone(e.name) == "new" ? cGreen : cOrange).frame(width: 7, height: 7) }
+                    }.padding(h: 14).frame(height: 28).fillWidth().hoverColor(cHover).accessibilityLabel(e.name ?? "")
+                        .onTap { if e.dir == true { emit("go", child(dir, e.name)) } else { app.openWeb("/s/\(seg(params.mid))/\(seg(params.sid))") } }
+                        .id("entry-\(e.name)")
+                }
+                if count(entries) > 0 && count(shown()) == 0 { Text(l10n("Panel.NoMatch")).font(size: 12.5).color(cInk3).padding(h: 16, v: 12).id("nomatch") }
+            }.padding(top: 6)
+        }.grow().id("tree")
+    }.background(cPage).cornerRadius(14).border(cLine, 1).clip().fillWidth().fillHeight()
+}.padding(top: 6, trailing: 6, bottom: 6).background(cCanvas).fillWidth().fillHeight()
