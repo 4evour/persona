@@ -32,14 +32,16 @@ func crumbPath(p, i) = (underHome(p) ? home : "") + "/" + join(slice(crumbs(p), 
 func shown() = filter(entries, e => !startsWith(e.name ?? "", ".") && (query == "" || contains(lower(e.name ?? ""), lower(query))))
 func icon(e) = e.dir == true ? "folder" : endsWith(e.name ?? "", ".md") ? "book.closed" : contains(["swift", "ts", "tsx", "js", "py", "go", "rs", "json", "loom"], last(split(e.name ?? "", ".") ?? []) ?? "") ? "chevron.left.forwardslash.chevron.right" : "doc"
 // The listing (GET …/fs) does not carry git state. Dots come from GET …/git/status for this folder.
-func gitMatch(name) = first(filter(git.files ?? [], f => f.path == name || endsWith(str(f.path ?? ""), "/" + str(name))))
-func gitTone(name) = gitMatch(name) == nil ? "" : ((gitMatch(name).worktree ?? "") == "?" || (gitMatch(name).worktree ?? "") == "A" || (gitMatch(name).index ?? "") == "A") ? "new" : ((gitMatch(name).worktree ?? "") == "M" || (gitMatch(name).index ?? "") == "M") ? "mod" : ""
+func gitAdded(f) = (f.worktree ?? "") == "?" || (f.index ?? "") == "?" || (f.worktree ?? "") == "A" || (f.index ?? "") == "A"
+func gitUnder(name) = filter(git.files ?? [], f => f.path == name || startsWith(str(f.path ?? ""), str(name) + "/"))
+func gitTone(name) = count(gitUnder(name)) == 0 ? "" : count(filter(gitUnder(name), f => !gitAdded(f))) == 0 ? "new" : "mod"
 
 on appear() {
     try {
-        let r = await all(hub.get("/api/v1/machines"), hub.get("/api/v1/sessions?machine_id=\(qv(params.mid))"))
-        home = (first(filter(r[0].machines ?? [], m => m.id == params.mid)) ?? [:]).home ?? ""
-        cwd = (first(filter(r[1].sessions ?? [], s => s.session_id == params.sid)) ?? [:]).cwd ?? home
+        let machines = await hub.get("/api/v1/machines")
+        let sessions = await hub.get("/api/v1/sessions?machine_id=\(qv(params.mid))")
+        home = (first(filter(machines.machines ?? [], m => m.id == params.mid)) ?? [:]).home ?? ""
+        cwd = (first(filter(sessions.sessions ?? [], s => s.session_id == params.sid)) ?? [:]).cwd ?? home
         back = []
         forward = []
         gitLoaded = false
@@ -109,6 +111,7 @@ VStack(spacing: 0, alignment: .leading) {
             if git.is_repo == true {
                 HStack(spacing: 4) {
                     Image("arrow.triangle.branch").frame(width: 12, height: 12).color(cInk2)
+                    Text(l10n("Panel.Git")).font(size: 11.5, weight: .medium).color(cInk2).lineLimit(1)
                     Text("↑\(git.ahead ?? 0)").font(size: 11, weight: .medium).color(cInk2).lineLimit(1)
                     Text("\(count(git.files ?? []))").font(size: 10.5, weight: .semibold).color(cBadge).padding(h: 4).frame(minWidth: 16, height: 16).background(cField).cornerRadius(8)
                 }.padding(h: 6).frame(height: 24).background(cInset).cornerRadius(6).accessibilityLabel(l10n("Panel.Git")).id("git")
