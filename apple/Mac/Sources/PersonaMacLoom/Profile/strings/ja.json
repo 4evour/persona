@@ -279,6 +279,7 @@
   "NewChat.Mon": "月",
   "NewChat.Wed": "水",
   "NewChat.Fri": "金",
+  "NewChat.Months": "1月,2月,3月,4月,5月,6月,7月,8月,9月,10月,11月,12月",
   "NewChat.SuggestMeetings": "今日の会議を整理して準備して",
   "NewChat.SuggestAgents": "各コンピューターのエージェントの状況を見て",
   "NewChat.SuggestLark": "Larkで返信が必要なメッセージをまとめて",

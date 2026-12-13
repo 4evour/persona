@@ -279,6 +279,7 @@
   "NewChat.Mon": "一",
   "NewChat.Wed": "三",
   "NewChat.Fri": "五",
+  "NewChat.Months": "1月,2月,3月,4月,5月,6月,7月,8月,9月,10月,11月,12月",
   "NewChat.SuggestMeetings": "整理今天的会议并准备要点",
   "NewChat.SuggestAgents": "查看各电脑上 Agent 的进展",
   "NewChat.SuggestLark": "汇总飞书里待回复的消息",

@@ -25,51 +25,50 @@ func mondayRow(weekday) = ((weekday ?? 2) + 5) % 7
 func gridEnd(days) {
     let last = last(days)
     let wd = time.dateParts(dateParse((last?.date ?? "1970-01-01") + "T12:00:00Z")?.seconds ?? 0, true)?.weekday ?? 2
-    return 25 * 7 + mondayRow(wd)
+    return 39 * 7 + mondayRow(wd)
 }
 func gridLevelAt(days, i, end, maxT) = end - i < 0 ? -1 : count(days) - 1 - (end - i) < 0 ? 0 : heatLevel(dayTokens(days[count(days) - 1 - (end - i)]), maxT)
 func cellDate(days, i, end) = end - i < 0 || count(days) - 1 - (end - i) < 0 ? "" : days[count(days) - 1 - (end - i)].date ?? ""
 func monthOf(date) = count(split(date, "-")) >= 2 ? split(date, "-")[1] : ""
+func monthName(date) = monthOf(date) == "" ? "" : split(l10n("NewChat.Months"), ",")[(parseInt(monthOf(date)) ?? 1) - 1] ?? ""
 func sumLast(days, n) = reduce(slice(days, max(0, count(days) - n), count(days)), 0, (s, d) => s + dayTokens(d))
 
+// The web's calendar line (TokenDayPanel): 40 weeks of 12 pt cells on a 15 pt step, the weekday letters to the left and
+// the month names above, the caption over it at the composer's inset.
 component UsageChart(days) {
     let end = gridEnd(days)
     let maxT = max(1, reduce(days, 0, (m, d) => max(m, dayTokens(d))))
     let today = dayTokens(last(days))
-    VStack(spacing: 8, alignment: .leading) {
-        Text(l10n("NewChat.Usage", compact(today), compact(sumLast(days, 30)))).font(size: 12).color(cInk2).lineLimit(1).id("usage")
+    VStack(spacing: 0, alignment: .leading) {
+        Text(l10n("NewChat.Usage", compact(today), compact(sumLast(days, 30)))).font(size: 13).color(cInk2).lineLimit(1).id("usage")
         HStack(spacing: 3, alignment: .top) {
             VStack(spacing: 3) {
-                Spacer().frame(width: 12, height: 12)
-                Text(l10n("NewChat.Mon")).font(size: 9).color(cInk3).frame(width: 12, height: 11)
-                Spacer().frame(height: 11)
-                Text(l10n("NewChat.Wed")).font(size: 9).color(cInk3).frame(width: 12, height: 11)
-                Spacer().frame(height: 11)
-                Text(l10n("NewChat.Fri")).font(size: 9).color(cInk3).frame(width: 12, height: 11)
-                Spacer().frame(height: 11)
-                Spacer().frame(height: 11)
-            }
-            VStack(spacing: 3, alignment: .leading) {
-                HStack(spacing: 3) {
-                    for w in range(26) key w {
-                        let month = monthOf(cellDate(days, w * 7, end))
-                        let prev = w > 0 ? monthOf(cellDate(days, (w - 1) * 7, end)) : ""
-                        Text(month != "" && month != prev ? month : "").font(size: 9).color(cInk3).frame(width: 11, height: 12)
-                    }
+                for r in range(7) key r {
+                    Text(r == 0 ? l10n("NewChat.Mon") : r == 2 ? l10n("NewChat.Wed") : r == 4 ? l10n("NewChat.Fri") : "").font(size: 11.5).color(cInk3).frame(width: 12, height: 12)
                 }
+            }.padding(top: 25)
+            VStack(spacing: 8, alignment: .leading) {
+                ZStack(alignment: .topLeading) {
+                    for w in range(40) key w {
+                        let prev = w > 0 ? monthOf(cellDate(days, (w - 1) * 7, end)) : ""
+                        if monthOf(cellDate(days, w * 7, end)) != "" && monthOf(cellDate(days, w * 7, end)) != prev {
+                            Text(monthName(cellDate(days, w * 7, end))).font(size: 11.5).color(cInk3).lineLimit(1).padding(leading: w * 15)
+                        }
+                    }
+                }.frame(width: 600, height: 17)
                 HStack(spacing: 3, alignment: .top) {
-                    for w in range(26) key w {
+                    for w in range(40) key w {
                         VStack(spacing: 3) {
                             for r in range(7) key r {
                                 let level = gridLevelAt(days, w * 7 + r, end, maxT)
-                                if level < 0 { Spacer().frame(width: 11, height: 11) } else { Rect().fill(heatFill(level)).frame(width: 11, height: 11).cornerRadius(2) }
+                                if level < 0 { Spacer().frame(width: 12, height: 12) } else { Rect().fill(heatFill(level)).frame(width: 12, height: 12).cornerRadius(3) }
                             }
                         }
                     }
                 }
             }
-        }
-    }.fillWidth().padding(top: 16).id("usage-chart")
+        }.padding(top: 8)
+    }.fillWidth().padding(12).margin(top: 16).id("usage-chart")
 }
 
 let suggestions = ["NewChat.SuggestMeetings", "NewChat.SuggestAgents", "NewChat.SuggestLark", "NewChat.SuggestProjects"]
@@ -111,7 +110,7 @@ on appear() {
             let l = await hub.get("/api/v1/machines/\(seg(mid))/launchers?purpose=assistant")
             modelName = l.default?.model ?? ""
         }
-        let u = await hub.get("/api/v1/usage/days?days=210")
+        let u = await hub.get("/api/v1/usage/days?days=280")
         usageDays = u.usage?.days ?? []
     } catch err {
         usageDays = []
@@ -138,7 +137,7 @@ VStack(spacing: 0) {
         HStack(spacing: 0) {
         Spacer()
         VStack(spacing: 0) {
-            PersonaAvatar(size: 44)
+            PersonaAvatar(size: 52).margin(top: 8)
             Text(l10n("NewChat.Title")).font(size: 22, weight: .semibold).color(cInk).margin(top: 14)
             Text(l10n("NewChat.Body")).font(size: 13.5).color(cInk2).margin(top: 8)
             VStack(spacing: 10, alignment: .leading) {

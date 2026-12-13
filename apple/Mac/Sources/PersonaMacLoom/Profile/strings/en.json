@@ -279,6 +279,7 @@
   "NewChat.Mon": "M",
   "NewChat.Wed": "W",
   "NewChat.Fri": "F",
+  "NewChat.Months": "Jan,Feb,Mar,Apr,May,Jun,Jul,Aug,Sep,Oct,Nov,Dec",
   "NewChat.SuggestMeetings": "Prep me for today's meetings",
   "NewChat.SuggestAgents": "Check what my agents are doing",
   "NewChat.SuggestLark": "Summarize Lark messages needing a reply",
