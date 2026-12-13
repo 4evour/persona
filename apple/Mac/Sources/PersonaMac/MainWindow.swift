@@ -195,6 +195,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
         if route.name == "session" { state["terminalPlacement"] = .string(controller.sessionTerminalPlacement.rawValue) }
         if route.name == "inbox" { state["layout"] = controller.secondaryPlacementValue(in: .inboxList) }
         if route.name == "agent-list" { state["layout"] = controller.secondaryPlacementValue(in: .agentDirectory) }
+        if route.name == "routines" { state["timeZone"] = .string(TimeZone.current.identifier) }
         if route.name == "settings" {
             state["placements"] = controller.placementEditorValue()
             state["secondaryLayout"] = controller.secondaryEditorValue()
