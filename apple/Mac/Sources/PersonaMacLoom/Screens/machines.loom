@@ -27,7 +27,7 @@ on hubEvent(type, event) {
 }
 
 Page(title: l10n("Nav.Machines"), subtitle: l10n("Machines.Online", count(filter(machines, m => m.online == true)), count(machines))) {
-    slot actions { Button(l10n("Machines.Add")) { app.openWeb("/machines") }.id("add") }
+    slot actions { SecondaryButton(title: l10n("Machines.Add")).onTap { app.openWeb("/machines") }.id("add") }
     if error != "" { ErrorBanner(text: l10n("Error.\(error)")).id("error") }
     if count(machines) == 0 && error == "" {
         EmptyState(text: l10n("Machines.Empty")).id("empty")
@@ -39,7 +39,7 @@ Page(title: l10n("Nav.Machines"), subtitle: l10n("Machines.Online", count(filter
                         slot leading { Pill(text: m.online == true ? l10n("Machines.OnlineOne") : l10n("State.Offline"), tone: m.online == true ? "green" : "secondary") }
                     }.onTap { app.open("/machines/\(seg(m.id))") }.id("machine-\(m.id)")
                 }
-            }
+            }.background(cSurface).cornerRadius(14).clip().margin(h: pageInset, top: 20, bottom: 24)
         }.grow().id("list")
     }
 }

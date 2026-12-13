@@ -54,7 +54,7 @@ Page(title: l10n("Nav.Knowledge")) {
         Segments(titles: map(kinds, k => kindTitle(k)), binding: $selected).onChange { emit("load") }.id("kinds")
         Spacer()
         SearchField(l10n("KB.Search"), text: $query).onTap { emit("search") }.frame(width: 220).id("search")
-    }.padding(h: 16, v: 10)
+    }.padding(h: pageInset, top: 20)
     if error != "" { ErrorBanner(text: l10n("Error.\(error)")).id("error") }
     ScrollView {
         List(spacing: 0) {
@@ -62,6 +62,6 @@ Page(title: l10n("Nav.Knowledge")) {
                 Row(title: e.name ?? e.id ?? "", subtitle: e.one_line ?? "")
                     .onTap { app.openWeb("/kb/\(seg(e.kind ?? kinds[selected]))/\(seg(e.id))") }.id("entry-\(i)")
             }
-        }
+        }.background(cSurface).cornerRadius(14).clip().margin(h: pageInset, top: 20, bottom: 24)
     }.grow().id("list")
 }
