@@ -22,7 +22,7 @@ final class ConversationSidebarTests: XCTestCase {
     }
 
     func testAnOlderTreeKeepsPinnedAndOmitsMissingConversationHomes() throws {
-        let legacy = try value(#"{"directions":[{"id":"main","secretary":true},{"id":"outside","external":true,"machine_id":"box","session_id":"work","running":false,"counts":{"working":1},"tasks":[{"id":"keep"}],"sessions":[{"machine_id":"box","session_id":"chat","state":"working","assistant":true}]}]}"#)
+        let legacy = try value(#"{"directions":[{"id":"main","secretary":true},{"id":"outside","external":true,"machine_id":"box","session_id":"work","running":false,"counts":{"working":1},"tasks":[{"id":"keep"}],"sessions":[{"machine_id":"box","session_id":"chat","state":"working","assistant":true,"agent":"claude"}]}]}"#)
         XCTAssertTrue(ConversationSidebar.isTree(legacy))
         XCTAssertFalse(ConversationSidebar.isTree(.record([:])))
         let projection = fields(project(classic: legacy, expanded: legacy, enabled: true))
@@ -32,6 +32,7 @@ final class ConversationSidebarTests: XCTestCase {
         XCTAssertEqual(pinned["running"], .bool(false))
         XCTAssertEqual(rows(pinned["tasks"]).map { $0["id"] }, [.string("keep")])
         XCTAssertEqual(rows(pinned["agents"]).map { $0["path"] }, [.string("/persona/chat")])
+        XCTAssertEqual(rows(pinned["agents"]).map { $0["agent"] }, [.string("claude")])
     }
 
     func testAttentionUsesScalarFallbackAndDoesNotCountUserChecksTwice() throws {

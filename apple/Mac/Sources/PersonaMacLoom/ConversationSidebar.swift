@@ -187,6 +187,7 @@ public enum ConversationSidebar {
         let row = Value.record([
             "id": .string(identity), "path": .string(path), "title": .string(nonblank(fields["title"]) ?? ""),
             "state": .string(fields["state"]?.asString ?? ""), "depth": .int(depth), "updated": .int(unixSeconds(fields)),
+            "agent": .string(nonblank(fields["agent"]) ?? ""),
         ])
         return [row] + (fields["children"]?.asList ?? []).flatMap { agentRows($0.sidebarFields, depth: depth + 1) }
     }

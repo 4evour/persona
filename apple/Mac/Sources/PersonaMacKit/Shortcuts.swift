@@ -41,6 +41,7 @@ public enum Shortcuts {
         Shortcut("r", [.command], .action(.refresh), title: "Action.Refresh"),
         Shortcut("s", [.command, .control], .action(.toggleSidebar), title: "Action.ToggleSidebar"),
         Shortcut("b", [.command], .action(.togglePanel), title: "Action.TogglePanel"),
+        Shortcut("j", [.command], .action(.toggleTerminal), title: "Action.ToggleTerminal"),
         Shortcut("o", [.command, .shift], .action(.openInBrowser), title: "Action.OpenInBrowser"),
     ]
 
