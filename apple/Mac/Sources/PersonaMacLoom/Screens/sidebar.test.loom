@@ -8,42 +8,67 @@ test "omitting an active entry keeps its page and the Settings route" {
     tap("nav-inbox")
     set(sidebarOmitted: ["inbox", "settings", "agents"])
     expect(!element("nav-agent-list").exists)
-    expect(!element("nav-inbox").exists && element("nav-settings").exists)
+    expect(!element("nav-inbox").exists && !element("nav-settings").exists)
+    tap("nav-more")
+    expect(element("nav-settings").exists)
     expect(state("current") == "inbox")
     set(sidebarOmitted: [])
     expect(element("nav-inbox").exists)
 }
 
-test "the Needs you badge follows the count" {
+test "More opens by itself on one of its pages and opens web-only pages in the browser" {
+    expect(!element("nav-routines").exists)
+    set(current: "routines")
+    expect(element("nav-routines").exists && element("web-board").exists)
+    tap("web-board")
+    expectEvent("openPath", args: ["/workspace-board"])
+}
+
+test "the Overview badge follows the count" {
     set(needsYou: 3)
     expect(element("nav-home").exists)
 }
 
-test "conversation work opens in place and a single agent opens directly" {
+test "to-do work is listed open under Agents and folds" {
     set(conversations: ["main": ["id": "main", "path": "/persona/main", "running": true, "needsYou": 2,
         "stuck": 0, "review": 0, "userCheck": 0, "agents": [], "tasks": [["id": "task", "title": "Plan a picnic",
-            "path": "/todos/task", "state": "working", "agents": [["path": "/s/node/agent", "title": "Find a park"]]]]],
+            "path": "/todos/task", "state": "working", "agents": [["id": "a1", "path": "/s/node/agent", "title": "Find a park", "state": "working"]]]]],
         "pinned": [], "recent": []])
     expect(!element("nav-persona").exists && element("chat-main").exists)
     set(sidebarOmitted: ["persona"])
     expect(!element("nav-persona").exists && !element("chat-main").exists)
     set(sidebarOmitted: [])
-    expect(!element("task-chat-main-task").exists)
-    tap("fold-chat-main")
-    expect(element("task-chat-main-task").exists)
-    tap("task-chat-main-task")
+    expect(element("task-chat-main-task").exists && element("agent-chat-main-task-a1").exists)
+    tap("agent-chat-main-task-a1")
     expectEvent("openPath", args: ["/s/node/agent"])
-    tap("todo-chat-main-task")
+    tap("fold-chat-main-task")
+    expect(!element("agent-chat-main-task-a1").exists)
+    tap("task-chat-main-task")
     expectEvent("openPath", args: ["/todos/task"])
     set(conversations: ["main": nil, "pinned": [], "recent": []])
     expect(element("nav-persona").exists && !element("chat-main").exists)
 }
 
-test "incompatible link status opens the compatibility guide on tap" {
+test "the Agents filter keeps the work in one state" {
+    set(conversations: ["main": ["id": "main", "path": "/persona/main", "running": false, "needsYou": 0,
+        "stuck": 0, "review": 0, "userCheck": 0, "agents": [], "tasks": [
+            ["id": "t1", "title": "One", "path": "/todos/t1", "state": "working", "agents": []],
+            ["id": "t2", "title": "Two", "path": "/todos/t2", "state": "needs_you", "agents": []]]],
+        "pinned": [], "recent": []])
+    expect(element("task-chat-main-t1").exists && element("task-chat-main-t2").exists)
+    tap("filter-needs_you")
+    expect(!element("task-chat-main-t1").exists && element("task-chat-main-t2").exists)
+    tap("filter-all")
+    expect(element("task-chat-main-t1").exists)
+}
+
+test "an app too old for the hub opens the compatibility guide on tap" {
     set(link: "app_too_old")
-    expect(element("link").exists)
     tap("link")
     expectEvent("showCompatibility", args: [])
+}
+
+test "a hub too old for the app opens the compatibility guide on tap" {
     set(link: "hub_too_old")
     tap("link")
     expectEvent("showCompatibility", args: [])

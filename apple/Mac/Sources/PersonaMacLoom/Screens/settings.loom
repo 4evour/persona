@@ -75,7 +75,7 @@ component PermissionRow(title, granted, kind) {
         if granted {
             Pill(text: l10n("Dictation.Granted"), tone: "green").id("granted-\(kind)")
         } else {
-            Button(l10n("Dictation.Grant")) { emit("grant", kind) }.id("grant-\(kind)")
+            SecondaryButton(title: l10n("Dictation.Grant")).onTap { emit("grant", kind) }.id("grant-\(kind)")
         }
     }.padding(h: 14, v: 10)
 }
@@ -128,7 +128,7 @@ ZStack {
                     Row(title: l10n("Settings.Device"), trailing: settings.device ?? "").id("device")
                     HStack {
                         Spacer()
-                        Button(l10n("Settings.SignOut")) { confirmSignOut = true }.background(.red).color(.white).id("sign-out")
+                        SecondaryButton(title: l10n("Settings.SignOut")).onTap { confirmSignOut = true }.background(.red).color(.white).id("sign-out")
                     }.padding(h: 14, v: 10)
                 }
                 SectionTitle(text: l10n("Settings.ThisMac"))
@@ -162,7 +162,7 @@ ZStack {
                     }.padding(h: 14, v: 8)
                     HStack(spacing: 10) {
                         Text(l10n("Layout.Scope")).font(.caption).color(.secondary).grow()
-                        Button(l10n("Layout.Restore")) { emit("editPlacement", "restore") }
+                        SecondaryButton(title: l10n("Layout.Restore")).onTap { emit("editPlacement", "restore") }
                             .disabled(placements.status != "ready" || !placements.hasOverride).id("restore-placement")
                     }.padding(h: 14, v: 8)
                     if placementStatus() != "" {
@@ -171,7 +171,7 @@ ZStack {
                     if placements.canRetry {
                         HStack {
                             Spacer()
-                            Button(l10n("Layout.Retry")) { emit("editPlacement", "retry") }.id("retry-placement")
+                            SecondaryButton(title: l10n("Layout.Retry")).onTap { emit("editPlacement", "retry") }.id("retry-placement")
                         }.padding(h: 14, v: 8)
                     }
                 }
@@ -183,7 +183,7 @@ ZStack {
                     Card {
                         HStack(spacing: 10) {
                             Text(l10n(region.title)).grow()
-                            Button(l10n(openLayoutRegion == region.id ? "Layout.Done" : "Layout.Customize")) {
+                            SecondaryButton(title: l10n(openLayoutRegion == region.id ? "Layout.Done" : "Layout.Customize")).onTap {
                                 openLayoutRegion = openLayoutRegion == region.id ? "" : region.id
                             }.id("layout-region-\(region.id)")
                         }.padding(h: 14, v: 10)
@@ -207,9 +207,9 @@ ZStack {
                             HStack(spacing: 10) {
                                 Text(l10n("Layout.Scope")).font(.caption).color(.secondary).grow()
                                 if region.canRetry {
-                                    Button(l10n("Layout.Retry")) { emit("editSecondaryPlacement", region.id, "", "retry") }
+                                    SecondaryButton(title: l10n("Layout.Retry")).onTap { emit("editSecondaryPlacement", region.id, "", "retry") }
                                 }
-                                Button(l10n("Layout.RestoreAll")) { emit("editSecondaryPlacement", region.id, "", "restore") }
+                                SecondaryButton(title: l10n("Layout.RestoreAll")).onTap { emit("editSecondaryPlacement", region.id, "", "restore") }
                                     .disabled(region.status != "ready" || !region.hasOverride).id("restore-\(region.id)")
                             }.padding(h: 14, v: 8)
                         }
@@ -231,7 +231,7 @@ ZStack {
                         if prompt.hasOverride {
                             HStack {
                                 Spacer()
-                                Button(l10n("Layout.Restore")) { emit("editSavedPrompt", prompt.id, "restore", savedPromptLayout.generation) }
+                                SecondaryButton(title: l10n("Layout.Restore")).onTap { emit("editSavedPrompt", prompt.id, "restore", savedPromptLayout.generation) }
                                     .disabled(prompt.status != "ready").id("restore-prompt-\(prompt.id)")
                             }.padding(h: 14, v: 8)
                         }
@@ -246,14 +246,14 @@ ZStack {
                     if savedPromptLayout.hasOverride == true {
                         HStack {
                             Spacer()
-                            Button(l10n("Layout.RestoreAll")) { emit("editSavedPrompt", "", "restoreAll", savedPromptLayout.generation) }
+                            SecondaryButton(title: l10n("Layout.RestoreAll")).onTap { emit("editSavedPrompt", "", "restoreAll", savedPromptLayout.generation) }
                                 .disabled(savedPromptLayout.status != "ready").id("restore-saved-prompt-layout")
                         }.padding(h: 14, v: 8)
                     }
                     if savedPromptLayout.canRetry {
                         HStack {
                             Spacer()
-                            Button(l10n("Layout.Retry")) { emit("editSavedPrompt", "", "retry", savedPromptLayout.generation) }
+                            SecondaryButton(title: l10n("Layout.Retry")).onTap { emit("editSavedPrompt", "", "retry", savedPromptLayout.generation) }
                                 .id("retry-prompt-placement")
                         }.padding(h: 14, v: 8)
                     }
@@ -296,8 +296,8 @@ ZStack {
                 Text(l10n("Settings.SignOutBody")).color(.secondary)
                 HStack(spacing: 8) {
                     Spacer()
-                    Button(l10n("Common.Cancel")) { confirmSignOut = false }.id("cancel-sign-out")
-                    Button(l10n("Settings.SignOut")) { emit("signOut") }.background(.red).color(.white).id("confirm-sign-out")
+                    SecondaryButton(title: l10n("Common.Cancel")).onTap { confirmSignOut = false }.id("cancel-sign-out")
+                    SecondaryButton(title: l10n("Settings.SignOut")).onTap { emit("signOut") }.background(.red).color(.white).id("confirm-sign-out")
                 }
             }.padding(20).frame(width: 360).background(.card).cornerRadius(12)
         }.aboveNatives().id("sign-out-dialog")

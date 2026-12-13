@@ -150,8 +150,14 @@ public enum ConversationSidebar {
             "running": .bool(running(home) || chat?["state"]?.asString == "working"),
             "needsYou": .int(needsYou), "stuck": .int(count(counts["stuck"])),
             "review": .int(max(0, review - userCheck)), "userCheck": .int(userCheck),
-            "tasks": .list(tasks), "agents": .list(agents),
+            "tasks": .list(tasks), "agents": .list(agents), "updated": .int(unixSeconds(chat ?? home)),
         ])
+    }
+
+    /// Last activity as Unix seconds (0 when unknown), for the sidebar's relative times.
+    private static func unixSeconds(_ fields: Fields) -> Int {
+        let date = activityDate(fields)
+        return date == .distantPast ? 0 : Int(date.timeIntervalSince1970)
     }
 
     private static func running(_ home: Fields) -> Bool {
@@ -180,7 +186,8 @@ public enum ConversationSidebar {
         }
         let row = Value.record([
             "id": .string(identity), "path": .string(path), "title": .string(nonblank(fields["title"]) ?? ""),
-            "state": .string(fields["state"]?.asString ?? ""), "depth": .int(depth),
+            "state": .string(fields["state"]?.asString ?? ""), "depth": .int(depth), "updated": .int(unixSeconds(fields)),
+            "agent": .string(nonblank(fields["agent"]) ?? ""),
         ])
         return [row] + (fields["children"]?.asList ?? []).flatMap { agentRows($0.sidebarFields, depth: depth + 1) }
     }

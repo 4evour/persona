@@ -54,7 +54,7 @@ Page(title: l10n("Session.Terminal"), subtitle: "\(params.mid) · \(params.id)")
         HStack(spacing: 8) {
             Text(l10n("Terminal.Live")).font(.callout)
             Toggle(isOn: $live).accessibilityLabel(l10n("Terminal.Live")).id("live")
-            Button(l10n("Action.OpenInBrowser")) { app.openWeb("/terminal/\(seg(params.mid))/\(seg(params.id))") }.id("web")
+            SecondaryButton(title: l10n("Action.OpenInBrowser")).onTap { app.openWeb("/terminal/\(seg(params.mid))/\(seg(params.id))") }.id("web")
         }
     }
     if error != "" { ErrorBanner(text: l10n("Error.\(error)")).id("error") }
@@ -63,6 +63,6 @@ Page(title: l10n("Session.Terminal"), subtitle: "\(params.mid) · \(params.id)")
     }.background(.card).cornerRadius(8).padding(12).grow().id("screen")
     HStack(spacing: 8) {
         TextField(l10n("Terminal.Input"), text: $keys).onTap { emit("sendKeys") }.monospaced().padding(h: 4).background(.surface).cornerRadius(8).grow().id("keys")
-        Button(l10n("Action.Send")) { emit("sendKeys") }.disabled(keys == "").id("send")
+        SecondaryButton(title: l10n("Action.Send")).onTap { emit("sendKeys") }.disabled(keys == "").id("send")
     }.padding(h: 12, bottom: 12)
 }

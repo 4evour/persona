@@ -28,8 +28,8 @@ on appear() {
 Page(title: machine.name ?? params.mid, subtitle: machine.online == true ? l10n("Machines.OnlineOne") : l10n("State.Offline")) {
     slot actions {
         HStack(spacing: 8) {
-            Button(l10n("Machine.Terminals")) { app.open("/terminal?view=terminals") }.id("terminals")
-            Button(l10n("Machine.Screen")) { app.openWeb("/machines/\(seg(params.mid))") }.id("screen")
+            SecondaryButton(title: l10n("Machine.Terminals")).onTap { app.open("/terminal?view=terminals") }.id("terminals")
+            SecondaryButton(title: l10n("Machine.Screen")).onTap { app.openWeb("/machines/\(seg(params.mid))") }.id("screen")
         }
     }
     if error != "" { ErrorBanner(text: l10n("Error.\(error)")).id("error") }
@@ -46,6 +46,6 @@ Page(title: machine.name ?? params.mid, subtitle: machine.online == true ? l10n(
                 Row(title: s.title ?? s.session_id, subtitle: s.cwd ?? "", trailing: s.state ?? "")
                     .onTap { app.open("/s/\(seg(s.machine_id))/\(seg(s.session_id))") }.id("session-\(s.session_id)")
             }
-        }
+        }.background(cSurface).cornerRadius(14).clip().margin(h: pageInset, top: 20, bottom: 24)
     }.grow().id("sessions")
 }

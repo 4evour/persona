@@ -19,18 +19,40 @@ on appear() {
     }
 }
 
+component RoutineRow(t) {
+    Row(title: t.title ?? "", subtitle: cadence(t), trailing: "") {
+        slot leading {
+            ZStack { Image(t.repeat == "once" ? "bell" : "clock").frame(width: 15, height: 15).color(cInk2) }
+                .frame(width: 32, height: 32).background(cHover2).cornerRadius(9)
+        }
+    }.id("task-\(t.id)")
+    // The schedule's on/off state, as the web's switch shows it; it changes on the web (Manage).
+    ZStack(alignment: t.enabled == false ? .leading : .trailing) {
+        Circle().fill(.white).frame(width: 18, height: 18).margin(h: 2)
+    }.frame(width: 38, height: 22).background(t.enabled == false ? "#78788033|#78788052" : cSwitchOn).cornerRadius(11)
+        .accessibilityLabel(t.enabled == false ? l10n("Routines.Off") : l10n("Routines.On")).id("enabled-\(t.id)")
+}
+
 Page(title: l10n("Nav.Routines")) {
-    slot actions { Button(l10n("Routines.Manage")) { app.openWeb("/routines") }.id("manage") }
+    slot actions { SecondaryButton(title: l10n("Routines.Manage")).onTap { app.openWeb("/routines") }.id("manage") }
     if error != "" { ErrorBanner(text: l10n("Error.\(error)")).id("error") }
     if count(tasks) == 0 && error == "" {
         EmptyState(text: l10n("Routines.Empty")).id("empty")
     } else {
         ScrollView {
-            List(spacing: 0) {
-                for t in tasks key t.id {
-                    Row(title: t.title ?? "", subtitle: t.prompt ?? "", trailing: cadence(t)).id("task-\(t.id)")
+            VStack(spacing: 0, alignment: .leading) {
+                for group in [["key": "recurring", "rows": filter(tasks, t => t.repeat != "once")], ["key": "once", "rows": filter(tasks, t => t.repeat == "once")]] key group.key {
+                    if count(group.rows) > 0 {
+                        Text(group.key == "once" ? l10n("Routines.OneOff") : l10n("Routines.Recurring")).font(size: 12, weight: .medium).color(cInk3)
+                            .padding(leading: 4, bottom: 6).margin(top: 24)
+                        List(spacing: 0) {
+                            for t in slice(group.rows, 0, 200) key t.id {
+                                HStack(spacing: 0) { RoutineRow(t: t) }.padding(trailing: 16).border(cLine, bottom: 1)
+                            }
+                        }.background(cSurface).cornerRadius(14).clip()
+                    }
                 }
-            }
+            }.frame(maxWidth: 560).margin(h: pageInset, bottom: 24)
         }.grow().id("list")
     }
 }

@@ -60,13 +60,13 @@ Page(title: l10n("Nav.Todos"), subtitle: l10n("Todos.Open", count(filter(todos, 
         HStack(spacing: 10) {
             Text(l10n("Todos.ShowDone")).font(.callout)
             Toggle(isOn: $showDone).accessibilityLabel(l10n("Todos.ShowDone")).id("show-done")
-            Button(l10n("Todos.Calendar")) { app.openWeb("/todos?view=calendar") }.id("calendar")
+            SecondaryButton(title: l10n("Todos.Calendar")).onTap { app.openWeb("/todos?view=calendar") }.id("calendar")
         }
     }
     HStack(spacing: 8) {
         TextField(l10n("Todos.New"), text: $draft).onTap { emit("add") }.padding(h: 4).background(.card).border(.separator, 1).cornerRadius(8).grow().id("new")
-        Button(l10n("Action.Add")) { emit("add") }.disabled(trim(draft) == "").id("add")
-    }.padding(h: 16, v: 10)
+        SecondaryButton(title: l10n("Action.Add")).onTap { emit("add") }.disabled(trim(draft) == "").id("add")
+    }.padding(h: pageInset, top: 20)
     if error != "" { ErrorBanner(text: l10n("Error.\(error)")).id("error") }
     if count(shown()) == 0 && error == "" {
         EmptyState(text: l10n("Todos.Empty")).id("empty")
@@ -80,7 +80,7 @@ Page(title: l10n("Nav.Todos"), subtitle: l10n("Todos.Open", count(filter(todos, 
                         }
                     }.onTap { app.openWeb("/todos/\(seg(t.id))") }.id("todo-\(t.id)")
                 }
-            }
+            }.background(cSurface).cornerRadius(14).clip().margin(h: pageInset, top: 20, bottom: 24)
         }.grow().id("list")
     }
 }

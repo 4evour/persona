@@ -114,6 +114,7 @@ test "secondary section writes exact IDs and restores its region" {
                           "feedback": "", "hasOverride": true,
                           "actions": [["id": "core/agents.directory-filters", "visibility": "pinned", "status": "ready"]]]])
     expect(!element("placement-core/agents.directory-filters").exists)
+    scroll(300)
     tap("layout-region-core/agents.directory-actions")
     scroll(300)
     select("placement-core/agents.directory-filters", 1)

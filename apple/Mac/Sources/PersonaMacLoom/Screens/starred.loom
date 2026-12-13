@@ -36,8 +36,8 @@ Page(title: l10n("Nav.Starred")) {
                             Text(s.text ?? "").selectable().lineLimit(8)
                             HStack {
                                 Spacer()
-                                Button(l10n("Common.Copy")) { app.copy(s.text ?? "") }.id("copy-\(s.id)")
-                                Button(l10n("Common.Open")) { app.open("/s/\(seg(s.machine_id))/\(seg(s.session_id))") }.id("open-\(s.id)")
+                                SecondaryButton(title: l10n("Common.Copy")).onTap { app.copy(s.text ?? "") }.id("copy-\(s.id)")
+                                SecondaryButton(title: l10n("Common.Open")).onTap { app.open("/s/\(seg(s.machine_id))/\(seg(s.session_id))") }.id("open-\(s.id)")
                             }
                         }.padding(14)
                     }.id("star-\(s.id)")

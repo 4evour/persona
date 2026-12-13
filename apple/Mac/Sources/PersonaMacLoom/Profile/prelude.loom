@@ -1,47 +1,130 @@
+// Web design tokens (DESIGN.md, web/src/styles.css) as light|dark colour pairs, so every screen draws the web's
+// palette in the app and in `loomc shot` alike. Prefer these to the engine's iOS-flavoured theme tokens.
+let cPage = "#f7f7f9|#111113"
+let cCanvas = "#f1f1f4|#0b0b0c"
+let cSurface = "#ffffff|#161618"
+let cInset = "#f5f5f7|#101012"
+let cHover = "#eaeaee|#1e1e21"
+let cHover2 = "#e2e2e7|#252529"
+let cInk = "#111113|#f5f5f7"
+let cInk2 = "#505059|#a3a3ab"
+let cInk3 = "#5a5a63|#92929b"
+let cNav = "#383840|#c8c8d0"
+let cLine = "#e4e4e9|#202024"
+let cLineStrong = "#d0d0d8|#2e2e33"
+let cField = "#efeff3|#1b1b1e"
+let cAccent = "#0285ff|#3d9aff"
+let cAccentInk = "#0160c2|#7ec0ff"
+let cBadge = "#0057a2|#63adff"
+let cGreen = "#0e6e34|#67d894"
+let cGreenTint = "#e8f5ed|#3dbb7224"
+let cOrange = "#9c4700|#f0a66c"
+let cOrangeTint = "#fdf1e5|#f68f3c24"
+let cRed = "#b42b33|#ff929a"
+let cDangerFill = "#bd3038|#bd3038"
+let cSwitchOn = "#34c759|#30d158"
+// Radii: chip 6, control 8, card 14. Content inset from the page panel's edge: 32.
+let pageInset = 32
+
+// The page: the web's framed main panel (6 pt of canvas on the top, trailing and bottom edges, a hairline and 14 pt
+// corners) with a 56 pt header (title, optional subtitle, trailing actions) above the content.
 component Page(title, subtitle = "") {
     VStack(spacing: 0, alignment: .leading) {
-        HStack(spacing: 8) {
-            VStack(spacing: 2, alignment: .leading) {
-                Text(title).font(.title)
-                if subtitle != "" { Text(subtitle).font(.caption).color(.secondary) }
-            }
-            Spacer()
-            slot actions { Spacer().frame(width: 1, height: 1) }
-        }.padding(h: 20, v: 14)
-        Divider()
-        content
-    }.background(.groupedBackground).fillWidth().fillHeight()
+        VStack(spacing: 0, alignment: .leading) {
+            HStack(spacing: 8) {
+                Text(title).font(size: 14, weight: .semibold).color(cInk).lineLimit(1)
+                if subtitle != "" { Text(subtitle).font(size: 12).color(cInk3).lineLimit(1) }
+                Spacer()
+                slot actions { Spacer().frame(width: 1, height: 1) }
+            }.padding(h: 16).frame(height: 56).fillWidth().border(cLine, bottom: 1)
+            content
+        }.background(cPage).cornerRadius(14).border(cLine, 1).clip().fillWidth().fillHeight()
+    }.padding(top: 6, trailing: 6, bottom: 6).background(cCanvas).fillWidth().fillHeight()
 }
 
 component SectionTitle(text) {
-    Text(text).font(.caption).bold().color(.secondary).padding(h: 20, top: 14, bottom: 6)
+    Text(text).font(size: 12, weight: .medium).color(cInk3).padding(leading: pageInset + 4, trailing: pageInset, top: 24, bottom: 6)
 }
 
+// A grouped list: white, 14 pt corners, rows separated by hairlines.
 component Card() {
-    VStack(spacing: 0, alignment: .leading) { content }.background(.card).cornerRadius(10).padding(h: 16, v: 4)
+    VStack(spacing: 0, alignment: .leading) { content }.background(cSurface).cornerRadius(14).padding(h: pageInset, v: 4)
 }
 
 component Row(title, subtitle = "", trailing = "") {
-    HStack(spacing: 10) {
+    HStack(spacing: 12) {
         slot leading { Spacer().frame(width: 0, height: 1) }
         VStack(spacing: 2, alignment: .leading) {
-            Text(title).font(.body).lineLimit(1)
-            if subtitle != "" { Text(subtitle).font(.caption).color(.secondary).lineLimit(2) }
+            Text(title).font(size: 13.5, weight: .medium).color(cInk).lineLimit(1)
+            if subtitle != "" { Text(subtitle).font(size: 12).color(cInk2).lineLimit(2) }
         }.grow()
-        if trailing != "" { Text(trailing).font(.caption).color(.secondary) }
-    }.padding(h: 14, v: 10).fillWidth()
+        if trailing != "" { Text(trailing).font(size: 11.5).color(cInk3) }
+    }.padding(h: 16, v: 12).fillWidth().border(cLine, bottom: 1)
 }
 
+// A state chip: 11 pt medium on a tint, fully rounded.
 component Pill(text, tone = "secondary") {
-    Text(text).font(.caption).bold()
-        .color(tone == "red" ? .red : tone == "green" ? .green : tone == "orange" ? .orange : tone == "accent" ? .accent : .secondary)
-        .padding(h: 8, v: 2)
-        .background(tone == "red" ? .red : tone == "green" ? .green : tone == "orange" ? .orange : tone == "accent" ? .accent : .secondary, opacity: 0.14)
-        .cornerRadius(9)
+    Text(text).font(size: 11, weight: .medium).color(tone == "red" ? cRed : tone == "green" ? cGreen : tone == "orange" ? cOrange : tone == "accent" ? cAccentInk : cInk3).lineLimit(1)
+        .padding(h: 7, v: 2).background(tone == "green" ? cGreenTint : tone == "orange" ? cOrangeTint : tone == "red" ? cInset : cHover2).cornerRadius(10)
+}
+
+// A count: 10.5 pt semibold on the field colour, at least 18 pt round.
+component CountBadge(n) {
+    Text("\(n)").font(size: 10.5, weight: .semibold).color(cBadge).padding(h: 5).frame(minWidth: 18, height: 18)
+        .background(cField).cornerRadius(9)
+}
+
+// Buttons (DESIGN.md): 32 pt tall, 8 pt corners, 12.5 pt medium. Secondary is the default; Primary is ink, used once
+// per view; Accent is for the one blue call to action; Quiet has no fill until hovered. Tap with `.onTap { … }`.
+component PrimaryButton(title, symbol = "") {
+    Button {
+        HStack(spacing: 6) {
+            if symbol != "" { Image(symbol).frame(width: 13, height: 13).color(cPage) }
+            Text(title).font(size: 12.5, weight: .medium).color(cPage).lineLimit(1)
+        }
+    }.padding(h: 12).frame(height: 32).background(cInk).cornerRadius(8).accessibilityLabel(title)
+}
+
+component SecondaryButton(title, symbol = "") {
+    Button {
+        HStack(spacing: 6) {
+            if symbol != "" { Image(symbol).frame(width: 13, height: 13).color(cInk) }
+            Text(title).font(size: 12.5, weight: .medium).color(cInk).lineLimit(1)
+        }
+    }.padding(h: 12).frame(height: 32).background(cSurface).border(cLine, 1).cornerRadius(8).accessibilityLabel(title)
+}
+
+component AccentButton(title, symbol = "") {
+    Button {
+        HStack(spacing: 6) {
+            if symbol != "" { Image(symbol).frame(width: 13, height: 13).color(.white) }
+            Text(title).font(size: 12.5, weight: .medium).color(.white).lineLimit(1)
+        }
+    }.padding(h: 12).frame(height: 32).background(cAccent).cornerRadius(8).accessibilityLabel(title)
+}
+
+component QuietButton(title, symbol = "") {
+    Button {
+        HStack(spacing: 6) {
+            if symbol != "" { Image(symbol).frame(width: 13, height: 13).color(cInk2) }
+            Text(title).font(size: 12.5, weight: .medium).color(cInk2).lineLimit(1)
+        }
+    }.padding(h: 10).frame(height: 32).cornerRadius(8).hoverColor(cHover).accessibilityLabel(title)
+}
+
+component DangerButton(title) {
+    Button { Text(title).font(size: 12.5, weight: .medium).color(.white).lineLimit(1) }
+        .padding(h: 12).frame(height: 32).background(cDangerFill).cornerRadius(8).accessibilityLabel(title)
+}
+
+// A 28 pt square icon button for headers and toolbars.
+component IconButton(symbol, label) {
+    Button { Image(symbol).frame(width: 15, height: 15).color(cInk2) }
+        .frame(width: 28, height: 28).cornerRadius(8).hoverColor(cHover).accessibilityLabel(label).tooltip(label)
 }
 
 // The compact built-in Mochi avatar uses the palette and geometry in Shared/Design/PersonaFace.swift.
-component PersonaAvatar() {
+component PersonaAvatar(size = 16) {
     ZStack {
         Circle().fill(color(light: "#F4EADF", dark: "#332A26"))
         Svg("""
@@ -53,23 +136,23 @@ component PersonaAvatar() {
                 <circle cx="553" cy="480" r="38" fill="#1D1816"/>
               </g>
             </svg>
-        """).frame(width: 16, height: 16)
-    }.frame(width: 16, height: 16)
+        """).frame(width: size, height: size)
+    }.frame(width: size, height: size)
 }
 
 component EmptyState(text) {
     VStack(spacing: 8) {
         Spacer()
-        Text(text).color(.secondary)
+        Text(text).font(size: 13).color(cInk3)
         Spacer()
     }.fillWidth().fillHeight()
 }
 
 component ErrorBanner(text) {
     HStack(spacing: 8) {
-        Image("exclamationmark.triangle.fill").color(.orange).frame(width: 14, height: 14)
-        Text(text).font(.callout).grow()
-    }.padding(h: 14, v: 10).background(.orange, opacity: 0.12).cornerRadius(8).padding(h: 16, v: 8)
+        Image("exclamationmark.triangle.fill").color(cOrange).frame(width: 14, height: 14)
+        Text(text).font(size: 12.5).color(cInk).grow()
+    }.padding(h: 14, v: 10).background(cOrangeTint).cornerRadius(8).padding(h: pageInset, v: 8)
 }
 
 component SavedPromptStrip(choices, draft) {

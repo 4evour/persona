@@ -28,8 +28,11 @@ final class MainWindow: NSObject, NSWindowDelegate {
         let manager: String?
     }
 
+    /// Height of the title bar strip the traffic lights take at the top of the sidebar.
+    static let trafficLightInset = 22
+
     static func makeWindow() -> NSWindow {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 720),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 800),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
         window.title = "Persona"
@@ -43,11 +46,12 @@ final class MainWindow: NSObject, NSWindowDelegate {
         self.controller = controller
         self.window = window
         let side = NSViewController()
-        side.view = NSView(frame: NSRect(x: 0, y: 0, width: 220, height: 720))
+        // The web sidebar is 284 pt wide (web/src/views/Sidebar.tsx); the window may narrow or widen it a little.
+        side.view = NSView(frame: NSRect(x: 0, y: 0, width: 284, height: 720))
         sidebarItem = NSSplitViewItem(sidebarWithViewController: side)
-        sidebarItem.minimumThickness = 200
-        sidebarItem.maximumThickness = 280
-        detail.view = NSView(frame: NSRect(x: 0, y: 0, width: 880, height: 720))
+        sidebarItem.minimumThickness = 240
+        sidebarItem.maximumThickness = 320
+        detail.view = NSView(frame: NSRect(x: 0, y: 0, width: 996, height: 800))
         super.init()
         split.addSplitViewItem(sidebarItem)
         split.addSplitViewItem(NSSplitViewItem(viewController: detail))
@@ -55,12 +59,16 @@ final class MainWindow: NSObject, NSWindowDelegate {
         window.delegate = self
         if let screen = HostedScreen.make("sidebar", controller: controller) {
             sidebar = screen
+            // The sidebar header sits below the window's traffic lights, which share its top edge.
+            screen.set("chromeInset", .int(Self.trafficLightInset))
             embed(screen.view, in: side.view)
             screen.view.onEmit = { [weak self] name, args in
                 if name == "showCompatibility" {
                     self?.controller.openCompatibilityGuide()
                     return
                 }
+                if name == "search" { self?.focusSearch(); return }
+                if name == "toggleSidebar" { self?.toggleSidebar(); return }
                 guard let target = args.first?.asString else { return }
                 if name == "navigate" { self?.controller.navigate(routeName: target) }
                 if name == "openPath" { self?.controller.open(path: target) }
@@ -313,6 +321,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
     func conversationsChanged(_ projection: Value) {
         guard projection != conversationSidebar else { return }
         conversationSidebar = projection
+        sidebar?.set("now", .int(Int(Date().timeIntervalSince1970)))
         sidebar?.set("conversations", projection)
     }
 
