@@ -75,8 +75,9 @@ func pts(list) = "M0 0 L0 0 M" + join(map(list, p => "\(fixed(px(p[0]), 1)) \(fi
 func todayPts() = pts(map(range(floor(nowHour()) + 1), h => [h, todayAt(h)]) + [[nowHour(), used()]])
 func projPts() = pts([[nowHour(), used()]] + map(filter(range(25), h => h > nowHour()), h => [h, projAt(h)]))
 func usualPts() = pts(map(range(25), h => [h, usualAt(h)]))
-// The gauge's ring (GaugeFace compact): r 34 from the top, clockwise; its box is 68 x 68.
-func arc() = "M" + join(map(range(73), i => "\(fixed(34 + 34 * cos((i * 5 - 90) * 3.14159265 / 180), 2)) \(fixed(34 + 34 * sin((i * 5 - 90) * 3.14159265 / 180), 2))"), " L")
+// The gauge's ring (GaugeFace compact): r 45.5 and stroke 9 in a 100 box, drawn in the 80 px frame (r 36.4, stroke 7.2).
+let ringR = 36.4
+func arc() = "M" + join(map(range(73), i => "\(fixed(ringR + ringR * cos((i * 5 - 90) * 3.14159265 / 180), 2)) \(fixed(ringR + ringR * sin((i * 5 - 90) * 3.14159265 / 180), 2))"), " L")
 
 // Quotas (lib/usage-windows.ts): what is left of each window; orange under 25 %, red under 10 %; the reset time only on
 // a window running low.
@@ -84,7 +85,13 @@ func left(w) = max(0, 100 - (w.used_percent ?? 0))
 func tone(v) = v < 10 ? cRed : v < 25 ? cOrange : cGreen
 func winLabel(w) = (w.window_minutes ?? 0) >= 1440 ? l10n("Machines.Days", round((w.window_minutes ?? 0) / 1440)) : l10n("Machines.Hours", round((w.window_minutes ?? 0) / 60))
 func secs(t) = t == nil || str(t) == "" ? 0 : (dateParse(substring(str(t), 0, 19) + (endsWith(str(t), "Z") ? "Z" : substring(str(t), count(str(t)) - 6)))?.seconds ?? 0)
-func countdown(ts) = ts - now < 3600 ? l10n("Machines.Minutes", max(1, round((ts - now) / 60))) : ts - now < 86400 ? l10n("Machines.Hours", floor((ts - now) / 3600)) : l10n("Machines.Days", floor((ts - now) / 86400))
+func countdown(ts) = ts - now < 3600 ? l10n("Machines.Minutes", max(1, round((ts - now) / 60))) : ts - now < 86400 ? l10n("Machines.Hours", floor((ts - now) / 3600)) : floor((ts - now) % 86400 / 3600) == 0 ? l10n("Machines.Days", floor((ts - now) / 86400)) : l10n("Machines.DaysHours", floor((ts - now) / 86400), floor((ts - now) % 86400 / 3600))
+func providerId(a) = lower(trim(str(a.provider ?? ""))) == "agy" ? "antigravity" : lower(trim(str(a.provider ?? "")))
+func shownAccounts() = slice(accounts, 0, 4)
+func providerIds() = unique(map(shownAccounts(), a => providerId(a)))
+func accountsOf(p) = filter(shownAccounts(), a => providerId(a) == p)
+func providerTitle(p) = p == "xai" ? "xAI" : p == "deepseek" ? "DeepSeek" : p == "kimi" ? "Kimi" : p == "" ? "" : upper(substring(p, 0, 1)) + substring(p, 1)
+func providerInk(p) = p == "claude" ? "#d97757|#e08a6c" : p == "gemini" ? "#1a73e8|#8ab4f8" : cInk
 
 // Token usage under the cards (web TokenCalendar page mode, then the Computers heading).
 // GET /api/v1/usage/days?days=371 is one row a day, oldest first, the last today. The grid is 53 weeks by 7
@@ -206,9 +213,9 @@ component Ring(pct, color, centre, title, subtitle) {
     VStack(spacing: 0) {
         ZStack {
             ZStack(alignment: .topLeading) {
-                Path(arc()).border(cField, width: 8).lineCap("round").frame(width: 68, height: 68)
-                Path(arc()).border(color, width: 8).lineCap("round").stroke(start: 0, end: max(0.001, min(100, pct)) / 100).frame(width: 68, height: 68)
-            }.frame(width: 68, height: 68).margin(top: 6, leading: 6, bottom: 6, trailing: 6)
+                Path(arc()).border(cField, width: 7.2).lineCap("round").frame(width: 72.8, height: 72.8)
+                Path(arc()).border(color, width: 7.2).lineCap("round").stroke(start: 0, end: max(0.001, min(100, pct)) / 100).frame(width: 72.8, height: 72.8)
+            }.frame(width: 72.8, height: 72.8).margin(top: 3.6, leading: 3.6, bottom: 3.6, trailing: 3.6)
             Text(centre).font(size: 18, weight: .semibold).color(cInk)
         }.frame(width: 80, height: 80)
         Text(title).font(size: 13, weight: .medium).color(cInk).margin(top: 8)
@@ -243,27 +250,27 @@ Page(title: l10n("Nav.Machines"), subtitle: l10n("Machines.Online", count(filter
                             Spacer()
                             if ahead() != 0 {
                                 HStack(spacing: 4) {
-                                    Text(ahead() > 0 ? "↑" : "↓").font(size: 12).color(ahead() > 0 ? cOrange : cGreen)
-                                    Text(l10n(ahead() > 0 ? "Machines.MoreThanUsual" : "Machines.LessThanUsual", "\(abs(ahead()))%")).font(size: 12).color(cInk2).lineLimit(1)
+                                    Text(ahead() > 0 ? "↑" : "↓").font(size: 11.5).color(ahead() > 0 ? cOrange : cGreen)
+                                    Text(l10n(ahead() > 0 ? "Machines.MoreThanUsual" : "Machines.LessThanUsual", "\(abs(ahead()))%")).font(size: 11.5).color(cInk2).lineLimit(1)
                                 }.padding(h: 9).frame(height: 22).background(cInset).cornerRadius(11).id("ahead")
                             }
                         }.margin(top: 10).fillWidth()
                         if count(hours.hours ?? []) > 0 {
                             ZStack(alignment: .topLeading) {
                                 Rect().fill(cLine).frame(width: chartW, height: 1).margin(top: chartH - 4)
-                                Path(usualPts()).border(cInk3, width: 1.5).dash([2, 3]).frame(width: chartW, height: chartH)
-                                Path(projPts()).border(cAccentInk, width: 2).dash([5, 4]).frame(width: chartW, height: chartH)
-                                Path(todayPts()).border(cAccentInk, width: 2.2).lineJoin("round").frame(width: chartW, height: chartH)
-                                Circle().fill(cAccentInk).frame(width: 7, height: 7).margin(top: py(used()) - 3.5, leading: px(nowHour()) - 3.5)
-                                Text(l10n("Machines.NowTokens", tok(used()))).font(size: 11.5, weight: .semibold).color(cAccentInk).lineLimit(1).margin(top: max(0, py(used()) - 22), leading: max(0, min(chartW - 90, px(nowHour()) - 30)))
+                                Path(usualPts()).border(color(cInk3, opacity: 0.6), width: 1.25).dash([2, 3]).frame(width: chartW, height: chartH)
+                                Path(projPts()).border(color(cAccent, opacity: 0.7), width: 1.75).dash([4, 4]).frame(width: chartW, height: chartH)
+                                Path(todayPts()).border(cAccent, width: 2.25).lineJoin("round").frame(width: chartW, height: chartH)
+                                ZStack {
+                                    Circle().fill(cSurface).frame(width: 13, height: 13)
+                                    Circle().fill(cAccent).frame(width: 9, height: 9)
+                                }.margin(top: py(used()) - 6.5, leading: px(nowHour()) - 6.5)
                                 if hours.pace != nil {
-                                    HStack(spacing: 0) { Spacer()
-                                    VStack(spacing: 11, alignment: .trailing) {
-                                        Text(l10n("Machines.UsualEnd", tok(usualAt(24)))).font(size: 11.5).color(cInk3)
-                                        Text(l10n("Machines.ProjectedEnd", tok(hours.pace.projected ?? 0))).font(size: 11.5, weight: .semibold).color(cAccentInk)
-                                    }
-                                    }.frame(width: chartW).margin(top: -10)
+                                    Circle().fill(cSurface).border(cAccent, width: 1.5).frame(width: 6, height: 6).margin(top: py(hours.pace.projected ?? 0) - 3, leading: px(24) - 3)
+                                    Text(l10n("Machines.UsualEnd", tok(usualAt(24)))).font(size: 11.5).color(cInk3).lineLimit(1).margin(top: min(chartH - 16, max(0, (hours.pace.projected ?? 0) >= usualAt(24) ? py(usualAt(24)) + 4 : py(usualAt(24)) - 16)), leading: chartW - 88)
+                                    Text(l10n("Machines.ProjectedEnd", tok(hours.pace.projected ?? 0))).font(size: 11.5, weight: .semibold).color(cAccentInk).lineLimit(1).margin(top: min(chartH - 16, max(0, (hours.pace.projected ?? 0) >= usualAt(24) ? py(hours.pace.projected ?? 0) - 16 : py(hours.pace.projected ?? 0) + 4)), leading: chartW - 96)
                                 }
+                                Text(l10n("Machines.NowTokens", tok(used()))).font(size: 11.5, weight: .semibold).color(cAccentInk).lineLimit(1).margin(top: max(0, py(used()) - 22), leading: max(0, min(chartW - 90, px(nowHour()) - 30)))
                             }.frame(width: chartW, height: chartH).margin(top: 16).id("chart")
                             HStack(spacing: 0) {
                                 for l in ["0:00", "6:00", "12:00", "18:00", "24:00"] key l {
@@ -315,18 +322,25 @@ Page(title: l10n("Nav.Machines"), subtitle: l10n("Machines.Online", count(filter
                             CardHead(title: l10n("Machines.Quotas")) {
                                 slot end { Text(l10n("Machines.Left")).font(size: 11.5).color(cInk3) }
                             }
-                            for a in slice(accounts, 0, 4) key a.id {
-                                Text(a.name ?? a.provider ?? "").font(size: 12, weight: .semibold).color(cInk).lineLimit(1).margin(top: 12)
-                                for w in slice(a.windows ?? [], 0, 3) key w.label {
-                                    HStack(spacing: 8) {
-                                        Text(winLabel(w)).font(size: 12).color(cInk3).frame(width: 35, alignment: .leading)
-                                        ZStack(alignment: .leading) {
-                                            Rect().fill(cField).cornerRadius(3).frame(width: 100, height: 6)
-                                            Rect().fill(tone(left(w))).cornerRadius(3).frame(width: max(2, left(w) / 100 * 100), height: 6)
-                                        }.frame(width: 100, height: 6)
-                                        Text("\(round(left(w)))%").font(size: 12, weight: .semibold).color(left(w) < 25 ? tone(left(w)) : cInk).lineLimit(1)
-                                    }.frame(height: 22).margin(top: 2).id("window-\(a.id)-\(w.label)")
-                                    if left(w) < 25 && secs(w.resets_at) > now { Text(l10n("Machines.ResetIn", countdown(secs(w.resets_at)))).font(size: 11.5).color(tone(left(w))).lineLimit(1) }
+                            for p in slice(providerIds(), 0, 4) key p {
+                                HStack(spacing: 6) {
+                                    Rect().fill(providerInk(p)).cornerRadius(3).frame(width: 14, height: 14)
+                                    Text(count(accountsOf(p)) == 1 ? ((first(accountsOf(p)) ?? [:]).name ?? providerTitle(p)) : providerTitle(p)).font(size: 12, weight: .semibold).color(cInk).lineLimit(1)
+                                    if count(accountsOf(p)) > 1 { Text(l10n("Machines.Accounts", count(accountsOf(p)))).font(size: 11.5).color(cInk3).lineLimit(1) }
+                                }.margin(top: 12).fillWidth()
+                                for a in slice(accountsOf(p), 0, 4) key a.id {
+                                    if count(accountsOf(p)) > 1 { Text(a.name ?? a.provider ?? "").font(size: 12, weight: .medium).color(cInk2).lineLimit(1).margin(top: 2) }
+                                    for w in slice(a.windows ?? [], 0, 3) key "\(a.id)-\(w.label)" {
+                                        HStack(spacing: 8) {
+                                            Text(winLabel(w)).font(size: 12).color(cInk3).lineLimit(1)
+                                            ZStack(alignment: .leading) {
+                                                Rect().fill(cField).cornerRadius(3).frame(height: 6).fillWidth()
+                                                Rect().fill(tone(left(w))).cornerRadius(3).frame(width: max(2, left(w) / 100 * 110), height: 6)
+                                            }.frame(height: 6).grow().clip()
+                                            Text("\(round(left(w)))%").font(size: 12, weight: .semibold).color(left(w) < 25 ? tone(left(w)) : cInk).lineLimit(1)
+                                        }.frame(height: 22).margin(top: 2).fillWidth().id("window-\(a.id)-\(w.label)")
+                                        if left(w) < 25 && secs(w.resets_at) > now { Text(l10n("Machines.ResetIn", countdown(secs(w.resets_at)))).font(size: 11.5).color(tone(left(w))).lineLimit(1) }
+                                    }
                                 }
                             }
                             Spacer()
