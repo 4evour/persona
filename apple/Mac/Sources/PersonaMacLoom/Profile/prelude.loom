@@ -70,9 +70,9 @@ component Pill(text, tone = "secondary") {
 }
 
 // A count: 10.5 pt semibold on the field colour, at least 18 pt round.
-component CountBadge(n) {
+component CountBadge(n, label = "") {
     Text("\(n)").font(size: 10.5, weight: .semibold).color(cBadge).padding(h: 5).frame(minWidth: 18, height: 18)
-        .background(cField).cornerRadius(9)
+        .background(cField).cornerRadius(9).accessibilityLabel(label != "" ? label : "\(n)")
 }
 
 // Buttons (DESIGN.md): 32 pt tall, 8 pt corners, 12.5 pt medium. Secondary is the default; Primary is ink, used once
@@ -116,6 +116,13 @@ component QuietButton(title, symbol = "") {
 component DangerButton(title) {
     Button { Text(title).font(size: 12.5, weight: .medium).color(.white).lineLimit(1) }
         .padding(h: 12).frame(height: 32).background(cDangerFill).cornerRadius(8).accessibilityLabel(title)
+}
+
+// The web's switch: 38 by 22, an 18 pt knob, green when on (settings and routines share it).
+component SwitchFace(on) {
+    ZStack(alignment: on ? .trailing : .leading) {
+        Circle().fill(.white).frame(width: 18, height: 18).margin(h: 2)
+    }.frame(width: 38, height: 22).background(on ? cSwitchOn : "#78788033|#78788052").cornerRadius(11)
 }
 
 // A 28 pt square icon button for headers and toolbars.

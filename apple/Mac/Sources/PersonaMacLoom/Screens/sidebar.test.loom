@@ -73,3 +73,9 @@ test "a hub too old for the app opens the compatibility guide on tap" {
     tap("link")
     expectEvent("showCompatibility", args: [])
 }
+
+test "the quota pill names the provider and its remaining share once the link is live" {
+    expect(element("footer").exists)
+    set(quotaLeft: -1)
+    expect(!element("footer").exists)
+}

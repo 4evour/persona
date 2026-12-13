@@ -21,6 +21,8 @@ state reduceMotion = false from motion.reduced()
 state chromeInset = 0
 state now = 0
 state machinesHint = ""
+state quotaName = ""
+state quotaLeft = -1
 state moreOpen = false
 state agentFilter = "all"
 
@@ -51,6 +53,7 @@ func dotColor(state) = state == "working" ? "#9c4700|#f0a66c" : state == "needs_
 func ago(t) = t > 0 && now > 0 ? relativeDate(t, now) : ""
 func linkText() = link == "live" ? l10n("Link.Online") : link == "connecting" ? l10n("Link.Connecting") : link == "app_too_old" ? l10n("Link.AppTooOld") : link == "hub_too_old" ? l10n("Link.HubTooOld") : l10n("Link.Retrying")
 func linkColor() = link == "live" ? "#0e6e34|#67d894" : (link == "connecting" || link == "app_too_old" || link == "hub_too_old") ? "#9c4700|#f0a66c" : "#b42b33|#ff929a"
+func badgeLabel(route, n) = route == "home" ? l10n("Sidebar.AgentsNeedYou", n) : route == "inbox" ? l10n("Sidebar.InboxUnread", n) : route == "todos" ? l10n("Sidebar.TodosNeedYou", n) : "\(n)"
 
 let activityRingPath = "M10 1 C15 1 19 5 19 10 C19 15 15 19 10 19 C5 19 1 15 1 10 C1 5 5 1 10 1 Z"
 
@@ -72,7 +75,7 @@ component NavItem(route, title, symbol, badge = 0, indent = 0, hint = "") {
         HStack(spacing: 8) {
             Image(symbol).frame(width: 14, height: 14).color(sel(route) ? cInk : cNav)
             Text(title).font(size: 13, weight: sel(route) ? .medium : .regular).color(sel(route) ? cInk : cNav).lineLimit(1).grow()
-            if badge > 0 { CountBadge(n: badge) }
+            if badge > 0 { CountBadge(n: badge, label: badgeLabel(route, badge)) }
             else if hint != "" { Text(hint).font(size: 11).color(cInk3) }
         }.padding(h: 8).frame(height: 32).fillWidth().background(sel(route) ? cHover2 : "clear").cornerRadius(7)
             .hoverColor(cHover).margin(leading: indent).onTap { current = route; emit("navigate", route) }
@@ -266,8 +269,16 @@ VStack(spacing: 0, alignment: .leading) {
             }
         }.padding(top: 14, bottom: 12).fillWidth()
     }.grow()
-    HStack(spacing: 8) {
-        Circle().fill(linkColor()).frame(width: 7, height: 7)
-        Text(linkText()).font(size: 11.5).color(cNav).lineLimit(1).grow()
-    }.padding(h: 12).frame(height: 30).fillWidth().background(cSurface).cornerRadius(8).margin(bottom: 8).id("footer")
+    if link != "live" {
+        HStack(spacing: 8) {
+            Circle().fill(linkColor()).frame(width: 7, height: 7)
+            Text(linkText()).font(size: 11.5).color(cNav).lineLimit(1).grow()
+        }.padding(h: 12).frame(height: 30).fillWidth().background(cSurface).cornerRadius(8).margin(bottom: 8).id("footer")
+    } else if quotaName != "" && quotaLeft >= 0 {
+        HStack(spacing: 6) {
+            Rect().fill(contains(lower(quotaName), "claude") ? "#d97757|#e08a6c" : cInk).cornerRadius(3).frame(width: 14, height: 14)
+            Text(quotaName).font(size: 12).color(cNav).lineLimit(1).grow()
+            Text("\(quotaLeft)%").font(size: 12, weight: .semibold).color(quotaLeft < 10 ? cRed : quotaLeft < 25 ? cOrange : cInk).lineLimit(1)
+        }.padding(h: 10).frame(height: 30).fillWidth().background(cSurface).cornerRadius(12).margin(bottom: 8).id("footer")
+    }
 }.padding(h: 10).background(cCanvas).fillHeight()

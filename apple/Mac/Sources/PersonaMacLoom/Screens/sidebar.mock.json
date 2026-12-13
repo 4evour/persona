@@ -7,6 +7,8 @@
     "inboxCount": 2,
     "todosCount": 6,
     "link": "live",
+    "quotaName": "Claude",
+    "quotaLeft": 14,
     "now": 1796709600,
     "conversations": {
       "main": {
