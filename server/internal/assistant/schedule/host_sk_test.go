@@ -75,22 +75,13 @@ func (hostSK) SpaceCwd(_ context.Context, d assistantwire.Device, space string) 
 }
 
 // KbReady is the root's kbReady, its knowledge component's On: no knowledge base is turned on here.
-func (hostSK) KbReady(context.Context) bool { return false }
+func (hostSK) TaskKnowledge(context.Context) (string, bool) { return "", false }
 
 // MissingAssistantMachine is the root's missingAssistantMachine (start.go): with no device layer no computer awaits
 // confirmation (pendingAssistantMachine), so it is the root's errNoAssistantMachine.
 func (hostSK) MissingAssistantMachine(context.Context) error {
 	return &rpc.Error{Code: proto.CodeNoMachine, Message: "assistant machine is not configured",
 		Data: json.RawMessage(`{"delivered":"none"}`)}
-}
-
-// PrepareRoutineFacts is the root's prepareRoutineFacts (routine_contributions.go) for a task that asks for neither
-// facts nor a report: nothing to prepare. A task that asks panics.
-func (hostSK) PrepareRoutineFacts(_ context.Context, task *Task, _ time.Time, _ func() bool) bool {
-	if task.Facts || task.Report {
-		panic("hostSK: no answer for the facts of task " + task.ID + " (the root's prepareRoutineFacts)")
-	}
-	return false
 }
 
 // RetargetFormerMainTask is the root's retargetFormerMainTask (main_handover.go) for a task with no conversation of

@@ -33,11 +33,13 @@ func TestMCPLegacyBytes(t *testing.T) {
 	newTools = append(newTools, workspaceOrchestrationTools...)
 	newTools = append(newTools, workspaceGovernanceTools...)
 	newTools = append(newTools, workspaceProgressTools...)
+	newTools = append(newTools, "resource_lane", "resource_lane_control")
 	newTools = append(newTools, "expand_event", "agent_communication", "inbox_reconcile", "wait_until")
+	newTools = append(newTools, "extension_discover")
 	// MCP protocol folding meta-tools (#23568): synthesized by personad mcp, their definitions live under
 	// mcp/fold/ and are loaded like every other MCP prompt.
 	newTools = append(newTools, "persona_tools_search", "persona_tool_call")
-	newTools = append(newTools, "remain_silent", "task_dispatch", "agent_send_advanced", "space_local_review", "meeting_artifacts", "meeting_read_doc", "channel_reply")
+	newTools = append(newTools, "remain_silent", "change_look", "avatar_expression", "task_dispatch", "agent_send_advanced", "space_local_review", "meeting_artifacts", "meeting_read_doc", "channel_reply")
 	for _, name := range newTools {
 		if _, exists := expected[name]; exists {
 			t.Fatalf("%s is not a legacy tool", name)
@@ -65,6 +67,14 @@ func TestMCPRemainSilentGoldens(t *testing.T) {
 	checkMCPLanguageGolden(t, "testdata/mcp_remain_silent.json", "remain_silent")
 }
 
+func TestMCPChangeLookGoldens(t *testing.T) {
+	checkMCPLanguageGolden(t, "testdata/mcp_change_look.json", "change_look")
+}
+
+func TestMCPAvatarExpressionGoldens(t *testing.T) {
+	checkMCPLanguageGolden(t, "testdata/mcp_avatar_expression.json", "avatar_expression")
+}
+
 func TestMCPMeetingArtifactsAndReadDocGoldens(t *testing.T) {
 	checkMCPLanguageGolden(t, "testdata/mcp_meeting_artifacts.json", "meeting_artifacts", "meeting_read_doc")
 }
@@ -73,12 +83,20 @@ func TestMCPChannelReplyGoldens(t *testing.T) {
 	checkMCPLanguageGolden(t, "testdata/mcp_channel_reply.json", "channel_reply")
 }
 
+func TestMCPResourceLaneGoldens(t *testing.T) {
+	checkMCPLanguageGolden(t, "testdata/mcp_resource_lane.json", "resource_lane", "resource_lane_control")
+}
+
 func TestMCPExpandEventGoldens(t *testing.T) {
 	checkMCPLanguageGolden(t, "testdata/mcp_expand_event.json", "expand_event")
 }
 
 func TestMCPHomeTerminalReadGoldens(t *testing.T) {
 	checkMCPLanguageGolden(t, "testdata/mcp_home_terminal_read.json", "home_terminal_read")
+}
+
+func TestMCPExtensionDiscoverGoldens(t *testing.T) {
+	checkMCPLanguageGolden(t, "testdata/mcp_extension_discover.json", "extension_discover")
 }
 
 func TestMCPWatchSourceGoldens(t *testing.T) {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/assistant/reviews"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/builtinext"
 	"github.com/nwverse/persona/server/internal/db"
@@ -24,9 +25,10 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func TestWeeklyReviewSettingThroughAssistant(test *testing.T) {
-	if _, ok := builtinext.LookupProgram(reviews.WeeklyID); !ok || os.Getenv(dbtest.Env) == "" {
-		test.Skip("requires the weekly review program and a test database")
+func moduleSettingsStore(test *testing.T) *db.DB {
+	test.Helper()
+	if os.Getenv(dbtest.Env) == "" {
+		test.Skip("requires a test database")
 	}
 	ctx := test.Context()
 	store, err := db.Open(ctx, os.Getenv(dbtest.Env), db.ManagerSet)
@@ -42,12 +44,19 @@ func TestWeeklyReviewSettingThroughAssistant(test *testing.T) {
 		test.Fatalf("writer lease: %v", err)
 	}
 	store.SetWriterLease(lease)
-	if err := store.PutSetting(ctx, db.ModulesSettingKey, db.ModuleSwitch{Disabled: []string{reviews.WeeklyID}}); err != nil {
+	return store
+}
+
+func startBuiltinSettings(test *testing.T, initial db.ModuleSwitch, aliases []string) (*assistant.Service, *batchTestHub, *db.DB, func()) {
+	test.Helper()
+	ctx := test.Context()
+	store := moduleSettingsStore(test)
+	if err := store.PutSetting(ctx, db.ModulesSettingKey, initial); err != nil {
 		test.Fatal(err)
 	}
 	hub := newBatchTestHub("en", false, assistant.Device{ID: "server", Online: true})
 	service := newBatchService(test, hub, store)
-	dir, err := os.MkdirTemp("", "review-")
+	dir, err := os.MkdirTemp("", "settings-")
 	if err != nil {
 		test.Fatal(err)
 	}
@@ -55,11 +64,17 @@ func TestWeeklyReviewSettingThroughAssistant(test *testing.T) {
 	market := extension.Official
 	extension.Official = extension.OfficialMarket{}
 	test.Cleanup(func() { extension.Official = market })
+	bootstraps := settings.BuiltinBootstraps(reviews.WeeklyBootstrap(true, time.UTC))
+	for id := range bootstraps {
+		if !slices.Contains(aliases, id) {
+			delete(bootstraps, id)
+		}
+	}
 	host := extmgr.New(extmgr.Options{
 		Dir: dir, Store: store, Config: &extmgr.Config{Listen: ":18660", Token: rand.Text(), PublicURL: "http://hub.example:18660"},
 		Modules:              moduleswitch.Off(assistant.ReadModuleSwitch(ctx, store, test.Logf)...),
-		BuiltinBootstraps:    map[string]extension.BuiltinBootstrap{reviews.WeeklyID: reviews.WeeklyBootstrap(true, time.UTC)},
-		BuiltinModuleAliases: []string{reviews.WeeklyID},
+		BuiltinBootstraps:    bootstraps,
+		BuiltinModuleAliases: aliases,
 	})
 	service.SetExtensions(host)
 	run, cancel := context.WithCancel(ctx)
@@ -76,6 +91,15 @@ func TestWeeklyReviewSettingThroughAssistant(test *testing.T) {
 	case <-time.After(15 * time.Second):
 		test.Fatal("extension host did not start")
 	}
+	return service, hub, store, func() { cancel(); <-host.Stopped() }
+}
+
+func TestWeeklyReviewSettingThroughAssistant(test *testing.T) {
+	if _, ok := builtinext.LookupProgram(reviews.WeeklyID); !ok {
+		test.Skip("requires the weekly review program")
+	}
+	ctx := test.Context()
+	service, hub, store, stop := startBuiltinSettings(test, db.ModuleSwitch{Disabled: []string{reviews.WeeklyID}}, []string{reviews.WeeklyID})
 	request := func(method, path, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body))
 		req.Header.Set(assistant.RoleHeader, "full")
@@ -97,11 +121,70 @@ func TestWeeklyReviewSettingThroughAssistant(test *testing.T) {
 		return callSettingsTool(ctx, service, "conversation", json.RawMessage(`{"action":"get","key":"assistant.weekly_review"}`))
 	}
 	checkSwitch("GET", "", false)
+	readModules := func(key string) db.ModuleSwitch {
+		test.Helper()
+		result := callSettingsTool(ctx, service, "conversation", map[string]string{"action": "get", "key": key})
+		var value db.ModuleSwitch
+		if result.IsError || len(result.Content) != 1 || json.Unmarshal([]byte(result.Content[0].Text), &value) != nil {
+			test.Fatalf("read %s: %+v", key, result)
+		}
+		return value
+	}
+	writeModules := func(value db.ModuleSwitch, beforeApproval func()) proto.ToolResult {
+		test.Helper()
+		done := make(chan proto.ToolResult, 1)
+		go func() {
+			done <- callSettingsTool(ctx, service, "conversation", map[string]any{"action": "set", "key": "assistant.modules", "value": value})
+		}()
+		select {
+		case result := <-done:
+			test.Fatalf("expected approval, got %+v", result)
+		case card := <-hub.cards:
+			if beforeApproval != nil {
+				beforeApproval()
+			}
+			answerCard(test, ctx, service, card.ID, true)
+		case <-time.After(10 * time.Second):
+			test.Fatal("no module approval card")
+		}
+		return <-done
+	}
+	legacy := readModules("assistant.modules")
+	if !slices.Contains(legacy.Disabled, reviews.WeeklyID) {
+		test.Fatalf("lost legacy choice: %+v", legacy)
+	}
+	legacy.Disabled = append(legacy.Disabled, "glasses")
+	if result := writeModules(legacy, nil); result.IsError {
+		test.Fatalf("change another module: %+v", result)
+	}
+	if got := readModules("modules"); !slices.Equal(got.Disabled, []string{"glasses", reviews.WeeklyID}) {
+		test.Fatalf("round trip: %+v", got)
+	}
+	var saved db.ModuleSwitch
+	if _, err := store.Setting(ctx, db.ModulesSettingKey, &saved); err != nil || !slices.Equal(saved.Disabled, []string{"glasses", reviews.WeeklyID}) {
+		test.Fatalf("lost the previous manager's producer fence: %+v, %v", saved, err)
+	}
+	projected := db.ModuleSwitch{Disabled: []string{"glasses"}}
 	if !get().IsError || request("GET", "/api/v1/weekly-reviews", "").Code != http.StatusOK {
 		test.Fatal("disabled review must expose only history")
 	}
-	checkSwitch("PUT", `{"module":"weekly-review","state":"enabled"}`, true)
+	writeModules(db.ModuleSwitch{Disabled: []string{reviews.WeeklyID}}, func() {
+		checkSwitch("PUT", `{"module":"weekly-review","state":"enabled"}`, true)
+	})
+	if got := readModules("assistant.modules"); !slices.Equal(got.Disabled, projected.Disabled) {
+		test.Fatalf("tool did not reflect HTTP change: %+v", got)
+	}
+	if result := writeModules(legacy, nil); result.IsError {
+		test.Fatalf("disable alias: %+v", result)
+	}
+	checkSwitch("GET", "", false)
+	if result := writeModules(projected, nil); result.IsError {
+		test.Fatalf("enable alias: %+v", result)
+	}
 	checkSwitch("GET", "", true)
+	if _, err := store.Setting(ctx, db.ModulesSettingKey, &saved); err != nil || !slices.Contains(saved.Disabled, reviews.WeeklyID) {
+		test.Fatalf("enabling the installation also enabled the old producer: %+v, %v", saved, err)
+	}
 	checkSetting := func(want string) {
 		test.Helper()
 		result := get()
@@ -130,5 +213,12 @@ func TestWeeklyReviewSettingThroughAssistant(test *testing.T) {
 			test.Fatalf("approved write: %+v", result)
 		}
 		checkSetting(step.after)
+	}
+	stop()
+	if !get().IsError || !callSettingsTool(ctx, service, "conversation", map[string]string{"action": "get", "key": "assistant.modules"}).IsError {
+		test.Fatal("stopped host returned a weekly setting or a partial switch projection")
+	}
+	if response := request("GET", assistantwire.ModulesPath, ""); response.Code != http.StatusServiceUnavailable {
+		test.Fatalf("projection failure presented as a module list: %d %s", response.Code, response.Body)
 	}
 }

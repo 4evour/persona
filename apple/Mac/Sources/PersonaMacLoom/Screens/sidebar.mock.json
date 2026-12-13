@@ -74,6 +74,7 @@
           }
         ]
       },
+      "directions": [],
       "pinned": [],
       "recent": [
         {
@@ -133,6 +134,7 @@
       "state": {
         "conversations": {
           "main": null,
+          "directions": [],
           "pinned": [],
           "recent": []
         },

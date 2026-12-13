@@ -502,7 +502,7 @@ test('EngineSwitch parses handoffs, splits A->B->A stretches, marks ModelChangeD
   assert.equal(marks.length, 1);
   assert.equal(marks[0].lineIndex, 4);
   assert.equal(marks[0].fromLabel, 'Opus 4.6');
-  assert.equal(marks[0].toLabel, 'GPT-5.3-codex');
+  assert.equal(marks[0].toLabel, 'GPT-5.3 Codex');
 
   // EngineStretchesLoader fetches prior leg
   const loader = new EngineStretchesLoader();
@@ -645,7 +645,10 @@ test('Track 27A resources match across 4 locales and ArkTS UI files satisfy hygi
   assert.ok(convSrc.includes('SideSessionsSheet('));
   assert.ok(convSrc.includes('SideSessionPage('));
   assert.ok(convSrc.includes('AssistantModelSheet('));
-  assert.ok(convSrc.includes("name: '/model'") && convSrc.includes("name: '/switch'"));
+  // The "/" list lives in core/SlashCommands.ts; the composer draws it (tests/slash-commands.test.mjs).
+  const slashSrc = readFileSync(new URL('../entry/src/main/ets/core/SlashCommands.ts', import.meta.url), 'utf8');
+  assert.ok(slashSrc.includes("name: '/model'") && slashSrc.includes("name: '/switch'"));
+  assert.ok(convSrc.includes('slashMatches(this.slashContext(), this.model.draft)'));
   assert.ok(convSrc.includes('enableOutsideInteractive: true'));
 
   // Zero chained .bindSheet() modifiers on any single node across Conversation / SideSessionsViews / AssistantModelSheet

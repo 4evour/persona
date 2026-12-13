@@ -18,7 +18,7 @@ import (
 )
 
 type workAnswerDeliveryHub struct {
-	*fakeHub
+	Hub
 	mu      sync.Mutex
 	owners  []bool
 	ids     []string
@@ -40,7 +40,7 @@ func (h *workAnswerDeliveryHub) DeviceCall(ctx context.Context, call DeviceCall)
 			return nil, err
 		}
 	}
-	return h.fakeHub.DeviceCall(ctx, call)
+	return h.Hub.DeviceCall(ctx, call)
 }
 
 type workAnswerDeliveryDevices struct {
@@ -58,7 +58,7 @@ func (d *workAnswerDeliveryDevices) CallNode(ctx context.Context, machine, metho
 func workAnswerDeliveryFixture(t *testing.T) (*fleetTest, *workAnswerDeliveryHub, proto.Interaction) {
 	t.Helper()
 	ft := newFleetTest(t)
-	h := &workAnswerDeliveryHub{fakeHub: ft.f}
+	h := &workAnswerDeliveryHub{Hub: ft.f}
 	ft.s.hub = h
 	ft.s.devs = &workAnswerDeliveryDevices{Devices: ft.d, hub: h}
 	now := time.Now().UTC()
@@ -146,7 +146,8 @@ func TestWorkAnswerDeliveryStorageFailureRetriesSameMessage(t *testing.T) {
 	for _, answer := range []string{"Blue", "Green"} {
 		t.Run(answer, func(t *testing.T) {
 			ft, h, ix := workAnswerDeliveryFixture(t)
-			store := &questionFaultStore{fleetMem: ft.st, failFinish: true}
+			faults := &questionFaults{failFinish: true}
+			store := faults.store(ft.st)
 			ft.s.setStore(func() Store { return store })
 			if code := resolveWorkAnswerBus(t, ft, ix, true, "Blue"); code < 400 {
 				t.Fatalf("unsaved outcome acknowledged: %d", code)
@@ -154,9 +155,9 @@ func TestWorkAnswerDeliveryStorageFailureRetriesSameMessage(t *testing.T) {
 			if cards := ft.s.workCards(); len(cards) != 1 || cards[0].ID != ix.ID {
 				t.Fatalf("unsaved outcome lost card: %+v", cards)
 			}
-			store.mu.Lock()
-			store.failFinish = false
-			store.mu.Unlock()
+			faults.mu.Lock()
+			faults.failFinish = false
+			faults.mu.Unlock()
 			if code := resolveWorkAnswerBus(t, ft, ix, true, answer); code != http.StatusOK {
 				t.Fatalf("retry: %d", code)
 			}

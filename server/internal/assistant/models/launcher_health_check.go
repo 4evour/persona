@@ -84,7 +84,8 @@ func (c *Component) HealthLaunchersOf(ctx context.Context, machine string, list 
 		switch {
 		case StartableLauncher(l), l.Name == "claude" && l.Source == "builtin":
 			names = append(names, l.Name)
-		case runtimeLauncher(l):
+		case runtimeLauncher(l), l.Source == "builtin" && l.Agent == "agy" && !proto.IsExternalLauncher(l.Name):
+			// Built-in AGY aliases also need recovery, without probing healthy accounts each round.
 			runtimes = append(runtimes, l.Name)
 		}
 	}
@@ -146,7 +147,7 @@ func (c *Component) StartLauncher(ctx context.Context, launcher string) string {
 const transientHealthRetry = 5 * time.Minute
 
 // LimitContinueAfter is how long after a usage limit's reset the root continues the turn the limit stopped
-// (usage_limit.go's limitContinueAfter) and the health check retries the launcher it found at its limit.
+// (limitwait's LimitContinueAfter) and the health check retries the launcher it found at its limit.
 const LimitContinueAfter = time.Minute
 const maxTransientHealthRetries = 3
 

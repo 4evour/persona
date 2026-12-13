@@ -13,6 +13,7 @@ import persona.core.contracts.canonicalMcpToolName
 import persona.core.contracts.generated.AgentPhase
 import persona.core.contracts.generated.ReasonHostUnknown
 import persona.core.contracts.stripToolResultTimestampHeaders
+import persona.core.domain.WithdrawnMessages
 import persona.core.domain.injectedOf
 import persona.core.domain.isOwnMessage
 import persona.core.domain.isPersonaTool
@@ -31,7 +32,7 @@ fun chatLines(items: List<LineItem>, options: LineOptions = LineOptions()): Chat
 /** The items [chatLines] draws, in reading order; a frozen window's up to the item it froze at. */
 internal fun lineSource(items: List<LineItem>, options: LineOptions): List<LineItem> {
     val frozen = options.frozen
-    return withoutViewFeedback(items).sortedWith(itemOrder).let { ordered ->
+    return withoutWithdrawnLines(withoutViewFeedback(items)).sortedWith(itemOrder).let { ordered ->
         if (frozen == null) ordered else ordered.takeWhile {
             positionCompare(it.seq, it.part, frozen.seq, frozen.part) <= 0
         }
@@ -58,7 +59,18 @@ internal fun chatSnapshot(
  * [chatLines]' turns alone, built by the same code: for callers that need where turns begin (the items cache keeps the
  * last two) and not the lines drawn from them, the task index or the folds.
  */
-fun chatTurns(items: List<LineItem>): List<ChatTurn> = lineBlocks(withoutViewFeedback(items).sortedWith(itemOrder)).turns()
+fun chatTurns(items: List<LineItem>): List<ChatTurn> = lineBlocks(withoutWithdrawnLines(withoutViewFeedback(items)).sortedWith(itemOrder)).turns()
+
+/**
+ * Drops messages Claude Code took back before answering (`Item.withdrawn`, #24231, #24370), including any user
+ * image items sharing the same `#` entry prefix. The items stay in the store for history/tracking, but never draw
+ * as sent bubbles or start a turn.
+ */
+internal fun withoutWithdrawnLines(items: List<LineItem>): List<LineItem> {
+    if (items.none { it.item.withdrawn }) return items
+    val hidden = WithdrawnMessages.hiddenItemIds(items.map { it.item })
+    return if (hidden.isEmpty()) items else items.filterNot { it.id in hidden }
+}
 
 private val viewFeedbackRe = Regex("""<persona-view-errors\b[^>]*>[\s\S]*?</persona-view-errors>\s*""")
 
@@ -312,6 +324,11 @@ internal fun buildBlocks(rows: List<ChatRow>): List<Block> {
                     current!!.trailing += row
                 } else if (row.isWake) {
                     wake(row)
+                } else if (row.isStandaloneCompaction || row.isCompactionCommand) {
+                    // A standalone compaction (/compact, manual, or idle) closes the exchange before it so any
+                    // post-checkpoint continuation starts its own exchange instead of swallowing the prior answer.
+                    close(row.item)
+                    blocks += Block.Row(row)
                 } else if (current == null) {
                     current = RawTurn(row.id).also { it.process += row; it.ordered += row }
                 } else if (item.task == null && isInterruptNoticeText(item.text)) {
@@ -351,6 +368,8 @@ private fun segments(ordered: List<ChatRow>): List<Segment> {
 }
 
 private val ChatRow.isCompaction get() = type == "notice" && item?.compaction != null
+private val ChatRow.isStandaloneCompaction get() = type == "notice" && item?.compaction?.isStandalone == true
+private val ChatRow.isCompactionCommand get() = type == "notice" && item?.isCompactionCommand() == true
 
 private fun ChatRow.hasItemAfter(stop: LineItem, nextOpening: LineItem?): Boolean {
     // Tool results stay attached to their call even when another turn has started.
@@ -599,7 +618,10 @@ class LineStore {
     fun merge(page: List<LineItem>) {
         val folds = page.filter { f -> f.kind == "fold" && items.none { it.id == f.id && it.fold == f.fold } }
         val retained = items.filterNot { it.isWork && folds.any { fold -> fold.covers(it) } }
-        items = (retained + page).distinctBy { it.id }.sortedWith(itemOrder)
+        val merged = LinkedHashMap<String, LineItem>(retained.size + page.size)
+        for (item in retained) merged[item.id] = item
+        for (item in page) merged[item.id] = item
+        items = merged.values.sortedWith(itemOrder)
     }
 
     fun replace(page: List<LineItem>) {

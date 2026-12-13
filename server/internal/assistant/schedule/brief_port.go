@@ -1,14 +1,85 @@
 package schedule
 
 import (
-	"cmp"
 	"context"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/modapi"
+	"github.com/nwverse/persona/server/internal/proto"
 )
+
+type Briefing interface {
+	Prepare(ctx context.Context, task *Task, at time.Time, skipIfQuiet func() bool) (skipped bool)
+	InputsQuiet(ctx context.Context, task Task, at time.Time) bool
+	Sent(run ScheduleRun, task Task)
+	Reached(session string)
+	NotStarted(ctx context.Context, task Task, run ScheduleRun, retry bool)
+	Fallback(ctx context.Context, run ScheduleRun, task Task, device assistantwire.Device)
+}
+
+func (c *Component) prepareRoutineFacts(ctx context.Context, task *Task, at time.Time, skip func() bool) bool {
+	return c.briefing != nil && task.isBriefing() && c.briefing.Prepare(ctx, task, at, skip)
+}
+
+func (task Task) isBriefing() bool {
+	return (task.Facts || task.Report) && task.PageID == ""
+}
+
+func (task Task) briefingSlot(now time.Time, loc *time.Location) time.Time {
+	if !task.Enabled || !task.Until.IsZero() && !now.Before(task.Until) {
+		return time.Time{}
+	}
+	due := task.Next(now.Add(-dailyCatchUp), loc)
+	if due.IsZero() || due.After(now) {
+		return time.Time{}
+	}
+	if task.Repeat == RepeatCron {
+		for next := task.Next(due, loc); !next.IsZero() && !next.After(now); next = task.Next(due, loc) {
+			due = next
+		}
+	}
+	if (task.Repeat == RepeatDaily || task.Repeat == RepeatCron) && (!due.After(task.ArmedAt) || now.Sub(due) >= dailyCatchUp) {
+		return time.Time{}
+	}
+	if task.skipMatches(loc) && due.Equal(task.SkipNextAt) {
+		return time.Time{}
+	}
+	return due.UTC()
+}
+
+func (sc *Schedule) manualBriefing(task Task, now time.Time, loc *time.Location) (time.Time, proto.Session, error) {
+	slot := task.briefingSlot(now, loc)
+	for _, run := range slices.Backward(sc.Runs) {
+		if run.RefID != task.ID || run.Due.IsZero() || run.Due.Before(task.ArmedAt) {
+			continue
+		}
+		if slot.IsZero() && (!run.Manual || !run.Due.Equal(run.Of)) && !now.Before(run.Due) && now.Sub(run.Due) < dailyCatchUp {
+			slot = run.Due.UTC()
+		}
+		if !run.Due.Equal(slot) && !run.Due.Equal(now) {
+			continue
+		}
+		if run.Status == RunSkipped {
+			return time.Time{}, proto.Session{}, nil
+		}
+		if run.Status == RunOK && run.SessionID != "" {
+			return slot, proto.Session{MachineID: run.MachineID, SessionID: run.SessionID}, nil
+		}
+		return slot, proto.Session{}, ErrTaskBusy
+	}
+	pending := slot.IsZero() && task.StatusRun.Before(task.LastRun) && !now.Before(task.LastRun) && now.Sub(task.LastRun) < dailyCatchUp
+	if pending || (!slot.IsZero() && !task.LastRun.Before(slot)) || task.LastRun.Equal(now) {
+		return slot, proto.Session{}, ErrTaskBusy
+	}
+	if slot.IsZero() && task.Enabled && (task.Until.IsZero() || now.Before(task.Until)) {
+		slot = now.UTC()
+	}
+	return slot, proto.Session{}, nil
+}
 
 // MorningFactsDue says whether the morning routine with facts on is enabled, daily, has a valid HH:MM time and
 // runs on weekday (1 = Monday … 7 = Sunday).
@@ -34,8 +105,12 @@ func (c *Component) ClaimFallbackReceipt(ctx context.Context, key string) bool {
 		return false
 	}
 	defer sc.Mu.Unlock()
-	if _, ok := sc.BriefFallbacks[key]; ok {
+	store := c.store()
+	if _, ok := sc.BriefFallbacks[key]; ok || sc.writerEpoch != writerEpoch(store) {
 		return false
+	}
+	if store == nil && strings.HasPrefix(key, "sent:") {
+		return true
 	}
 	now := time.Now().UTC()
 	next := maps.Clone(sc.BriefFallbacks)
@@ -43,10 +118,10 @@ func (c *Component) ClaimFallbackReceipt(ctx context.Context, key string) bool {
 		next = map[string]time.Time{}
 	}
 	next[key] = now
-	if st := c.host.Store(); st != nil {
+	if store != nil {
 		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		if cas, ok := st.(settingRevisionCAS); ok {
+		if cas, ok := store.(settingRevisionCAS); ok {
 			cur := next
 			for range maxSettingCASAttempts {
 				newRev, saved, err := cas.CompareSettingRevision(wctx, BriefFallbacksKey, sc.FallbacksRev, cur)
@@ -69,9 +144,8 @@ func (c *Component) ClaimFallbackReceipt(ctx context.Context, key string) bool {
 				if fresh == nil {
 					fresh = map[string]time.Time{}
 				}
-				sc.FallbacksRev = freshRev
+				sc.BriefFallbacks, sc.FallbacksRev = fresh, freshRev
 				if _, exists := fresh[key]; exists {
-					sc.BriefFallbacks = fresh
 					return false
 				}
 				cur = maps.Clone(fresh)
@@ -80,7 +154,7 @@ func (c *Component) ClaimFallbackReceipt(ctx context.Context, key string) bool {
 			c.host.Logf("briefing fallback receipt %s: %v", key, ErrScheduleCASConflict)
 			return false
 		}
-		if err := st.PutSetting(wctx, BriefFallbacksKey, next); err != nil {
+		if err := store.PutSetting(wctx, BriefFallbacksKey, next); err != nil {
 			c.host.ObserveStoreWriteErr(err)
 			c.host.Logf("briefing fallback receipt %s: %v", key, err)
 			return false
@@ -92,28 +166,20 @@ func (c *Component) ClaimFallbackReceipt(ctx context.Context, key string) bool {
 
 // RetryNotStarted schedules the automatic one-shot retry for a failed Facts/Report routine start.
 func (c *Component) RetryNotStarted(taskID string, failed modapi.BriefScheduleRun) {
-	delay := RunRetryDelay
-	if custom := c.host.RunRetry(); custom > 0 {
-		delay = custom
+	sc, err := c.LockedSchedule(c.host.RunCtx())
+	if err != nil {
+		return
 	}
-	run := ScheduleRun{
-		ID: failed.ID, RefID: failed.RefID, SessionID: failed.SessionID, MachineID: failed.MachineID,
-		Due: failed.Due, Retried: failed.Retried, Manual: failed.Manual,
+	index := slices.IndexFunc(sc.Runs, func(run ScheduleRun) bool { return run.ID == failed.ID && run.RefID == taskID })
+	if index < 0 {
+		sc.Mu.Unlock()
+		return
 	}
-	go func() {
-		timer := time.NewTimer(delay)
-		defer timer.Stop()
-		<-timer.C
-		rctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		cur, ok := c.RetryStillDue(rctx, taskID, run)
-		cancel()
-		if !ok {
-			return
-		}
-		if _, err := c.RunTask(cur, failed.Due, time.Now(), false, true); err != nil {
-			c.host.Logf("task %s briefing retry: %v", taskID, err)
-		}
-	}()
+	run := sc.Runs[index]
+	sc.Mu.Unlock()
+	if !run.Manual && !run.Retried && !run.DeliveryUnknown && run.Status == RunFailed {
+		c.scheduleNotStartedRetry(run)
+	}
 }
 
 // TaskSpace returns the space of scheduled task id ("" for main) and whether the task exists.
@@ -127,15 +193,4 @@ func (c *Component) TaskSpace(ctx context.Context, id string) (string, bool) {
 		return sc.Tasks[i].Space, true
 	}
 	return "", false
-}
-
-// ResolveFallbackTarget picks the session and machine for a briefing fallback send.
-func (c *Component) ResolveFallbackTarget(ctx context.Context, task modapi.BriefTaskInfo, run modapi.BriefScheduleRun) (sessionID, machineID, machineName string, ok bool) {
-	sessionID = cmp.Or(run.SessionID, task.SessionID, task.RunSessionID, c.host.SettingsMain(ctx))
-	machine := cmp.Or(run.MachineID, task.MachineID, c.host.SettingsMachineID(ctx))
-	m, found := c.host.Device(ctx, machine)
-	if !found {
-		return "", "", "", false
-	}
-	return sessionID, m.ID, m.Name, true
 }

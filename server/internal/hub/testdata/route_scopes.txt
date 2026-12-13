@@ -72,6 +72,7 @@ extensions.call:{id} /api/v1/extensions/{id}/
 -                    DELETE /api/v1/assistant/conversations/{id}
 -                    DELETE /api/v1/assistant/conversations/{id}/always/{hash}
 -                    DELETE /api/v1/assistant/conversations/{id}/model
+-                    DELETE /api/v1/assistant/conversations/{id}/pin
 -                    DELETE /api/v1/assistant/conversations/{id}/undelivered/{msg}
 -                    DELETE /api/v1/assistant/directions/offers/{id}
 -                    DELETE /api/v1/assistant/external-source-bindings/{id}
@@ -373,6 +374,7 @@ machines.read        GET /api/v1/execution/topology
 -                    GET /api/v1/extensions/-/cloud
 -                    GET /api/v1/extensions/-/cloud/bindings
 -                    GET /api/v1/extensions/-/cloud/instances
+-                    GET /api/v1/extensions/-/discover
 -                    GET /api/v1/extensions/-/notification-categories
 -                    GET /api/v1/extensions/-/offload
 -                    GET /api/v1/extensions/-/operations
@@ -388,6 +390,7 @@ machines.read        GET /api/v1/execution/topology
 -                    GET /api/v1/extensions/-/web-shells
 -                    GET /api/v1/extensions/-/web-surfaces
 -                    GET /api/v1/extensions/-/widgets
+-                    GET /api/v1/extensions/-health-intake/-/image/{token}
 -                    GET /api/v1/extensions/{id}/-/assistant-data
 -                    GET /api/v1/extensions/{id}/-/auth
 -                    GET /api/v1/extensions/{id}/-/auth/loopback/{token}
@@ -674,6 +677,7 @@ todos.read           GET /api/v1/todos/{id}/workspace-rules
 -                    GET /api/v1/usage
 -                    GET /api/v1/usage/day
 -                    GET /api/v1/usage/days
+-                    GET /api/v1/usage/directions
 -                    GET /api/v1/usage/hours
 -                    GET /api/v1/usage/projects
 -                    GET /api/v1/usage/projects/detail
@@ -693,6 +697,7 @@ agents.read          GET /api/v1/workspaces
 -                    GET /i/{code}/docker
 -                    GET {base}
 -                    GET {base}/catalog
+-                    GET {base}/discover
 -                    GET {base}/market-settings
 -                    GET {base}/markets
 -                    GET {base}/markets/{mid}/keys
@@ -796,6 +801,7 @@ assistant.ask        POST /api/v1/assistant/conversations
 -                    POST /api/v1/assistant/conversations/{id}/compact
 -                    POST /api/v1/assistant/conversations/{id}/inputs/resolve
 -                    POST /api/v1/assistant/conversations/{id}/model/restore
+-                    POST /api/v1/assistant/conversations/{id}/pin
 conversations.quiet_write POST /api/v1/assistant/conversations/{id}/quiet-messages
 -                    POST /api/v1/assistant/conversations/{id}/relays/deliver
 -                    POST /api/v1/assistant/conversations/{id}/route
@@ -811,6 +817,7 @@ assistant.ask        POST /api/v1/assistant/conversations/{id}/stop
 -                    POST /api/v1/assistant/conversations/{id}/views/{key}/html-actions
 leaders.write        POST /api/v1/assistant/directions
 -                    POST /api/v1/assistant/directions/{id}/end
+-                    POST /api/v1/assistant/directions/{id}/end-and-pin
 -                    POST /api/v1/assistant/directions/{id}/make
 leaders.write        POST /api/v1/assistant/directions/{id}/progress
 -                    POST /api/v1/assistant/directions/{id}/start
@@ -946,7 +953,6 @@ market.refresh_own   POST /api/v1/extensions/-/self/market/refresh
 -                    POST /api/v1/extensions/{id}/-/ui/{ui}/conversation/{action}
 -                    POST /api/v1/extensions/{id}/-/upgrade
 -                    POST /api/v1/extensions/{id}/-/web-bundles/{page}/authorize
--                    POST /api/v1/extensions/{id}/-/web-bundles/{page}/review
 -                    POST /api/v1/extensions/{id}/-/web-bundles/{page}/revoke
 -                    POST /api/v1/extensions/{id}/-/widget/{ui}
 -                    POST /api/v1/extensions/{id}/web-bundles/{page}/actions/{action}

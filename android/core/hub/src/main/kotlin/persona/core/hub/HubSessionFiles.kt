@@ -5,6 +5,9 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import persona.core.contracts.api.SessionGitPull
@@ -83,6 +86,8 @@ class HubSessionFiles internal constructor(
         const val EDIT_TIMEOUT_SECONDS = 130L
         /** Past the hub's 75 s node RPC budget for `git/review` (`server/internal/hub/gitreview.go`). */
         const val REVIEW_TIMEOUT_SECONDS = 80L
+        /** Past the hub's 60 s node RPC budget for `file/archive` (`server/internal/hub/archive.go`). */
+        const val ARCHIVE_LIST_TIMEOUT_SECONDS = 65L
         private const val STREAM_BUFFER_BYTES = 64 * 1024
     }
 
@@ -124,6 +129,91 @@ class HubSessionFiles internal constructor(
         return get(machineId, "git/review", cwd, *params.toTypedArray(), timeout = REVIEW_TIMEOUT_SECONDS)
     }
 
+    override fun previewsArchives(machineId: String) = FILE_ARCHIVE_FEATURE in features()
+
+    @OptIn(ExperimentalSerializationApi::class)
+    override suspend fun archiveList(machineId: String, cwd: String, path: String): SessionArchiveListing {
+        require(machineId.isNotBlank() && path.isNotBlank())
+        val url = apiUrl(machineId, "file/archive", cwd, "path" to path)
+        return slow(url, ARCHIVE_LIST_TIMEOUT_SECONDS).use { response ->
+            if (!response.isSuccessful) throw HubFailure.from(response)
+            withContext(decoding) {
+                try {
+                    JsonCodec.decodeFromStream(SessionArchiveListing.serializer(), requireNotNull(response.body).byteStream())
+                } catch (error: SerializationException) {
+                    throw HubFailure(HubError.Protocol, retryable = false, cause = error)
+                }
+            }
+        }
+    }
+
+    override suspend fun downloadArchiveEntry(
+        machineId: String,
+        cwd: String,
+        path: String,
+        entry: String,
+        revision: String,
+        into: File,
+        inline: Boolean,
+        onProgress: (downloaded: Long, total: Long) -> Unit,
+    ): Long {
+        require(machineId.isNotBlank() && path.isNotBlank() && entry.isNotBlank())
+        val url = archiveEntryUrl(machineId, cwd, path, entry, revision, inline)
+        return downloadStream(url, DOWNLOAD_TIMEOUT_SECONDS).use { response ->
+            if (!response.isSuccessful) throw HubFailure.from(response)
+            withContext(Dispatchers.IO) {
+                val _ = into.parentFile?.mkdirs()
+                val part = File(into.path + ".part-" + System.nanoTime())
+                try {
+                    val n = part.outputStream().use { out ->
+                        copyResponseBody(response, out, onProgress)
+                    }
+                    if (!part.renameTo(into)) throw IOException("rename")
+                    n
+                } finally {
+                    val _ = part.delete()
+                }
+            }
+        }
+    }
+
+    override suspend fun downloadArchiveEntry(
+        machineId: String,
+        cwd: String,
+        path: String,
+        entry: String,
+        revision: String,
+        into: OutputStream,
+        inline: Boolean,
+        onProgress: (downloaded: Long, total: Long) -> Unit,
+    ): Long {
+        require(machineId.isNotBlank() && path.isNotBlank() && entry.isNotBlank())
+        val url = archiveEntryUrl(machineId, cwd, path, entry, revision, inline)
+        return downloadStream(url, DOWNLOAD_TIMEOUT_SECONDS).use { response ->
+            if (!response.isSuccessful) throw HubFailure.from(response)
+            withContext(Dispatchers.IO) {
+                copyResponseBody(response, into, onProgress)
+            }
+        }
+    }
+
+    private fun archiveEntryUrl(
+        machineId: String,
+        cwd: String,
+        path: String,
+        entry: String,
+        revision: String,
+        inline: Boolean,
+    ): String {
+        val params = buildList {
+            add("path" to path)
+            add("entry" to entry)
+            if (revision.isNotBlank()) add("revision" to revision)
+            if (inline) add("inline" to "1")
+        }
+        return apiUrl(machineId, "file/archive/entry", cwd, *params.toTypedArray())
+    }
+
     override suspend fun pull(machineId: String, cwd: String): SessionGitPull {
         require(machineId.isNotBlank() && cwd.isNotBlank())
         val path = HttpUrl.Builder().scheme("https").host("example.com")
@@ -161,6 +251,62 @@ class HubSessionFiles internal constructor(
     override suspend fun restore(machineId: String, trashIds: List<String>) =
         edit<SessionRestoredFiles>(machineId, "restore", buildJsonObject { putJsonArray("trash_ids") { trashIds.forEach { add(it) } } })
             .restored.map { it.path }
+
+    override fun createsFolders(machineId: String) = FILE_MKDIR_FEATURE in features()
+
+    override suspend fun makeFolder(machineId: String, cwd: String, directory: String, name: String): String {
+        require(machineId.isNotBlank() && directory.isNotBlank() && name.isNotBlank())
+        return editWithConflict<SessionFilePath>(
+            machineId = machineId,
+            operation = "mkdir",
+            body = buildJsonObject {
+                put("dir", directory)
+                put("cwd", cwd)
+                put("name", name)
+            },
+            fallbackName = name,
+        ).path
+    }
+
+    override fun writesTextFiles(machineId: String) = FILE_WRITE_FEATURE in features()
+
+    override suspend fun writeTextFile(
+        machineId: String,
+        cwd: String,
+        path: String,
+        text: String,
+        options: SessionFileWriteOptions,
+    ): SessionWrittenFile {
+        require(machineId.isNotBlank() && path.isNotBlank())
+        val fallbackName = path.trimEnd('/').substringAfterLast('/').ifEmpty { path }
+        return editWithConflict(
+            machineId = machineId,
+            operation = "write",
+            body = buildJsonObject {
+                put("path", path)
+                put("cwd", cwd)
+                put("text", text)
+                if (options.create) put("create", true)
+                options.revision?.takeIf(String::isNotBlank)?.let { put("revision", it) }
+                options.sha256?.takeIf(String::isNotBlank)?.let { put("sha256", it) }
+                if (options.force) put("force", true)
+            },
+            fallbackName = fallbackName,
+        )
+    }
+
+    private suspend inline fun <reified T> editWithConflict(
+        machineId: String,
+        operation: String,
+        body: JsonObject,
+        fallbackName: String,
+    ): T {
+        return try {
+            edit(machineId, operation, body)
+        } catch (failure: HubFailure) {
+            throw mapFileWriteConflict(failure, fallbackName) ?: failure
+        }
+    }
 
     /** `POST …/files/{rename,move,trash,restore}` with [body]; the hub passes on the node's answer or refusal. */
     private suspend inline fun <reified T> edit(machineId: String, operation: String, body: JsonObject): T {
@@ -331,6 +477,31 @@ class HubSessionFiles internal constructor(
 }
 
 private val JSON = "application/json".toMediaType()
+
+private fun mapFileWriteConflict(failure: HubFailure, fallbackName: String): Exception? {
+    if (failure.status != 409) return null
+    return when (failure.code) {
+        "exists" -> {
+            val name = parseConflictField(failure.body, "name") ?: fallbackName
+            SessionFileExistsException(name = name, message = failure.message, cause = failure)
+        }
+        "file_changed" -> {
+            val revision = parseConflictField(failure.body, "revision")
+            val mtime = parseConflictField(failure.body, "mtime")
+            SessionFileChangedException(revision = revision, mtime = mtime, message = failure.message, cause = failure)
+        }
+        else -> null
+    }
+}
+
+private fun parseConflictField(body: String?, key: String): String? {
+    if (body.isNullOrBlank()) return null
+    val obj = runCatching { JsonCodec.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null
+    val direct = obj[key]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+    if (direct != null) return direct
+    val nested = (obj["data"] as? JsonObject)?.get(key)?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+    return nested
+}
 
 @OptIn(ExperimentalSerializationApi::class)
 private fun readInlineFile(response: Response, budget: InlineFileBudget): SessionFileContent {

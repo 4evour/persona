@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/donealert"
+	"github.com/nwverse/persona/server/internal/assistant/turnrecovery"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -166,10 +167,11 @@ func (t *turnTracker) settle(key string, gen int, sess proto.Session, seen, mute
 		return finishStale, 0
 	}
 	took := tr.endedAt.Sub(tr.start)
-	if completionChild(sess) || sess.Status != proto.StatusDone || seen || muted || assistantPushed {
+	if completionChild(sess) || sess.Status != proto.StatusDone || sess.Archived || muted || assistantPushed {
 		delete(t.turns, key)
 		return finishDrop, took
 	}
+	// Reading an interim reply says nothing about whether the user sees the final result.
 	if backgroundRunning(sess) {
 		if now.Sub(tr.start) > hold {
 			delete(t.turns, key)
@@ -180,7 +182,7 @@ func (t *turnTracker) settle(key string, gen int, sess proto.Session, seen, mute
 	}
 	// A turn started by a background task's report: on its own the user did not ask for anything; as the end of
 	// held work it is exactly the "all done" they want.
-	if sess.WokeByTask && !tr.background {
+	if seen || (sess.WokeByTask && !tr.background) {
 		delete(t.turns, key)
 		return finishDrop, took
 	}
@@ -261,7 +263,7 @@ func (s *Service) notifyFinishedNow(machine, id string, gen int, t fleetTimings,
 		sess.Background = append([]proto.BackgroundTask{{ID: "completion-children", Kind: proto.BackgroundTaskKindAgent}}, sess.Background...)
 	}
 	if ok && limitTakenUp(sess, time.Now()) {
-		// A usage limit stopped it until the reset, and its CLI or the manager goes on with it then (usage_limit.go): the
+		// A usage limit stopped it until the reset, and its CLI or the manager goes on with it then (limitwait): the
 		// work did not finish, and nothing is the user's to do. The turn stays followed, so the end after the reset is
 		// the one pushed, timed from this start. One nothing takes up is pushed below, as a usage limit (doneAlert).
 		return
@@ -560,12 +562,12 @@ func doneAlert(l i18n.Lang, sess proto.Session) (head, text string) {
 
 // doneAlertState classifies a finished turn as failed or blocked in lockstep with doneAlertIn.
 func doneAlertState(sess proto.Session) (failed, blocked bool) {
-	return donealert.State(sess, replyAsk(sess), isCleanWorkerProcessExit(sess))
+	return donealert.State(sess, replyAsk(sess), turnrecovery.CleanWorkerProcessExit(sess))
 }
 
 // doneAlertIn is doneAlert with whether sess's space redacts (redact) decided by the caller.
 func doneAlertIn(l i18n.Lang, sess proto.Session, redact bool) (head, text string) {
-	return donealert.In(l, sess, redact, replyAsk(sess), interruptedSummary, isCleanWorkerProcessExit(sess))
+	return donealert.In(l, sess, redact, replyAsk(sess), interruptedSummary, turnrecovery.CleanWorkerProcessExit(sess))
 }
 
 // kbAgentDone tells the knowledge base an agent finished a turn (its projects' timelines get what it came to).
