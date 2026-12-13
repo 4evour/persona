@@ -117,14 +117,6 @@ struct AssistantTopBar: View {
     }
     #endif
 
-    private var showsShareShortcut: Bool {
-        #if os(iOS)
-        canShare && (headerVisibility(.share) ?? .pinned) == .pinned
-        #else
-        canShare
-        #endif
-    }
-
     private var showsNewChatShortcut: Bool {
         #if os(iOS)
         HubLink.placementScope != .iPhone || (headerVisibility(.newChat) ?? .pinned) == .pinned
@@ -133,17 +125,17 @@ struct AssistantTopBar: View {
         #endif
     }
 
-    private func showsKnowledgeShortcut(shares: Bool) -> Bool {
+    private var showsKnowledgeShortcut: Bool {
         #if os(iOS)
-        headerVisibility(.knowledge) == .pinned && (HubLink.placementScope == .iPad || !shares)
+        headerVisibility(.knowledge) == .pinned
         #else
         false
         #endif
     }
 
-    @ViewBuilder private func knowledgeShortcut(shares: Bool) -> some View {
+    @ViewBuilder private var knowledgeShortcut: some View {
         #if os(iOS)
-        if showsKnowledgeShortcut(shares: shares) {
+        if showsKnowledgeShortcut {
             ShellCircleButton(symbol: Theme.Icon.knowledge, label: String(localized: "Knowledge"),
                               id: "assistant-top-knowledge", action: openKnowledge)
         }
@@ -194,15 +186,18 @@ struct AssistantTopBar: View {
                         leader: model.assistantLeaders.contains(key.sessionID),
                         origin: session?.origin
                     )
-                    assistantModelPanel = AssistantModelPanelModel(
+                    assistantModelPanel = model.assistantModelPanel(
                         key: key,
                         machine: session?.executionMachineRef ?? key.machineRef,
                         defaultRule: rule
                     )
                 }
             }
-            .sheet(isPresented: $showModelSheet, onDismiss: { assistantModelPanel = nil }) {
-                if let assistantModelPanel {
+            .sheet(isPresented: $showModelSheet, onDismiss: {
+                assistantModelPanel?.cancelSwitch()
+                assistantModelPanel = nil
+            }) {
+                if let assistantModelPanel, assistantModelPanel.key == key {
                     AssistantModelSheet(session: session, panel: assistantModelPanel)
                 }
             }
@@ -276,7 +271,6 @@ struct AssistantTopBar: View {
     /// (#29040): the title takes its room, as wide as the name up to the space between the face and New Chat.
     private var drawerRow: some View {
         let link = model.connection.shown
-        let shares = canShare && headerVisibility(.share) == .pinned
         return HStack(alignment: .top) {
             sidebarFace
                 .overlay(alignment: .topTrailing) { SidebarWaitingBadge() }
@@ -301,11 +295,7 @@ struct AssistantTopBar: View {
             // Offered the row less the face, New Chat and the spacers' least, before they share what is left.
             .layoutPriority(1)
             Spacer(minLength: Theme.Space.s)
-            if shares {
-                ShellCircleButton(symbol: Theme.Icon.share, label: String(localized: "Share conversation [Assistant Sharing]"),
-                                  id: "assistant-top-share") { showShare = true }
-            }
-            knowledgeShortcut(shares: shares)
+            knowledgeShortcut
             newChatShortcut
         }
         .shellTopBarScaled()
@@ -344,12 +334,7 @@ struct AssistantTopBar: View {
         let link = model.connection.shown
         return ShellSideRail(edge: edge) {
             sidebarFace
-            if showsShareShortcut {
-                ShellCircleButton(symbol: Theme.Icon.share, label: String(localized: "Share conversation [Assistant Sharing]"), id: "assistant-top-share") {
-                    showShare = true
-                }
-            }
-            knowledgeShortcut(shares: showsShareShortcut)
+            knowledgeShortcut
             newChatShortcut
         } switcher: {
             ShellSwitch(tab: $model.selectedTab, axis: .vertical) { menuItems(link) }
@@ -372,12 +357,7 @@ struct AssistantTopBar: View {
                 #endif
             Spacer(minLength: Theme.Space.s)
             HStack(spacing: Theme.Space.s) {
-                if showsShareShortcut {
-                    ShellCircleButton(symbol: Theme.Icon.share, label: String(localized: "Share conversation [Assistant Sharing]"), id: "assistant-top-share") {
-                        showShare = true
-                    }
-                }
-                knowledgeShortcut(shares: showsShareShortcut)
+                knowledgeShortcut
                 newChatShortcut
             }
         }
@@ -416,17 +396,9 @@ struct AssistantTopBar: View {
             if faceInColumn { namePill } else { face }
             Spacer(minLength: 8)
             if newChatInSidebar {
-                if showsShareShortcut || showsKnowledgeShortcut(shares: showsShareShortcut) {
+                if showsKnowledgeShortcut {
                     GlassGroup(spacing: Theme.Space.s) {
-                        HStack(spacing: Theme.Space.s) {
-                            if showsShareShortcut {
-                                Self.circle(Theme.Icon.share, label: String(localized: "Share conversation [Assistant Sharing]"), id: "assistant-top-share") {
-                                    Haptics.tap()
-                                    showShare = true
-                                }
-                            }
-                            knowledgeShortcut(shares: showsShareShortcut)
-                        }
+                        knowledgeShortcut
                     }
                 } else {
                     // Its room kept, empty, so the face stays in the middle.
@@ -435,13 +407,7 @@ struct AssistantTopBar: View {
             } else {
                 GlassGroup(spacing: Theme.Space.s) {
                     HStack(spacing: Theme.Space.s) {
-                        if showsShareShortcut {
-                            Self.circle(Theme.Icon.share, label: String(localized: "Share conversation [Assistant Sharing]"), id: "assistant-top-share") {
-                                Haptics.tap()
-                                showShare = true
-                            }
-                        }
-                        knowledgeShortcut(shares: showsShareShortcut)
+                        knowledgeShortcut
                         if showsNewChatShortcut {
                             Self.circle(Theme.Icon.compose, label: String(localized: "New Chat [Quick Actions ea4b29]"), id: "assistant-new") {
                                 Haptics.tap()
@@ -731,6 +697,7 @@ struct AssistantTopBar: View {
             Button { showModelSheet = true } label: {
                 Label(title, systemImage: Theme.Icon.model)
             }
+            .accessibilityIdentifier("assistantModel.openFromTopBar")
         } else {
             Menu {
                 Section("From the Next Message, Use") {

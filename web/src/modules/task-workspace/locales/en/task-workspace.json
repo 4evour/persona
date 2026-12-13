@@ -1,4 +1,11 @@
 {
+  "detail_children": "Subtasks",
+  "detail_completed": "{done} / {total} completed",
+  "detail_split": "Split task",
+  "detail_merge": "Merge tasks",
+  "detail_reparent": "Change parent task",
+  "past_directions": "Past directions · {count}",
+  "active_directions": "Active directions",
   "title": "Tasks",
   "refresh": "Refresh",
   "new_task": "New task",

@@ -35,6 +35,9 @@ interface AssistantManagement {
     suspend fun assistantLaunchers(machineId: String): List<AgentLauncher> = launchers(machineId)
     /** The models of [launcher], null on a hub without the list. */
     suspend fun launcherModels(machineId: String, launcher: String): LauncherModels? = null
+    /** The models of [launcher], optionally asking the node to refresh; null on a hub without the list. */
+    suspend fun launcherModels(machineId: String, launcher: String, refresh: Boolean): LauncherModels? =
+        launcherModels(machineId, launcher)
     /**
      * [assistantLaunchers] with the rest of the hub's answer: the main chat's default and what can't run Persona chats
      * there, with why (`GET /api/v1/machines/{id}/launchers?purpose=assistant`): the model panel's providers (#5033, #5055).
@@ -44,6 +47,12 @@ interface AssistantManagement {
     suspend fun assistantLauncherList(machineId: String, refresh: Boolean): AssistantLaunchers = assistantLauncherList(machineId)
     /** Main-only default over the ordinary Assistant catalog; old transports retain shared defaults. */
     suspend fun mainAssistantLauncherList(machineId: String, refresh: Boolean = false): AssistantLaunchers =
+        assistantLauncherList(machineId, refresh)
+    /**
+     * Scheduled-task launcher catalog and computer-scoped task default
+     * (`GET /api/v1/machines/{id}/launchers?purpose=task`). Older transports fall back to [assistantLauncherList].
+     */
+    suspend fun taskLauncherList(machineId: String, refresh: Boolean = false): AssistantLaunchers =
         assistantLauncherList(machineId, refresh)
     /**
      * Keeps [pick] as what the conversation's next messages run on (`PUT /api/v1/assistant/conversations/{id}/model`,
@@ -127,10 +136,27 @@ interface AssistantManagement {
      */
     suspend fun makeDirection(session: SessionKey): Unit = throw UnsupportedOperationException("Directions unavailable")
     /**
-     * Ends a conversation's leadership (POST /api/v1/assistant/directions/{id}/end, #4331): it leaves 常驻; its open
+     * Ends a conversation's leadership (POST /api/v1/assistant/directions/{id}/end, #4331): it leaves Directions; its open
      * tasks go to the main chat's supervision. The conversation itself stays, an ordinary chat now.
      */
     suspend fun endDirection(session: SessionKey): Unit = throw UnsupportedOperationException("Directions unavailable")
+    /**
+     * Pins an ordinary conversation for navigation (`POST /api/v1/assistant/conversations/{id}/pin`, #31269).
+     * Refusals (role conflict, archived, 50-pin capacity, deleted) throw [AssistantRefused].
+     */
+    suspend fun pinConversation(session: SessionKey): ConversationPinReceipt =
+        throw UnsupportedOperationException("Conversation pins unavailable")
+    /**
+     * Unpins an ordinary conversation (`DELETE /api/v1/assistant/conversations/{id}/pin`, #31269).
+     */
+    suspend fun unpinConversation(session: SessionKey): ConversationPinReceipt =
+        throw UnsupportedOperationException("Conversation pins unavailable")
+    /**
+     * Atomically ends a current direction and pins the conversation (`POST /api/v1/assistant/directions/{id}/end-and-pin`,
+     * #31269). Never falls back to legacy `/end`.
+     */
+    suspend fun endDirectionAndPin(session: SessionKey): EndAndPinReceipt =
+        throw UnsupportedOperationException("Conversation pins unavailable")
     /**
      * Puts the main conversation away for a new one (POST /api/v1/assistant/main/new, hub feature `assistant_main_new`):
      * it is renamed and archived, and the next message to the main conversation starts a new one. [carrySummary] brings
@@ -161,6 +187,12 @@ interface AssistantManagement {
     /** Revokes one [kind] (or all when null/blank) from a scheduled task's start grant (`DELETE …/tasks/{id}/start-grant`). */
     suspend fun revokeTaskStartGrant(id: String, kind: String? = null): ScheduledTask =
         throw UnsupportedOperationException("Start grant unavailable")
+    /** Skips the next scheduled occurrence [at] (raw RFC3339 timestamp from `next_run`) (`POST …/tasks/{id}/skip-next`). */
+    suspend fun skipNextTask(id: String, at: String): ScheduledTask =
+        throw ScheduleSkipUnsupportedException()
+    /** Cancels a pending skip of [at] with [token] (`DELETE …/tasks/{id}/skip-next?at=…&token=…`). */
+    suspend fun clearSkipNextTask(id: String, at: String, token: String): ScheduledTask =
+        throw ScheduleSkipUnsupportedException()
     suspend fun runs(): List<Run>
     suspend fun notes(): AssistantNotes
     suspend fun setNotes(text: String)
@@ -211,6 +243,33 @@ interface AssistantManagement {
      */
     suspend fun revokeStandingAuthorization(id: String): Unit =
         throw UnsupportedOperationException("Standing authorizations unavailable")
+
+    /**
+     * Plain-language external watches for the selected assistant (`GET /api/v1/assistant/watches`, #21594).
+     * Throws [ExternalWatchesUnsupportedException] on older hubs (404/405/501) and
+     * [ExternalWatchesForbiddenException] when the device lacks full access (403).
+     */
+    suspend fun watches(): persona.core.contracts.ExternalWatchList =
+        throw ExternalWatchesUnsupportedException()
+
+    /**
+     * Pauses watch [id] (`POST /api/v1/assistant/watches/{id}/pause`). Idempotent for already-paused watches.
+     * Throws [ExternalWatchAlreadyCompletedException] on 409 `watch_already_completed`.
+     */
+    suspend fun pauseWatch(id: String): persona.core.contracts.ExternalWatch =
+        throw ExternalWatchesUnsupportedException()
+
+    /**
+     * Resumes a paused watch or re-arms a completed one-time watch (`POST /api/v1/assistant/watches/{id}/resume`).
+     */
+    suspend fun resumeWatch(id: String): persona.core.contracts.ExternalWatch =
+        throw ExternalWatchesUnsupportedException()
+
+    /**
+     * Deletes watch [id] and its paired binding (`DELETE /api/v1/assistant/watches/{id}`).
+     */
+    suspend fun deleteWatch(id: String): Unit =
+        throw ExternalWatchesUnsupportedException()
 
     // Domain spaces (#13500, docs/assistant/health.md "Tracks and kinds"): the default manager's routes, so callers use
     // forManager(null). The defaults keep transports and fakes written before them compiling.
@@ -363,6 +422,36 @@ data class CronPreview(
 )
 
 /**
+ * Resolved execution context for a scheduled task (`server/internal/assistant/schedule/schedule_execution.go`).
+ * Read-only server view: never sent back in [ScheduledTask.editable].
+ */
+@Serializable
+data class TaskExecution(
+    @SerialName("machine_id") val machineId: String = "",
+    val launcher: String = "",
+    val agent: String? = null,
+    val model: String? = null,
+    val effort: String? = null,
+    val runtime: String? = null,
+    val cwd: String? = null,
+    @SerialName("permission_mode") val permissionMode: String? = null,
+    @SerialName("binding_fingerprint") val bindingFingerprint: String? = null,
+    val fingerprint: String? = null,
+    @SerialName("legacy_compatible") val legacyCompatible: Boolean = false,
+)
+
+/**
+ * Durable cross-run state note maintained for a recurring scheduled task (`server/internal/assistant/schedule/schedule_state.go`).
+ * Read-only hub projection: edits are sent back sparsely through `state_text` and `state_revision`, never `state_note`.
+ */
+@Serializable
+data class TaskStateNote(
+    val text: String = "",
+    val revision: Long = 0L,
+    @SerialName("updated_at") val updatedAt: String? = null,
+)
+
+/**
  * One scheduled task (docs/protocol/protocol.md `Task`). Read in full from the hub; [editable] is what the app writes back, so the
  * hub's own fields (last / next run, its own conversation, who made it) are never sent.
  */
@@ -373,6 +462,14 @@ data class ScheduledTask(
     val prompt: String = "",
     /** [ONCE] / [DAILY] / [INTERVAL] / [CRON]. */
     @SerialName("repeat") val repeats: String = ONCE,
+    /** When true on a repeating task, every run starts a fresh conversation; null on older hubs or when unchanged. */
+    @SerialName("fresh_each_run") val freshEachRun: Boolean? = null,
+    /** Read-only durable cross-run state note from the hub; never written back in [editable]. */
+    @SerialName("state_note") val stateNote: TaskStateNote? = null,
+    /** Write-only sparse edit for the task's state note (`state_text`): null omits it, `""` clears it. */
+    @SerialName("state_text") val stateText: String? = null,
+    /** Write-only optimistic revision (`state_revision`) sent alongside [stateText] on updates. */
+    @SerialName("state_revision") val stateRevision: Long? = null,
     /** once: when; interval: the next run. */
     val at: String? = null,
     /** daily: "HH:MM" in the user's time zone. */
@@ -386,7 +483,19 @@ data class ScheduledTask(
     @SerialName("session_id") val sessionId: String? = null,
     @SerialName("permission_mode") val permissionMode: String? = null,
     val launcher: String? = null,
+    val model: String? = null,
+    @SerialName("model_revision") val modelRevision: Long? = null,
     val effort: String? = null,
+    /** Per-task execution computer override, independent of [machineId] (which belongs to the source conversation). */
+    @SerialName("execution_machine_id") val executionMachineId: String? = null,
+    /** Per-task working directory override on the selected execution computer. */
+    val cwd: String? = null,
+    /** Read-only resolved execution context computed by the hub; never written back in [editable]. */
+    val execution: TaskExecution? = null,
+    /** Read-only hub error describing why execution context could not be resolved; never written back in [editable]. */
+    @SerialName("execution_error") val executionError: String? = null,
+    /** Read-only execution context used by the task's own conversation; never written back in [editable]. */
+    @SerialName("run_execution") val runExecution: TaskExecution? = null,
     @SerialName("created_by") val createdBy: String? = null,
     @SerialName("created_at") val createdAt: String? = null,
     @SerialName("last_run") val lastRun: String? = null,
@@ -394,6 +503,12 @@ data class ScheduledTask(
     @SerialName("last_status") val lastStatus: String? = null,
     @SerialName("last_error") val lastError: String? = null,
     @SerialName("next_run") val nextRun: String? = null,
+    /** Read-only flag indicating whether the viewer can skip the next occurrence; never written back in [editable]. */
+    @SerialName("can_skip_next") val canSkipNext: Boolean = false,
+    /** Read-only raw RFC3339 timestamp of the pending skipped occurrence; never written back in [editable]. */
+    @SerialName("skip_next_at") val skipNextAt: String? = null,
+    /** Read-only compare-and-delete token for [skipNextAt]; never written back in [editable]. */
+    @SerialName("skip_next_token") val skipNextToken: String? = null,
     /** The task's own conversation, kept by the hub; empty = the next run starts one. */
     @SerialName("run_machine_id") val runMachineId: String? = null,
     @SerialName("run_session_id") val runSessionId: String? = null,
@@ -416,10 +531,24 @@ data class ScheduledTask(
 ) {
     val pushesOnlyAsked: Boolean get() = push == PUSH_ASKED
 
+    /** True when a repeating task starts a fresh conversation on every run. */
+    val startsFreshEachRun: Boolean get() = repeats != ONCE && freshEachRun == true
+
+    /** True when the hub attached a resolved execution view or the task carries any per-task execution override. */
+    val hasTaskExecution: Boolean
+        get() = execution != null ||
+            !executionMachineId.isNullOrBlank() ||
+            !launcher.isNullOrBlank() ||
+            !model.isNullOrBlank() ||
+            !effort.isNullOrBlank() ||
+            !cwd.isNullOrEmpty()
+
     /**
-     * The fields `PUT /api/v1/assistant/tasks/{id}` saves; "" = the default. `cron`, `push` and `inbox` go only when set,
-     * so a hub without them is never sent them, unchanged values stay as they are, and switching a cron task to another
-     * repeat can send `cron = ""` explicitly to clear the server's legacy cron rule.
+     * The fields `PUT /api/v1/assistant/tasks/{id}` saves; "" = the default. `cron`, `push`, `inbox`, `fresh_each_run`,
+     * `state_text`/`state_revision`, and per-task execution override fields (`execution_machine_id`, `launcher`, `model`,
+     * `effort`, `cwd`) go only when non-null, so a hub without them is never sent unknown fields, unchanged values stay
+     * untouched, and explicit `""` clears an override or state note. `model_revision` is emitted only alongside execution
+     * override fields, and `state_revision` only alongside `state_text`.
      */
     fun editable(): JsonObject = buildJsonObject {
         if (id.isNotBlank()) put("id", id)
@@ -436,6 +565,20 @@ data class ScheduledTask(
         put("permission_mode", permissionMode.orEmpty())
         push?.let { put("push", it) }
         inbox?.let { put("inbox", it) }
+        if (repeats != ONCE) {
+            freshEachRun?.let { put("fresh_each_run", it) }
+            stateText?.let { text ->
+                put("state_text", text)
+                stateRevision?.let { put("state_revision", it) }
+            }
+        }
+        executionMachineId?.let { put("execution_machine_id", it) }
+        launcher?.let { put("launcher", it) }
+        model?.let { put("model", it) }
+        effort?.let { put("effort", it) }
+        cwd?.let { put("cwd", it) }
+        val hasExecutionPatch = executionMachineId != null || launcher != null || model != null || effort != null || cwd != null
+        if (hasExecutionPatch) modelRevision?.let { put("model_revision", it) }
     }
 
     companion object {
@@ -443,6 +586,8 @@ data class ScheduledTask(
         const val DAILY = "daily"
         const val INTERVAL = "interval"
         const val CRON = "cron"
+        /** Server UTF-8 byte ceiling for `state_text` (`server/internal/assistant/schedule/schedule_state.go`). */
+        const val STATE_NOTE_MAX_BYTES = 4096
         /** The hello feature of a hub that runs cron tasks (`repeat = "cron"`, [cron]). */
         const val CRON_FEATURE = "task_cron"
         /** "Only when it asks to" (docs/assistant/assistant.md "Push after running"). */
@@ -453,6 +598,8 @@ data class ScheduledTask(
         const val INBOX_EVERY = "every"
         /** The hello feature of a hub that reads and writes [inbox]. */
         const val INBOX_FEATURE = "task_inbox"
+        /** The hello feature of a hub that supports per-task execution overrides (`execution_machine_id`, `launcher`, `model`, `effort`, `cwd`). */
+        const val EXECUTION_FEATURE = "task_execution"
     }
 }
 
@@ -533,6 +680,24 @@ data class ConversationSwitchRequest(
 
 /** The hub refused an assistant action (409 with a `code`); [message] is the hub's own words, fit to show as they are. */
 class AssistantRefused(val code: String, message: String) : Exception(message)
+
+/** Thrown when an older hub does not support skipping a scheduled task's next run (404 / 405 / 501). */
+class ScheduleSkipUnsupportedException(message: String = "Skip next run unavailable") : Exception(message)
+
+/** Thrown when a scheduled task's skip target changed before the hub applied the request (409 `schedule_skip_changed`). */
+class ScheduleSkipConflictException(message: String = "Schedule changed") : Exception(message)
+
+/** Thrown when an older hub does not serve `/api/v1/assistant/watches` (404 / 405 / 501). */
+class ExternalWatchesUnsupportedException(message: String = "Watching for you unavailable") : Exception(message)
+
+/** Thrown when this device does not have full access to view or manage watches (403). */
+class ExternalWatchesForbiddenException(message: String = "Needs full access") : Exception(message)
+
+/** Thrown when pausing a one-time watch that has already triggered (409 `watch_already_completed`). */
+class ExternalWatchAlreadyCompletedException(message: String = "This one-time watch has already triggered.") : Exception(message)
+
+/** Thrown when a watch mutation targets an id that no longer exists on the hub (404 `watch_not_found`). */
+class ExternalWatchNotFoundException(message: String = "Watch not found") : Exception(message)
 
 /** One skill as the assistant's machine lists it: a directory with SKILL.md; [source] is `user` or `builtin`. */
 @Serializable

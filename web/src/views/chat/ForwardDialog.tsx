@@ -43,7 +43,7 @@ import { STATE_LABEL } from "../../lib/state-labels";
 import { getState } from "../../lib/store";
 import { foldRows } from "../../lib/folded-rows";
 import { hasFinePointer, NARROW } from "../../lib/viewport";
-import { publicPlacementsSnapshot } from "../../lib/ui-placements-client";
+import { publicPlacementsReadOnly, publicPlacementsSnapshot } from "../../lib/ui-placements-client";
 import type { Item, Machine, Session } from "../../lib/types";
 import { SessionMark } from "../../ui/AgentMark";
 import { cx, Dialog, Spinner, toast } from "../../ui/atoms";
@@ -52,7 +52,7 @@ import { SearchField } from "../../ui/SearchField";
 import { StatusMark } from "../../ui/StatusMark";
 import { conversationTitle } from "../assistant/conversations";
 import { sidebarConversations } from "../SidebarDirections";
-import { personaChatOrder } from "../sidebar-persona-order";
+import { personaChatOrder, sidebarLeaders } from "../sidebar-persona-order";
 import { personaTargetGroups } from "./forward-persona-targets";
 import { projectSidebarConversations } from "../sidebar-placements";
 import { ForwardBar } from "./ForwardBar";
@@ -82,16 +82,18 @@ export function sidebarOrderNow() {
   const a = st.assistant;
   const conversations = sidebarConversations(a?.conversations ?? [], a?.machine_id ? (st.sessions[a.machine_id] ?? []) : [], shownManager());
   const formFactor = typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia(NARROW).matches ? "compact" : "regular";
-  const convPlacement = projectSidebarConversations(publicPlacementsSnapshot(), formFactor, recentCount());
+  const convPlacement = projectSidebarConversations(publicPlacementsSnapshot(), formFactor, recentCount(), Boolean(publicPlacementsReadOnly()));
   const persona = personaTargetGroups(
     personaChatOrder({ assistant: a, conversations, preview: groupPreview(a), recentCount: convPlacement.recentLimit, mutes: st.mutes, alwaysOpen: true, sections: convPlacement }),
     convPlacement,
   );
   const machines = selectSidebarMachines(st);
   const rowOrder = agentRowOrder(currentAgentSort(), "machine", { structural: machineSessionOrder(machines), updated: byUpdated, priority: priorityOrder(), smart: smartAgentOrder({ pins: st.pins, mutes: st.mutes }) });
-  // a pinned chat by its direction's name, as the sidebar's row says it
+  // Only real directions use their direction name; ordinary and pinned chats keep their own titles.
   const names = directionNamesNow();
-  const conversationTitleOf = (s: Session) => directionLabel(names, s.session_id, conversationTitle(s));
+  const leaderIds = new Set(sidebarLeaders(a));
+  const conversationTitleOf = (s: Session) =>
+    leaderIds.has(s.session_id) ? directionLabel(names, s.session_id, conversationTitle(s)) : conversationTitle(s);
   return { persona, agents: sidebarAgentsOrder(), machines: machines.map((m) => ({ id: m.id, name: machineWithHub(m.id, st.machines) })), rowOrder, conversationTitle: conversationTitleOf };
 }
 

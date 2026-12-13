@@ -93,7 +93,7 @@ nonisolated struct APIError: LocalizedError, Sendable {
     var status: Int
     var message: String
     /// The response's other string fields: a refused send (409) has code (dialog_open / input_draft), delivered
-    /// (none / unknown), draft and clearable (docs/protocol/protocol.md「发消息」).
+    /// (none / unknown), draft and clearable (docs/protocol/protocol.md「Sending messages」).
     var fields: [String: String] = [:]
     /// The hub logs failed requests under this id (X-Request-Id): a server error shows it, to find that line.
     var requestID: String?
@@ -386,14 +386,16 @@ nonisolated struct APIClient: Sendable {
         return c
     }
 
-    /// Whether a request goes by the manager the Persona page shows: the assistant's routes (`/api/v1/assistant…`), but
-    /// not one conversation's (`/api/v1/assistant/conversations/{id}…`), which the hub sends to the conversation's own
-    /// manager and a named one would override, nor the health space's (`space`), which stays the default's.
+    /// Whether a request goes by the manager the Persona page shows: the assistant's routes (`/api/v1/assistant…`),
+    /// including per-manager ordinary conversation pins (`/api/v1/assistant/conversations/{id}/pin`), but not other
+    /// single-conversation routes (`/api/v1/assistant/conversations/{id}…`), which the hub sends to the conversation's
+    /// own manager and a named one would override, nor the health space's (`space`), which stays the default's.
     nonisolated static func assistantRoute(_ path: String, query: [String: String]) -> Bool {
         let base = "/api/v1/assistant"
         guard path == base || path.hasPrefix(base + "/") || path.hasPrefix(base + "?"),
               query["space"]?.isEmpty != false, !path.contains("space=") else { return false }
         let parts = path.dropFirst(base.count).split(separator: "?", maxSplits: 1).first?.split(separator: "/") ?? []
+        if parts.count == 3 && parts[0] == "conversations" && parts[2] == "pin" { return true }
         return !(parts.count > 1 && parts[0] == "conversations")
     }
 
@@ -423,7 +425,7 @@ nonisolated struct APIClient: Sendable {
         return q
     }
 
-    /// `opID`: the write's op id (`X-Persona-Op-Id`, docs/protocol/protocol.md「操作回执」): the hub does it once however often
+    /// `opID`: the write's op id (`X-Persona-Op-Id`, docs/protocol/protocol.md「Operation receipts」): the hub does it once however often
     /// it arrives. A repeat it cannot answer yet comes back `202 {"state":"pending" | "unknown"}`: thrown as an
     /// APIError with `OpReceipt.pendingCode` / `unknownCode`, so no caller takes it for done.
     /// `extraHeaders`: what this one request says besides (a hand-off card's approval declares its feature).
@@ -902,8 +904,10 @@ nonisolated struct APIClient: Sendable {
         var epoch: Int
         var supervisionRequired: Bool?
         var directionClear: Bool?
+        var activeSwitch: ConversationSwitchReceipt?
         enum CodingKeys: String, CodingKey {
             case enabled, epoch
+            case activeSwitch = "switch"
             case supervisionRequired = "supervision_required", directionClear = "direction_clear"
         }
     }
@@ -941,6 +945,18 @@ nonisolated struct APIClient: Sendable {
             case sourceMachineID = "source_machine_id"
             case machineID = "machine_id"
             case permissionMode = "permission_mode"
+        }
+    }
+
+    struct ConversationSwitchReceipt: Decodable, Sendable {
+        var operationID: String
+        var phase: String
+        var expectedEpoch: Int?
+
+        enum CodingKeys: String, CodingKey {
+            case operationID = "operation_id"
+            case phase
+            case expectedEpoch = "expected_epoch"
         }
     }
     nonisolated struct SessionsResponse: Decodable, Sendable { var sessions: [Session] }
@@ -1240,9 +1256,16 @@ nonisolated struct APIClient: Sendable {
         }
     }
 
+    /// Reads one operation from the logical conversation's switch ledger.
+    func conversationSwitchStatus(machine: String, conversation: String, operationID: String) async throws -> ConversationSwitchReceipt {
+        try await get(conversationSwitchPath(conversation, suffix: "switch/\(operationID)"),
+                      query: ["machine_id": machine], as: ConversationSwitchReceipt.self)
+    }
+
     /// Submits the explicit operation prepared from `conversationSwitchState`; the response may only acknowledge staging.
-    func switchConversation(machine: String, conversation: String, request body: ConversationSwitchRequest) async throws {
-        _ = try await post(conversationSwitchPath(conversation, suffix: "switch"), body: body, timeout: 60)
+    func switchConversation(machine: String, conversation: String, request body: ConversationSwitchRequest) async throws -> ConversationSwitchReceipt {
+        try await post(conversationSwitchPath(conversation, suffix: "switch"), body: body, timeout: 60,
+                       as: ConversationSwitchReceipt.self)
     }
     /// The models the launcher's agent lists in its /model menu (New Agent's model picker). The node starts the CLI to
     /// ask (a few seconds, kept 10 minutes); refresh asks it again. Assistant purpose asks the shell launcher's list,
@@ -2066,6 +2089,28 @@ nonisolated struct APIClient: Sendable {
     }
 
     struct AssistantState: Codable, Equatable, Sendable {
+        /// One ordinary pinned conversation entry from `GET /api/v1/assistant` (#31269).
+        struct ConversationPin: Codable, Hashable, Equatable, Sendable {
+            var conversationId: String
+            var machineId: String
+
+            init(conversationId: String, machineId: String = "") {
+                self.conversationId = conversationId
+                self.machineId = machineId
+            }
+
+            enum CodingKeys: String, CodingKey {
+                case conversationId = "conversation_id"
+                case machineId = "machine_id"
+            }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                conversationId = try c.decode(String.self, forKey: .conversationId)
+                machineId = (try c.decodeIfPresent(String.self, forKey: .machineId)) ?? ""
+            }
+        }
+
         var machineID: String
         var launcher: String
         var cwd: String
@@ -2195,6 +2240,12 @@ nonisolated struct APIClient: Sendable {
         var visualAnswersDensity: String?
         /// Phase 1 borderless HTML container + semantic theme token injection Lab switch.
         var intelligentUIV1: Bool?
+        /// Ordinary pinned conversations for this manager (#31269), newest-pinned-first.
+        /// Read-only projection; missing or null decodes as `[]` for older hubs and cached snapshots.
+        @DefaultEmptyPins var pinnedConversations: [ConversationPin] = []
+        /// Whether this hub and manager support ordinary conversation pins (#31269).
+        /// Missing or null decodes as `false`; clients gate pin UI and writes strictly on `true`.
+        @DefaultFalse var conversationPinsSupported: Bool = false
         enum CodingKeys: String, CodingKey {
             case launcher, cwd, conversations, timezone, main, leaders, manager, dashboards
             case defaultPermissionMode = "default_permission_mode"
@@ -2232,6 +2283,8 @@ nonisolated struct APIClient: Sendable {
             case interjectBackground = "interject_background"
             case visualAnswersDensity = "visual_answers_density"
             case intelligentUIV1 = "intelligent_ui_v1"
+            case pinnedConversations = "pinned_conversations"
+            case conversationPinsSupported = "conversation_pins_supported"
         }
 
         /// Whether conversation `id` is the built-in background supervisor (#5083): listed with the scheduled tasks'
@@ -2293,6 +2346,53 @@ nonisolated struct APIClient: Sendable {
             case machineID = "machine_id", sessionID = "session_id"
         }
     }
+    /// Receipt returned by `POST` and `DELETE /api/v1/assistant/conversations/{id}/pin` (#31269).
+    struct ConversationPinReceipt: Decodable, Equatable, Sendable {
+        var conversationId: String
+        var pinned: Bool
+        var changed: Bool
+
+        enum CodingKeys: String, CodingKey {
+            case conversationId = "conversation_id"
+            case pinned, changed
+        }
+    }
+
+    /// Receipt returned by `POST /api/v1/assistant/directions/{id}/end-and-pin` (#31269).
+    struct EndAndPinReceipt: Decodable, Equatable, Sendable {
+        var conversationId: String
+        var ended: Bool
+        var pinned: Bool
+        var changed: Bool
+
+        enum CodingKeys: String, CodingKey {
+            case conversationId = "conversation_id"
+            case ended, pinned, changed
+        }
+    }
+
+    /// Pins an ordinary conversation for navigation (`POST /api/v1/assistant/conversations/{id}/pin`, #31269).
+    @discardableResult
+    func pinConversation(_ id: String) async throws -> ConversationPinReceipt {
+        let data = try await request("POST", "/api/v1/assistant/conversations/\(TodosLogic.pathComponent(id))/pin")
+        return try JSON.decoder.decode(ConversationPinReceipt.self, from: data)
+    }
+
+    /// Removes an ordinary conversation pin (`DELETE /api/v1/assistant/conversations/{id}/pin`, #31269).
+    @discardableResult
+    func unpinConversation(_ id: String) async throws -> ConversationPinReceipt {
+        let data = try await request("DELETE", "/api/v1/assistant/conversations/\(TodosLogic.pathComponent(id))/pin")
+        return try JSON.decoder.decode(ConversationPinReceipt.self, from: data)
+    }
+
+    /// Ends a conversation-backed direction and keeps it as an ordinary pin atomically
+    /// (`POST /api/v1/assistant/directions/{id}/end-and-pin`, #31269). Never falls back to legacy `/end`.
+    @discardableResult
+    func endDirectionAndPin(_ id: String) async throws -> EndAndPinReceipt {
+        let data = try await request("POST", "/api/v1/assistant/directions/\(TodosLogic.pathComponent(id))/end-and-pin")
+        return try JSON.decoder.decode(EndAndPinReceipt.self, from: data)
+    }
+
     /// Makes a conversation a direction (#4331, `POST /api/v1/assistant/directions/{id}/make`): its work is led from
     /// there from now on.
     func makeDirection(_ id: String) async throws {
@@ -3543,5 +3643,65 @@ private nonisolated final class UploadProgress: HubOriginRedirects, @unchecked S
     func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64, totalBytesSent: Int64,
                     totalBytesExpectedToSend: Int64) {
         report(totalBytesSent)
+    }
+}
+
+/// Decodes an optional/omitted/null `[APIClient.AssistantState.ConversationPin]` as `[]` so legacy hubs and cached
+/// Codable snapshots decode without migration (#31269).
+@propertyWrapper
+nonisolated struct DefaultEmptyPins: Codable, Equatable, Sendable {
+    var wrappedValue: [APIClient.AssistantState.ConversationPin]
+
+    init(wrappedValue: [APIClient.AssistantState.ConversationPin] = []) {
+        self.wrappedValue = wrappedValue
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if c.decodeNil() {
+            wrappedValue = []
+        } else {
+            wrappedValue = try c.decode([APIClient.AssistantState.ConversationPin].self)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(wrappedValue)
+    }
+}
+
+/// Decodes an optional/omitted/null `Bool` capability flag as `false` so legacy hubs and cached Codable snapshots
+/// decode without migration (#31269).
+@propertyWrapper
+nonisolated struct DefaultFalse: Codable, Equatable, Sendable {
+    var wrappedValue: Bool
+
+    init(wrappedValue: Bool = false) {
+        self.wrappedValue = wrappedValue
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if c.decodeNil() {
+            wrappedValue = false
+        } else {
+            wrappedValue = try c.decode(Bool.self)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(wrappedValue)
+    }
+}
+
+nonisolated extension KeyedDecodingContainer {
+    func decode(_ type: DefaultEmptyPins.Type, forKey key: Key) throws -> DefaultEmptyPins {
+        try decodeIfPresent(type, forKey: key) ?? DefaultEmptyPins()
+    }
+
+    func decode(_ type: DefaultFalse.Type, forKey key: Key) throws -> DefaultFalse {
+        try decodeIfPresent(type, forKey: key) ?? DefaultFalse()
     }
 }

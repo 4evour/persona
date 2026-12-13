@@ -115,6 +115,9 @@ type TodoRow struct {
 	WaitingOn   string `json:"waiting_on,omitempty"`
 	SplitFrom   string `json:"split_from,omitempty"`
 	MergedInto  string `json:"merged_into,omitempty"`
+	// CoveredBy names the open task already carrying this task's remaining work (#31238); "" when not registered.
+	// Unlike MergedInto it does not close or merge the source; the hub records it via SetTodoCoveredBy.
+	CoveredBy string `json:"covered_by,omitempty"`
 	// ItemType is the optional explicit 2-type classification ("personal" or "task"), or "" (SQL NULL) when unset (#15758).
 	ItemType string `json:"item_type,omitempty"`
 	// Images are the to-do's pictures, in the order the client supplied them. CreateTodo stores Data atomically with
@@ -315,13 +318,13 @@ type TodoAgentRow struct {
 }
 
 const todoColumns = `id, title, notes, done_at, created_at, updated_at, origin, plan_id, start_error, done_by, done_reason, reopened_at, quiet,
-	due_at, due_date, remind_at, reminded_at, priority, owner_requested, owner_priority_override, project, kind, seen_at, auto_seen_undone, inbox_item, part_of, after_ids, restored_at, someday_until, require_accepted_after, responsible, audience, direction_id, direction_stored, conversation_id, waiting_kind, waiting_on, COALESCE(item_type, ''), split_from, merged_into, external_run, review_at, expires_at, review_interval_sec, lifecycle_state, last_reviewed_at, review_count, thread, source`
+	due_at, due_date, remind_at, reminded_at, priority, owner_requested, owner_priority_override, project, kind, seen_at, auto_seen_undone, inbox_item, part_of, after_ids, restored_at, someday_until, require_accepted_after, responsible, audience, direction_id, direction_stored, conversation_id, waiting_kind, waiting_on, COALESCE(item_type, ''), split_from, merged_into, covered_by, external_run, review_at, expires_at, review_interval_sec, lifecycle_state, last_reviewed_at, review_count, thread, source`
 
 // todoDest is where a row of todoColumns is scanned to.
 func todoDest(r *TodoRow) []any {
 	dest := []any{&r.ID, &r.Title, &r.Notes, &r.DoneAt, &r.CreatedAt, &r.UpdatedAt, &r.Origin, &r.PlanID, &r.StartError, &r.DoneBy,
 		&r.DoneReason, &r.ReopenedAt, &r.Quiet, &r.DueAt, &r.DueDate, &r.RemindAt, &r.RemindedAt, &r.Priority, &r.OwnerRequested, &r.OwnerPriorityOverride, &r.Project, &r.Kind,
-		&r.SeenAt, &r.AutoSeenUndone, &r.InboxItem, &r.PartOf, &r.After, &r.RestoredAt, &r.SomedayUntil, &r.RequireAcceptedAfter, &r.Responsible, &r.Audience, &r.DirectionID, &r.DirectionStored, &r.ConversationID, &r.WaitingKind, &r.WaitingOn, &r.ItemType, &r.SplitFrom, &r.MergedInto}
+		&r.SeenAt, &r.AutoSeenUndone, &r.InboxItem, &r.PartOf, &r.After, &r.RestoredAt, &r.SomedayUntil, &r.RequireAcceptedAfter, &r.Responsible, &r.Audience, &r.DirectionID, &r.DirectionStored, &r.ConversationID, &r.WaitingKind, &r.WaitingOn, &r.ItemType, &r.SplitFrom, &r.MergedInto, &r.CoveredBy}
 	return append(dest, &r.ExternalRun, &r.ReviewAt, &r.ExpiresAt, &r.ReviewIntervalSec, &r.LifecycleState, &r.LastReviewedAt, &r.ReviewCount, &r.Thread, &r.Source)
 }
 
@@ -405,8 +408,11 @@ func (d *DB) GetTodo(ctx context.Context, id string) (*TodoRow, error) {
 	return getTodo(ctx, d.pool, id, false)
 }
 
-// LockTodoTx returns a to-do and holds its row lock through the caller's transaction.
+// LockTodoTx locks any appointment before its to-do, including for callers that prelock a set of rows.
 func LockTodoTx(ctx context.Context, tx pgx.Tx, id string) (*TodoRow, error) {
+	if _, err := lockTodoAppointmentTx(ctx, tx, id); err != nil {
+		return nil, err
+	}
 	return getTodo(ctx, tx, id, true)
 }
 
@@ -470,21 +476,22 @@ func (d *DB) CreateTodo(ctx context.Context, t TodoRow) error {
 
 // CreateTodoTx inserts a new todo and its images in a caller's transaction.
 func CreateTodoTx(ctx context.Context, tx pgx.Tx, t TodoRow) error {
-	if err := fenceAppointmentTx(ctx, tx, t.Appointment); err != nil {
-		return err
+	if t.Appointment == nil {
+		return createTodo(ctx, tx, t)
 	}
-	if err := createTodo(ctx, tx, t); err != nil || t.Appointment == nil {
-		return err
-	}
-	appointment := t.Appointment
-	tag, err := tx.Exec(ctx, `INSERT INTO todo_appointments (installation, installed_at, external_ref, binding, approval_id, todo_id)
-		VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING`,
-		appointment.Owner.StorageID, appointment.Owner.InstalledAt, appointment.Ref, appointment.Binding, appointment.Approval, t.ID)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
+	if t.ItemType != ItemTypePersonal || t.Origin != "" || t.DueAt == nil || t.DoneAt != nil {
 		return ErrAppointmentChanged
+	}
+	appointment := *t.Appointment
+	appointment.Title, appointment.DueAt, appointment.UpdatedAt = t.Title, t.DueAt, t.UpdatedAt
+	if err := CreateAppointmentTx(ctx, tx, appointment); err != nil {
+		return err
+	}
+	if err := createTodo(ctx, tx, t); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE todo_appointments SET todo_id=$2 WHERE binding=$1`, appointment.Binding, t.ID); err != nil {
+		return err
 	}
 	return checkAppointmentCaller(ctx, appointment.Owner)
 }
@@ -746,10 +753,11 @@ func EditTodoTx(ctx context.Context, tx pgx.Tx, id string, e TodoEdit, updatedAt
 	if e.WaitingOn != nil && utf8.RuneCountInString(strings.TrimSpace(*e.WaitingOn)) > MaxTodoWaitingOnLen {
 		return nil, ErrTodoWaitingOnTooLong
 	}
-	if err := fenceAppointmentTx(ctx, tx, nil); err != nil {
+	linked, err := lockTodoAppointmentTx(ctx, tx, id)
+	if err != nil {
 		return nil, err
 	}
-	cur, err := LockTodoTx(ctx, tx, id)
+	cur, err := getTodo(ctx, tx, id, true)
 	if err != nil {
 		return nil, err
 	}
@@ -799,6 +807,12 @@ func EditTodoTx(ctx context.Context, tx pgx.Tx, id string, e TodoEdit, updatedAt
 		if err := upsertPersonalTodoFieldsTx(ctx, tx, id, *e.PersonalFields); err != nil {
 			return nil, err
 		}
+	}
+	if linked && (cur.ItemType != ItemTypePersonal || cur.Origin != "") {
+		return cur, cancelTodoAppointmentTx(ctx, tx, id)
+	}
+	if linked {
+		return cur, syncTodoAppointmentTx(ctx, tx, cur)
 	}
 	return cur, nil
 }
@@ -954,9 +968,18 @@ func (d *DB) ClaimTodoReminder(ctx context.Context, id string, remindAt, now tim
 // over one the user gave meanwhile. False (and no error) when the title had changed or the todo is gone.
 func (d *DB) RetitleTodo(ctx context.Context, id, from, to string, at time.Time) (*TodoRow, bool, error) {
 	var r TodoRow
-	err := d.pool.QueryRow(ctx, `UPDATE todos SET title = $3, updated_at = $4 WHERE id = $1 AND title = $2
-		RETURNING `+todoColumns, id, from, to, at).
-		Scan(todoDest(&r)...)
+	err := d.Transaction(ctx, func(tx pgx.Tx) error {
+		linked, err := lockTodoAppointmentTx(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		err = tx.QueryRow(ctx, `UPDATE todos SET title = $3, updated_at = $4 WHERE id = $1 AND title = $2
+			RETURNING `+todoColumns, id, from, to, at).Scan(todoDest(&r)...)
+		if err != nil || !linked {
+			return err
+		}
+		return syncTodoAppointmentTx(ctx, tx, &r)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, nil
 	}
@@ -988,6 +1011,9 @@ func (d *DB) FailTodo(ctx context.Context, id, startError string, at time.Time, 
 				change.Lifecycle = "open"
 			}
 			if err := edit.write(ctx, tx, change, "", TodoStateProjection{Todo: legacyTodo(cur)}); err != nil {
+				return err
+			}
+			if err := syncTodoAppointmentTx(ctx, tx, cur); err != nil {
 				return err
 			}
 		}
@@ -1034,7 +1060,7 @@ func (d *DB) RetryTodo(ctx context.Context, id string, at time.Time, failureAt .
 		queued := edit.run()
 		run = &queued
 		row = cur
-		return nil
+		return syncTodoAppointmentTx(ctx, tx, cur)
 	})
 	if err != nil {
 		return nil, nil, err
@@ -1130,7 +1156,27 @@ func writeTodoCompletion(ctx context.Context, tx pgx.Tx, cur *TodoRow, edit todo
 	at = at.Truncate(time.Microsecond)
 	cur.projectCompletion(&at, by, reason, "")
 	cur.UpdatedAt = at
-	return edit.write(ctx, tx, change, "", TodoStateProjection{Todo: legacyTodo(cur), Supervision: ledger})
+	if err := edit.write(ctx, tx, change, "", TodoStateProjection{Todo: legacyTodo(cur), Supervision: ledger}); err != nil {
+		return err
+	}
+	return syncTodoAppointmentTx(ctx, tx, cur)
+}
+
+// SetTodoCoveredBy records the forward "covered by another running task" relation (#31238). An empty target clears it.
+// It only updates the relation column and timestamp; it never closes or topology-merges the source, unlike
+// ProjectMerged. The caller validates the target and the feature gate.
+func (d *DB) SetTodoCoveredBy(ctx context.Context, id, target string, at time.Time) (*TodoRow, error) {
+	at = at.UTC()
+	var row TodoRow
+	err := d.pool.QueryRow(ctx, `UPDATE todos SET covered_by = $2, updated_at = $3 WHERE id = $1 RETURNING `+todoColumns,
+		id, strings.TrimSpace(target), at).Scan(todoDest(&row)...)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrTodoNotFound
+		}
+		return nil, err
+	}
+	return &row, nil
 }
 
 // ProjectMerged records the legacy representation of a merged source.
@@ -1154,24 +1200,26 @@ func CloseMergedTodoTx(ctx context.Context, tx pgx.Tx, source, target string, at
 		return nil, err
 	}
 	_, err = tx.Exec(ctx, `UPDATE todos SET merged_into = $2 WHERE id = $1`, source, target)
-	return row, err
+	if err != nil {
+		return nil, err
+	}
+	return row, syncTodoAppointmentTx(ctx, tx, row)
 }
 
 // DeleteTodo removes a todo and its owned rows. Incoming prerequisite edges keep
 // their target_ref, and prior settlements for waiting dependents become invalid.
 func (d *DB) DeleteTodo(ctx context.Context, id string) error {
 	return d.Transaction(ctx, func(tx pgx.Tx) error {
-		if _, guarded := ctx.Value(appointmentGuardKey{}).(TodoAppointment); guarded {
-			if err := fenceAppointmentTx(ctx, tx, nil); err != nil {
+		if expected, guarded := ctx.Value(appointmentGuardKey{}).(TodoAppointment); guarded {
+			if expected.TodoID != id {
+				return ErrAppointmentChanged
+			}
+			if err := LockAppointmentTx(ctx, tx, expected); err != nil {
 				return err
 			}
-			row, err := LockTodoTx(ctx, tx, id)
-			if err != nil {
-				return err
-			}
-			if err := checkAppointment(ctx, row); err != nil {
-				return err
-			}
+		}
+		if err := cancelTodoAppointmentTx(ctx, tx, id); err != nil {
+			return err
 		}
 		var deleted bool
 		err := tx.QueryRow(ctx, `WITH removed AS (DELETE FROM todos WHERE id = $1 RETURNING id, require_accepted_after),

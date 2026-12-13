@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/builtinext"
 	"github.com/nwverse/persona/server/internal/bus"
@@ -44,6 +46,9 @@ func TestRoutesAreTheWireOnes(t *testing.T) {
 			return strings.HasPrefix(path, "/api/v1/assistant/health/") &&
 				path != "/api/v1/assistant/health/tell" && path != "/api/v1/assistant/health/workouts"
 		})
+	}
+	if _, bundled := builtinext.LookupProgram("second-opinion"); !bundled {
+		want = slices.DeleteFunc(want, func(route string) bool { return strings.Contains(route, assistantwire.SecondOpinionPath+"/") })
 	}
 	if _, bundled := builtinext.LookupProgram("weekly-review"); !bundled {
 		want = slices.DeleteFunc(want, func(r string) bool {
@@ -95,6 +100,28 @@ func TestBusErrorKinds(t *testing.T) {
 	}
 }
 
+// The hub's refusal of a machine another manager owns says so in its data: the read failure is then one that stays until
+// the machine changes hands, while a bare no_device (a machine the hub does not know yet) and an offline machine stay
+// transient.
+func TestBusErrorKeepsTheOtherManagerReason(t *testing.T) {
+	other := json.RawMessage(`{"reason":"` + devicewire.RefusalOtherManager + `"}`)
+	refused := busError(&rpc.Error{Code: assistantwire.CodeNoDevice, Message: "another manager's", Data: other})
+	if !errors.Is(refused, ErrNoDevice) {
+		t.Fatalf("lost its kind: %v", refused)
+	}
+	if class, key := conversationhistory.ClassifyReadFailure(fmt.Errorf("read: %w", refused)); class != conversationhistory.ReadFailurePermanent || key != devicewire.RefusalOtherManager {
+		t.Fatalf("another manager's machine: class %d key %q", class, key)
+	}
+	for _, err := range []error{
+		&rpc.Error{Code: assistantwire.CodeNoDevice, Message: "no such machine"},
+		&rpc.Error{Code: assistantwire.CodeMachineOffline, Message: "offline", Data: other},
+	} {
+		if class, _ := conversationhistory.ClassifyReadFailure(busError(err)); class != conversationhistory.ReadFailureTransient {
+			t.Fatalf("%v: class %d, want transient", err, class)
+		}
+	}
+}
+
 // The whole snapshot a new connection reports reaches the hub: it is sent once the connection counts as up, not
 // while the hello's answer is still being kept (bus.Client calls OnHello before the connection is up, and a snapshot
 // sent then was refused as offline, so the hub showed nothing of the assistant until its next change).
@@ -126,7 +153,11 @@ func TestBusSnapshotWaitsForTheConnection(t *testing.T) {
 	onHello := b.client.OnHello
 	b.client.OnHello = func(res json.RawMessage) error {
 		err := onHello(res)
-		time.Sleep(100 * time.Millisecond)
+		select {
+		case <-snapshots:
+			t.Error("snapshot reached the hub before the handshake completed")
+		case <-time.After(100 * time.Millisecond):
+		}
 		return err
 	}
 	st := &memStore{}

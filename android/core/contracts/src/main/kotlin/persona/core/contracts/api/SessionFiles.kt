@@ -28,6 +28,21 @@ class InlineFileBudget(val maxBytes: Int, metadataBytes: Int = 16 * 1024) {
     }
 }
 
+/** Hub hello capability announcing read-only archive directory listing and single-entry streaming. */
+const val FILE_ARCHIVE_FEATURE = "file_archive"
+
+/** Hub hello capability announcing folder creation (`POST /api/v1/machines/{mid}/files/mkdir`). */
+const val FILE_MKDIR_FEATURE = "file_mkdir"
+
+/** Hub hello capability announcing text file creation and revision-safe writes (`POST /api/v1/machines/{mid}/files/write`). */
+const val FILE_WRITE_FEATURE = "file_write"
+
+/** Maximum text file size opened in the inline editor (1 MiB, matching web and iOS). */
+const val MAX_TEXT_EDIT_BYTES = 1L shl 20
+
+/** Default single-entry decompressed streaming ceiling enforced by the node (50 MiB). */
+const val ARCHIVE_DEFAULT_MAX_ENTRY_BYTES = 50L shl 20
+
 /** Access to the machine hosting a session: reads and file changes where the hub offers them. */
 interface SessionFiles {
     suspend fun directory(machineId: String, cwd: String, path: String): SessionDirectory
@@ -154,6 +169,29 @@ interface SessionFiles {
         throw UnsupportedOperationException("trash")
     /** `POST …/files/restore` (Undo): what [trash] took put back where it was; the paths it is at again. */
     suspend fun restore(machineId: String, trashIds: List<String>): List<String> = throw UnsupportedOperationException("restore")
+    /** Whether [makeFolder] works for [machineId] (its hub's `file_mkdir` capability). */
+    fun createsFolders(machineId: String): Boolean = false
+    /**
+     * `POST …/files/mkdir` (docs/protocol/protocol.md "Changing files"): creates folder [name] inside [directory]
+     * and returns its path. Throws [SessionFileExistsException] on `409 exists`.
+     */
+    suspend fun makeFolder(machineId: String, cwd: String, directory: String, name: String): String =
+        throw UnsupportedOperationException("makeFolder")
+    /** Whether [writeTextFile] works for [machineId] (its hub's `file_write` capability). */
+    fun writesTextFiles(machineId: String): Boolean = false
+    /**
+     * `POST …/files/write` (docs/protocol/protocol.md "Changing files"): creates a new text file (`options.create`)
+     * or replaces an existing one only while it still matches `options.revision` / `options.sha256` (unless
+     * `options.force`). Throws [SessionFileExistsException] on `409 exists` and [SessionFileChangedException] on
+     * `409 file_changed`.
+     */
+    suspend fun writeTextFile(
+        machineId: String,
+        cwd: String,
+        path: String,
+        text: String,
+        options: SessionFileWriteOptions = SessionFileWriteOptions(),
+    ): SessionWrittenFile = throw UnsupportedOperationException("writeTextFile")
     /** Whether [review] works for [machineId] (its hub's `git_review` feature): Compare Runs and Branch review. */
     fun reviewsChanges(machineId: String): Boolean = false
     /**
@@ -162,6 +200,68 @@ interface SessionFiles {
      */
     suspend fun review(machineId: String, cwd: String, target: GitReviewTargetSpec = GitReviewTargetSpec()): GitReview =
         throw UnsupportedOperationException("review")
+
+    /** Whether [archiveList] and [downloadArchiveEntry] work for [machineId] (its hub's `file_archive` capability). */
+    fun previewsArchives(machineId: String): Boolean = false
+
+    /**
+     * Lists entries inside an archive on the computer without extracting it to disk
+     * (`GET /api/v1/machines/{mid}/file/archive?path=...&cwd=...`).
+     */
+    suspend fun archiveList(machineId: String, cwd: String, path: String): SessionArchiveListing =
+        throw UnsupportedOperationException("archive list")
+
+    /**
+     * Streams one archive entry's bytes (`GET /api/v1/machines/{mid}/file/archive/entry`) into [into],
+     * returning the written byte count.
+     */
+    suspend fun downloadArchiveEntry(
+        machineId: String,
+        cwd: String,
+        path: String,
+        entry: String,
+        revision: String,
+        into: File,
+        inline: Boolean = false,
+        onProgress: (downloaded: Long, total: Long) -> Unit = { _, _ -> },
+    ): Long = throw UnsupportedOperationException("archive entry")
+
+    /**
+     * Streams one archive entry's bytes (`GET /api/v1/machines/{mid}/file/archive/entry`) directly into [into].
+     */
+    suspend fun downloadArchiveEntry(
+        machineId: String,
+        cwd: String,
+        path: String,
+        entry: String,
+        revision: String,
+        into: OutputStream,
+        inline: Boolean = false,
+        onProgress: (downloaded: Long, total: Long) -> Unit = { _, _ -> },
+    ): Long = withContext(Dispatchers.IO) {
+        val temp = File.createTempFile("persona-archive-entry-", ".part")
+        try {
+            val total = downloadArchiveEntry(machineId, cwd, path, entry, revision, temp, inline)
+            temp.inputStream().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                var written = 0L
+                onProgress(0L, total)
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    currentCoroutineContext().ensureActive()
+                    into.write(buffer, 0, read)
+                    written += read
+                    onProgress(written, total)
+                }
+                into.flush()
+                written
+            }
+        } finally {
+            val _ = temp.delete()
+        }
+    }
 }
 
 /** `POST …/files/rename` and each of `…/files/restore`'s answers: where the file is now. */
@@ -182,6 +282,38 @@ enum class SessionMoveConflictPolicy { KeepBoth, Replace }
 @Serializable data class SessionTrashedFiles(val trashed: List<SessionTrashedFile> = emptyList())
 
 @Serializable data class SessionRestoredFiles(val restored: List<SessionFilePath> = emptyList())
+
+/** Options for `POST /api/v1/machines/{mid}/files/write`. */
+data class SessionFileWriteOptions(
+    val create: Boolean = false,
+    val revision: String? = null,
+    val sha256: String? = null,
+    val force: Boolean = false,
+)
+
+/** Answer of `POST /api/v1/machines/{mid}/files/write`: the file's new metadata for subsequent revision checks. */
+@Serializable data class SessionWrittenFile(
+    val path: String,
+    val size: Long = 0,
+    val revision: String = "",
+    val mtime: String? = null,
+    val sha256: String? = null,
+)
+
+/** Refusal from `files/mkdir` or `files/write` when a target path already exists (`409 exists`). */
+class SessionFileExistsException(
+    val name: String,
+    message: String? = null,
+    cause: Throwable? = null,
+) : Exception(message ?: name, cause)
+
+/** Refusal from `files/write` when the file changed on the machine since it was opened (`409 file_changed`). */
+class SessionFileChangedException(
+    val revision: String? = null,
+    val mtime: String? = null,
+    message: String? = null,
+    cause: Throwable? = null,
+) : Exception(message ?: "file_changed", cause)
 
 /** `GET /api/v1/machines/{id}/git/blob`: the version's copy in the node's cache, or `missing`. */
 @Serializable data class SessionGitBlob(val path: String? = null, val size: Long = 0, val missing: Boolean = false)
@@ -275,4 +407,32 @@ enum class SessionMoveConflictPolicy { KeepBoth, Replace }
     val files: List<SessionGitFile> = emptyList(),
     val diff: String = "",
     val truncated: Boolean = false,
+)
+
+/** One entry inside an archive (`proto.ArchiveEntry`). [path] is display-only and never used to write directly to disk. */
+@Serializable data class SessionArchiveEntry(
+    val path: String,
+    val name: String = "",
+    @SerialName("is_dir") val isDir: Boolean = false,
+    val size: Long = 0,
+    @SerialName("size_known") val sizeKnown: Boolean = false,
+    @SerialName("compressed_size") val compressedSize: Long? = null,
+    val mtime: String? = null,
+    val encrypted: Boolean = false,
+    val symlink: Boolean = false,
+    @SerialName("link_target") val linkTarget: String? = null,
+    val mime: String? = null,
+)
+
+/** Answer of `GET /api/v1/machines/{mid}/file/archive` (`proto.ArchiveListResponse`). */
+@Serializable data class SessionArchiveListing(
+    val path: String,
+    val name: String = "",
+    val format: String = "",
+    val size: Long = 0,
+    val revision: String = "",
+    val entries: List<SessionArchiveEntry> = emptyList(),
+    @SerialName("total_entries") val totalEntries: Int = 0,
+    @SerialName("unsafe_entries") val unsafeEntries: Int = 0,
+    @SerialName("max_entry_bytes") val maxEntryBytes: Long = 0,
 )

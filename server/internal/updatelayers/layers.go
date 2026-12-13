@@ -26,7 +26,7 @@ const (
 // The item id of the hub's own layer.
 const HubID = "hub"
 
-// The state closed set (manager-handover.md §11, "State"). A state outside it is shown as blocked with an "other" blocker.
+// The state closed set (manager-handover.md §11, "Status layers schema"). A state outside it is shown as blocked with an "other" blocker.
 const (
 	StateNotNeeded  = assistantwire.SwitchNotNeeded
 	StatePending    = assistantwire.SwitchPending
@@ -57,7 +57,7 @@ var overallRank = map[assistantwire.SwitchState]int{
 var blockerCodes = map[string]bool{
 	"conversation_turn": true, "conversation_needs_you": true, "conversation_compaction": true,
 	"machine_redeploying": true, "machine_unreachable": true, "hub_request": true, "node_request": true,
-	"hub_event_backlog": true, "extension_request": true, "extension_live_view": true, "voice_call": true,
+	"hub_event_backlog": true, "extension_request": true, "extension_busy": true, "extension_live_view": true, "voice_call": true,
 	"task_starting": true, "schedule_sending": true, "channel_answer": true, "work_triage": true,
 	"handover_drain": true, "schema_incompatible": true, "snapshot_unsupported": true, "hub_epoch_ahead": true,
 	"legacy_runners": true, "node_handover": true, blockerOther: true,
