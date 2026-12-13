@@ -27,19 +27,8 @@ func gridEnd(days) {
     let wd = time.dateParts(dateParse((last?.date ?? "1970-01-01") + "T12:00:00Z")?.seconds ?? 0, true)?.weekday ?? 2
     return 25 * 7 + mondayRow(wd)
 }
-func gridLevelAt(days, i, end, maxT) {
-    let before = end - i
-    if before < 0 { return -1 }
-    let idx = count(days) - 1 - before
-    if idx < 0 { return 0 }
-    return heatLevel(dayTokens(days[idx]), maxT)
-}
-func cellDate(days, i, end) {
-    let before = end - i
-    let idx = count(days) - 1 - before
-    if before < 0 || idx < 0 { return "" }
-    return days[idx].date ?? ""
-}
+func gridLevelAt(days, i, end, maxT) = end - i < 0 ? -1 : count(days) - 1 - (end - i) < 0 ? 0 : heatLevel(dayTokens(days[count(days) - 1 - (end - i)]), maxT)
+func cellDate(days, i, end) = end - i < 0 || count(days) - 1 - (end - i) < 0 ? "" : days[count(days) - 1 - (end - i)].date ?? ""
 func monthOf(date) = count(split(date, "-")) >= 2 ? split(date, "-")[1] : ""
 func sumLast(days, n) = reduce(slice(days, max(0, count(days) - n), count(days)), 0, (s, d) => s + dayTokens(d))
 
