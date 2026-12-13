@@ -75,6 +75,28 @@
         },
         {
           "value": {
+            "is_repo": true,
+            "root": "/Users/me/code/weather",
+            "branch": "main",
+            "ahead": 1,
+            "behind": 0,
+            "files": [
+              {
+                "path": "README.md",
+                "index": " ",
+                "worktree": "M"
+              },
+              {
+                "path": "Package.swift",
+                "index": "A",
+                "worktree": " "
+              }
+            ]
+          },
+          "delayMs": 2
+        },
+        {
+          "value": {
             "path": "/Users/me/code/weather/Sources",
             "entries": [
               {

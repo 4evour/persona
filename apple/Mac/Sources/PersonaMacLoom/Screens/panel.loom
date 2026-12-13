@@ -20,6 +20,8 @@ state back = []
 state forward = []
 state query = ""
 state error = ""
+state git = [:]
+state gitLoaded = false
 
 func tilde(p) = home != "" && startsWith(p, home) ? "~" + substring(p, count(home)) : p
 func parent(p) = count(split(p, "/") ?? []) <= 2 ? "/" : join(slice(split(p, "/") ?? [], 0, count(split(p, "/") ?? []) - 1), "/")
@@ -29,6 +31,9 @@ func crumbs(p) = filter(split(underHome(p) ? substring(p, count(home)) : p, "/")
 func crumbPath(p, i) = (underHome(p) ? home : "") + "/" + join(slice(crumbs(p), 0, i + 1), "/")
 func shown() = filter(entries, e => !startsWith(e.name ?? "", ".") && (query == "" || contains(lower(e.name ?? ""), lower(query))))
 func icon(e) = e.dir == true ? "folder" : endsWith(e.name ?? "", ".md") ? "book.closed" : contains(["swift", "ts", "tsx", "js", "py", "go", "rs", "json", "loom"], last(split(e.name ?? "", ".") ?? []) ?? "") ? "chevron.left.forwardslash.chevron.right" : "doc"
+// The listing (GET …/fs) does not carry git state. Dots come from GET …/git/status for this folder.
+func gitMatch(name) = first(filter(git.files ?? [], f => f.path == name || endsWith(str(f.path ?? ""), "/" + str(name))))
+func gitTone(name) = gitMatch(name) == nil ? "" : ((gitMatch(name).worktree ?? "") == "?" || (gitMatch(name).worktree ?? "") == "A" || (gitMatch(name).index ?? "") == "A") ? "new" : ((gitMatch(name).worktree ?? "") == "M" || (gitMatch(name).index ?? "") == "M") ? "mod" : ""
 
 on appear() {
     try {
@@ -37,6 +42,7 @@ on appear() {
         cwd = (first(filter(r[1].sessions ?? [], s => s.session_id == params.sid)) ?? [:]).cwd ?? home
         back = []
         forward = []
+        gitLoaded = false
         emit("load", cwd)
     } catch err {
         error = str(err)
@@ -50,6 +56,12 @@ on load(path) {
         entries = r.entries ?? []
         query = ""
         error = ""
+        if gitLoaded != true {
+            gitLoaded = true
+            try {
+                git = await hub.get("/api/v1/machines/\(seg(params.mid))/git/status?cwd=\(qv(dir))")
+            } catch err { git = [:] }
+        }
     } catch err {
         error = str(err)
     }
@@ -81,8 +93,8 @@ on goForward() {
     }
 }
 
-component NavButton(symbol, label) {
-    Button { Image(symbol).frame(width: 14, height: 14).color(cInk3) }
+component NavButton(symbol, label, enabled = true) {
+    Button { Image(symbol).frame(width: 14, height: 14).color(enabled ? cInk2 : color(cInk3, opacity: 0.35)) }
         .frame(width: 26, height: 26).cornerRadius(6).hoverColor(cHover).accessibilityLabel(label).tooltip(label)
 }
 
@@ -94,12 +106,20 @@ VStack(spacing: 0, alignment: .leading) {
                 Text(l10n("Panel.Files")).font(size: 13.5, weight: .semibold).color(cInk).lineLimit(1)
                 Text(tilde(cwd)).font(size: 11.5).color(cInk3).lineLimit(1).id("cwd")
             }.grow()
+            if git.is_repo == true {
+                HStack(spacing: 4) {
+                    Image("arrow.triangle.branch").frame(width: 12, height: 12).color(cInk2)
+                    Text("↑\(git.ahead ?? 0)").font(size: 11, weight: .medium).color(cInk2).lineLimit(1)
+                    Text("\(count(git.files ?? []))").font(size: 10.5, weight: .semibold).color(cBadge).padding(h: 4).frame(minWidth: 16, height: 16).background(cField).cornerRadius(8)
+                }.padding(h: 6).frame(height: 24).background(cInset).cornerRadius(6).accessibilityLabel(l10n("Panel.Git")).id("git")
+            }
+            IconButton(symbol: "ellipsis", label: l10n("Panel.More")).id("more")
             IconButton(symbol: "arrow.up.left.and.arrow.down.right", label: l10n("Panel.OpenInBrowser")).onTap { app.openWeb("/s/\(seg(params.mid))/\(seg(params.sid))") }.id("expand")
             IconButton(symbol: "xmark", label: l10n("Panel.Close")).onTap { emit("closePanel") }.id("close")
         }.padding(h: 12).frame(height: 56).fillWidth().border(cLine, bottom: 1)
         HStack(spacing: 4) {
-            NavButton(symbol: "chevron.left", label: l10n("Panel.Back")).onTap { emit("goBack") }.disabled(count(back) == 0).id("back")
-            NavButton(symbol: "chevron.right", label: l10n("Panel.Forward")).onTap { emit("goForward") }.disabled(count(forward) == 0).id("forward")
+            NavButton(symbol: "chevron.left", label: l10n("Panel.Back"), enabled: count(back) > 0).onTap { emit("goBack") }.disabled(count(back) == 0).id("back")
+            NavButton(symbol: "chevron.right", label: l10n("Panel.Forward"), enabled: count(forward) > 0).onTap { emit("goForward") }.disabled(count(forward) == 0).id("forward")
             NavButton(symbol: "arrow.up", label: l10n("Panel.Up")).onTap { emit("go", parent(dir)) }.disabled(dir == "/").id("up")
             NavButton(symbol: "house", label: l10n("Panel.Home")).onTap { emit("go", home) }.disabled(home == "").id("home")
             for i in slice(range(count(crumbs(dir))), 0, 12) key i {
@@ -116,7 +136,7 @@ VStack(spacing: 0, alignment: .leading) {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Image("magnifyingglass").frame(width: 13, height: 13).color(cInk3)
-                TextField(l10n("Panel.Find", tilde(dir) == "~" ? "~" : last(crumbs(dir)) ?? "/"), text: $query).font(size: 12.5).grow().id("find")
+                TextField(l10n("Panel.Find", tilde(dir) == "~" ? "~" : last(crumbs(dir)) ?? "/"), text: $query).font(size: 12.5).background(cSurface).grow().id("find")
             }.padding(h: 10).frame(height: 32).fillWidth().background(cSurface).border(cLine, 1).cornerRadius(8)
         }.padding(h: 8, v: 6).frame(height: 45).fillWidth().border(cLine, bottom: 1)
         if error != "" { ErrorBanner(text: l10n("Error.\(error)")).id("error") }
@@ -127,6 +147,7 @@ VStack(spacing: 0, alignment: .leading) {
                         if e.dir == true { Image("chevron.right").frame(width: 9, height: 9).color(cInk3).frame(width: 12) } else { Spacer().frame(width: 12, height: 1) }
                         Image(icon(e)).frame(width: 14, height: 14).color(cInk2)
                         Text(e.name ?? "").font(size: 12.5).color(cInk).lineLimit(1).grow()
+                        if gitTone(e.name) != "" { Circle().fill(gitTone(e.name) == "new" ? cGreen : cOrange).frame(width: 7, height: 7) }
                     }.padding(h: 14).frame(height: 28).fillWidth().hoverColor(cHover).accessibilityLabel(e.name ?? "")
                         .onTap { if e.dir == true { emit("go", child(dir, e.name)) } else { app.openWeb("/s/\(seg(params.mid))/\(seg(params.sid))") } }
                         .id("entry-\(e.name)")

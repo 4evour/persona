@@ -1,3 +1,9 @@
+test "the header shows the repository's git chip" {
+    handle("appear")
+    advance(30)
+    expect(element("git").exists && element("more").exists)
+}
+
 test "lists the session's folder without dotfiles, homed in the header" {
     handle("appear")
     advance(30)

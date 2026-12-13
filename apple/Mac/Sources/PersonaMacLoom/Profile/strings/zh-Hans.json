@@ -199,6 +199,8 @@
   "Panel.Session": "会话",
   "Panel.Find": "在「{0}」中查找",
   "Panel.NoMatch": "没有匹配的文件",
+  "Panel.More": "更多",
+  "Panel.Git": "Git",
   "Persona.Composer": "给 Persona 发消息",
   "Persona.Empty": "开始一段对话。",
   "Persona.Untitled": "新对话",

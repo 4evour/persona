@@ -199,6 +199,8 @@
   "Panel.Session": "セッション",
   "Panel.Find": "「{0}」内を検索",
   "Panel.NoMatch": "一致するファイルはありません",
+  "Panel.More": "その他",
+  "Panel.Git": "Git",
   "Persona.Composer": "Persona にメッセージ",
   "Persona.Empty": "会話を始めましょう。",
   "Persona.Untitled": "新しいチャット",

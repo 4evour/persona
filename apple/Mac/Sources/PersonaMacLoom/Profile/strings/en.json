@@ -199,6 +199,8 @@
   "Panel.Session": "session",
   "Panel.Find": "Find in “{0}”",
   "Panel.NoMatch": "No matching files",
+  "Panel.More": "More",
+  "Panel.Git": "Git",
   "Persona.Composer": "Message Persona",
   "Persona.Empty": "Start a conversation.",
   "Persona.Untitled": "New chat",
