@@ -215,6 +215,26 @@ func TestSandboxOnlyFinalOfficialKeyIsAllowlisted(t *testing.T) {
 	}
 }
 
+func TestUnsignedInstallKeepsItsOriginalSignatureState(t *testing.T) {
+	key := newMarketKey(t)
+	state := &marketState{rec: extension.MarketRecord{ID: "mine", Spec: "github:example/other", TrustedKeys: []string{key.text},
+		Signature: extension.MarketSignature{State: extension.SigSigned, KeyID: keyIDText(t, key.text)}}}
+	states := map[string]*marketState{"mine": state}
+	manager := provenanceTestManager(t, states, nil, "")
+	installed := &extension.Extension{Record: extension.Record{ID: "sample", Source: extension.SourceInstalled, Origin: "market:mine/sample"}}
+	check := func(want string) {
+		t.Helper()
+		if view := manager.marketSignatureOf(t.Context(), installed); view == nil || view.State != want || view.KeyID != "" {
+			t.Errorf("signature = %+v, want %s without a key", view, want)
+		}
+	}
+	check(extSigUnsigned)
+	state.rec.Signature.State = extension.SigInvalid
+	check(extSigMarketInvalid)
+	delete(states, "mine")
+	check(extSigUnsigned)
+}
+
 func TestUnsignedInstallNeverGainsSandboxTrustAfterMove(t *testing.T) {
 	key := newMarketKey(t)
 	useOfficialMarket(t, "github:example/plugins", key.text)

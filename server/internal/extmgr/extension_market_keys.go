@@ -124,7 +124,7 @@ func (h *Manager) verifiedProvenance(ctx context.Context, record extension.Recor
 	defer ms.mu.Unlock()
 	s := ms.byID[market]
 	if s == nil {
-		return extension.KeyRemoved()
+		return record.VerifiedProvenance(extension.MarketRecord{})
 	}
 	return record.VerifiedProvenance(s.rec)
 }

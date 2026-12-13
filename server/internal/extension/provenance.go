@@ -77,6 +77,15 @@ func (record Record) VerifiedProvenance(market MarketRecord) VerifiedProvenance 
 	if record.Origin != MarketOrigin(id, record.ID) || record.Remote != nil && !record.AttachedPackage() {
 		return VerifiedProvenance{}
 	}
+	if market.ID == "" && market.Spec == "" && market.Signature == (MarketSignature{}) {
+		if record.MarketKey == "" {
+			return Unsigned()
+		}
+		return KeyRemoved()
+	}
+	if record.MarketKey == "" && market.ID == id && market.Spec != "" && market.HasTrustedSignature() {
+		return Unsigned()
+	}
 	return market.packageProvenance(id, record.MarketKey)
 }
 

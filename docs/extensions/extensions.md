@@ -3010,8 +3010,9 @@ Release integration fixes the official key id at `3cce0f471911a1cf` and the fina
 `Record.VerifiedProvenance` and `Preview.VerifiedProvenance` check the package's verified signer against the
 current marketplace record. Only the compiled-in pin at the official source yields `official_signed`. A private
 signer must still be trusted (`third_party_signed`), even if a different trusted key now signs the catalog.
-An unverified package from a keyless market, a local upload or a development directory is `unsigned`. A removed
-key or a failed check is invalid, not unsigned. Removing the last key does not let automatic upgrades replace
+An unverified package from a keyless market, a local upload or a development directory is `unsigned`. Signing
+the catalog later or deleting that market does not change how the original package was installed. A removed
+signer or a failed check is invalid, not unsigned. Removing the last key does not let automatic upgrades replace
 signed code with unsigned code. These checks do not change the owner's sandbox settings.
 
 A nonofficial marketplace the owner publishes (a private repository, a site of their own) can be given one or more Ed25519 public keys, at most 8, so that rotation can overlap (`market add --key`, `market key add|remove`, `POST /markets` `keys`, `POST|DELETE /markets/{id}/keys`, or the admin UI's **Signing keys**). They are stored per marketplace in `plugin_markets.trusted_keys` (a JSON array; empty for every marketplace that existed before, so an upgraded manager changes nothing) and shown whole, since they are public.

@@ -30,6 +30,9 @@ func TestVerifiedProvenanceBindsPackageAndCurrentTrust(t *testing.T) {
 		{"wrong saved pin", wrongPin, Official.SigningKey, "invalid", false},
 		{"spoofed official", market(private, Official.SigningKey, Official.SigningKey), Official.SigningKey, "invalid", false},
 		{"no trusted keys", unsigned, "", "unsigned", true},
+		{"catalog signed after install", market(private, first, first), "", "unsigned", true},
+		{"unsigned install with mismatched catalog", market(private, second, first), "", "invalid", false},
+		{"unsigned install after market removal", MarketRecord{}, "", "unsigned", true},
 		{"last key removed", unsigned, first, "key_removed", false},
 		{"private", market(private, first, first), first, "third_party_signed", true},
 		{"rotation overlap", market(private, second, first, second), first, "third_party_signed", true},
@@ -37,7 +40,7 @@ func TestVerifiedProvenanceBindsPackageAndCurrentTrust(t *testing.T) {
 		{"catalog mismatch", market(private, second, first), first, "invalid", false},
 		{"failed verification without a key", bad, "", "invalid", false},
 		{"quarantined", changed, first, "invalid", false},
-		{"missing market", MarketRecord{}, first, "invalid", false},
+		{"signed install after market removal", MarketRecord{}, first, "key_removed", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			record := Record{Source: SourceInstalled, ID: "sample", Origin: MarketOrigin("source", "sample"), MarketKey: test.key}
