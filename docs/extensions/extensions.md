@@ -4123,6 +4123,16 @@ On Web, a declarative extension page can push its own discovered custom subpage 
 page's ID. An `extension_page` stays out of the sidebar. Browser Back returns to the previous page, and the
 standard-view button follows the manifest's `fallback_ui`.
 
+Before installation, the owner sees each page's ID, whether it can call the extension, and which actions
+ask for confirmation. The permission digest binds those declarations, not the files. A new privileged page,
+an added action or a weaker confirmation requirement needs approval. Removing actions or requiring stronger
+confirmation does not. Automatic upgrades compare all other permissions against the saved digest, using the
+installed page contracts (or the older format without pages) after checking for expansion.
+
+The sealed page's `ConsentDigest()` covers its ID, tier, allowed actions and effective metadata. Its execution
+`Digest()` still binds the entry, files and privileged backend artifact. Styling and backend fixes can therefore
+rotate a running page without expanding install permissions. Neither digest is itself a grant or revives a revoked one.
+
 The installer verifies and seals the package's declared Web files. The Hub owner starts a restricted Agent
 review before granting access to the current page. Both an exact passing receipt and an active grant are required.
 The review uses bounded evidence and refuses to authorize a review whose evidence could not be read in full.
