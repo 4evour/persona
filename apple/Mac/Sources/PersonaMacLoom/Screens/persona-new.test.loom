@@ -29,6 +29,13 @@ test "a refused start keeps the words and says why" {
     expectCall("app.open", count: 0)
 }
 
+test "the hub's usage draws the calendar line and the default model chip" {
+    handle("appear")
+    advance(20)
+    expect(element("usage").exists && element("usage-chart").exists && element("model").exists)
+    expect(state("modelName") == "Opus 5.5")
+}
+
 test "attachments and the profile open on the web" {
     tap("attach")
     expectCall("app.openWeb", args: ["/persona/new"], count: 1)

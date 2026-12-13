@@ -3,6 +3,7 @@ meta width = 900
 meta height = 640
 import hub
 import app
+import time
 
 // A new Persona chat, as the web's /persona/new draws it (views/PersonaAssistant.tsx with no conversation yet): the
 // greeting, the composer and the four suggestions. Sending starts the conversation with its first message
@@ -13,6 +14,74 @@ func seg(t) = replace(replace(replace(replace(replace(replace(str(t ?? ""), "%",
 state draft = ""
 state sending = false
 state error = ""
+state modelName = ""
+state usageDays = []
+
+func dayTokens(d) = (d.in ?? 0) + (d.out ?? 0) + (d.cache_read ?? 0) + (d.cache_write ?? 0)
+func heatLevel(n, maxT) = n <= 0 || maxT <= 0 ? 0 : n >= maxT * 0.75 ? 4 : n >= maxT * 0.5 ? 3 : n >= maxT * 0.25 ? 2 : 1
+func heatFill(level) = level >= 4 ? color(light: "#0285FF", dark: "#3D9AFF") : level == 3 ? color(light: "#5AA6F5", dark: "#2B6CB0") : level == 2 ? color(light: "#8DC0F8", dark: "#24548A") : level == 1 ? color(light: "#C5DEFB", dark: "#1A3A5C") : color(light: "#EFEFF3", dark: "#1B1B1E")
+// Monday is row 0. Apple's weekday is 1 on Sunday.
+func mondayRow(weekday) = ((weekday ?? 2) + 5) % 7
+func gridEnd(days) {
+    let last = last(days)
+    let wd = time.dateParts(dateParse((last?.date ?? "1970-01-01") + "T12:00:00Z")?.seconds ?? 0, true)?.weekday ?? 2
+    return 25 * 7 + mondayRow(wd)
+}
+func gridLevelAt(days, i, end, maxT) {
+    let before = end - i
+    if before < 0 { return -1 }
+    let idx = count(days) - 1 - before
+    if idx < 0 { return 0 }
+    return heatLevel(dayTokens(days[idx]), maxT)
+}
+func cellDate(days, i, end) {
+    let before = end - i
+    let idx = count(days) - 1 - before
+    if before < 0 || idx < 0 { return "" }
+    return days[idx].date ?? ""
+}
+func monthOf(date) = count(split(date, "-")) >= 2 ? split(date, "-")[1] : ""
+func sumLast(days, n) = reduce(slice(days, max(0, count(days) - n), count(days)), 0, (s, d) => s + dayTokens(d))
+
+component UsageChart(days) {
+    let end = gridEnd(days)
+    let maxT = max(1, reduce(days, 0, (m, d) => max(m, dayTokens(d))))
+    let today = dayTokens(last(days))
+    VStack(spacing: 8, alignment: .leading) {
+        Text(l10n("NewChat.Usage", compact(today), compact(sumLast(days, 30)))).font(size: 12).color(cInk2).lineLimit(1).id("usage")
+        HStack(spacing: 3, alignment: .top) {
+            VStack(spacing: 3) {
+                Spacer().frame(width: 12, height: 12)
+                Text(l10n("NewChat.Mon")).font(size: 9).color(cInk3).frame(width: 12, height: 11)
+                Spacer().frame(height: 11)
+                Text(l10n("NewChat.Wed")).font(size: 9).color(cInk3).frame(width: 12, height: 11)
+                Spacer().frame(height: 11)
+                Text(l10n("NewChat.Fri")).font(size: 9).color(cInk3).frame(width: 12, height: 11)
+                Spacer().frame(height: 11)
+                Spacer().frame(height: 11)
+            }
+            VStack(spacing: 3, alignment: .leading) {
+                HStack(spacing: 3) {
+                    for w in range(26) key w {
+                        let month = monthOf(cellDate(days, w * 7, end))
+                        let prev = w > 0 ? monthOf(cellDate(days, (w - 1) * 7, end)) : ""
+                        Text(month != "" && month != prev ? month : "").font(size: 9).color(cInk3).frame(width: 11, height: 12)
+                    }
+                }
+                HStack(spacing: 3, alignment: .top) {
+                    for w in range(26) key w {
+                        VStack(spacing: 3) {
+                            for r in range(7) key r {
+                                let level = gridLevelAt(days, w * 7 + r, end, maxT)
+                                if level < 0 { Spacer().frame(width: 11, height: 11) } else { Rect().fill(heatFill(level)).frame(width: 11, height: 11).cornerRadius(2) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }.fillWidth().padding(top: 16).id("usage-chart")
+}
 
 let suggestions = ["NewChat.SuggestMeetings", "NewChat.SuggestAgents", "NewChat.SuggestLark", "NewChat.SuggestProjects"]
 
@@ -45,6 +114,23 @@ component Suggestion(key) {
 
 on fill(text) { draft = text }
 
+on appear() {
+    try {
+        let machines = await hub.get("/api/v1/machines")
+        let mid = first(machines.machines ?? [])?.id ?? ""
+        if mid != "" {
+            let l = await hub.get("/api/v1/machines/\(seg(mid))/launchers?purpose=assistant")
+            modelName = l.default?.model ?? ""
+        }
+        let u = await hub.get("/api/v1/usage/days?days=210")
+        usageDays = u.usage?.days ?? []
+    } catch err {
+        usageDays = []
+    }
+}
+
+on composerPlus() { app.openWeb("/persona/new") }
+
 VStack(spacing: 0) {
     VStack(spacing: 0) {
         HStack(spacing: 0) {
@@ -63,7 +149,7 @@ VStack(spacing: 0) {
         HStack(spacing: 0) {
         Spacer()
         VStack(spacing: 0) {
-            PersonaAvatar(size: 56).margin(top: 2)
+            PersonaAvatar(size: 44)
             Text(l10n("NewChat.Title")).font(size: 22, weight: .semibold).color(cInk).margin(top: 14)
             Text(l10n("NewChat.Body")).font(size: 13.5).color(cInk2).margin(top: 8)
             VStack(spacing: 10, alignment: .leading) {
@@ -72,13 +158,19 @@ VStack(spacing: 0) {
                 HStack(spacing: 8) {
                     Button { Image("plus").frame(width: 14, height: 14).color(cInk2) }
                         .frame(width: 26, height: 26).cornerRadius(13).hoverColor(cHover)
-                        .onTap { app.openWeb("/persona/new") }.accessibilityLabel(l10n("NewChat.AttachOnWeb")).tooltip(l10n("NewChat.AttachOnWeb")).id("attach")
+                        .onTap { emit("composerPlus") }.accessibilityLabel(l10n("NewChat.AttachOnWeb")).tooltip(l10n("NewChat.AttachOnWeb")).id("attach")
+                    if modelName != "" {
+                        HStack(spacing: 4) {
+                            Text(modelName).font(size: 12).color(cInk2).lineLimit(1)
+                            Image("chevron.down").frame(width: 8, height: 8).color(cInk3)
+                        }.padding(h: 8).frame(height: 26).background(cField).cornerRadius(8).id("model")
+                    }
                     Spacer()
                     Button { Image("arrow.up").frame(width: 13, height: 13).color(cPage) }
                         .frame(width: 28, height: 28).background(canSend() ? cInk : cInk3).cornerRadius(14).opacity(canSend() ? 1 : 0.55)
                         .disabled(!canSend()).onTap { emit("send") }.accessibilityLabel(l10n("NewChat.Send")).id("send")
                 }
-            }.padding(leading: 14, trailing: 14, top: 14, bottom: 10).background(cSurface).border(cLine, 1).cornerRadius(16).fillWidth().margin(top: 26)
+            }.padding(leading: 14, trailing: 14, top: 14, bottom: 10).background(cSurface).border(cLine, 1).cornerRadius(16).fillWidth().margin(top: 22)
             if error != "" { Text(l10n("Error.\(error)")).font(size: 12.5).color(cRed).fillWidth().margin(top: 8).id("error") }
             VStack(spacing: 8) {
                 HStack(spacing: 8) {
@@ -90,6 +182,7 @@ VStack(spacing: 0) {
                     Suggestion(key: suggestions[3])
                 }
             }.fillWidth().margin(top: 12)
+            if count(usageDays) > 0 { UsageChart(days: usageDays) }
             Spacer()
         }.frame(width: 640).fillHeight()
         Spacer()

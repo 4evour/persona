@@ -20,6 +20,7 @@ state prompt = ""
 state loaded = false
 state starting = false
 state error = ""
+state launcherName = ""
 
 func machine(id) = first(filter(machines, m => m.id == id))
 func online(id) = machine(id)?.online == true
@@ -39,6 +40,14 @@ on appear() {
         mid = wanted != "" && machine(wanted) != nil ? wanted : first(filter(machines, m => m.online == true))?.id ?? ""
         cwd = (params.cwd ?? "") != "" ? params.cwd : lastFolder(mid)
         error = ""
+        if mid != "" {
+            try {
+                let l = await hub.get("/api/v1/machines/\(seg(mid))/launchers?purpose=agent.new")
+                launcherName = l.default?.model ?? l.default?.provider ?? ""
+            } catch err {
+                launcherName = ""
+            }
+        }
     } catch err {
         error = str(err)
     }
@@ -93,11 +102,20 @@ VStack(spacing: 0) {
                 }.padding(leading: 16, trailing: 10, top: 12)
                 VStack(spacing: 0, alignment: .leading) {
                     Text(l10n("NewAgent.Prompt")).font(size: 12.5, weight: .medium).color(cInk2)
-                    VStack(spacing: 0, alignment: .leading) {
-                        TextField(l10n("NewAgent.Placeholder"), text: $prompt).lineLimit(6).font(size: 14).background(cSurface).fillWidth()
+                    VStack(spacing: 8, alignment: .leading) {
+                        TextField(l10n("NewAgent.Placeholder"), text: $prompt).lineLimit(5).font(size: 14).background(cField).fillWidth()
                             .accessibilityLabel(l10n("NewAgent.Prompt")).id("prompt")
-                        Spacer()
-                    }.padding(h: 10, v: 10).frame(minHeight: 108).background(cSurface).border(cLine, 1).cornerRadius(12).fillWidth().margin(top: 8)
+                        HStack(spacing: 8) {
+                            Button { Image("plus").frame(width: 14, height: 14).color(cInk2) }
+                                .frame(width: 26, height: 26).cornerRadius(13)
+                                .onTap { app.openWeb("/agents/new") }.accessibilityLabel(l10n("NewAgent.AttachHint")).id("attach")
+                            Text(l10n("NewAgent.AttachHint")).font(size: 11).color(cInk3).lineLimit(1).grow().id("attach-hint")
+                            HStack(spacing: 4) {
+                                Text(launcherName != "" ? launcherName : l10n("NewAgent.FollowLauncher")).font(size: 12).color(cInk2).lineLimit(1)
+                                Image("chevron.down").frame(width: 8, height: 8).color(cInk3)
+                            }.padding(h: 8).frame(height: 26).background(cSurface).cornerRadius(8).id("launcher")
+                        }
+                    }.padding(h: 10, v: 10).frame(minHeight: 108).background(cField).border(cLine, 1).cornerRadius(12).fillWidth().margin(top: 8)
                     Text(l10n("NewAgent.Computer")).font(size: 12.5, weight: .medium).color(cInk2).margin(top: 18)
                     if loaded && count(machines) == 0 {
                         VStack(spacing: 4, alignment: .leading) {
@@ -109,11 +127,12 @@ VStack(spacing: 0) {
                             for m in slice(machines, 0, 12) key m.id { ComputerChip(m: m, picked: m.id == mid) }
                         }.margin(top: 8)
                     }
-                    VStack(spacing: 4, alignment: .leading) {
-                        Text(l10n("NewAgent.Folder")).font(size: 13, weight: .medium).color(cInk)
-                        TextField(l10n("NewAgent.FolderPlaceholder"), text: $cwd).onTap { emit("start") }.monospaced().font(size: 12).background(cInset).fillWidth()
+                    HStack(spacing: 8) {
+                        TextField(l10n("NewAgent.FolderPlaceholder"), text: $cwd).onTap { emit("start") }.monospaced().font(size: 12).grow()
                             .accessibilityLabel(l10n("NewAgent.Folder")).id("folder")
-                    }.padding(h: 14, v: 10).background(cInset).cornerRadius(12).fillWidth().margin(top: 16)
+                        Text(l10n("NewAgent.Configured")).font(size: 11).color(cInk3).lineLimit(1)
+                        Image("chevron.right").frame(width: 8, height: 8).color(cInk3)
+                    }.padding(h: 12).frame(minHeight: 40).background(cField).border(cLine, 1).cornerRadius(10).fillWidth().margin(top: 16)
                     if error != "" { Text(l10n("Error.\(error)")).font(size: 12.5).color(cRed).fillWidth().margin(top: 12).id("error") }
                 }.padding(leading: 16, trailing: 16, top: 12, bottom: 16)
                 HStack(spacing: 8) {
@@ -121,7 +140,7 @@ VStack(spacing: 0) {
                     Spacer()
                     QuietButton(title: l10n("Common.Cancel")).onTap { app.open("/agents") }.id("cancel")
                     PrimaryButton(title: l10n("NewAgent.Start")).opacity(canStart() ? 1 : 0.45).disabled(!canStart()).onTap { emit("start") }.id("start")
-                }.padding(h: 14, v: 12).border(cLine, top: 1)
+                }.padding(h: 14, v: 12).background(cInset).border(cLine, top: 1)
             }.background(cSurface).cornerRadius(14).border(cLine, 1).frame(width: 520)
             Spacer()
             }.padding(top: 56, bottom: 32).fillWidth()

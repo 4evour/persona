@@ -60,6 +60,16 @@
             ]
           },
           "delayMs": 2
+        },
+        {
+          "value": {
+            "launchers": [],
+            "default": {
+              "provider": "Model Chat",
+              "model": "Model Chat"
+            }
+          },
+          "delayMs": 2
         }
       ]
     },

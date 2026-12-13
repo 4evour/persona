@@ -2,6 +2,50 @@
   "width": 900,
   "height": 640,
   "libraries": {
+    "hub.get": {
+      "sequence": [
+        {
+          "value": {
+            "machines": [
+              {
+                "id": "server",
+                "name": "Hub",
+                "online": true
+              }
+            ]
+          },
+          "delayMs": 2
+        },
+        {
+          "value": {
+            "launchers": [],
+            "default": {
+              "provider": "claude",
+              "model": "Opus 5.5"
+            }
+          },
+          "delayMs": 2
+        },
+        {
+          "value": {
+            "usage": {
+              "zone": "UTC",
+              "days": [
+                {"date": "2026-12-01", "in": 1000, "out": 200, "cache_read": 0, "cache_write": 0, "req": 1},
+                {"date": "2026-12-02", "in": 4000, "out": 800, "cache_read": 0, "cache_write": 0, "req": 2},
+                {"date": "2026-12-03", "in": 0, "out": 0, "cache_read": 0, "cache_write": 0, "req": 0},
+                {"date": "2026-12-04", "in": 9000, "out": 1000, "cache_read": 0, "cache_write": 0, "req": 3},
+                {"date": "2026-12-05", "in": 2000, "out": 500, "cache_read": 0, "cache_write": 0, "req": 1},
+                {"date": "2026-12-06", "in": 12000, "out": 3000, "cache_read": 0, "cache_write": 0, "req": 4},
+                {"date": "2026-12-07", "in": 500, "out": 100, "cache_read": 0, "cache_write": 0, "req": 1}
+              ],
+              "stored": true
+            }
+          },
+          "delayMs": 2
+        }
+      ]
+    },
     "hub.post": {
       "value": {
         "session": {

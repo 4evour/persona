@@ -56,6 +56,13 @@ test "a refused start says why and stays" {
     expectCall("app.open", count: 0)
 }
 
+test "the prompt well names the launcher and the folder row stays editable" {
+    handle("appear")
+    advance(30)
+    expect(element("attach-hint").exists && element("launcher").exists && element("folder").exists)
+    expect(state("launcherName") == "Model Chat")
+}
+
 test "cancel goes back to the Agents list" {
     handle("appear")
     advance(20)
