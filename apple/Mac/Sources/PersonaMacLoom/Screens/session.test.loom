@@ -274,7 +274,7 @@ test "a working row shows how long the turn has run, before the clock's first ti
     handle("appear")
     advance(20)
     expect(element("work-clock").exists)
-    expect(contains(element("work-clock").text, "2"))
+    expect(element("work-clock").text == "Chat.Dur.MinutesSeconds")
 }
 
 test "the last message shows a 24-hour time the same day" {

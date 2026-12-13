@@ -4,6 +4,8 @@
 // code blocks and tables; Loom's markdown(.rich) draws the inline marks), and the work rows a group opens to
 // (views/chat/FoldRow.tsx). Sizes and colours are the web's (web/src/styles.css, DESIGN.md) until the prelude has them.
 
+import time
+
 func cInk() = color(light: "#111113", dark: "#F5F5F7")
 func cInk2() = color(light: "#505059", dark: "#A3A3AB")
 func cInk3() = color(light: "#5A5A63", dark: "#92929B")
@@ -59,8 +61,8 @@ func mdCells(l) {
 func mdURLs(text) = regexFindAll(text ?? "", "https?://[^ \\t\\n)]+") ?? []
 func markURL(text, url) {
     let i = indexOf(text, url)
-    if i < 0 || (i > 0 && (substring(text, i - 1, i) == "(" || substring(text, i - 1, i) == "«")) { return text }
-    return substring(text, 0, i) + "«" + url + "»" + substring(text, i + count(url))
+    let before = i > 0 ? substring(text, i - 1, i) : ""
+    return i < 0 || before == "(" || before == "«" ? text : substring(text, 0, i) + "«" + url + "»" + substring(text, i + count(url))
 }
 func mdAutolink(text) {
     let urls = mdURLs(text)
@@ -69,10 +71,9 @@ func mdAutolink(text) {
 }
 func linkRun(rest, url) {
     let i = indexOf(rest.text, url)
-    if i < 0 { return rest }
-    let head = substring(rest.text, 0, i)
+    let head = i > 0 ? substring(rest.text, 0, i) : ""
     let link = ["text": url, "link": url, "underline": true, "color": color(light: "#0160C2", dark: "#7EC0FF")]
-    return ["text": substring(rest.text, i + count(url)), "spans": head != "" ? rest.spans + [["text": head], link] : rest.spans + [link]]
+    return i < 0 ? rest : ["text": substring(rest.text, i + count(url)), "spans": head != "" ? rest.spans + [["text": head], link] : rest.spans + [link]]
 }
 func linkRuns(text) {
     let done = reduce(slice(mdURLs(text), 0, 8), ["text": text ?? "", "spans": []], (acc, u) => linkRun(acc, u))
@@ -80,17 +81,19 @@ func linkRuns(text) {
 }
 // Plain text with a bare address becomes spans (the web's link ink, underlined). Markdown stays markdown, with those
 // addresses rewritten as links so a tap still opens them.
-component MdInline(text, size, line, ink, link = true) {
-    if contains(text ?? "", "](") || contains(text ?? "", "*") || contains(text ?? "", "`") || count(mdURLs(text)) == 0 {
-        if link {
-            Text(mdAutolink(text)).markdown(.rich).selectable().font(size: size).lineHeight(points: line).color(ink).onLink { emit("openLink", url) }
+component MdInline(text, size, line, ink, link = true, lines = 0) {
+    ZStack(alignment: .topLeading) {
+        if contains(text ?? "", "](") || contains(text ?? "", "*") || contains(text ?? "", "`") || count(mdURLs(text)) == 0 {
+            if link {
+                Text(mdAutolink(text)).markdown(.rich).selectable().font(size: size).lineHeight(points: line).color(ink).lineLimit(lines).onLink { emit("openLink", url) }
+            } else {
+                Text(mdAutolink(text)).markdown(.rich).selectable().font(size: size).lineHeight(points: line).color(ink).lineLimit(lines)
+            }
+        } else if link {
+            Text(spans: linkRuns(text)).selectable().font(size: size).lineHeight(points: line).color(ink).lineLimit(lines).onLink { emit("openLink", url) }
         } else {
-            Text(mdAutolink(text)).markdown(.rich).selectable().font(size: size).lineHeight(points: line).color(ink)
+            Text(spans: linkRuns(text)).selectable().font(size: size).lineHeight(points: line).color(ink).lineLimit(lines)
         }
-    } else if link {
-        Text(spans: linkRuns(text)).selectable().font(size: size).lineHeight(points: line).color(ink).onLink { emit("openLink", url) }
-    } else {
-        Text(spans: linkRuns(text)).selectable().font(size: size).lineHeight(points: line).color(ink)
     }
 }
 
@@ -104,22 +107,14 @@ func colNatural(rows, c, last) {
     return min(520, max(n <= 10 ? 28 : 91, round(w)))
 }
 
-component MdCell(text, header, fit, width, weight, nowrap) {
-    if fit {
+component MdCell(text, header, nowrap) {
+    ZStack(alignment: .topLeading) {
         if header {
-            MdInline(text: text, size: 13, line: 21, ink: cInk2(), link: false).font(size: 13, weight: .semibold).lineLimit(1).padding(h: 10, v: 6).frame(width: width)
-                .onTap { if count(mdURLs(text)) > 0 { emit("openLink", mdURLs(text)[0]) } }
+            MdInline(text: text, size: 13, line: 21, ink: cInk2(), link: false, lines: 1).font(size: 13, weight: .semibold)
         } else {
-            MdInline(text: text, size: 13, line: 21, ink: cInk(), link: false).lineLimit(nowrap ? 1 : 0).padding(h: 10, v: 6).frame(width: width)
-                .onTap { if count(mdURLs(text)) > 0 { emit("openLink", mdURLs(text)[0]) } }
+            MdInline(text: text, size: 13, line: 21, ink: cInk(), link: false, lines: nowrap ? 1 : 0)
         }
-    } else if header {
-        MdInline(text: text, size: 13, line: 21, ink: cInk2(), link: false).font(size: 13, weight: .semibold).lineLimit(1).padding(h: 10, v: 6).grow(weight)
-            .onTap { if count(mdURLs(text)) > 0 { emit("openLink", mdURLs(text)[0]) } }
-    } else {
-        MdInline(text: text, size: 13, line: 21, ink: cInk(), link: false).lineLimit(nowrap ? 1 : 0).padding(h: 10, v: 6).grow(weight)
-            .onTap { if count(mdURLs(text)) > 0 { emit("openLink", mdURLs(text)[0]) } }
-    }
+    }.padding(h: 10, v: 6).onTap { if count(mdURLs(text)) > 0 { emit("openLink", mdURLs(text)[0]) } }
 }
 
 component MdTable(lines, small = false, width = 0) {
@@ -134,14 +129,22 @@ component MdTable(lines, small = false, width = 0) {
     VStack(spacing: 0, alignment: .leading) {
         HStack(spacing: 0, alignment: .top) {
             for c in slice(cols, 0, 12) key c {
-                MdCell(text: head[c] ?? "", header: true, fit: fit, width: naturals[c], weight: weights[c], nowrap: true).id("head-\(c)")
+                if fit {
+                    MdCell(text: head[c] ?? "", header: true, nowrap: true).frame(width: naturals[c]).id("head-\(c)")
+                } else {
+                    MdCell(text: head[c] ?? "", header: true, nowrap: true).grow(weights[c]).id("head-\(c)")
+                }
             }
         }.background(cWell())
         for r, ri in slice(body, 0, 60) key ri {
             Rect().fill(cHair()).frame(height: 1).fillWidth()
             HStack(spacing: 0, alignment: .top) {
                 for c in slice(cols, 0, 12) key c {
-                    MdCell(text: mdCells(r)[c] ?? "", header: false, fit: fit, width: naturals[c], weight: weights[c], nowrap: colLongest(rows, c) <= 10).id("cell-\(ri)-\(c)")
+                    if fit {
+                        MdCell(text: mdCells(r)[c] ?? "", header: false, nowrap: colLongest(rows, c) <= 10).frame(width: naturals[c]).id("cell-\(ri)-\(c)")
+                    } else {
+                        MdCell(text: mdCells(r)[c] ?? "", header: false, nowrap: colLongest(rows, c) <= 10).grow(weights[c]).id("cell-\(ri)-\(c)")
+                    }
                 }
             }
         }
@@ -264,7 +267,7 @@ component AnswerBar(item, now = 0) {
                 .onTap { if a.k == "copy" { emit("copyText", item.text ?? "") } else { emit("openOnWeb") } }
                 .accessibilityLabel(l10n(a.l)).tooltip(l10n(a.l)).id("\(a.k)-\(item.id)")
         }
-        if now > 0 && secs(item.ts) > 0 { Text(relativeDate(secs(item.ts), now)).font(size: 12).color(cInk3()).padding(leading: 2) }
+        if now > 1000000000 && now >= secs(item.ts) && secs(item.ts) > 0 { Text(relativeDate(secs(item.ts), now)).font(size: 12).color(cInk3()).padding(leading: 2) }
     }.padding(top: 6)
 }
 
@@ -278,9 +281,7 @@ func two(n) = n < 10 ? "0\(floor(n))" : "\(floor(n))"
 func bubbleWhen(ts, now) {
     let p = time.dateParts(ts)
     let n = time.dateParts(now > 0 ? now : ts)
-    if p == nil { return "" }
-    if n != nil && p.year == n.year && p.month == n.month && p.day == n.day { return "\(two(p.hour)):\(two(p.minute))" }
-    return "\(floor(p.month))/\(floor(p.day))"
+    return p == nil ? "" : n != nil && p.year == n.year && p.month == n.month && p.day == n.day ? "\(two(p.hour)):\(two(p.minute))" : "\(floor(p.month))/\(floor(p.day))"
 }
 // lib/work-groups.ts workDuration: "6 s", "1 min 5 s", "2 min", from an hour "1 h 0 min".
 func workDuration(total) = total < 60 ? l10n("Chat.Dur.Seconds", max(1, total)) : total >= 3600 ? l10n("Chat.Dur.HoursMinutes", floor(total / 3600), floor((total % 3600) / 60))
@@ -372,7 +373,9 @@ component WorkStep(it, loaded) {
 }
 
 // A transcript row. open: the work group is unfolded; loaded: the steps read for its folded stretches.
-component ChatRow(row, open = false, loaded = [], now = 0, budget = 0) {
+component ChatRow(row, open = false, loaded = [], now = 0, budget = 0, seed = 0) {
+    // the live clock is the screen's once it ticks; until then (a first paint, a shot) the newest item stands in for now
+    let clock = now > 1000000000 && now >= seed ? now : seed
     VStack(spacing: 0, alignment: .leading) {
         if row.kind == "start" {
             Text(l10n("Chat.StartedIn", homePath(row.cwd))).font(size: 11.5).lineHeight(points: 17).color(cInk3()).textAlign(.center).fillWidth()
@@ -398,9 +401,9 @@ component ChatRow(row, open = false, loaded = [], now = 0, budget = 0) {
                         Text("·").font(size: 12).color(cInk3())
                         Text(l10n("Chat.StepsDone", row.steps)).font(size: 12).color(cWork())
                         // the live clock (work-groups.ts TICKING_DURATION), from the question to now
-                        if now > 0 && row.start > 0 {
+                        if clock > 0 && row.start > 0 {
                             Text("·").font(size: 12).color(cInk3())
-                            Text(tickDuration(max(0, floor(now - row.start)))).font(size: 12).color(cWork()).id("work-clock")
+                            Text(tickDuration(max(0, floor(clock - row.start)))).font(size: 12).color(cWork()).id("work-clock")
                         }
                     } else {
                         Text(l10n("Chat.Worked", workDuration(row.seconds))).font(size: 14).color(cWork())
