@@ -1,12 +1,22 @@
 test "lists the computers with their state" {
     handle("appear")
-    advance(20)
+    advance(40)
     expect(element("machine-laptop").exists && element("machine-desk").exists)
 }
 
 test "opening a computer goes to its page" {
     handle("appear")
-    advance(20)
+    advance(40)
     tap("machine-laptop")
     expectCall("app.open", args: ["/machines/laptop"])
+}
+
+test "the summary shows today's tokens, the busy and offline computers and the quotas" {
+    handle("appear")
+    advance(40)
+    expect(element("today").exists && element("chart").exists && element("projected").exists)
+    expect(element("rings").exists && element("exception-server").exists && element("exception-desk").exists && !element("exception-laptop").exists)
+    expect(element("window-claude-1-5h").exists && element("window-claude-1-7d").exists)
+    tap("exception-server")
+    expectCall("app.open", args: ["/machines/server"], count: 1)
 }
