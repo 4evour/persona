@@ -92,8 +92,9 @@ component WebItem(key, path, title, symbol) {
 component RecentRow(row, symbol = "") {
     let title = named(row.title, "Sidebar.UntitledChat")
     let attention = row.needsYou + row.stuck + row.review + row.userCheck
-    HStack(spacing: symbol != "" ? 6 : 11) {
-        if symbol != "" { Image(symbol).frame(width: 12, height: 12).color(cInk3) } else { StateDot(state: row.running ? "working" : attention > 0 ? "needs_you" : "") }
+    let glyph = symbol != "" && !row.running && attention == 0
+    HStack(spacing: glyph ? 6 : 11) {
+        if glyph { Image(symbol).frame(width: 12, height: 12).color(cInk3) } else { StateDot(state: row.running ? "working" : attention > 0 ? "needs_you" : "") }
         Text(title).font(size: 13).color(cInk).lineLimit(1).grow()
         if attention > 0 { CountBadge(n: attention) }
     }.padding(leading: 16, trailing: 12).frame(height: 33).fillWidth().background(currentChat == row.id ? cHover2 : "clear")
