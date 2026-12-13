@@ -318,6 +318,8 @@ final class MainWindow: NSObject, NSWindowDelegate {
         sidebar?.set("inboxCount", .int(counts.inbox))
         sidebar?.set("todosCount", .int(counts.todos))
         sidebar?.set("machinesHint", .string(counts.machinesHint))
+        sidebar?.set("quotaName", .string(counts.quotaName))
+        sidebar?.set("quotaLeft", .int(counts.quotaLeft))
     }
 
     func sidebarOmissionsChanged(_ keys: [String]) {

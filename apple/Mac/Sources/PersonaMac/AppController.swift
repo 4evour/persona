@@ -48,6 +48,7 @@ final class AppController {
     private var countsManager: String?
     private var countsInbox = 0
     private var lastMachines: Data?
+    private var lastWindows: Data?
     private var selectedPromptManager: String?
     private var defaultPromptManager: String?
     private var promptManagerNames: [String: String] = [:]
@@ -468,17 +469,21 @@ final class AppController {
         sidebarCountsRead = Task { [weak self] in
             let roster = try? await client.get("/api/v1/managers")
             let machines = try? await client.get("/api/v1/machines")
+            let windows = try? await client.get("/api/v1/usage/windows")
             guard !Task.isCancelled, let self, self.client === client else { return }
             if let roster { (self.countsManager, self.countsInbox) = SidebarCounts.roster(roster) }
             if let machines { self.lastMachines = machines }
+            if let windows { self.lastWindows = windows }
             self.publishSidebarCounts()
         }
     }
 
     private func publishSidebarCounts() {
         let shown = incompatibility == nil && client != nil
+        let quota = shown ? lastWindows.flatMap(SidebarCounts.quota) : nil
         window.sidebarCountsChanged(shown ? SidebarCounts(inbox: countsInbox, todos: counts.todosNeedsYou(manager: countsManager),
-                                                          machinesHint: lastMachines.map { SidebarCounts.machinesHint($0, manager: countsManager) } ?? "")
+                                                          machinesHint: lastMachines.map { SidebarCounts.machinesHint($0, manager: countsManager) } ?? "",
+                                                          quotaName: quota?.name ?? "", quotaLeft: quota?.left ?? -1)
                                           : SidebarCounts())
     }
 
@@ -552,6 +557,7 @@ final class AppController {
         countsManager = nil
         countsInbox = 0
         lastMachines = nil
+        lastWindows = nil
         countsChanged()
         window.showSetup()
     }

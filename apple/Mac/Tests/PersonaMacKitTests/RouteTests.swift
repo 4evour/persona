@@ -129,6 +129,11 @@ final class IslandTests: XCTestCase {
         XCTAssertEqual(SidebarCounts.machinesHint(Data(#"{"machines":[{"online":false}]}"#.utf8), manager: "a"), "0/1")
         XCTAssertEqual(SidebarCounts.machinesHint(Data(#"{"machines":[]}"#.utf8), manager: "a"), "")
 
+        let windows = Data(#"{"accounts":[{"name":"Claude","provider":"claude","windows":[{"used_percent":86},{"used_percent":41}]},{"name":"Codex","windows":[{"used_percent":10}]}]}"#.utf8)
+        XCTAssertEqual(SidebarCounts.quota(windows)?.name, "Claude")
+        XCTAssertEqual(SidebarCounts.quota(windows)?.left, 14)
+        XCTAssertNil(SidebarCounts.quota(Data(#"{"accounts":[]}"#.utf8)))
+
         var book = CountsBook()
         book.take(event: Data(#"{"manager":"a","view":{"epoch":"e","rev":1,"as_of":0,"build":"b","counts":{"todos_needs_you":{"n":6}}}}"#.utf8))
         book.take(event: Data(#"{"manager":"b","view":{"epoch":"e","rev":1,"as_of":0,"build":"b","counts":{"todos_needs_you":{"n":1}}}}"#.utf8))
