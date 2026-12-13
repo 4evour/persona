@@ -146,7 +146,7 @@ Implementation (#4045): generated values are **not written back to `.env`**. Com
 | Scenario | Source of the first code |
 | --- | --- |
 | Just ran `hub setup` | Terminal QR code; or open the printed `/admin#setup=…` in a phone browser, set a password, then "Pair phone" |
-| Already has a logged-in device | **Connect a new device** in Settings. On Web, open **Advanced › Devices**. On Apple, open **Advanced › Devices & Pairing › Devices**. On Android, open **Devices**. |
+| Already has a logged-in device | **Connect a new device** in Settings. On Web, open **Settings › Devices**. On Apple, open **Settings › Devices & Persona Server › Devices & Pairing › Devices**. On Android, open **Settings › Advanced › Devices**. |
 | Same LAN, hub has TLS enabled (P1) | "Find nearby hubs" on the app's first screen browses `_persona-hub._tcp` and lists "Home hub 'xxx'". **mDNS provides discovery, not trust**: broadcast `fp` cannot establish initial trust (`docs/operations/network.md:75`). A one-time code is still required after discovery; the benefit is telling the user "Hub is installed; here is where to get a code" |
 
 On the iPhone, a pairing link never pairs by itself (#9929): whether it comes from the camera, another app or the pairing page's scanner, the app first asks **Connect to <host>?**, naming the hub's address as the link gives it (and saying when that hub is already paired), and pairs only after Connect. Cancel leaves everything as it was; typing an address and token and tapping Connect is already the user's own step. The launch arguments `-pairURL` and `-openPairLink` (DEBUG automation) still pair directly.
@@ -547,7 +547,7 @@ POST /api/v1/machines/{id}/confirm    Full device   →  {"ok": true}       pend
 POST /api/v1/machines/{id}/reject     Full device   →  {"ok": true}       Delete hub.json entry and record; revoke link credentials
 ```
 
-Pending computers: skipped by `pushManaged`, `defaultAssistantMachine`, and assistant machine candidates; absent from computer pickers for new Agents, dispatch, and to-dos; automatically rejected after 24 hours without confirmation. Code generation, redemption, confirmation, rejection, and expiry deletion all create Postgres audit records and notify other paired devices ("<device> generated a computer pairing code," "New computer <name> wants to join").
+Pending computers: skipped by `pushManaged`, `defaultAssistantMachine`, and assistant machine candidates; absent from computer pickers for new Agents, dispatch, and to-dos; automatically rejected after 24 hours without confirmation. Code generation, redemption, confirmation, rejection, and expiry deletion all create Postgres audit records and notify other paired devices ("<device> generated a computer pairing code," "New computer <name> wants to join"). A pending computer is also never merged with another entry by `machine_uid`, even when it is a computer the hub already has under another id: merged, it would have no card to confirm and its connection would serve the confirmed computer (`docs/server/mesh.md`, "Multiple paths to one computer"; #31251).
 
 `personad hub pair --machine <id> [--add] [--name <name>]`: uses loopback + main token; `--add` creates a missing computer directly as confirmed.
 

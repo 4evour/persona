@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -43,7 +45,11 @@ func checkStorageBudget(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-func (database *DB) BootstrapBuiltin(ctx context.Context, row extension.Record, marker string, build func(pgx.Tx) (bool, json.RawMessage, error)) error {
+func (database *DB) BootstrapBuiltin(ctx context.Context, row extension.Record, marker string, build func(pgx.Tx) (bool, json.RawMessage, error), retire func(context.Context, pgx.Tx) error) error {
+	return database.bootstrapBuiltin(ctx, row, marker, build, retire, nil)
+}
+
+func (database *DB) bootstrapBuiltin(ctx context.Context, row extension.Record, marker string, build func(pgx.Tx) (bool, json.RawMessage, error), retire func(context.Context, pgx.Tx) error, adopt func(pgx.Tx) error) error {
 	lease := database.WriterLease()
 	if lease == nil || database.sets == HubSet {
 		return ErrWriterLeaseLost
@@ -52,6 +58,12 @@ func (database *DB) BootstrapBuiltin(ctx context.Context, row extension.Record, 
 		return extension.ErrIdentity
 	}
 	nameTaken := errors.New("built-in name held by another installation")
+	finish := func(tx pgx.Tx) error {
+		if err := retire(ctx, tx); err != nil {
+			return err
+		}
+		return database.checkWriterLeaseTx(ctx, tx, lease)
+	}
 	err := database.Transaction(ctx, func(tx pgx.Tx) error {
 		if err := database.checkWriterLeaseTx(ctx, tx, lease); err != nil {
 			return err
@@ -68,7 +80,12 @@ func (database *DB) BootstrapBuiltin(ctx context.Context, row extension.Record, 
 			if owner.ID != row.ID || !owner.TrustedBuiltin() {
 				return nameTaken
 			}
-			return database.checkWriterLeaseTx(ctx, tx, lease)
+			if first.RowsAffected() != 0 && owner.Source == extension.SourceBuiltin && adopt != nil {
+				if err := adopt(tx); err != nil {
+					return err
+				}
+			}
+			return finish(tx)
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -96,7 +113,7 @@ func (database *DB) BootstrapBuiltin(ctx context.Context, row extension.Record, 
 				return err
 			}
 		}
-		return database.checkWriterLeaseTx(ctx, tx, lease)
+		return finish(tx)
 	})
 	if errors.Is(err, nameTaken) {
 		return nil
@@ -357,6 +374,53 @@ func (d *DB) RestoreExtensionStorage(ctx context.Context, scope extension.Storag
 	return extensionCommitResult(tx.Commit(ctx))
 }
 
+func (d *DB) PurgeExtensionRetention(ctx context.Context, id string, install []extension.Record, move func(string) error) (bool, error) {
+	if !extension.ValidID(id) {
+		return false, extension.ErrIdentity
+	}
+	tx, err := d.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer storageRollback(tx)
+	var slot string
+	err = tx.QueryRow(ctx, `DELETE FROM extension_retained_settings WHERE extension_key=$1 RETURNING storage_id`, id).Scan(&slot)
+	found := err == nil
+	if errors.Is(err, pgx.ErrNoRows) {
+		slot = id
+	} else if err != nil {
+		return false, err
+	}
+	var occupied bool
+	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM plugins WHERE id IN ($1,$2) OR public_id=$1)
+		OR EXISTS(SELECT 1 FROM plugin_identities WHERE name IN ($1,$2))
+		OR EXISTS(SELECT 1 FROM extension_retained_settings WHERE storage_id=$1)`, id, slot).Scan(&occupied); err != nil {
+		return false, err
+	}
+	if occupied {
+		return false, extension.ErrIdentity
+	}
+	removed, err := tx.Exec(ctx, `DELETE FROM extension_storage_spaces WHERE retained AND extension_key=$1`, id)
+	if err != nil {
+		return false, err
+	}
+	sources, err := tx.Exec(ctx, `DELETE FROM extension_import_sources WHERE extension_key=$1`, id)
+	if err != nil {
+		return false, err
+	}
+	if err := move(slot); err != nil {
+		return false, err
+	}
+	ordered := slices.Clone(install)
+	slices.SortFunc(ordered, func(left, right extension.Record) int { return strings.Compare(left.StorageKey(), right.StorageKey()) })
+	for _, row := range ordered {
+		if err := putExtension(ctx, tx, row); err != nil {
+			return false, err
+		}
+	}
+	return found || removed.RowsAffected() != 0 || sources.RowsAffected() != 0, extensionCommitResult(tx.Commit(ctx))
+}
+
 func (d *DB) PrepareExtensionReinstall(ctx context.Context, candidate *extension.Record) error {
 	var slot, id, provider, version string
 	var installed time.Time
@@ -384,6 +448,18 @@ func (d *DB) PrepareExtensionReinstall(ctx context.Context, candidate *extension
 // Business data may be detached before deleting the plugin/credential rows, but
 // a fresh installation cannot get it without authenticated explicit restore.
 func (d *DB) DeleteExtensionRecordRetainingData(ctx context.Context, row extension.Record, keepData bool) error {
+	return d.uninstallExtension(ctx, row, keepData, nil)
+}
+
+func (d *DB) ReplaceExtensionWithBuiltin(ctx context.Context, row extension.Record, keepData bool, shell extension.Record) error {
+	if shell.ID != row.ID || shell.StorageKey() != row.StorageKey() || shell.Source != extension.SourceBuiltin || shell.Enabled || shell.InstalledAt.IsZero() {
+		return extension.ErrIdentity
+	}
+	shell.NewInstallation = true
+	return d.uninstallExtension(ctx, row, keepData, &shell)
+}
+
+func (d *DB) uninstallExtension(ctx context.Context, row extension.Record, keepData bool, shell *extension.Record) error {
 	tx, err := d.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -430,12 +506,20 @@ func (d *DB) DeleteExtensionRecordRetainingData(ctx context.Context, row extensi
 		if _, err = tx.Exec(ctx, `DELETE FROM extension_storage_spaces WHERE plugin=$1 OR retained AND extension_key=$2`, row.StorageKey(), row.ID); err != nil {
 			return err
 		}
+		if _, err = tx.Exec(ctx, `DELETE FROM extension_import_sources WHERE extension_key=$1`, row.ID); err != nil {
+			return err
+		}
 	}
 	if err = forgetExtensionTrust(ctx, tx, row.ID); err != nil {
 		return err
 	}
 	if err = deleteExtension(ctx, tx, row.StorageKey(), &row); err != nil {
 		return err
+	}
+	if shell != nil {
+		if err = putExtension(ctx, tx, *shell); err != nil {
+			return err
+		}
 	}
 	return extensionCommitResult(tx.Commit(ctx))
 }

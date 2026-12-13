@@ -185,7 +185,8 @@ func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool
 		// (no built-in tools, strict MCP config, project setting sources, its own settings and profile), and
 		// spawnAssistant refuses one whose launcher runs another agent by now.
 		execution := modelExecution{Source: st.ModelSource, Model: st.Model, Effort: st.ModelEffort, UseEffort: st.ModelFingerprint != "", Fingerprint: st.ModelFingerprint, IsMain: st.IsMain, MainCompactWindow: st.MainCompactWindow, ConfigDir: st.ConfigDir, SupervisionInstructions: st.SupervisionInstructions, SupervisionRole: st.SupervisionRole, StyleInstructions: st.StyleInstructions, Origin: st.Origin, OriginKnown: st.OriginKnown, FollowsSetting: st.FollowsSetting, PersistedModel: st.Model != "" && !isGuest}
-		resolved, current, _ := n.assistantModelDecision(ctx, id)
+		resolved, current, answered := n.assistantModelDecision(ctx, id)
+		execution.IsMain = n.startsAsMain(id, execution.IsMain, current, answered)
 		if current.OriginKnown {
 			execution.Origin, execution.OriginKnown = current.Origin, true
 		}
@@ -309,6 +310,22 @@ func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool
 		return err
 	}
 	return finishExternalStartup(ctx)
+}
+
+// startsAsMain reports whether a start the manager may not decide for (a cold compaction, lost-task recovery) starts
+// conversation id as the main conversation. The manager's own answer (one with origin_known) decides, and its word
+// that the conversation is not the main one forgets what is kept for it. Without one (no answer, or an empty one such
+// as a refusal's), the stored state's mark, or a write boundary kept for its replacement (launchWritePolicy), which
+// only the main conversation's process leaves, in memory or in the record of protected starts
+// (write_boundary_starts.go), says it is: otherwise the start would leave the main conversation's write boundary out.
+func (n *Node) startsAsMain(id string, stored bool, current modelExecution, answered bool) bool {
+	if answered && current.OriginKnown { // the manager's own answer goes first, over a stored mark
+		if !current.IsMain {
+			n.forgetWriteLaunchKept(id)
+		}
+		return current.IsMain
+	}
+	return stored || current.IsMain || n.hasWriteLaunchKept(id)
 }
 
 // compactAssistantProc starts an in-place compaction while assistantLife is held.
@@ -566,8 +583,51 @@ type HandoffTurn struct {
 // Handoff is what assistant.handoff reads from a conversation: its latest compaction summary ("" when it was never
 // compacted) and the messages after it, the newest last.
 type Handoff struct {
-	Summary string        `json:"summary"`
-	Recent  []HandoffTurn `json:"recent"`
+	NativeSessionID string        `json:"native_session_id,omitempty"`
+	TranscriptPath  string        `json:"transcript_path,omitempty"`
+	Summary         string        `json:"summary"`
+	Recent          []HandoffTurn `json:"recent"`
+}
+
+// handoffReference resolves a local file without reading its contents, even when the manager already has a summary.
+func (n *Node) handoffReference(id string) (string, string) {
+	id = n.resolveSessionAlias("assistant.handoff", id)
+	native := id
+	var path string
+	if conv := n.agyHandoffConversation(id); conv != "" {
+		native = conv
+		if localAgyCompactionRuntime(n.runtimes.ownerOf(id)) {
+			path = n.agyTranscriptFilePath(conv)
+			if !n.scopedTranscriptAllows(path) {
+				path = ""
+			}
+		}
+	} else {
+		if src, ok := n.codexSource(id); ok && src.thread != "" {
+			native = src.thread
+		} else if alias := n.runtimes.transcriptOf(id); alias != "" {
+			native = alias
+		} else if runtimeSessionID(id) {
+			if thread := n.runtimeCodexThreadOf(id); thread != "" {
+				native, id = thread, thread
+			}
+		}
+		if validID(native) || runtimeSessionID(id) {
+			path = n.transcriptPath(id)
+		}
+	}
+	if path == "" {
+		return native, ""
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return native, ""
+	}
+	defer f.Close()
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		return native, ""
+	}
+	return native, path
 }
 
 // assistantHandoff reads what a new main conversation should know of conversation id (docs/assistant/assistant.md

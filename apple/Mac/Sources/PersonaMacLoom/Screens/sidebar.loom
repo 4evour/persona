@@ -13,7 +13,7 @@ state inboxCount = 0
 state todosCount = 0
 state link = "connecting"
 state hubName = ""
-state conversations = ["main": nil, "pinned": [], "recent": []]
+state conversations = ["main": nil, "directions": [], "pinned": [], "recent": []]
 state openWork = []
 state sidebarOmitted = []
 state sidebarVisible = false
@@ -38,7 +38,7 @@ func toggleWork(id) {
 // The machine page belongs to Resources.
 func sel(route) = current == route || (route == "machines" && current == "machine")
 func moreShown() = moreOpen || indexOf(morePages, current) >= 0 || current == "machine"
-func chats() = filter([conversations.main] + (conversations.pinned ?? []) + (conversations.recent ?? []), row => row != nil)
+func chats() = filter([conversations.main] + (conversations.directions ?? []) + (conversations.pinned ?? []) + (conversations.recent ?? []), row => row != nil)
 func work() = reduce(chats(), [], (acc, row) => acc + map(row.tasks ?? [], task => ["key": "chat-\(row.id)-\(task.id)", "task": task]))
 func attentionRank(state) = state == "needs_you" ? 0 : state == "working" ? 1 : 2
 func looseAgents() = reduce(chats(), [], (acc, row) => acc + map(row.agents ?? [], agent => ["key": "chat-\(row.id)-\(agent.id)", "agent": agent]))
@@ -89,11 +89,11 @@ component WebItem(key, path, title, symbol) {
         .onTap { emit("openPath", path) }.accessibilityLabel(title).id("web-\(key)")
 }
 
-component RecentRow(row) {
+component RecentRow(row, symbol = "") {
     let title = named(row.title, "Sidebar.UntitledChat")
     let attention = row.needsYou + row.stuck + row.review + row.userCheck
-    HStack(spacing: 11) {
-        StateDot(state: row.running ? "working" : attention > 0 ? "needs_you" : "")
+    HStack(spacing: symbol != "" ? 6 : 11) {
+        if symbol != "" { Image(symbol).frame(width: 12, height: 12).color(cInk3) } else { StateDot(state: row.running ? "working" : attention > 0 ? "needs_you" : "") }
         Text(title).font(size: 13).color(cInk).lineLimit(1).grow()
         if attention > 0 { CountBadge(n: attention) }
     }.padding(leading: 16, trailing: 12).frame(height: 33).fillWidth().background(currentChat == row.id ? cHover2 : "clear")
@@ -225,14 +225,28 @@ VStack(spacing: 0, alignment: .leading) {
                     } else {
                         NavItem(route: "persona", title: l10n("Nav.Persona"), symbol: "bubble.left.and.bubble.right")
                     }
-                    let recent = (conversations.pinned ?? []) + (conversations.recent ?? [])
+                    let directions = conversations.directions ?? []
+                    let pinned = conversations.pinned ?? []
+                    let recent = conversations.recent ?? []
+                    if count(directions) > 0 {
+                        Text(l10n("Sidebar.Directions")).font(size: 11.5, weight: .medium).color(cInk3).lineLimit(1).margin(top: 10, leading: 8).id("directions-title")
+                        VStack(spacing: 0, alignment: .leading) {
+                            for row in slice(directions, 0, 12) key row.id { RecentRow(row: row, symbol: "arrow.triangle.turn.up.right.diamond") }
+                        }.padding(v: 4).background(cSurface).cornerRadius(11).fillWidth().margin(top: 4)
+                    }
+                    if count(pinned) > 0 {
+                        Text(l10n("Sidebar.Pinned")).font(size: 11.5, weight: .medium).color(cInk3).lineLimit(1).margin(top: 10, leading: 8).id("pinned-title")
+                        VStack(spacing: 0, alignment: .leading) {
+                            for row in slice(pinned, 0, 12) key row.id { RecentRow(row: row, symbol: "pin") }
+                        }.padding(v: 4).background(cSurface).cornerRadius(11).fillWidth().margin(top: 4)
+                    }
                     VStack(spacing: 0, alignment: .leading) {
                         for row in slice(recent, 0, 12) key row.id { RecentRow(row: row) }
                         HStack(spacing: 4) {
                             Text(l10n("Sidebar.ViewAllChats")).font(size: 12, weight: .medium).color(cInk3)
                             Image("chevron.right").frame(width: 9, height: 9).color(cInk3)
                             Spacer()
-                            Text("\(count(recent) + (conversations.main != nil ? 1 : 0))").font(size: 10.5, weight: .medium).color(cInk3)
+                            Text("\(count(directions) + count(pinned) + count(recent) + (conversations.main != nil ? 1 : 0))").font(size: 10.5, weight: .medium).color(cInk3)
                         }.padding(h: 12).frame(height: 32).fillWidth().onTap { emit("navigate", "persona") }.id("all-chats")
                     }.padding(v: 4).background(cSurface).cornerRadius(11).fillWidth().margin(top: 10)
                 }.border(cLine, top: 1).margin(top: 8).fillWidth()

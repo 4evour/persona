@@ -248,3 +248,51 @@ func TestLogicalHandoffIncludesToolOutcomesAndPreviousExecution(t *testing.T) {
 		t.Fatalf("ja handoff missing previous execution: %s", renderedJA)
 	}
 }
+
+func TestLogicalSwitchHandoffPreviousSession(t *testing.T) {
+	const id = "11111111-2222-3333-4444-555555555555"
+	const path = "/example/session.jsonl"
+	for _, tc := range []struct {
+		name, engine, session, native, path, target string
+	}{
+		{"local runtime alias", "claude", "wrapper", id, path, "local"},
+		{"local without transcript", "codex", id, "", "", "local"},
+		{"older node", "agy", "agy-" + id, "", "", "local"},
+		{"other machine", "agy", "agy-" + id, id, path, "other"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := logicalSummaryTestHandoff()
+			h.Summary = "Earlier work"
+			h.setPreviousSession(placeholderSegment("", 0, "local", tc.session, tc.engine+"|runtime:test", ""), tc.target, mainHandoff{NativeSessionID: tc.native, TranscriptPath: tc.path})
+			raw, err := json.Marshal(boundLogicalHandoff(h))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var pending segmentHandoff
+			if err := json.Unmarshal(raw, &pending); err != nil {
+				t.Fatal(err)
+			}
+			text := renderLogicalHandoff("en", pending.mainHandoff, "Continue")
+			if !strings.Contains(text, "Earlier work") || !strings.Contains(text, "fake recent turn") || !strings.HasSuffix(strings.TrimSpace(text), "Continue") {
+				t.Fatal(text)
+			}
+			if tc.target == "local" && !strings.Contains(text, "Previous session ("+tc.engine+"): "+id) {
+				t.Fatal(text)
+			}
+			if strings.Contains(text, path) != (tc.target == "local" && tc.path != "") || strings.Contains(text, "Transcript:") != strings.Contains(text, path) {
+				t.Fatal(text)
+			}
+		})
+	}
+}
+
+func TestForwardLogicalHandoffAcrossMachines(t *testing.T) {
+	prev := json.RawMessage(`{"summary":"Earlier work","transcript_path":"/example/session.jsonl","prepared_supervision":"keep"}`)
+	for _, target := range []string{"local", "other"} {
+		raw, err := forwardLogicalHandoff(prev, "local", target)
+		var got segmentHandoff
+		if err != nil || json.Unmarshal(raw, &got) != nil || got.Summary != "Earlier work" || got.PreparedSupervision != "keep" || (got.TranscriptPath != "") != (target == "local") {
+			t.Fatalf("forward to %s: %s, %v", target, raw, err)
+		}
+	}
+}

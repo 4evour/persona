@@ -133,8 +133,8 @@ func (h *Manager) extensionUpgrades() *extensionUpgrades {
 	return u
 }
 
-// extensionBusy is why plugin id is in use: a call or a request in flight, or the assistant working (it may call the
-// plugin's tools next).
+// extensionBusy is why plugin id is in use: a call or a request in flight, sessions it reported through host.busy, or
+// the assistant working (it may call the plugin's tools next).
 func (h *Manager) extensionBusy(id string) string {
 	if hp := h.extensions.get(id); hp != nil && hp.proc != nil && !hp.proc.Idle() {
 		return i18n.T(h.userLang(), "hub-extension_autoupgrade.busy_extension")
@@ -354,14 +354,6 @@ func (u *extensionUpgrades) readMarkets(ctx context.Context) {
 	}
 }
 
-// granted is the digest of what the user granted plugin p.
-func granted(p *extension.Extension) string {
-	if p.Record.GrantedDigest != "" {
-		return p.Record.GrantedDigest
-	}
-	return extension.Digest(p.Full)
-}
-
 // upgradesFrom is the market p upgrades itself from, "" for none: not installed from a market, or attached (it runs on
 // its own, so the manager has no program of it to replace).
 func upgradesFrom(p *extension.Extension) string {
@@ -382,7 +374,7 @@ func (u *extensionUpgrades) candidateIn(p *extension.Extension, l i18n.Lang) (up
 		return up, rec, nil, false
 	}
 	rec, e, err := u.h.marketEntry(mid, p.Record.ID)
-	if err != nil {
+	if err != nil || p.Record.MarketKey != "" && !rec.HasTrustedSignature() {
 		return up, rec, nil, false
 	}
 	m := e.Parsed
@@ -436,8 +428,8 @@ func (u *extensionUpgrades) candidateIn(p *extension.Extension, l i18n.Lang) (up
 		up.State = upgradeOff
 	case up.RenameFrom != "":
 		up.State, up.Detail = upgradeNeedsConsent, i18n.T(l, "extension-identity.confirmation", i18n.Args{"from": up.RenameFrom, "to": up.RenameTo})
-	case extension.MorePermissions(p, m) || extension.Digest(m) != granted(p):
-		up.State, up.AddedPermissions = upgradeNeedsConsent, extension.AddedWith(l, p.Manifest, m, saved)
+	case extension.AutoUpgradeNeedsConsent(p, m):
+		up.State, up.AddedPermissions = upgradeNeedsConsent, extension.AddedWith(l, p.Full, m, saved)
 	case bundleConsent:
 		up.State, up.Detail = upgradeNeedsConsent, i18n.T(l, "hub-extension_autoupgrade.bundle_confirmation")
 	case s.autoOff(id):
@@ -557,7 +549,7 @@ func (u *extensionUpgrades) install(ctx context.Context, p *extension.Extension,
 	if err == nil {
 		pv, err = reg.PreviewMarket(extension.WithProgress(ctx, h.progress(op)), mk, rec.ID, e, id)
 	}
-	if err == nil && (pv.RenameFrom != "" || pv.MorePermissions || len(pv.AddedPermissions) > 0 || pv.Digest != granted(p)) {
+	if err == nil && (pv.RenameFrom != "" || pv.MorePermissions || len(pv.AddedPermissions) > 0 || extension.AutoUpgradeNeedsConsent(p, pv.Manifest)) {
 		reg.Discard(pv.ID) // the index said the same as the package, so this does not happen
 		err = i18n.Err("hub-extension_autoupgrade.package_more_permissions")
 	}
