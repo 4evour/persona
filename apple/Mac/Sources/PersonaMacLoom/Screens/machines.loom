@@ -15,11 +15,13 @@ state error = ""
 state metrics = []
 state hours = ["hours": []]
 state accounts = []
+state days = []
 state manager = ""
 state now = 0 from time.now(60000)
 
 // The Resources page's first screen (web/src/views/machines/ResourcesSummary.tsx): Today's tokens, Computers and
-// Subscription quotas, from GET /api/v1/metrics, /api/v1/usage/hours?days=7 and /api/v1/usage/windows. The counts are
+// Subscription quotas, from GET /api/v1/metrics, /api/v1/usage/hours?days=7 and /api/v1/usage/windows, then the token
+// calendar from GET /api/v1/usage/days?days=371. The counts are
 // the current assistant's (the default manager's computers while several managers own computers), as on the web.
 func mine() = count(unique(map(filter(machines, m => (m.manager ?? "") != ""), m => m.manager))) > 1 && manager != "" ? filter(machines, m => m.manager == manager) : machines
 func metricOf(id) = first(filter(metrics, x => x.machine_id == id))
@@ -84,6 +86,46 @@ func winLabel(w) = (w.window_minutes ?? 0) >= 1440 ? l10n("Machines.Days", round
 func secs(t) = t == nil || str(t) == "" ? 0 : (dateParse(substring(str(t), 0, 19) + (endsWith(str(t), "Z") ? "Z" : substring(str(t), count(str(t)) - 6)))?.seconds ?? 0)
 func countdown(ts) = ts - now < 3600 ? l10n("Machines.Minutes", max(1, round((ts - now) / 60))) : ts - now < 86400 ? l10n("Machines.Hours", floor((ts - now) / 3600)) : l10n("Machines.Days", floor((ts - now) / 86400))
 
+// Token usage under the cards (web TokenCalendar page mode, then the Computers heading).
+// GET /api/v1/usage/days?days=371 is one row a day, oldest first, the last today. The grid is 53 weeks by 7
+// days, Monday on top, 13 px squares, 3 px apart: the size the 1280 px window gives a year of weeks.
+let heatWeeks = 53
+let heatCell = 13
+let heatGap = 3
+let heatPitch = 16
+func dayNum(date) = floor((dateParse(str(date) + "T00:00:00Z")?.seconds ?? 0) / 86400)
+func lastNum() = count(days) == 0 ? 0 : dayNum((last(days) ?? [:]).date ?? "1970-01-01")
+func firstNum() = count(days) == 0 ? 0 : dayNum((first(days) ?? [:]).date ?? "1970-01-01")
+func mondayRow(n) = ((n + 3) % 7 + 7) % 7
+func gridOrigin() = lastNum() - mondayRow(lastNum()) - 7 * (heatWeeks - 1)
+func cellDay(c, r) = gridOrigin() + 7 * c + r
+func totalAt(n) = n < firstNum() || n > lastNum() || floor(n - firstNum()) >= count(days) ? 0 : total(days[floor(n - firstNum())] ?? [:])
+func shownValues() = map(range(max(0, lastNum() - gridOrigin() + 1)), i => totalAt(gridOrigin() + i))
+func positives() = sort(filter(shownValues(), v => v > 0))
+func heatOf(v) = v <= 0 || count(positives()) == 0 ? 0 : max(1, min(4, ceil(4.0 * count(filter(positives(), x => x <= v)) / count(positives()))))
+func heatOpacity(level) = level <= 1 ? 0.28 : level == 2 ? 0.5 : level == 3 ? 0.75 : 1
+func heatFill(level) = level <= 0 ? cField : color(cAccent, opacity: heatOpacity(level))
+func futureCell(c, r) = cellDay(c, r) > lastNum()
+func todayCell(c, r) = c == heatWeeks - 1 && r == mondayRow(lastNum())
+func ymd(n) = ["z": n + 719468]
+func eraOf(n) = floor(ymd(n).z / 146097)
+func doeOf(n) = ymd(n).z - eraOf(n) * 146097
+func yoeOf(n) = floor((doeOf(n) - floor(doeOf(n) / 1460) + floor(doeOf(n) / 36524) - floor(doeOf(n) / 146096)) / 365)
+func doyOf(n) = doeOf(n) - (365 * yoeOf(n) + floor(yoeOf(n) / 4) - floor(yoeOf(n) / 100))
+func mpOf(n) = floor((5 * doyOf(n) + 2) / 153)
+func monthOf(n) = mpOf(n) < 10 ? mpOf(n) + 3 : mpOf(n) - 9
+func dayOf(n) = doyOf(n) - floor((153 * mpOf(n) + 2) / 5) + 1
+func yearOf(n) = yoeOf(n) + eraOf(n) * 400 + (monthOf(n) <= 2 ? 1 : 0)
+func iso(n) = "\(fixed(yearOf(n), 0))-\(padStart(fixed(monthOf(n), 0), 2, "0"))-\(padStart(fixed(dayOf(n), 0), 2, "0"))"
+func monthNames() = [l10n("Machines.M01"), l10n("Machines.M02"), l10n("Machines.M03"), l10n("Machines.M04"), l10n("Machines.M05"), l10n("Machines.M06"), l10n("Machines.M07"), l10n("Machines.M08"), l10n("Machines.M09"), l10n("Machines.M10"), l10n("Machines.M11"), l10n("Machines.M12")]
+func monthLabel(m) = monthNames()[parseInt(m) - 1] ?? ""
+func mondayMonth(c) = substring(iso(gridOrigin() + 7 * c), 5, 7)
+func mondayEarly(c) = (parseInt(substring(iso(gridOrigin() + 7 * c), 8, 10)) ?? 99) <= 7
+func monthMarks() = (reduce(range(heatWeeks), ["marks": [], "month": ""], (a, c) => mondayEarly(c) != true || mondayMonth(c) == a.month ? a : ["marks": (count(a.marks) > 0 && c - (last(a.marks).column ?? 0) < 3 ? slice(a.marks, 0, count(a.marks) - 1) : a.marks) + [["column": c, "month": mondayMonth(c)]], "month": mondayMonth(c)])).marks
+func weekLabel(r) = r == 0 ? l10n("Machines.WeekMon") : r == 2 ? l10n("Machines.WeekWed") : r == 4 ? l10n("Machines.WeekFri") : ""
+func lastDaysSum(n) = sum(map(slice(days, max(0, count(days) - n), count(days)), d => total(d)))
+func hasUsage() = count(filter(slice(days, 0, 371), d => total(d) > 0)) > 0
+
 on appear() {
     try {
         let r = await hub.get("/api/v1/machines")
@@ -108,6 +150,10 @@ on appear() {
         let w = await hub.get("/api/v1/usage/windows")
         accounts = filter(w.accounts ?? [], a => count(a.windows ?? []) > 0)
     } catch err { accounts = [] }
+    try {
+        let d = await hub.get("/api/v1/usage/days?days=371")
+        days = d.usage?.days ?? []
+    } catch err { days = [] }
 }
 
 on hubEvent(type, event) {
@@ -134,6 +180,26 @@ component Foot(value, label, dot = false) {
         }
         Text(label).font(size: 11.5).color(cInk3).lineLimit(1)
     }.grow()
+}
+
+component HeatCell(c, r) {
+    if futureCell(c, r) {
+        Spacer().frame(width: heatCell, height: heatCell)
+    } else if todayCell(c, r) {
+        Rect().fill(heatFill(heatOf(totalAt(cellDay(c, r))))).cornerRadius(2.5).border(cInk, width: 1.5).frame(width: heatCell, height: heatCell)
+    } else {
+        Rect().fill(heatFill(heatOf(totalAt(cellDay(c, r))))).cornerRadius(2.5).frame(width: heatCell, height: heatCell)
+    }
+}
+
+component WeekColumn(c) {
+    VStack(spacing: heatGap) {
+        for r in slice(range(7), 0, 7) key "\(c)-\(r)" { HeatCell(c: c, r: r) }
+    }
+}
+
+component LegendSwatch(level) {
+    Rect().fill(heatFill(level)).cornerRadius(2.5).frame(width: 12, height: 12)
 }
 
 component Ring(pct, color, centre, title, subtitle) {
@@ -267,13 +333,70 @@ Page(title: l10n("Nav.Machines"), subtitle: l10n("Machines.Online", count(filter
                         }.id("quotas")
                     }
                 }.margin(top: 17)
+                if hasUsage() {
+                    Text(l10n("Machines.TokenUsage")).font(size: 14.5, weight: .semibold).color(cInk).frame(height: 22).margin(top: 28, leading: 2, bottom: 10).id("token-heading")
+                    HStack {
+                        Text(l10n("Machines.EachDay")).font(size: 12, weight: .medium).color(cInk3)
+                    }.frame(height: 32).margin(top: 20, leading: 4, bottom: 6)
+                    VStack(spacing: 0, alignment: .leading) {
+                        HStack(spacing: 28, alignment: .top) {
+                            VStack(spacing: 1, alignment: .leading) {
+                                Text(l10n("Machines.Last7")).font(size: 12).color(cInk3)
+                                Text(tok(lastDaysSum(7))).font(size: 14.5, weight: .semibold).color(cInk).lineLimit(1)
+                            }
+                            VStack(spacing: 1, alignment: .leading) {
+                                Text(l10n("Machines.Last30")).font(size: 12).color(cInk3)
+                                Text(tok(lastDaysSum(30))).font(size: 14.5, weight: .semibold).color(cInk).lineLimit(1)
+                            }
+                        }.frame(height: 38).fillWidth()
+                        HStack(spacing: 6, alignment: .top) {
+                            VStack(spacing: heatGap) {
+                                Spacer().frame(width: 12, height: 25)
+                                for r in slice(range(7), 0, 7) key "w\(r)" {
+                                    Text(weekLabel(r)).font(size: 11.5).color(cInk3).frame(width: 12, height: heatCell)
+                                }
+                            }
+                            VStack(spacing: heatGap, alignment: .leading) {
+                                ZStack(alignment: .topLeading) {
+                                    for m in slice(monthMarks(), 0, 18) key "month-\(m.column)" {
+                                        Text(monthLabel(m.month)).font(size: 11.5).color(cInk3).lineLimit(1).margin(leading: (m.column ?? 0) * heatPitch)
+                                    }
+                                }.frame(height: 25).fillWidth()
+                                HStack(spacing: heatGap, alignment: .top) {
+                                    for c in slice(range(heatWeeks), 0, heatWeeks) key "week-\(c)" { WeekColumn(c: c) }
+                                }.id("heat")
+                            }.grow()
+                        }.margin(top: 10).fillWidth()
+                        HStack(spacing: 4) {
+                            Spacer()
+                            Text(l10n("Machines.Less")).font(size: 11.5).color(cInk3).margin(trailing: 4)
+                            for level in slice(range(5), 0, 5) key "legend-\(level)" { LegendSwatch(level: level) }
+                            Text(l10n("Machines.More")).font(size: 11.5).color(cInk3).margin(leading: 4)
+                        }.margin(top: 8).fillWidth()
+                        Rect().fill(cLine).frame(height: 1).fillWidth().margin(top: 14)
+                        HStack(spacing: 16) {
+                            Text(l10n("Machines.Today")).font(size: 12).color(cInk2)
+                            Text(tok(lastDaysSum(1))).font(size: 14.5, weight: .semibold).color(cInk).lineLimit(1)
+                            Spacer()
+                            Text(l10n("Machines.ByHour")).font(size: 11.5, weight: .medium).color(cInk3)
+                            Text(l10n("Machines.ByComputer")).font(size: 11.5, weight: .medium).color(cInk3)
+                            Text(l10n("Machines.ByModel")).font(size: 11.5, weight: .medium).color(cInk3)
+                        }.frame(height: 28).margin(top: 8).fillWidth()
+                        // The web's day panel (by the hour, by computer, by model) continues the card; this keeps the computer list below the fold.
+                        Spacer().frame(height: 160)
+                    }.padding(h: 16, v: 12).background(cSurface).cornerRadius(14).fillWidth().id("token-card")
+                }
+                HStack(spacing: 10) {
+                    Text(l10n("Machines.Computers")).font(size: 14.5, weight: .semibold).color(cInk).frame(height: 22)
+                    Text(l10n("Machines.OnlineOf", count(filter(machines, m => m.online == true)), count(machines))).font(size: 11.5).color(cInk3)
+                }.margin(top: 28, leading: 2, bottom: 10).id("computers-heading")
                 List(spacing: 0) {
                     for m in slice(machines, 0, 200) key "\(m.manager ?? "")/\(m.id)" {
                         Row(title: m.name ?? m.id, subtitle: "\(m.os ?? "") \(m.node_version ?? "")", trailing: m.node_mismatch == true ? l10n("Machines.Update") : "") {
                             slot leading { Pill(text: m.online == true ? l10n("Machines.OnlineOne") : l10n("State.Offline"), tone: m.online == true ? "green" : "secondary") }
                         }.onTap { app.open("/machines/\(seg(m.id))") }.id("machine-\(m.id)")
                     }
-                }.background(cSurface).cornerRadius(14).clip().margin(top: 20)
+                }.background(cSurface).cornerRadius(14).clip()
             }.margin(h: pageInset, bottom: 24)
         }.grow().id("list")
     }

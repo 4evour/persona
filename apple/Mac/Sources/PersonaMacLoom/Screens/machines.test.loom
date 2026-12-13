@@ -11,6 +11,12 @@ test "opening a computer goes to its page" {
     expectCall("app.open", args: ["/machines/laptop"])
 }
 
+test "token usage sits above the computer list" {
+    handle("appear")
+    advance(40)
+    expect(element("heat").exists && element("token-heading").exists && element("computers-heading").exists && element("machine-laptop").exists)
+}
+
 test "the summary shows today's tokens, the busy and offline computers and the quotas" {
     handle("appear")
     advance(40)
