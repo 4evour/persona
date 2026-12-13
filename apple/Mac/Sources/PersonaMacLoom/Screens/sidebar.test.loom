@@ -75,8 +75,8 @@ test "a hub too old for the app opens the compatibility guide on tap" {
 }
 
 test "the Persona and Agents titles carry the web's new chat and new agent buttons" {
-    tap("add-/persona/new")
+    tap("chats-new")
     expectEvent("openPath", args: ["/persona/new"], count: 1)
-    tap("add-/agents/new")
-    expectEvent("openPath", args: ["/agents/new"], count: 1)
+    tap("agents-new")
+    expectEvent("openPath", args: ["/agents"], count: 1)
 }
