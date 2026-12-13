@@ -69,9 +69,9 @@ component Pill(text, tone = "secondary") {
 }
 
 // A count: 10.5 pt semibold on the field colour, at least 18 pt round.
-component CountBadge(n) {
+component CountBadge(n, label = "") {
     Text("\(n)").font(size: 10.5, weight: .semibold).color(cBadge).padding(h: 5).frame(minWidth: 18, height: 18)
-        .background(cField).cornerRadius(9)
+        .background(cField).cornerRadius(9).accessibilityLabel(label != "" ? label : "\(n)")
 }
 
 // Buttons (DESIGN.md): 32 pt tall, 8 pt corners, 12.5 pt medium. Secondary is the default; Primary is ink, used once
