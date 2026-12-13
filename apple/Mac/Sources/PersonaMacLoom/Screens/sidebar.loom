@@ -244,7 +244,7 @@ VStack(spacing: 0, alignment: .leading) {
                             HStack(spacing: 0) {
                                 IconButton(symbol: "flag", label: l10n("State.NeedsYou")).onTap { agentFilter = "needs_you" }.id("agents-flag")
                                 IconButton(symbol: "ellipsis", label: l10n("Sidebar.More")).onTap { emit("navigate", "agent-list") }.id("agents-more")
-                                IconButton(symbol: "plus", label: l10n("Sidebar.NewAgent")).onTap { emit("openPath", "/agents/new") }.id("agents-new")
+                                IconButton(symbol: "plus", label: l10n("Sidebar.NewAgent")).onTap { emit("openPath", "/agents") }.id("agents-new")
                             }
                         }
                     }.onTap { current = "agent-list"; emit("navigate", "agent-list") }.id("agents-title")
