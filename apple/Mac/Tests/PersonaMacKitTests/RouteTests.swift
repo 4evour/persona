@@ -13,6 +13,7 @@ final class RouteTests: XCTestCase {
             ("/overview", "home", [:]),
             ("/agents", "agent-list", [:]),
             ("/agents/archived", "agent-archives", [:]),
+            ("/agents/new", "agent-new", [:]),
             ("/machines/laptop", "machine", ["mid": "laptop"]),
             ("/terminal/laptop/t1", "terminal", ["mid": "laptop", "id": "t1"]),
             ("/kb/projects/p1", "kb", ["kind": "projects", "id": "p1"]),
@@ -63,11 +64,12 @@ final class RouteTests: XCTestCase {
 
     func testOnlyWhatANativeScreenDrawsOpensNatively() {
         let screens: Set<String> = ["persona", "session", "terminal", "machine", "machines", "kb", "home", "agent-list", "todos",
-                                    "inbox", "starred", "routines", "settings", "island", "sidebar", "setup"]
+                                    "inbox", "starred", "routines", "settings", "island", "sidebar", "setup", "persona-new", "agent-new"]
         func native(_ path: String, _ query: String = "") -> Bool { AppRoute.parse(path: path, query: query).opensNatively(screens: screens) }
         for (path, query) in [("/", ""), ("/persona/c-1", ""), ("/s/m/s", ""), ("/terminal/m/s", ""), ("/machines/m1", ""), ("/machines", ""),
                               ("/kb", ""), ("/kb/projects", ""), ("/overview", ""), ("/agents", ""), ("/todos", ""), ("/inbox", ""),
-                              ("/starred", ""), ("/routines", ""), ("/settings", "")] {
+                              ("/starred", ""), ("/routines", ""), ("/settings", ""), ("/persona/new", ""), ("/j/new", ""),
+                              ("/agents/new", ""), ("/agents/new", "machine=m1&cwd=/src")] {
             XCTAssertTrue(native(path, query), "\(path)?\(query)")
         }
         for (path, query) in [("/todos/t9", ""), ("/todos", "id=t9"), ("/todos", "view=calendar"), ("/todos", "direction=d1"),
@@ -76,10 +78,12 @@ final class RouteTests: XCTestCase {
                               ("/settings", "tab=devices"), ("/settings/sent", ""), ("/persona/c-1", "at=i9"), ("/persona", "machine=hub"),
                               ("/persona", "manager=m2"), ("/s/m/s", "view=terminal"), ("/s/m/s", "at=i1"), ("/s/m/s", "work=1"),
                               ("/s/m/s", "standalone=1"), ("/terminal", ""), ("/terminal", "view=terminals"), ("/s/m", ""),
-                              ("/persona/new", ""), ("/agents/archived", ""), ("/mail", "")] {
+                              ("/agents/archived", ""), ("/mail", "")] {
             XCTAssertFalse(native(path, query), "\(path)?\(query)")
         }
         XCTAssertFalse(AppRoute.parse(path: "/todos").opensNatively(screens: []), "a screen the profile lacks")
+        XCTAssertFalse(AppRoute.parse(path: "/persona/new").opensNatively(screens: ["persona"]), "no new-chat screen: the web page")
+        XCTAssertEqual(AppRoute.parse(path: "/agents/new", query: "machine=m1&cwd=/src").params, ["mid": "m1", "cwd": "/src"])
     }
 
     func testASessionDeepLinkEscapesItsIDs() throws {

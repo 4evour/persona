@@ -132,11 +132,16 @@ component TaskGroup(task, key) {
     }
 }
 
-component GroupTitle(text, top) {
+// A section title; add (a path) puts the web's trailing new-item button on it (sidebar.new_chat, sidebar.new_agent).
+component GroupTitle(text, top, add = "", addSymbol = "plus", addLabel = "") {
     HStack(spacing: 4) {
         Text(text).font(size: 16, weight: .semibold).color(cInk).lineLimit(1)
         Image("chevron.down").frame(width: 10, height: 10).color(cInk3)
         Spacer()
+        if add != "" {
+            Button { Image(addSymbol).frame(width: 14, height: 14).color(cInk3) }.frame(width: 26, height: 26).cornerRadius(7).hoverColor(cHover)
+                .onTap { emit("openPath", add) }.accessibilityLabel(addLabel).tooltip(addLabel).id("add-\(add)")
+        }
     }.padding(leading: 8, trailing: 8).frame(height: 28).fillWidth().margin(top: top)
 }
 
@@ -196,7 +201,7 @@ VStack(spacing: 0, alignment: .leading) {
             }
             if showsEntry("persona") {
                 VStack(spacing: 0, alignment: .leading) {
-                    GroupTitle(text: l10n("Sidebar.PersonaChats"), top: 9)
+                    GroupTitle(text: l10n("Sidebar.PersonaChats"), top: 9, add: "/persona/new", addSymbol: "square.and.pencil", addLabel: l10n("Action.NewChat"))
                     if conversations.main != nil {
                         let main = conversations.main
                         let attention = main.needsYou + main.stuck + main.review + main.userCheck
@@ -225,7 +230,7 @@ VStack(spacing: 0, alignment: .leading) {
             }
             if showsEntry("agent-list") {
                 VStack(spacing: 0, alignment: .leading) {
-                    GroupTitle(text: l10n("Sidebar.Agents"), top: 17).onTap { current = "agent-list"; emit("navigate", "agent-list") }.id("agents-title")
+                    GroupTitle(text: l10n("Sidebar.Agents"), top: 17, add: "/agents/new", addLabel: l10n("Action.NewAgent")).onTap { current = "agent-list"; emit("navigate", "agent-list") }.id("agents-title")
                     HStack(spacing: 0) {
                         FilterChip(value: "all")
                         FilterChip(value: "needs_you", n: countState("needs_you"))

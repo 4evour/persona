@@ -1,0 +1,164 @@
+{
+  "width": 900,
+  "height": 640,
+  "libraries": {
+    "hub.get": {
+      "sequence": [
+        {
+          "value": {
+            "machines": [
+              {
+                "id": "server",
+                "name": "服务器",
+                "online": true,
+                "home": "/home/me"
+              },
+              {
+                "id": "laptop",
+                "name": "MacBook",
+                "online": true,
+                "home": "/Users/me"
+              },
+              {
+                "id": "nas",
+                "name": "NAS",
+                "online": false,
+                "home": "/volume1"
+              }
+            ]
+          },
+          "delayMs": 2
+        },
+        {
+          "value": {
+            "sessions": [
+              {
+                "machine_id": "laptop",
+                "session_id": "s-1",
+                "cwd": "/Users/me/code/weather",
+                "updated_at": "2026-12-10T10:00:00Z"
+              },
+              {
+                "machine_id": "laptop",
+                "session_id": "s-2",
+                "cwd": "/Users/me/code/old",
+                "updated_at": "2026-12-01T10:00:00Z"
+              },
+              {
+                "machine_id": "server",
+                "session_id": "s-3",
+                "cwd": "/home/me/shop-api",
+                "updated_at": "2026-12-09T10:00:00Z"
+              },
+              {
+                "machine_id": "server",
+                "session_id": "j-1",
+                "cwd": "/home/me/.persona/assistant",
+                "kind": "assistant",
+                "updated_at": "2026-12-11T10:00:00Z"
+              }
+            ]
+          },
+          "delayMs": 2
+        }
+      ]
+    },
+    "hub.post": {
+      "value": {
+        "session": {
+          "session_id": "s-new",
+          "machine_id": "server"
+        }
+      },
+      "delayMs": 5
+    },
+    "app.open": null
+  },
+  "scenarios": {
+    "loaded": {
+      "actions": [
+        {
+          "handle": "appear"
+        },
+        {
+          "advance": 20
+        }
+      ]
+    },
+    "dark": {
+      "theme": "dark",
+      "actions": [
+        {
+          "handle": "appear"
+        },
+        {
+          "advance": 20
+        }
+      ]
+    },
+    "preset": {
+      "state": {
+        "params": {
+          "mid": "laptop",
+          "cwd": "/Users/me/code/app"
+        }
+      },
+      "actions": [
+        {
+          "handle": "appear"
+        },
+        {
+          "advance": 20
+        }
+      ]
+    },
+    "empty": {
+      "libraries": {
+        "hub.get": {
+          "sequence": [
+            {
+              "value": {
+                "machines": []
+              }
+            },
+            {
+              "value": {
+                "sessions": []
+              }
+            }
+          ]
+        }
+      },
+      "actions": [
+        {
+          "handle": "appear"
+        },
+        {
+          "advance": 20
+        }
+      ]
+    },
+    "refused": {
+      "libraries": {
+        "hub.post": {
+          "error": "http",
+          "delayMs": 5
+        }
+      },
+      "actions": [
+        {
+          "handle": "appear"
+        },
+        {
+          "advance": 20
+        },
+        {
+          "tap": "start"
+        },
+        {
+          "advance": 10
+        }
+      ]
+    }
+  }
+}

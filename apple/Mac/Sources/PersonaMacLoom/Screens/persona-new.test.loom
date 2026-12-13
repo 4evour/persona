@@ -1,0 +1,37 @@
+test "sending the first message starts the chat and opens it" {
+    expect(element("send").disabled)
+    type("composer", "  Prep me for today  ")
+    tap("send")
+    advance(10)
+    expectCall("hub.post", args: ["/api/v1/assistant/conversations", ["prompt": "Prep me for today"]], count: 1)
+    expectCall("app.open", args: ["/persona/c-new"], count: 1)
+    expect(state("draft") == "")
+}
+
+test "Return in the composer sends" {
+    type("composer", "hello")
+    focus("composer")
+    key("return")
+    advance(10)
+    expectCall("hub.post", count: 1)
+}
+
+test "a suggestion fills the composer without sending" {
+    tap("suggest-NewChat.SuggestAgents")
+    expect(state("draft") != "")
+    expectCall("hub.post", count: 0)
+}
+
+test "a refused start keeps the words and says why" {
+    scenario("refused")
+    expect(element("error").exists)
+    expect(state("draft") == "hi")
+    expectCall("app.open", count: 0)
+}
+
+test "attachments and the profile open on the web" {
+    tap("attach")
+    expectCall("app.openWeb", args: ["/persona/new"], count: 1)
+    tap("profile")
+    expectCall("app.openWeb", args: ["/assistant"], count: 1)
+}

@@ -1,0 +1,67 @@
+{
+  "width": 900,
+  "height": 640,
+  "libraries": {
+    "hub.post": {
+      "value": {
+        "session": {
+          "session_id": "c-new",
+          "machine_id": "server",
+          "state": "working"
+        }
+      },
+      "delayMs": 5
+    },
+    "app.open": null,
+    "app.openWeb": null
+  },
+  "scenarios": {
+    "loaded": {
+      "actions": [
+        {
+          "advance": 5
+        }
+      ]
+    },
+    "dark": {
+      "theme": "dark",
+      "actions": [
+        {
+          "advance": 5
+        }
+      ]
+    },
+    "typed": {
+      "actions": [
+        {
+          "type": [
+            "composer",
+            "整理今天的会议并准备要点"
+          ]
+        }
+      ]
+    },
+    "refused": {
+      "libraries": {
+        "hub.post": {
+          "error": "http",
+          "delayMs": 5
+        }
+      },
+      "actions": [
+        {
+          "type": [
+            "composer",
+            "hi"
+          ]
+        },
+        {
+          "tap": "send"
+        },
+        {
+          "advance": 10
+        }
+      ]
+    }
+  }
+}

@@ -62,7 +62,17 @@ public struct AppRoute: Equatable, Hashable, Sendable {
             return route("machine", params)
         case "terminal": return p.count >= 3 ? route("terminal", ["mid": p[1], "id": p[2]]) : route("terminal")
         case "a": return p.count >= 2 ? route("agents", ["id": p[1]]) : route("agents")
-        case "agents": return p.count >= 2 && p[1] == "archived" ? route("agent-archives") : route("agent-list")
+        case "agents":
+            if p.count >= 2, p[1] == "archived" { return route("agent-archives") }
+            // Mac only: the web opens "New agent" as a dialog with no path of its own (lib/new-agent.ts openNewAgent), so
+            // /agents/new is the Mac's route to its screen; on the web the same path is the Agents list.
+            if p.count == 2, p[1] == "new" {
+                var params: [String: String] = [:]
+                if let m = q["machine"], !m.isEmpty { params["mid"] = m }
+                if let c = q["cwd"], !c.isEmpty { params["cwd"] = c }
+                return route("agent-new", params)
+            }
+            return route("agent-list")
         case "compare" where p.count == 2: return route("compare", ["id": p[1]])
         case "settings":
             var params = queried("tab")
@@ -99,6 +109,7 @@ public struct AppRoute: Equatable, Hashable, Sendable {
     static let nativeParams: [String: Set<String>] = [
         "persona": ["sid"], "session": ["mid", "sid"], "terminal": ["mid", "id"], "machine": ["mid"], "kb": ["kind"],
         "home": [], "agent-list": [], "todos": [], "inbox": [], "machines": [], "starred": [], "routines": [], "settings": [],
+        "persona-new": [], "agent-new": ["mid", "cwd"],
     ]
 
     /// Params a native screen cannot work without.

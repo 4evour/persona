@@ -1,0 +1,130 @@
+title "New agent"
+meta width = 900
+meta height = 640
+import hub
+import app
+
+// "New agent", as the web's dialog draws it (views/NewAgent.tsx, lib/new-agent.ts launchAgent): what it should do (the
+// first message, optional), the computer and the folder it runs in. Start sends POST /api/v1/sessions with
+// machine_id, cwd and prompt, the launcher left to the computer's default as on the web when none is picked, and opens
+// the new session. Pictures, project documents, the model and the advanced options stay on the web.
+// params.mid / params.cwd preselect the computer and the folder (a space's "New agent", /agents/new?machine=&cwd=).
+func seg(t) = replace(replace(replace(replace(replace(replace(str(t ?? ""), "%", "%25"), "/", "%2F"), "?", "%3F"), "#", "%23"), "\\", "%5C"), " ", "%20")
+
+state params = ["mid": "", "cwd": ""]
+state machines = []
+state sessions = []
+state mid = ""
+state cwd = ""
+state prompt = ""
+state loaded = false
+state starting = false
+state error = ""
+
+func machine(id) = first(filter(machines, m => m.id == id))
+func online(id) = machine(id)?.online == true
+// The folder an Agent last ran in on that computer (the newest session there), else the computer's home.
+func lastFolder(id) = maxBy(filter(sessions, s => s.machine_id == id && (s.cwd ?? "") != "" && s.kind != "assistant"), s => s.updated_at ?? "")?.cwd
+    ?? machine(id)?.home ?? ""
+func canStart() = !starting && mid != "" && online(mid) && trim(cwd) != ""
+func blocked() = mid == "" ? l10n("NewAgent.PickComputer") : !online(mid) ? l10n("NewAgent.Offline") : trim(cwd) == "" ? l10n("NewAgent.FolderMissing") : ""
+
+on appear() {
+    try {
+        let r = await hub.get("/api/v1/machines")
+        machines = r.machines ?? []
+        let s = await hub.get("/api/v1/sessions")
+        sessions = s.sessions ?? []
+        let wanted = params.mid ?? ""
+        mid = wanted != "" && machine(wanted) != nil ? wanted : first(filter(machines, m => m.online == true))?.id ?? ""
+        cwd = (params.cwd ?? "") != "" ? params.cwd : lastFolder(mid)
+        error = ""
+    } catch err {
+        error = str(err)
+    }
+    loaded = true
+}
+
+on pick(id) {
+    if online(id) && id != mid {
+        mid = id
+        cwd = lastFolder(id)
+    }
+}
+
+on start() {
+    if canStart() {
+        starting = true
+        error = ""
+        let text = trim(prompt)
+        try {
+            let body = text == "" ? ["machine_id": mid, "cwd": trim(cwd)] : ["machine_id": mid, "cwd": trim(cwd), "prompt": text]
+            let r = await hub.post("/api/v1/sessions", body)
+            let sid = r.session?.session_id ?? ""
+            prompt = ""
+            if sid != "" { app.open("/s/\(seg(r.session.machine_id ?? mid))/\(seg(sid))") }
+        } catch err {
+            error = str(err)
+        }
+        starting = false
+    }
+}
+
+component ComputerChip(m, picked) {
+    HStack(spacing: 6) {
+        Circle().fill(m.online == true ? (picked ? "#34c759" : cGreen) : cInk3).frame(width: 6, height: 6)
+        Text(m.name ?? m.id).font(size: 12.5, weight: .medium).color(picked ? cPage : m.online == true ? cInk : cInk3).lineLimit(1)
+    }.padding(h: 10).frame(height: 30).background(picked ? cInk : cSurface).border(picked ? cInk : cLine, 1).cornerRadius(8)
+        .opacity(m.online == true ? 1 : 0.6).onTap { emit("pick", m.id) }
+        .accessibilityLabel(m.name ?? m.id).accessibilitySelected(picked).id("machine-\(m.id)")
+}
+
+// The web's dialog as a card on the framed page: a title row with close, the fields, and a footer with Cancel / Start.
+VStack(spacing: 0) {
+    VStack(spacing: 0) {
+        ScrollView {
+            HStack(spacing: 0) {
+            Spacer()
+            VStack(spacing: 0, alignment: .leading) {
+                HStack(spacing: 8) {
+                    Text(l10n("NewAgent.Title")).font(size: 15, weight: .semibold).color(cInk).lineLimit(1)
+                    Spacer()
+                    IconButton(symbol: "xmark", label: l10n("Common.Cancel")).onTap { app.open("/agents") }.id("close")
+                }.padding(leading: 16, trailing: 10, top: 12)
+                VStack(spacing: 0, alignment: .leading) {
+                    Text(l10n("NewAgent.Prompt")).font(size: 12.5, weight: .medium).color(cInk2)
+                    VStack(spacing: 0, alignment: .leading) {
+                        TextField(l10n("NewAgent.Placeholder"), text: $prompt).lineLimit(6).font(size: 14).background(cSurface).fillWidth()
+                            .accessibilityLabel(l10n("NewAgent.Prompt")).id("prompt")
+                        Spacer()
+                    }.padding(h: 10, v: 10).frame(minHeight: 108).background(cSurface).border(cLine, 1).cornerRadius(12).fillWidth().margin(top: 8)
+                    Text(l10n("NewAgent.Computer")).font(size: 12.5, weight: .medium).color(cInk2).margin(top: 18)
+                    if loaded && count(machines) == 0 {
+                        VStack(spacing: 4, alignment: .leading) {
+                            Text(l10n("NewAgent.NoComputerTitle")).font(size: 13, weight: .semibold).color(cInk)
+                            Text(l10n("NewAgent.NoComputerBody")).font(size: 12.5).color(cInk2)
+                        }.padding(h: 14, v: 12).background(cInset).cornerRadius(10).fillWidth().margin(top: 8).id("no-computer")
+                    } else {
+                        HStack(spacing: 6) {
+                            for m in slice(machines, 0, 12) key m.id { ComputerChip(m: m, picked: m.id == mid) }
+                        }.margin(top: 8)
+                    }
+                    VStack(spacing: 4, alignment: .leading) {
+                        Text(l10n("NewAgent.Folder")).font(size: 13, weight: .medium).color(cInk)
+                        TextField(l10n("NewAgent.FolderPlaceholder"), text: $cwd).onTap { emit("start") }.monospaced().font(size: 12).background(cInset).fillWidth()
+                            .accessibilityLabel(l10n("NewAgent.Folder")).id("folder")
+                    }.padding(h: 14, v: 10).background(cInset).cornerRadius(12).fillWidth().margin(top: 16)
+                    if error != "" { Text(l10n("Error.\(error)")).font(size: 12.5).color(cRed).fillWidth().margin(top: 12).id("error") }
+                }.padding(leading: 16, trailing: 16, top: 12, bottom: 16)
+                HStack(spacing: 8) {
+                    if loaded && blocked() != "" && count(machines) > 0 { Text(blocked()).font(size: 12).color(cInk3).lineLimit(1).id("blocked") }
+                    Spacer()
+                    QuietButton(title: l10n("Common.Cancel")).onTap { app.open("/agents") }.id("cancel")
+                    PrimaryButton(title: l10n("NewAgent.Start")).opacity(canStart() ? 1 : 0.45).disabled(!canStart()).onTap { emit("start") }.id("start")
+                }.padding(h: 14, v: 12).border(cLine, top: 1)
+            }.background(cSurface).cornerRadius(14).border(cLine, 1).frame(width: 520)
+            Spacer()
+            }.padding(top: 56, bottom: 32).fillWidth()
+        }.fillWidth().fillHeight()
+    }.background(cPage).cornerRadius(14).border(cLine, 1).clip().fillWidth().fillHeight()
+}.padding(top: 6, trailing: 6, bottom: 6).background(cCanvas).fillWidth().fillHeight()

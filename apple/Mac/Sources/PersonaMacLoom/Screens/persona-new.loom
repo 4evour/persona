@@ -1,0 +1,98 @@
+title "New chat"
+meta width = 900
+meta height = 640
+import hub
+import app
+
+// A new Persona chat, as the web's /persona/new draws it (views/PersonaAssistant.tsx with no conversation yet): the
+// greeting, the composer and the four suggestions. Sending starts the conversation with its first message
+// (POST /api/v1/assistant/conversations, lib/assistant-turn.ts) and opens it. Attachments, voice and the model pick
+// stay on the web page; the hub's own default model starts the chat, as on the web when nothing is picked.
+func seg(t) = replace(replace(replace(replace(replace(replace(str(t ?? ""), "%", "%25"), "/", "%2F"), "?", "%3F"), "#", "%23"), "\\", "%5C"), " ", "%20")
+
+state draft = ""
+state sending = false
+state error = ""
+
+let suggestions = ["NewChat.SuggestMeetings", "NewChat.SuggestAgents", "NewChat.SuggestLark", "NewChat.SuggestProjects"]
+
+func canSend() = trim(draft) != "" && !sending
+
+on send() {
+    if canSend() {
+        let text = trim(draft)
+        sending = true
+        error = ""
+        try {
+            let r = await hub.post("/api/v1/assistant/conversations", ["prompt": text])
+            let sid = r.session?.session_id ?? ""
+            if draft == text || trim(draft) == text { draft = "" }
+            if sid != "" { app.open("/persona/\(seg(sid))") }
+        } catch err {
+            error = str(err)
+        }
+        sending = false
+    }
+}
+
+component Suggestion(key) {
+    HStack(spacing: 8) {
+        Image("chevron.right").frame(width: 8, height: 8).color(cInk3)
+        Text(l10n(key)).font(size: 13).color(cInk2).lineLimit(1).grow()
+    }.padding(h: 12).frame(height: 34).fillWidth().background(cSurface).border(cLine, 1).cornerRadius(10).hoverColor(cHover)
+        .onTap { emit("fill", l10n(key)) }.accessibilityLabel(l10n(key)).id("suggest-\(key)")
+}
+
+on fill(text) { draft = text }
+
+VStack(spacing: 0) {
+    VStack(spacing: 0) {
+        HStack(spacing: 0) {
+            Spacer()
+            VStack(spacing: 6, alignment: .trailing) {
+                Button {
+                    HStack(spacing: 6) {
+                        PersonaAvatar(size: 16)
+                        Text(l10n("NewChat.Profile")).font(size: 12.5, weight: .medium).color(cInk).lineLimit(1)
+                    }
+                }.padding(h: 10).frame(height: 30).background(cSurface).border(cLine, 1).cornerRadius(8)
+                    .onTap { app.openWeb("/assistant") }.accessibilityLabel(l10n("NewChat.Profile")).id("profile")
+                Text(l10n("NewChat.Status")).font(size: 11.5).color(cInk3).lineLimit(1)
+            }
+        }.padding(top: 14, trailing: 14).fillWidth()
+        HStack(spacing: 0) {
+        Spacer()
+        VStack(spacing: 0) {
+            PersonaAvatar(size: 56).margin(top: 2)
+            Text(l10n("NewChat.Title")).font(size: 22, weight: .semibold).color(cInk).margin(top: 14)
+            Text(l10n("NewChat.Body")).font(size: 13.5).color(cInk2).margin(top: 8)
+            VStack(spacing: 10, alignment: .leading) {
+                TextField(l10n("NewChat.Placeholder", "Persona"), text: $draft).onTap { emit("send") }.lineLimit(6)
+                    .font(size: 14).background(cSurface).fillWidth().accessibilityLabel(l10n("NewChat.Placeholder", "Persona")).id("composer")
+                HStack(spacing: 8) {
+                    Button { Image("plus").frame(width: 14, height: 14).color(cInk2) }
+                        .frame(width: 26, height: 26).cornerRadius(13).hoverColor(cHover)
+                        .onTap { app.openWeb("/persona/new") }.accessibilityLabel(l10n("NewChat.AttachOnWeb")).tooltip(l10n("NewChat.AttachOnWeb")).id("attach")
+                    Spacer()
+                    Button { Image("arrow.up").frame(width: 13, height: 13).color(cPage) }
+                        .frame(width: 28, height: 28).background(canSend() ? cInk : cInk3).cornerRadius(14).opacity(canSend() ? 1 : 0.55)
+                        .disabled(!canSend()).onTap { emit("send") }.accessibilityLabel(l10n("NewChat.Send")).id("send")
+                }
+            }.padding(leading: 14, trailing: 14, top: 14, bottom: 10).background(cSurface).border(cLine, 1).cornerRadius(16).fillWidth().margin(top: 26)
+            if error != "" { Text(l10n("Error.\(error)")).font(size: 12.5).color(cRed).fillWidth().margin(top: 8).id("error") }
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    Suggestion(key: suggestions[0])
+                    Suggestion(key: suggestions[1])
+                }
+                HStack(spacing: 8) {
+                    Suggestion(key: suggestions[2])
+                    Suggestion(key: suggestions[3])
+                }
+            }.fillWidth().margin(top: 12)
+            Spacer()
+        }.frame(width: 640).fillHeight()
+        Spacer()
+        }.fillWidth().fillHeight()
+    }.background(cPage).cornerRadius(14).border(cLine, 1).clip().fillWidth().fillHeight()
+}.padding(top: 6, trailing: 6, bottom: 6).background(cCanvas).fillWidth().fillHeight()

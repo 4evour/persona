@@ -1,0 +1,64 @@
+test "picks the first online computer and the folder its newest Agent ran in" {
+    handle("appear")
+    advance(20)
+    expect(state("mid") == "server")
+    expect(state("cwd") == "/home/me/shop-api")
+    expect(element("machine-server").exists && element("machine-nas").exists)
+}
+
+test "another computer brings its own last folder; an offline one cannot be picked" {
+    handle("appear")
+    advance(20)
+    tap("machine-laptop")
+    expect(state("mid") == "laptop" && state("cwd") == "/Users/me/code/weather")
+    tap("machine-nas")
+    expect(state("mid") == "laptop")
+}
+
+test "start sends the computer, folder and first message and opens the new session" {
+    handle("appear")
+    advance(20)
+    type("prompt", "Run the tests")
+    tap("start")
+    advance(10)
+    expectCall("hub.post", args: ["/api/v1/sessions", ["machine_id": "server", "cwd": "/home/me/shop-api", "prompt": "Run the tests"]], count: 1)
+    expectCall("app.open", args: ["/s/server/s-new"], count: 1)
+}
+
+test "the first message is optional" {
+    handle("appear")
+    advance(20)
+    tap("start")
+    advance(10)
+    expectCall("hub.post", args: ["/api/v1/sessions", ["machine_id": "server", "cwd": "/home/me/shop-api"]], count: 1)
+}
+
+test "a preset computer and folder are kept" {
+    scenario("preset")
+    expect(state("mid") == "laptop" && state("cwd") == "/Users/me/code/app")
+}
+
+test "no folder, no start" {
+    handle("appear")
+    advance(20)
+    set(cwd: "  ")
+    expect(element("start").disabled && element("blocked").exists)
+}
+
+test "no computers says so" {
+    scenario("empty")
+    expect(element("no-computer").exists && element("start").disabled)
+}
+
+test "a refused start says why and stays" {
+    scenario("refused")
+    expect(element("error").exists)
+    expectCall("app.open", count: 0)
+}
+
+test "cancel goes back to the Agents list" {
+    handle("appear")
+    advance(20)
+    tap("cancel")
+    expectCall("app.open", args: ["/agents"], count: 1)
+}

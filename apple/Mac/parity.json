@@ -78,8 +78,9 @@
       "note": "Assistant chats, their transcript (the session's text items) and composer are native; attachments, voice, tool views and the hub feed open on the web."
     },
     "persona-new": {
-      "status": "web",
-      "note": "New chat starts in the web composer until the native composer can create a conversation."
+      "status": "native",
+      "screen": "persona-new",
+      "note": "The greeting, the composer and the suggestions; the first message starts the chat (POST /api/v1/assistant/conversations) and opens it. Attachments, voice, the model pick and the usage chart open on the web."
     },
     "profile": {
       "status": "web",
@@ -203,6 +204,11 @@
       "status": "native",
       "screen": "sidebar",
       "note": "The web sidebar's layout: assistant header, Overview / Inbox / To-dos, More (its web-only pages open in the browser), Persona chats with the recent-chat card, Agents grouped by to-do with state filters, History."
+    },
+    "agent-new": {
+      "status": "native",
+      "screen": "agent-new",
+      "note": "The web's New agent dialog (no web path; the Mac's /agents/new, from the sidebar's Agents +): first message, computer and folder, started with POST /api/v1/sessions. Pictures, project documents, the model and the advanced options stay on the web."
     },
     "island": {
       "status": "native",
