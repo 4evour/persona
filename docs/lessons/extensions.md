@@ -5,6 +5,10 @@
   inherit that status. Test stricter page confirmation through installation too: an exact digest comparison
   after download can accidentally block an upgrade the marketplace correctly classified as safe.
 
+- A protected drawing must reach cache eviction even when a draft or a pushed page prevents saving (#31301).
+  Check both page indexes and watch writes, not just the final storage contents. A later cacheable redraw must
+  not inherit loaded diff lines from a protected drawing.
+
 - A provider's meeting switch is a view of Recording settings, not an extension preference (#30994). Keep it out of
   configuration, credential checks and program initialization. Test a stale settings save and a different provider
   selected elsewhere. Check consent again after reading sealed data: a key read can finish after a grant is revoked.

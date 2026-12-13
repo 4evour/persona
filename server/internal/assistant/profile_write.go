@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/convtags"
 	"github.com/nwverse/persona/server/internal/assistant/integrationscompat"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
@@ -35,6 +36,11 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	response := func() assistantView {
+		out := s.view(ctx, false)
+		out.ConversationPinsSupported = convpins.Supported(r, settings.Conditional(s.store()))
+		return out
+	}
 	var in struct {
 		Settings
 		ExpectedUILabs               map[string]*bool                  `json:"expected_ui_labs"`
@@ -51,6 +57,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		ExpectedTimelineHighlights   *bool                             `json:"expected_timeline_highlights"`
 		ExpectedReadableWorkRows     *bool                             `json:"expected_readable_work_rows"`
 		ExpectedCollaborationRoles   *bool                             `json:"expected_collaboration_roles"`
+		ExpectedCoveredByTask        *bool                             `json:"expected_covered_by_task"`
 		ExpectedVisualAnswersDensity *string                           `json:"expected_visual_answers_density"`
 		ExpectedIntelligentUIV1      *bool                             `json:"expected_intelligent_ui_v1"`
 		ExpectedVisualAnswersLane2B  *bool                             `json:"expected_visual_answers_lane2b"`
@@ -88,9 +95,10 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, http.StatusBadRequest, err)
 		return
 	}
+	in.PinnedConversations = nil
 	if jsonHasKey(raw, "conversation_groups") && settings.Conditional(s.store()) {
 		if s.tagEditor().PutLegacyGroupList(w, r, raw, s.prefs.profile.Expire) {
-			apierr.WriteJSON(w, s.view(ctx, false))
+			apierr.WriteJSON(w, response())
 		}
 		return
 	}
@@ -176,7 +184,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 			if err := settings.PutLabsSeen(ctx, settingsHost{s, s}, labsSeen); err != nil {
 				writeSettingsSaveError(w, err)
 			} else {
-				apierr.WriteJSON(w, s.view(ctx, false))
+				apierr.WriteJSON(w, response())
 			}
 			return
 		}
@@ -229,6 +237,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		{in.AutopullIdleDirections, "autopull_idle_directions", "assistant-profile.bad_autopull_idle_directions"},
 		{in.AutopullReplenishIdleDirections, "autopull_replenish_idle_directions", "assistant-profile.bad_autopull_replenish_idle_directions"},
 		{in.PrioritizeOwnerRequests, "prioritize_owner_requests", "assistant-profile.bad_prioritize_owner_requests"},
+		{in.CoveredByTask, "covered_by_task", "assistant-profile.bad_covered_by_task"},
 	} {
 		if b.val == nil && !jsonHasKey(raw, b.field) {
 			continue
@@ -587,6 +596,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 			settings.BoolLock("timeline_highlights", in.TimelineHighlights, in.ExpectedTimelineHighlights, v.timelineHighlightsOn()),
 			settings.BoolLock("readable_work_rows", in.ReadableWorkRows, in.ExpectedReadableWorkRows, settings.BoolOn(v.ReadableWorkRows)),
 			settings.BoolLock("collaboration_roles", in.CollaborationRoles, in.ExpectedCollaborationRoles, v.collaborationRolesOn()),
+			settings.BoolLock("covered_by_task", in.CoveredByTask, in.ExpectedCoveredByTask, coveredByTaskOn(*v)),
 			settings.BoolLock("intelligent_ui_v1", in.IntelligentUIV1, in.ExpectedIntelligentUIV1, settings.BoolOn(v.IntelligentUIV1)),
 			settings.BoolLock("visual_answers_lane2b", in.VisualAnswersLane2B, in.ExpectedVisualAnswersLane2B, settings.BoolOn(v.VisualAnswersLane2B)),
 			settings.BoolLock("health_strength_atlas", in.HealthStrengthAtlas, in.ExpectedHealthStrengthAtlas, settings.BoolOn(v.HealthStrengthAtlas)),
@@ -722,6 +732,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 			settings.CopyBool(&v.AutopullIdleDirections, in.AutopullIdleDirections),
 			settings.CopyBool(&v.AutopullReplenishIdleDirections, in.AutopullReplenishIdleDirections),
 			settings.CopyBool(&v.PrioritizeOwnerRequests, in.PrioritizeOwnerRequests),
+			settings.CopyBool(&v.CoveredByTask, in.CoveredByTask),
 		)
 		if in.SentinelRecoveryMaxNudges != nil {
 			n := *in.SentinelRecoveryMaxNudges
@@ -804,7 +815,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 			v.ConversationGroups = conversationGroups
 		}
 		if in.LeaderOrder != nil {
-			reordered := reorderLeaders(v.Leaders, leaderOrder)
+			reordered := convpins.ReorderLeaders(v.Leaders, leaderOrder)
 			if !slices.Equal(v.Leaders, reordered) {
 				v.Leaders = reordered
 				leadersReordered = true
@@ -1085,7 +1096,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	out := s.view(ctx, false)
+	out := response()
 	if notice := settings.OrchestrationPolicyNotice(in.OrchestrationPolicyRaw); notice != "" {
 		out.OrchestrationPolicyNotice = notice // model_led was written and saved as guided: the client tells the owner once
 	}
