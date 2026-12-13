@@ -114,8 +114,8 @@ func TestAgyIdleAutoCompactSweepTaskAgentAndAssistant(t *testing.T) {
 		if err := json.Unmarshal(raw, &p); err != nil {
 			t.Fatal(err)
 		}
-		if p["text"] != "/compact" {
-			t.Fatalf("expected /compact, got %v", p)
+		if p["text"] != "/compact" || p["silent_compaction"] != true {
+			t.Fatalf("expected silent /compact, got %v", p)
 		}
 		switch p["session_id"] {
 		case assistantID:
@@ -349,6 +349,56 @@ func TestAgyIdleAutoCompactWaitsForInFlightSweepBeforeAssistantInput(t *testing.
 	}
 }
 
+func TestAgySilentCompactionCheckpointAllowsInputWithoutSettling(t *testing.T) {
+	n, companion, _ := runtimeCompactFixture(t)
+	id := runtimeCompactTestID
+	row, host, _ := n.runtimes.rowOf(id)
+	row.Status, row.LastText = proto.StatusDone, "Business reply"
+	row.UpdatedAt = time.Now().UTC().Add(-time.Hour)
+	before := row.UpdatedAt
+	n.runtimes.setSessions(host, []proto.Session{row})
+	unlock := n.typing.lock(id)
+	compact, err := n.startRuntimeCompactionLocked(t.Context(), host, id, true, true, false)
+	unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	row.Compaction = &proto.Compaction{State: proto.CompactionRunning, StartedAt: time.Now().Add(-35 * time.Second)}
+	row.Status, row.Rev, row.UpdatedAt = proto.StatusWorking, 2, row.Compaction.StartedAt
+	n.runtimes.setSessions(host, []proto.Session{row})
+	row.Status, row.Rev = proto.StatusDone, 3 // The checkpoint alone can look idle.
+	n.runtimes.setSessions(host, []proto.Session{row})
+	if err := companion.peer.Notify("session.compaction.checkpoint", map[string]any{"session_id": id}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if err := n.agyIdleCompactBeforeInput(ctx, host, id, "follow-up", nil, true, false); err != nil {
+		t.Fatalf("input still blocked after checkpoint: %v", err)
+	}
+	row.Status, row.Rev, row.UpdatedAt, row.LastText = proto.StatusWorking, 6, time.Now().UTC(), "Context compacted"
+	n.runtimes.setSessions(host, []proto.Session{row})
+	if got := listed(t, n)[id]; !n.runtimes.compacting(id) || got.Status != proto.StatusDone || !got.UpdatedAt.Equal(before) || got.LastText != "Business reply" {
+		t.Fatalf("checkpoint exposed wrap-up work: %+v", got)
+	}
+	if err := companion.peer.Notify("session.compaction.settled", map[string]any{"session_id": id}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-compact.done:
+	case <-ctx.Done():
+		t.Fatal("prompt completion did not settle compaction")
+	}
+	if got := listed(t, n)[id]; got.Status != proto.StatusDone || !got.UpdatedAt.Equal(before) || got.LastText != "Business reply" {
+		t.Fatalf("settlement exposed the last working row: %+v", got)
+	}
+	row.Compaction, row.Status, row.Rev = nil, proto.StatusDone, 9
+	n.runtimes.setSessions(host, []proto.Session{row})
+	if got := listed(t, n)[id]; got.Compaction.State != proto.CompactionDone || !got.UpdatedAt.Equal(before) || got.LastText != "Business reply" {
+		t.Fatalf("final compact export replaced the preview: %+v", got)
+	}
+}
+
 func TestAgyIdleAutoCompactBeforeInputFailureStillDelivers(t *testing.T) {
 	base := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
 
@@ -544,6 +594,44 @@ func TestAgyTranscriptMapsCompactToDividerNotices(t *testing.T) {
 	usage := extractAgyUsage(steps)
 	if usage.turns != 2 || usage.compactions != 1 || usage.contextTokens != 0 {
 		t.Fatalf("extractAgyUsage = %+v", usage)
+	}
+}
+
+func TestSummarizeAgyTurnPreservesLastTextAcrossStandaloneCompact(t *testing.T) {
+	raw := strings.Join([]string{
+		`{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","status":"DONE","created_at":"2026-11-27T01:00:00Z","content":"<USER_REQUEST>\nhi\n</USER_REQUEST>"}`,
+		`{"step_index":1,"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","created_at":"2026-11-27T01:00:05Z","content":"Previous reply.","input_tokens":4000,"cache_read_tokens":246000,"output_tokens":120}`,
+		`{"step_index":2,"type":"USER_INPUT","source":"USER_EXPLICIT","status":"DONE","created_at":"2026-11-27T01:15:00Z","content":"<USER_REQUEST>\n/compact keep decisions\n</USER_REQUEST>"}`,
+		`{"step_index":3,"type":"CHECKPOINT","source":"SYSTEM","status":"DONE","created_at":"2026-11-27T01:15:10Z","content":"# Resuming","input_tokens":3800,"cache_read_tokens":250200,"output_tokens":6000}`,
+		`{"step_index":4,"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","created_at":"2026-11-27T01:15:15Z","content":"Context compaction completed.","input_tokens":1000,"cache_read_tokens":12000,"output_tokens":15}`,
+	}, "\n") + "\n"
+	steps, _ := parseAgySteps([]byte(raw), agyTestID)
+	ev := summarizeAgyTurn(steps)
+	if ev.lastText != "Previous reply." {
+		t.Fatalf("lastText = %q, want %q after standalone /compact post-checkpoint reply", ev.lastText, "Previous reply.")
+	}
+
+	// A subsequent user turn resumes normal lastText tracking.
+	nextRaw := raw + strings.Join([]string{
+		`{"step_index":5,"type":"USER_INPUT","source":"USER_EXPLICIT","status":"DONE","created_at":"2026-11-27T01:16:00Z","content":"<USER_REQUEST>\nnext\n</USER_REQUEST>"}`,
+		`{"step_index":6,"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","created_at":"2026-11-27T01:16:05Z","content":"Next reply."}`,
+	}, "\n") + "\n"
+	nextSteps, _ := parseAgySteps([]byte(nextRaw), agyTestID)
+	if ev := summarizeAgyTurn(nextSteps); ev.lastText != "Next reply." {
+		t.Fatalf("lastText after next turn = %q, want %q", ev.lastText, "Next reply.")
+	}
+
+	// Mid-turn auto-compaction (no /compact command and prior step was mid-work tool execution) still updates lastText.
+	midTurnRaw := strings.Join([]string{
+		`{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","status":"DONE","created_at":"2026-11-27T01:00:00Z","content":"<USER_REQUEST>\ndo work\n</USER_REQUEST>"}`,
+		`{"step_index":1,"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","created_at":"2026-11-27T01:00:05Z","content":"Checking","tool_calls":[{"name":"run_command","args":{"CommandLine":"ls"}}]}`,
+		`{"step_index":2,"type":"GENERIC","source":"MODEL","status":"DONE","created_at":"2026-11-27T01:00:06Z","content":"ok"}`,
+		`{"step_index":3,"type":"CHECKPOINT","source":"SYSTEM","status":"DONE","created_at":"2026-11-27T01:00:10Z","content":"# Auto"}`,
+		`{"step_index":4,"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","created_at":"2026-11-27T01:00:15Z","content":"Done after auto-compact."}`,
+	}, "\n") + "\n"
+	midSteps, _ := parseAgySteps([]byte(midTurnRaw), agyTestID)
+	if ev := summarizeAgyTurn(midSteps); ev.lastText != "Done after auto-compact." {
+		t.Fatalf("mid-turn auto-compact lastText = %q, want %q", ev.lastText, "Done after auto-compact.")
 	}
 }
 

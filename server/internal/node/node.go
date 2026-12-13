@@ -31,6 +31,7 @@ import (
 	"github.com/nwverse/persona/server/internal/imessagewire"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/node/clipshare"
+	"github.com/nwverse/persona/server/internal/node/hookreceipt"
 	"github.com/nwverse/persona/server/internal/node/hubwatch"
 	"github.com/nwverse/persona/server/internal/node/machdiag"
 	"github.com/nwverse/persona/server/internal/node/screenport"
@@ -99,6 +100,7 @@ type Node struct {
 	decided decisions
 	// questions: AskUserQuestion calls shared by the terminal and the phone (questioncalls.go).
 	questions questionCalls
+	receipts  hookreceipt.Queue
 	// closeoutBriefs: what the manager said to tell each starting session of the closeout's form (closeout_start.go).
 	closeoutBriefs closeoutBriefs
 	// desktopSeen: when someone was found attending a session in Claude's desktop app (claudedesktop_unread.go).
@@ -553,6 +555,21 @@ type Node struct {
 	larkCfg      proto.AssistantLark
 	larkCfgAt    time.Time
 	larkCfgTryAt time.Time // the last attempt to refresh it, kept even when that failed
+
+	// writeLaunchKept: the write boundary a conversation's process was started with, kept for its replacement while
+	// the node has no policy to go by (keptWriteLaunchPolicy, launchWritePolicy).
+	writeLaunchKept map[string]proto.AssistantWriteBoundary
+
+	// writeSeed is the recorded boundary this Node took at start, until a fetch replaces it (write_boundary_seed.go).
+	writeSeed writeSeedState
+
+	// writeRecordSeq is writeRecordSequence's number for this Node's last committed fetch (recordWriteBoundary).
+	writeRecordSeq int64
+
+	// larkCfgFetched says what larkCfg holds came from a fetch, this connection's or one handed over to it: only then
+	// is there anything for an invalidation to make unusable.
+	larkCfgFetched bool
+
 	// Explicit invalidation and transport replacement discard old allow rules. A pull commits only at the generation it started at.
 	larkCfgGen                uint64
 	larkWriteGeneration       int64
@@ -688,6 +705,10 @@ func New(version string) (*Node, error) {
 	// process replacement's startup mcp.json write keeps the confirmed namespace
 	// policy instead of briefly rewriting the dual legacy registration.
 	n.seedHubPersonaContracts()
+	// The write boundary last recorded on this computer, until a fetch succeeds (write_boundary_seed.go): a main
+	// conversation started before the manager answers does not start without it.
+	n.seedWriteBoundaryPolicy()
+	n.loadWriteBoundaryStarts() // and the conversations it started protected (write_boundary_starts.go)
 	if n.external, err = loadExternalAdapterRegistry(); err != nil {
 		n.logger.Printf("external adapter: configuration unavailable")
 	}
@@ -1076,17 +1097,31 @@ func (n *Node) recoverAssistantTasksAfterConfig(ctx context.Context, send func(i
 func (n *Node) recoverAssistantSend(ctx context.Context, id, text string) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
+	launcher, execution, err := n.recoveryExecution(ctx, id)
+	if err != nil {
+		return err
+	}
+	_, err = n.assistantSend(ctx, id, "", launcher, text, nil, "", "", execution)
+	return err
+}
+
+// recoveryExecution is how lost-task recovery starts conversation id: the manager's decision, or without one, the
+// stored origin and, whether it is the main conversation, startsAsMain's answer (the stored mark or the boundary kept
+// for it), so a protected main conversation is not recovered without its write boundary.
+func (n *Node) recoveryExecution(ctx context.Context, id string) (string, modelExecution, error) {
 	launcher, execution, answered := n.assistantModelDecision(ctx, id)
 	if !answered || !execution.OriginKnown {
 		st, ok := n.state.get(id)
 		if !ok || !st.OriginKnown {
-			return errors.New("manager origin attestation unavailable; lost tasks kept for retry")
+			return "", modelExecution{}, errors.New("manager origin attestation unavailable; lost tasks kept for retry")
 		}
+		execution.IsMain = n.startsAsMain(id, st.IsMain, execution, answered)
 		execution.Origin, execution.OriginKnown = st.Origin, true
+	} else if !execution.IsMain {
+		n.forgetWriteLaunchKept(id) // the manager's word that it is not the main conversation
 	}
 	execution.OriginDecisionRequired = true
-	_, err := n.assistantSend(ctx, id, "", launcher, text, nil, "", "", execution)
-	return err
+	return launcher, execution, nil
 }
 
 // writeClaudeConfig writes the files the sessions Persona starts load (hooks, MCP, skills; generatedFiles).
@@ -1349,6 +1384,8 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		CompactOrigin    string                        `json:"compact_origin,omitempty"`
 		OnlyRunning      bool                          `json:"only_running"` // assistant.compact: refuse not_running rather than start the process
 		IsMain           bool                          `json:"is_main"`
+		IncludeReference bool                          `json:"include_reference"`
+		ReferenceOnly    bool                          `json:"reference_only"`
 		SkipBackground   bool                          `json:"skip_background"`     // assistant.handoff: leave the background rounds out of the recent messages
 		MainCompact      int                           `json:"main_compact_window"` // assistant.send, session.send, assistant.warm: the main or a leader conversation's (model_config.go)
 		FollowsSetting   bool                          `json:"follows_setting"`
@@ -2047,6 +2084,8 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		}
 		if managerID != nil {
 			n.assistantManagerID.Store(managerID)
+			n.confirmWriteBoundarySeed(*managerID) // a recorded boundary of another manager is not gone by
+			n.recordHeldWriteBoundary()
 		}
 		if c.PrivateNetwork != nil && *c.PrivateNetwork {
 			stopTailcat()
@@ -2987,7 +3026,15 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 	case "assistant.compact": // the user compacting an assistant conversation, or the hub a meeting's room (assistant_compact.go)
 		return ok(n.assistantCompact(i18n.With(ctx, i18n.Lang(p.Lang)), p.SessionID, p.OnlyRunning, p.CompactOrigin))
 	case "assistant.handoff": // what a new main conversation is told about the old one
-		return n.assistantHandoff(ctx, p.SessionID, p.SkipBackground)
+		var h Handoff
+		var err error
+		if !p.ReferenceOnly {
+			h, err = n.assistantHandoff(ctx, p.SessionID, p.SkipBackground)
+		}
+		if err == nil && (p.IncludeReference || p.ReferenceOnly) {
+			h.NativeSessionID, h.TranscriptPath = n.handoffReference(p.SessionID)
+		}
+		return h, err
 	case "assistant.warm":
 		return ok(n.assistantWarm(p.Cwd, p.Launcher, (modelExecution{Source: p.ModelSource, PlanThen: p.PlanThen, EnforceReadonly: p.EnforceReadonly, Model: p.Model, Effort: p.Effort, UseEffort: p.ModelFingerprint != "", Fingerprint: p.ModelFingerprint, ProcFingerprint: p.ProcFingerprint, ConfigDir: p.ConfigDir, IsMain: p.IsMain, MainCompactWindow: p.MainCompact, Interactive: p.Interactive}).withExec(p.Exec).withSupervision(p.SupervisionInstructions).withSupervisionRole(p.SupervisionRole).withDirectLeader(p.DirectLeader).withStyle(p.StyleInstructions)))
 	case "assistant.memory":

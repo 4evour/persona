@@ -16,6 +16,8 @@ import persona.core.contracts.api.GovernanceUnsupportedException
 import persona.core.contracts.api.MemoryEdit
 import persona.core.contracts.api.NewMainResult
 import persona.core.contracts.api.RepositoryInput
+import persona.core.contracts.api.ScheduleSkipConflictException
+import persona.core.contracts.api.ScheduleSkipUnsupportedException
 import persona.core.contracts.api.ScheduledTask
 import persona.core.contracts.generated.MemoryDreamUndo
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -727,6 +729,96 @@ class AssistantManagementTest {
         }
     }
 
+    @Test fun scheduledTaskExecutionOverridesAndTaskLauncherCatalogMatchServerContract() = runBlocking {
+        MockWebServer().use { server ->
+            val api = HttpAssistantManagement(server.url("/").toString(), "test-token", OkHttpClient()) { true }
+
+            // POST task with explicit execution overrides + model_revision.
+            server.enqueue(MockResponse().setBody(
+                """{"task":{"id":"exec_1","title":"Nightly audit","prompt":"Audit repo","repeat":"daily","time":"09:00","enabled":true,"execution_machine_id":"studio","launcher":"codex","model":"gpt-5","effort":"high","cwd":"/work/repo","model_revision":1,"execution":{"machine_id":"studio","launcher":"codex","agent":"codex","model":"gpt-5","effort":"high","cwd":"/work/repo"}}}"""
+            ))
+            val created = api.saveTask(ScheduledTask(
+                title = "Nightly audit", prompt = "Audit repo", repeats = ScheduledTask.DAILY, time = "09:00", enabled = true,
+                executionMachineId = "studio", launcher = "codex", model = "gpt-5", effort = "high", cwd = "/work/repo", modelRevision = 0L,
+            ))
+            val post = server.takeRequest()
+            assertEquals("POST", post.method)
+            assertEquals("/api/v1/assistant/tasks", post.path)
+            val postBody = JsonCodec.parseToJsonElement(post.body.readUtf8()).jsonObject
+            assertEquals("studio", postBody.getValue("execution_machine_id").jsonPrimitive.content)
+            assertEquals("codex", postBody.getValue("launcher").jsonPrimitive.content)
+            assertEquals("gpt-5", postBody.getValue("model").jsonPrimitive.content)
+            assertEquals("high", postBody.getValue("effort").jsonPrimitive.content)
+            assertEquals("/work/repo", postBody.getValue("cwd").jsonPrimitive.content)
+            assertEquals(0, postBody.getValue("model_revision").jsonPrimitive.int)
+            assertFalse(postBody.containsKey("execution"))
+            assertEquals("studio", created.execution?.machineId)
+            assertEquals(1L, created.modelRevision)
+
+            // PUT clearing execution overrides sends explicit "" and current model_revision.
+            server.enqueue(MockResponse().setBody(
+                """{"task":{"id":"exec_1","title":"Nightly audit","prompt":"Audit repo","repeat":"daily","time":"09:00","enabled":true,"model_revision":2}}"""
+            ))
+            val cleared = api.saveTask(created.copy(
+                executionMachineId = "", launcher = "", model = "", effort = "", cwd = "", modelRevision = created.modelRevision,
+            ))
+            val putClear = server.takeRequest()
+            assertEquals("PUT", putClear.method)
+            assertEquals("/api/v1/assistant/tasks/exec_1", putClear.path)
+            val clearBody = JsonCodec.parseToJsonElement(putClear.body.readUtf8()).jsonObject
+            for (key in listOf("execution_machine_id", "launcher", "model", "effort", "cwd")) {
+                assertEquals("", clearBody.getValue(key).jsonPrimitive.content)
+            }
+            assertEquals(1, clearBody.getValue("model_revision").jsonPrimitive.int)
+            assertEquals(2L, cleared.modelRevision)
+
+            // PUT unrelated edit omits all execution keys for older-hub and offline-machine safety.
+            server.enqueue(MockResponse().setBody(
+                """{"task":{"id":"exec_1","title":"Renamed audit","prompt":"Audit repo","repeat":"daily","time":"09:00","enabled":true,"model_revision":2}}"""
+            ))
+            api.saveTask(cleared.copy(
+                title = "Renamed audit", executionMachineId = null, launcher = null, model = null, effort = null, cwd = null, modelRevision = null,
+            ))
+            val putUnrelated = server.takeRequest()
+            val unrelatedBody = JsonCodec.parseToJsonElement(putUnrelated.body.readUtf8()).jsonObject
+            for (key in listOf("execution_machine_id", "launcher", "model", "effort", "cwd", "model_revision")) {
+                assertFalse(unrelatedBody.containsKey(key))
+            }
+
+            // GET /api/v1/machines/{id}/launchers?purpose=task(&refresh=1)
+            server.enqueue(MockResponse().setBody(
+                """{"launchers":[{"name":"claude","display_name":"Claude Code","agent":"claude"},{"name":"codex","display_name":"Codex","agent":"codex"}],"default":{"provider":"claude","model":"sonnet","effort":"high"}}"""
+            ))
+            val catalog = api.taskLauncherList("studio", refresh = true)
+            val launchersReq = server.takeRequest()
+            assertEquals("GET", launchersReq.method)
+            assertEquals("/api/v1/machines/studio/launchers", launchersReq.requestUrl?.encodedPath)
+            assertEquals("task", launchersReq.requestUrl?.queryParameter("purpose"))
+            assertEquals("1", launchersReq.requestUrl?.queryParameter("refresh"))
+            assertEquals(listOf("claude", "codex"), catalog.launchers.map { it.name })
+            assertEquals("claude", catalog.default?.provider)
+            assertEquals("sonnet", catalog.default?.model)
+
+            // GET /api/v1/machines/{id}/launchers/{launcher}/models?purpose=assistant&refresh=1 and 404 -> null.
+            server.enqueue(MockResponse().setBody(
+                """{"agent":"codex","models":[{"id":"gpt-5","name":"GPT-5","efforts":["low","high"],"default_effort":"high"}]}"""
+            ))
+            val models = api.launcherModels("studio", "codex", refresh = true)
+            val modelsReq = server.takeRequest()
+            assertEquals("GET", modelsReq.method)
+            assertEquals("/api/v1/machines/studio/launchers/codex/models", modelsReq.requestUrl?.encodedPath)
+            assertEquals("assistant", modelsReq.requestUrl?.queryParameter("purpose"))
+            assertEquals("1", modelsReq.requestUrl?.queryParameter("refresh"))
+            assertEquals("codex", models?.agent)
+            assertEquals(listOf("low", "high"), models?.models?.single()?.efforts)
+
+            server.enqueue(MockResponse().setResponseCode(404).setBody("""{"error":"no list"}"""))
+            assertNull(api.launcherModels("studio", "codex", refresh = false))
+            val missingReq = server.takeRequest()
+            assertNull(missingReq.requestUrl?.queryParameter("refresh"))
+        }
+    }
+
     @Test fun governanceTaskTrustDirectionNotesAndRepositoriesWireContracts() = runBlocking {
         assertTrue(isCurrentAssistantPath("https://hub.invalid/api/v1/task-trust".toHttpUrl(), "GET"))
         assertTrue(isCurrentAssistantPath("https://hub.invalid/api/v1/task-trust?key=a".toHttpUrl(), "DELETE"))
@@ -815,6 +907,118 @@ class AssistantManagementTest {
             assertEquals("/api/v1/assistant/repositories/repo_2/restore", restoreReq.requestUrl?.encodedPath)
             assertEquals("""{"receipt":"rcpt_abc"}""", restoreReq.body.readUtf8())
             assertEquals("repo_2", restored.id)
+        }
+    }
+
+    @Test fun scheduledTaskSkipNextPostsDeletesAndDegradesGracefully(): Unit = runBlocking {
+        MockWebServer().use { server ->
+            val api = HttpAssistantManagement(server.url("/").toString(), "test-token", OkHttpClient()).forManager("work")
+            val due = "2099-01-01T13:23:00.123456789+08:00"
+            val token = "tok+1/abc"
+
+            server.enqueue(MockResponse().setBody(
+                """{"task":{"id":"t1","repeat":"daily","time":"09:00","enabled":true,"skip_next_at":"$due","skip_next_token":"$token"}}""",
+            ))
+            val skipped = api.skipNextTask("t1", due)
+            val post = server.takeRequest()
+            assertEquals("POST", post.method)
+            assertEquals("/api/v1/assistant/tasks/t1/skip-next", post.requestUrl?.encodedPath)
+            assertEquals("work", post.requestUrl?.queryParameter("manager"))
+            assertEquals(due, JsonCodec.parseToJsonElement(post.body.readUtf8()).jsonObject.getValue("at").jsonPrimitive.content)
+            assertEquals(due, skipped.skipNextAt)
+            assertEquals(token, skipped.skipNextToken)
+
+            server.enqueue(MockResponse().setBody(
+                """{"task":{"id":"t1","repeat":"daily","time":"09:00","enabled":true,"can_skip_next":true,"next_run":"$due"}}""",
+            ))
+            val restored = api.clearSkipNextTask("t1", due, token)
+            val delete = server.takeRequest()
+            assertEquals("DELETE", delete.method)
+            assertEquals("/api/v1/assistant/tasks/t1/skip-next", delete.requestUrl?.encodedPath)
+            assertEquals(due, delete.requestUrl?.queryParameter("at"))
+            assertEquals(token, delete.requestUrl?.queryParameter("token"))
+            assertEquals("work", delete.requestUrl?.queryParameter("manager"))
+            assertNull(restored.skipNextAt)
+            assertTrue(restored.canSkipNext)
+
+            // Older hubs returning 404, 405, or 501 degrade to ScheduleSkipUnsupportedException.
+            for (status in listOf(404, 405, 501)) {
+                server.enqueue(MockResponse().setResponseCode(status).setBody("""{"error":"unsupported"}"""))
+                assertTrue(
+                    "POST $status should map to ScheduleSkipUnsupportedException",
+                    runCatching { api.skipNextTask("t1", due) }.exceptionOrNull() is ScheduleSkipUnsupportedException,
+                )
+                server.takeRequest()
+
+                server.enqueue(MockResponse().setResponseCode(status).setBody("""{"error":"unsupported"}"""))
+                assertTrue(
+                    "DELETE $status should map to ScheduleSkipUnsupportedException",
+                    runCatching { api.clearSkipNextTask("t1", due, token) }.exceptionOrNull() is ScheduleSkipUnsupportedException,
+                )
+                server.takeRequest()
+            }
+
+            // 409 schedule_skip_changed maps to ScheduleSkipConflictException.
+            server.enqueue(MockResponse().setResponseCode(409).setBody("""{"code":"schedule_skip_changed","error":"Schedule changed"}"""))
+            assertTrue(runCatching { api.skipNextTask("t1", due) }.exceptionOrNull() is ScheduleSkipConflictException)
+            server.takeRequest()
+
+            server.enqueue(MockResponse().setResponseCode(409).setBody("""{"code":"schedule_skip_changed","error":"Schedule changed"}"""))
+            assertTrue(runCatching { api.clearSkipNextTask("t1", due, token) }.exceptionOrNull() is ScheduleSkipConflictException)
+            server.takeRequest()
+
+            // Server 503 remains a HubFailure.
+            server.enqueue(MockResponse().setResponseCode(503).setBody("""{"error":"storage unavailable"}"""))
+            val failure = runCatching { api.skipNextTask("t1", due) }.exceptionOrNull() as HubFailure
+            assertEquals(503, failure.status)
+            server.takeRequest()
+        }
+    }
+
+    @Test fun scheduledTaskContinuitySaveSendsSparsePayloadAndClearsStateText(): Unit = runBlocking {
+        MockWebServer().use { server ->
+            val api = HttpAssistantManagement(server.url("/").toString(), "test-token", OkHttpClient())
+            server.enqueue(MockResponse().setBody(
+                """{"task":{"id":"t1","repeat":"daily","time":"09:00","enabled":true,"fresh_each_run":true,"state_note":{"text":"cursor=1","revision":1,"updated_at":"2099-01-01T00:00:00Z"}}}""",
+            ))
+            val created = api.saveTask(
+                ScheduledTask(
+                    title = "Patrol",
+                    prompt = "Check queue",
+                    repeats = ScheduledTask.DAILY,
+                    time = "09:00",
+                    enabled = true,
+                    freshEachRun = true,
+                    stateText = "cursor=1",
+                ),
+            )
+            val createBody = JsonCodec.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+            assertEquals(true, createBody["fresh_each_run"]?.jsonPrimitive?.boolean)
+            assertEquals("cursor=1", createBody["state_text"]?.jsonPrimitive?.content)
+            assertFalse(createBody.containsKey("state_revision"))
+            assertFalse(createBody.containsKey("state_note"))
+            assertEquals("cursor=1", created.stateNote?.text)
+            assertEquals(1L, created.stateNote?.revision)
+
+            server.enqueue(MockResponse().setBody(
+                """{"task":{"id":"t1","repeat":"daily","time":"09:00","enabled":true,"fresh_each_run":false,"state_note":{"text":"","revision":2,"updated_at":"2099-01-01T01:00:00Z"}}}""",
+            ))
+            api.saveTask(created.copy(freshEachRun = false, stateText = "", stateRevision = 1L))
+            val clearBody = JsonCodec.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+            assertEquals(false, clearBody["fresh_each_run"]?.jsonPrimitive?.boolean)
+            assertEquals("", clearBody["state_text"]?.jsonPrimitive?.content)
+            assertEquals("1", clearBody["state_revision"]?.jsonPrimitive?.content)
+            assertFalse(clearBody.containsKey("state_note"))
+
+            server.enqueue(MockResponse().setBody(
+                """{"task":{"id":"t1","repeat":"daily","time":"09:00","enabled":true}}""",
+            ))
+            api.saveTask(created.copy(freshEachRun = null, stateText = null, stateRevision = null))
+            val sparseBody = JsonCodec.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+            assertFalse(sparseBody.containsKey("fresh_each_run"))
+            assertFalse(sparseBody.containsKey("state_text"))
+            assertFalse(sparseBody.containsKey("state_revision"))
+            assertFalse(sparseBody.containsKey("state_note"))
         }
     }
 }

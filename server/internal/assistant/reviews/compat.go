@@ -1,3 +1,4 @@
+//persona:layer application
 package reviews
 
 import (
@@ -19,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/builtinext"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/extmgr/storage"
@@ -32,9 +34,15 @@ const (
 	weeklySettingsPath = "/api/v1/weekly-review/settings"
 )
 
-type WeeklyCompat struct{ host *extmgr.Manager }
+type InstallationHost interface {
+	Available() bool
+	BuiltinInstallation(context.Context, string) (extmgr.Installation, error)
+	CapabilityExtensions(context.Context) ([]assistantwire.IntegrationExtensionRead, error)
+}
 
-func NewWeeklyCompat(host *extmgr.Manager) WeeklyCompat { return WeeklyCompat{host: host} }
+type WeeklyCompat struct{ host InstallationHost }
+
+func NewWeeklyCompat(host InstallationHost) WeeklyCompat { return WeeklyCompat{host: host} }
 
 func (bridge WeeklyCompat) Enabled(ctx context.Context) bool {
 	if bridge.host == nil || !bridge.host.Available() {
@@ -60,6 +68,18 @@ func BindWeekly(resolve func() WeeklyCompat, register func(string, http.HandlerF
 	}
 }
 
+func weeklyCallerAllowed(req *http.Request) bool {
+	if len(req.Header.Values(assistantwire.RoleHeader)) != 1 || len(req.Header.Values(assistantwire.ExtensionHeader)) != 0 || len(req.Header.Values(assistantwire.DeviceIDHeader)) > 1 {
+		return false
+	}
+	device := strings.TrimSpace(req.Header.Get(assistantwire.DeviceIDHeader))
+	if strings.HasPrefix(device, "extension:") || strings.Contains(device, ",") {
+		return false
+	}
+	role := strings.TrimSpace(req.Header.Get(assistantwire.RoleHeader))
+	return role == "full" || role == "answer" && (req.Method == http.MethodGet || req.Method == http.MethodHead)
+}
+
 func (bridge WeeklyCompat) forward(out http.ResponseWriter, req *http.Request, route string) error {
 	if bridge.host == nil {
 		return storage.ErrUnavailable
@@ -80,13 +100,9 @@ func (bridge WeeklyCompat) forward(out http.ResponseWriter, req *http.Request, r
 		}
 		return nil
 	}
-	if req.Method == http.MethodPost || req.Method == http.MethodPut {
-		roles := req.Header.Values(assistantwire.RoleHeader)
-		forbidden := req.Header.Get(assistantwire.ExtensionHeader) != "" || len(roles) > 0 && (len(roles) != 1 || strings.TrimSpace(roles[0]) != "full")
-		if forbidden || route == assistantwire.WeeklyReviewMeetingRoute && !extmgr.OwnerAppointmentRequest(req) {
-			apierr.Write(out, http.StatusForbidden, i18n.Err("http-status.forbidden"))
-			return nil
-		}
+	if !weeklyCallerAllowed(req) || route == assistantwire.WeeklyReviewMeetingRoute && !extmgr.OwnerAppointmentRequest(req) {
+		apierr.Write(out, http.StatusForbidden, i18n.Err("http-status.forbidden"))
+		return nil
 	}
 	_, path, _ := strings.Cut(route, " ")
 	if strings.Contains(path, "{id}") {
@@ -151,7 +167,17 @@ type ownerPick struct {
 	Approval wire.AppointmentApprovalID `json:"approval_id,omitempty"`
 }
 
-func dispatchReview(out http.ResponseWriter, req *http.Request, slot extmgr.Installation, path string, data []byte) error {
+type appointmentReader interface {
+	Appointment(context.Context, wire.AppointmentRef) (db.TodoAppointment, error)
+}
+
+type reviewDispatcher interface {
+	appointmentReader
+	AppointmentRevision() db.AppointmentRevision
+	Dispatch(http.ResponseWriter, *http.Request, string) error
+}
+
+func dispatchReview(out http.ResponseWriter, req *http.Request, slot reviewDispatcher, path string, data []byte) error {
 	var pick ownerPick
 	if req.Method == http.MethodPost {
 		decoder := json.NewDecoder(bytes.NewReader(data))
@@ -228,7 +254,7 @@ func dispatchReview(out http.ResponseWriter, req *http.Request, slot extmgr.Inst
 	}
 }
 
-func projectReview(out http.ResponseWriter, req *http.Request, slot extmgr.Installation, raw []byte) error {
+func projectReview(out http.ResponseWriter, req *http.Request, slot appointmentReader, raw []byte) error {
 	var result struct {
 		assistantwire.WeeklyReview
 		Meeting *struct {
@@ -270,6 +296,10 @@ func readBlobReference(data []byte) (string, int, error) {
 type archiveRead func(context.Context, string, func([]byte) (string, int, error)) ([]byte, error)
 
 func archive(out http.ResponseWriter, req *http.Request, load archiveRead) error {
+	if !weeklyCallerAllowed(req) {
+		apierr.Write(out, http.StatusForbidden, i18n.Err("http-status.forbidden"))
+		return nil
+	}
 	id := assistantwire.WeeklyReviewID(req.PathValue("id"))
 	if id == "" {
 		list := assistantwire.WeeklyReviewList{Reviews: []assistantwire.WeeklyReviewSummary{}}
@@ -345,9 +375,13 @@ func describeSetting(lang i18n.Lang, value assistantwire.WeeklyReviewSettings) s
 	})
 }
 
+type settingsCaller interface {
+	CallJSON(context.Context, string, string, json.RawMessage, string, any) (string, error)
+}
+
 type weeklyChange struct {
 	weeklyPreview
-	slot     extmgr.Installation
+	slot     settingsCaller
 	revision string
 }
 

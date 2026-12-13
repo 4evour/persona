@@ -343,7 +343,7 @@ function parsePublicMessages(rawList: Object | undefined): PublicShareMessage[] 
     out.push({
       message_id: id,
       role: roleRaw === 'user' || roleRaw === 'system' ? roleRaw : 'assistant',
-      text: readText(rec, 'text'),
+      text: typeof rec['text'] === 'string' ? rec['text'] as string : '',
       created_at: readText(rec, 'created_at') || undefined,
       selectable: rec['selectable'] === undefined ? true : readBool(rec, 'selectable', true),
       execution: execs.length ? execs : undefined
@@ -505,7 +505,7 @@ export function buildSharePreviewPayload(opts: {
   const payload: Record<string, Object> = {
     operation: opts.operation,
     include_future: opts.includeFuture,
-    show_tools: opts.targetKind === 'assistant' ? false : opts.showTools
+    show_tools: opts.showTools
   };
   // Update previews resolve the sealed speaker and messages from this exact share version.
   if (opts.operation === 'update') {
@@ -543,12 +543,12 @@ export function isWideningShareEdit(opts: {
   readonly expiresAt?: string;
 }): boolean {
   if (opts.replacingSelection) return true;
-  if (opts.targetKind !== 'assistant' && opts.showTools && !opts.target.show_tools) return true;
+  if (opts.showTools && !opts.target.show_tools) return true;
   if (opts.includeFuture && (!opts.target.include_future || opts.target.publication_status === 'paused')) return true;
   if (opts.expiresAt && opts.target.expires_at) {
     const nextMs = Date.parse(opts.expiresAt);
     const prevMs = Date.parse(opts.target.expires_at);
-    if (Number.isFinite(nextMs) && Number.isFinite(prevMs) && nextMs > prevMs + 1000) return true;
+    if (Number.isFinite(nextMs) && Number.isFinite(prevMs) && nextMs > prevMs) return true;
   }
   return false;
 }
@@ -572,7 +572,7 @@ export function buildSharePatchPayload(opts: {
   const payload: Record<string, Object> = {
     expected_revision: opts.expectedRevision,
     include_future: opts.includeFuture,
-    show_tools: opts.targetKind === 'assistant' ? false : opts.showTools
+    show_tools: opts.showTools
   };
   if (opts.openAt) {
     payload['open_at'] = normalizeShareOpenAt(opts.openAt);
@@ -637,7 +637,7 @@ export function buildShareCreatePayload(opts: {
     snapshot_version: opts.snapshotVersion,
     selection: selectionPayload as Object,
     include_future: opts.includeFuture,
-    show_tools: opts.targetKind === 'assistant' ? false : opts.showTools,
+    show_tools: opts.showTools,
     open_at: normalizeShareOpenAt(opts.openAt),
     expires_in_days: opts.expiresInDays
   };
@@ -1061,61 +1061,13 @@ export function sanitizeShareMarkdown(markdown: string): string {
   return out.join('\n');
 }
 
-function stripFencedCodeBlocks(text: string): string {
-  const lines = (text || '').replace(/\r\n?/g, '\n').split('\n');
-  const out: string[] = [];
-  let activeFence: string | null = null;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const trimmed = line.trim();
-    if (activeFence !== null) {
-      if (isFenceClosing(activeFence, trimmed)) activeFence = null;
-      continue;
-    }
-    const opened = parseFenceOpening(trimmed);
-    if (opened) {
-      activeFence = opened.marker;
-      continue;
-    }
-    out.push(line);
-  }
-  return out.join('\n');
-}
-
-function stripShareBlockPrefix(line: string): string {
-  return line
-    .trim()
-    .replace(/^>+\s*/, '')
-    .replace(/^#{1,6}\s+/, '')
-    .replace(/^(?:[-*+]|\d+[.)])\s+/, '')
-    .trim();
-}
-
+// Limit the rendered height instead of deleting Markdown, list numbers or path characters.
 export function compactShareSnippet(text: string): string {
-  let working = stripFencedCodeBlocks(text);
-  working = sanitizeShareMarkdown(working)
-    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1')
-    .replace(/`([^`]*)`/g, '$1')
-    .replace(/[*_~]+/g, '')
-    .replace(/^>+\s*/gm, '')
-    .replace(/^#{1,6}\s+/gm, '')
-    .replace(/^(?:[-*+]|\d+[.)])\s+/gm, '');
-  return working.replace(/\s+/g, ' ').trim();
+  return text;
 }
 
-/**
- * Shortens long multi-block messages for compact selectable rows while preserving safe inline
- * Markdown and stripping leading block markers (`#`, `>`, list markers) before joining lines.
- */
-export function compactShareExcerpt(text: string, maxChars: number = 240): string {
-  const withoutFences = stripFencedCodeBlocks(text);
-  const lines = withoutFences
-    .split('\n')
-    .map((line: string) => stripShareBlockPrefix(line))
-    .filter((line: string) => !!line);
-  const joined = sanitizeShareMarkdown(lines.slice(0, 2).join(' '));
-  if (joined.length <= maxChars) return joined;
-  return joined.slice(0, maxChars).trim() + '…';
+export function compactShareExcerpt(text: string): string {
+  return sanitizeShareMarkdown(text);
 }
 
 function parseErrorBodyRecord(rawBody: string): Record<string, Object> {
@@ -1414,4 +1366,185 @@ export function redactedCreateSummary(shareId: string | undefined, url: string |
   const id = (shareId || '').trim() || 'share';
   const hasUrl = !!(url || '').trim();
   return `Share(${id}, url=${hasUrl ? '<redacted>' : '<empty>'})`;
+}
+
+export const SHARING_SITE_PATH: string = '/api/v1/sharing/site';
+
+export interface SharingSite {
+  readonly origin: string;
+  readonly defaultOrigin: string;
+  readonly privateNetwork: boolean;
+  readonly ready: boolean;
+  readonly canEdit: boolean;
+  readonly http: boolean;
+  readonly reason: string;
+  readonly source: string;
+}
+
+export interface ShareRequirement {
+  code: string;
+}
+
+export interface ShareOpening {
+  catalog?: ShareCatalog;
+  shares: ShareMetadata[];
+  site?: SharingSite;
+  missing: ShareRequirement[];
+}
+
+export function sharingSiteHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {};
+  // This setting belongs to the whole Hub. The transport consumes this empty override locally.
+  headers['X-Persona-Manager'] = '';
+  return headers;
+}
+
+// A sharing site is an origin, not a page URL. Keep this separate from the
+// public /share/... link check, which also works for a same-origin link.
+function validSharingOrigin(origin: string): boolean {
+  const match = /^https?:\/\/([a-z0-9.-]+|\[[a-f0-9:.]+\])(?::(\d{1,5}))?$/i.exec(origin);
+  return !!match && isSafeShareLink(origin) && !match[1].includes('..') &&
+    (!match[2] || (Number(match[2]) > 0 && Number(match[2]) <= 65535));
+}
+
+// Check the typed and normalized hostname before suggesting a connection.
+// The Hub decides whether it can serve the address.
+export function isPublicSharingHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (host.includes(':')) {
+    // Only offer global unicast IPv6. This excludes mapped IPv4 and scoped addresses.
+    return /^[23][0-9a-f]{3}:[0-9a-f:]+$/.test(host);
+  }
+  if (!host.includes('.') || host.length > 253 || host.split('.').some((part: string) =>
+    !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part))) return false;
+  if (/^[0-9.]+$/.test(host)) {
+    const parts = host.split('.');
+    if (parts.length !== 4 || parts.some((part: string) => Number(part) > 255 || String(Number(part)) !== part)) return false;
+    const a = Number(parts[0]), b = Number(parts[1]);
+    return a > 0 && a < 224 && a !== 10 && a !== 127 && !(a === 100 && b >= 64 && b <= 127) &&
+      !(a === 169 && b === 254) && !(a === 172 && b >= 16 && b <= 31) && !(a === 192 && b === 168);
+  }
+  return !/\.(?:localhost|local|home\.arpa|internal|lan|localdomain|invalid|[0-9]+|0x[a-f0-9]+)$/.test(host);
+}
+
+export function sharingAddressLabel(site: SharingSite): string {
+  if (site.source === 'default') return 'sharing_address_default';
+  return site.origin === site.defaultOrigin ? 'sharing_address_hub' : 'sharing_address_custom';
+}
+
+export function parseSharingSite(raw: Record<string, Object>): SharingSite | undefined {
+  const origin = readText(raw, 'origin');
+  const ready = readBool(raw, 'ready');
+  if (typeof raw['ready'] !== 'boolean' || typeof raw['origin'] !== 'string' ||
+    typeof raw['can_edit'] !== 'boolean' || (ready && !origin) || (!!origin && !validSharingOrigin(origin))) return undefined;
+  const fallback = readText(raw, 'default_origin');
+  const defaultOrigin = validSharingOrigin(fallback) ? fallback : '';
+  const privateNetwork = readBool(raw, 'private_network');
+  const source = readText(raw, 'source');
+  const reason = readText(raw, 'reason');
+  return { origin, defaultOrigin, privateNetwork, source, ready, reason,
+    canEdit: readBool(raw, 'can_edit') && source !== 'config' && !reason,
+    http: readBool(raw, 'http') || /^http:\/\//i.test(origin) };
+}
+
+export function shareSiteError(code: string): string {
+  switch (code) {
+    case 'site_invalid': return 'sharing_address_invalid';
+    case 'site_same_as_app': return 'sharing_address_same';
+    case 'site_conflict': return 'sharing_address_conflict';
+    case 'site_private_address': return 'sharing_address_public';
+    case 'site_private_network': case 'private_network': return 'sharing_address_private';
+    case 'site_member_hub': case 'member_hub': return 'sharing_address_member';
+    case 'site_config': case 'config': return 'sharing_address_config';
+    case 'site_needs_admin': case 'needs_admin': case 'owner_enrollment_required': return 'sharing_address_admin';
+    default: return 'sharing_address_failed';
+  }
+}
+
+export function copyableShareUrl(raw: string | undefined, status: string): string {
+  const value = (raw || '').trim();
+  const match = /^(.+)\/share\/[A-Za-z0-9_-]{64}$/.exec(value);
+  return status === 'active' && match && validSharingOrigin(match[1]) ? value : '';
+}
+
+export function shareExpiry(createdAt: string, days: number, now: number = Date.now()): string {
+  const created = Date.parse(createdAt);
+  const deadline = now + days * 86400000;
+  if (![1, 3, 7, 30].includes(days) || !Number.isFinite(created) || !Number.isFinite(deadline) ||
+    deadline > created + 30 * 86400000) return '';
+  return new Date(deadline).toISOString();
+}
+
+export function shareRequirement(code: string, claimable: boolean = false): string {
+  switch (code) {
+    case 'owner_enrollment_required': return 'device';
+    case 'ownership_unbound': return claimable ? 'claim' : 'ownership';
+    case 'manager_owner_unbound': case 'not_owner': return 'ownership';
+    case 'public_origin_unavailable': return 'site';
+    case 'machine_offline': return 'offline';
+    case 'node_outdated': case 'manager_unsupported': case 'hub_outdated': return 'update';
+    case 'empty_after_filter': return 'empty';
+    case 'conversation_archived': return 'archived';
+    case 'source_limit': return 'limit';
+    case 'source_incomplete': return 'incomplete';
+    case 'source_unsupported': case 'mesh_machine_unsupported': case 'conversation_cleared': return 'unsupported';
+    case 'snapshot_expired': case 'stale_snapshot': return 'stale';
+    default: return '';
+  }
+}
+
+interface SharingRead {
+  value?: Record<string, Object>;
+  error?: string;
+  unavailable?: boolean;
+}
+type SharingReader = (path: string, site: boolean) => Promise<Record<string, Object>>;
+
+async function readSharePart(read: SharingReader, path: string, site: boolean, assistant: boolean): Promise<SharingRead> {
+  try {
+    return { value: await read(path, site) };
+  } catch (error) {
+    const err = error as Object;
+    return { error: mapShareHttpCode(err, assistant), unavailable: site && isMissingShareEndpointError(err) };
+  }
+}
+
+export function shareSnapshotProblem(catalog: ShareCatalog): string {
+  if (!catalog.complete || !catalog.snapshot_id || !catalog.snapshot_version) return 'incomplete';
+  const until = Date.parse(catalog.expires_at);
+  if (!Number.isFinite(until) || until <= Date.now()) return 'stale';
+  return '';
+}
+
+// Keep the three outcomes independent. A device awaiting approval may also need an address,
+// and a missing computer must never hide links the owner may wish to stop.
+export async function readShareOpening(kind: ShareTargetKind, machine: string, session: string,
+  read: SharingReader): Promise<ShareOpening> {
+  const assistant = kind === 'assistant';
+  const parts = await Promise.all([
+    readSharePart(read, shareListPath(kind, machine, session), false, assistant),
+    readSharePart(read, shareCatalogPath(kind, machine, session), false, assistant),
+    readSharePart(read, SHARING_SITE_PATH, true, false)
+  ]);
+  const list = parts[0], source = parts[1], address = parts[2];
+  const shares = parseShareListResponse(list.value);
+  const catalog = source.value ? parseShareCatalog(source.value) : undefined;
+  const site = address.value ? parseSharingSite(address.value) : undefined;
+  const missing: ShareRequirement[] = [];
+  const add = (code: string): void => {
+    if (!code || missing.some((item: ShareRequirement) => item.code === code)) return;
+    const requirement: ShareRequirement = { code };
+    if (code === 'device') missing.unshift(requirement);
+    else missing.push(requirement);
+  };
+  if (list.error) add(shareRequirement(list.error) || 'links');
+  else if (!list.value || !Array.isArray(list.value['shares'])) add('links');
+  if (catalog?.can_share) add(shareSnapshotProblem(catalog));
+  else {
+    const reason = source.error || catalog?.reason || '';
+    add(shareRequirement(reason, !assistant && catalog?.can_claim === true) || 'catalog');
+  }
+  if (site && !site.ready) add(site.origin ? 'viewer' : 'site');
+  if (!site && !address.unavailable) add('site_read');
+  return { shares, catalog, site, missing };
 }

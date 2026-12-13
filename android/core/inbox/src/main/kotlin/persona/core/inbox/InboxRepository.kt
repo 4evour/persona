@@ -10,12 +10,17 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.util.UUID
+import persona.core.contracts.InboxExternalEntity
 import persona.core.contracts.InboxLinkedTask
 import persona.core.contracts.SessionKey
 import persona.core.contracts.LarkReaction
 import persona.core.contracts.api.ConnectionState
+import persona.core.contracts.api.ExternalRef
 import persona.core.contracts.api.InboxBulkAction
+import persona.core.contracts.api.InboxCreatedTask
 import persona.core.contracts.api.InboxDoneTarget
+import persona.core.contracts.api.InboxPersonalTodoCreated
+import persona.core.contracts.api.InboxTaskCandidate
 import persona.core.contracts.api.LarkMember
 import persona.core.contracts.api.LarkMention
 import persona.core.contracts.api.MailTransport
@@ -139,6 +144,45 @@ interface InboxRepository : persona.core.contracts.api.InboxRepository {
     suspend fun rebindTaskLink(itemId: String, task: InboxLinkedTask, toTaskId: String): Unit =
         throw UnsupportedOperationException("Task inbox governance unavailable")
 
+    /** Lists active tasks owned by [itemId]'s manager for Inbox link / rebind pickers. */
+    suspend fun listActiveTasks(itemId: String): List<InboxTaskCandidate> =
+        throw UnsupportedOperationException("Task inbox governance unavailable")
+
+    /**
+     * Links [itemId] to an existing task [taskId], optionally binding [entity] for continuous follow-up first,
+     * and refreshes the item projection on non-401 outcomes.
+     */
+    suspend fun linkTaskToItem(
+        itemId: String,
+        taskId: String,
+        markDone: Boolean = false,
+        forwardOnce: Boolean = false,
+        entity: InboxExternalEntity? = null,
+    ): Unit = throw UnsupportedOperationException("Task inbox governance unavailable")
+
+    /** Creates a new task linked to [itemId] and refreshes the item projection on non-401 outcomes. */
+    suspend fun createTaskFromItem(
+        itemId: String,
+        title: String,
+        notes: String? = null,
+        directionId: String? = null,
+        partOf: String? = null,
+        markDone: Boolean = false,
+        bindEntity: ExternalRef? = null,
+    ): InboxCreatedTask = throw UnsupportedOperationException("Task inbox governance unavailable")
+
+    /** Creates a personal to-do from an open inbox item and refreshes the item projection; null when skipped. */
+    suspend fun createPersonalTodoFromItem(
+        itemId: String,
+        title: String? = null,
+        dueAt: String? = null,
+        dueDate: String? = null,
+        section: String? = null,
+    ): InboxPersonalTodoCreated? = throw UnsupportedOperationException("Personal to-do creation unavailable")
+
+    /** Lists existing custom section names for Personal To-dos on [itemId]'s manager (empty when unsupported). */
+    suspend fun listPersonalTodoSections(itemId: String): List<String> = emptyList()
+
     /** "Hand to AI": the item as context with what to do, queued for Persona's main conversation or a running Agent. */
     suspend fun handOff(request: InboxHandOffRequest): SessionKey? = error("交给 AI 尚未接入") // i18n-ignore: developer error for a repository without the hub
     fun replyUpdates(target: ReplyTarget): Flow<Unit> = kotlinx.coroutines.flow.emptyFlow()
@@ -191,6 +235,16 @@ interface InboxRepository : persona.core.contracts.api.InboxRepository {
 
     /** Download authenticated media and return a content URI suitable for a read grant. */
     suspend fun downloadFile(file: LarkPart.File): String
+
+    /**
+     * Uploads one image or file attachment to a Feishu conversation (`POST /api/v1/lark/conversations/{feed}/images` or `/files`).
+     * Returns the server receipt (`messageId` may be null for accepted file uploads).
+     */
+    suspend fun sendLarkAttachment(
+        feedId: String,
+        upload: persona.core.contracts.api.LarkAttachmentUpload,
+    ): persona.core.contracts.api.LarkAttachmentReceipt =
+        throw UnsupportedOperationException("Lark attachments unavailable")
 
     /** A Moments post, read through [manager] (the chat or item its link was opened from; the default's, or null, names none). */
     suspend fun momentsPost(postId: String, manager: String? = null): persona.core.contracts.LarkMomentsPost = error("Moments post unavailable")

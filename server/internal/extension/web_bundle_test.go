@@ -332,21 +332,21 @@ func TestWebBundleScanFindings(t *testing.T) {
 <form action="//example.com"><input type=PASSWORD autocomplete="section-payment cc-number"></form></body></html>`
 	const art = `<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg>`
 	const app = `new Function("return 0"); WebAssembly.validate(data); fetch("wss://example.com");`
-	highEntropy := `const encoded="` + strings.Repeat("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", 16) + `";`
+	minified := `const alphabet="` + strings.Repeat("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", 16) + `";export const encode=n=>alphabet[n&63];`
 	files := map[string]string{
-		"app.js": app, "art.svg": art, "index.html": index, "min.mjs": highEntropy,
+		"app.js": app, "art.svg": art, "index.html": index, "min.mjs": minified,
 		"module.wasm": "\x00asm\x01\x00\x00\x00", "style.css": `@import "https://example.com/default.css";`,
 	}
-	root := webPackageFixture(t, "1.0.0", "static", files)
-	reg, _, _ := newTestRegistry(t)
-	ext, _ := installWebFixture(t, reg, root)
-	snapshot := ext.WebBundleSnapshot("page")
+	var snapshot WebBundleSnapshot
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		snapshot.scan.Findings = append(snapshot.scan.Findings, scanWebFile("web/static/page", name, files[name], nil)...)
+	}
 	want := []staticScanFinding{
 		{"app.js", StaticDynamicCode}, {"app.js", StaticExternalURL}, {"app.js", StaticScriptFile},
 		{"index.html", StaticCredentialAutocomplete}, {"index.html", StaticDynamicCode}, {"index.html", StaticEventHandler},
 		{"index.html", StaticExternalURL}, {"index.html", StaticForm}, {"index.html", StaticScriptURL},
 		{"index.html", StaticPasswordField}, {"index.html", StaticScriptElement},
-		{"min.mjs", StaticObfuscatedScript}, {"min.mjs", StaticScriptFile},
+		{"min.mjs", StaticScriptFile},
 		{"module.wasm", StaticDynamicCode}, {"style.css", StaticExternalURL},
 	}
 	report := snapshot.staticScan()
@@ -383,7 +383,7 @@ func TestWebBundleRejectsCrossPageAndStaticBridge(t *testing.T) {
 func TestWebBundleDigestAndUpgradeDiff(t *testing.T) {
 	reg, _, _ := newTestRegistry(t)
 	const entry = "<main>Example</main>"
-	original := map[string]string{"index.html": entry, "remove.txt": "remove", "styles.css": "a {color:red}"}
+	original := map[string]string{"index.html": entry, "remove.js": "remove", "styles.css": "a {color:red}"}
 	first, _ := installWebFixture(t, reg, webPackageFixture(t, "1.0.0", "privileged", original, "save", "open"))
 	prior := first.WebBundleSnapshot("page")
 	metadata := webPackageFixture(t, "1.1.0", "privileged", original, "open", "save")
@@ -395,11 +395,26 @@ func TestWebBundleDigestAndUpgradeDiff(t *testing.T) {
 	if next := pv.WebBundleSnapshot("page"); next.Digest() != prior.Digest() || !reflect.DeepEqual(pv.webBundleChanges("page"), webBundleDiff{}) {
 		t.Fatal("metadata or order of action declarations changed the page")
 	}
-	changed := map[string]string{"index.html": entry, "add.txt": "add", "styles.css": "a {color:tan}"}
+	changed := map[string]string{"index.html": entry, "add.js": "add", "styles.css": "a {color:tan}"}
+	style, err := reg.Preview(t.Context(), webPackageFixture(t, "1.2.0", "privileged", changed, "open", "save"), first.Record.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	styled := style.WebBundleSnapshot("page")
+	if !ValidSHA256(prior.ConsentDigest()) || styled.ConsentDigest() != prior.ConsentDigest() || styled.Digest() == prior.Digest() ||
+		style.Digest != first.Record.GrantedDigest || style.MorePermissions || len(style.AddedPermissions) != 0 {
+		t.Fatal("changing assets should rotate only the execution digest")
+	}
 	nextDir := webPackageFixture(t, "2.0.0", "privileged", changed, "publish", "open")
 	nextPreview, err := reg.Preview(t.Context(), nextDir, first.Record.ID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !nextPreview.MorePermissions || nextPreview.WebBundleSnapshot("page").ConsentDigest() == prior.ConsentDigest() {
+		t.Fatal("new action did not change consent")
+	}
+	if _, err := reg.UpgradePlan(t.Context(), first.Record.ID, nextPreview.ID, "", nil, "test"); !errors.Is(err, errPlanDigest) {
+		t.Fatalf("upgrade without consent: %v", err)
 	}
 	updated, err := reg.Upgrade(t.Context(), first.Record.ID, nextPreview.ID, nextPreview.Digest, "test")
 	if err != nil {
@@ -407,9 +422,9 @@ func TestWebBundleDigestAndUpgradeDiff(t *testing.T) {
 	}
 	next := updated.WebBundleSnapshot("page")
 	want := webBundleDiff{
-		Added:          []wire.WebBundleFile{{Path: "add.txt", Sha256: fmt.Sprintf("%x", sha256.Sum256([]byte("add"))), Bytes: 3}},
+		Added:          []wire.WebBundleFile{{Path: "add.js", Sha256: fmt.Sprintf("%x", sha256.Sum256([]byte("add"))), Bytes: 3}},
 		Modified:       []webBundleFileChange{{Before: prior.Files()[2], After: next.Files()[2]}},
-		Removed:        []wire.WebBundleFile{{Path: "remove.txt", Sha256: fmt.Sprintf("%x", sha256.Sum256([]byte("remove"))), Bytes: 6}},
+		Removed:        []wire.WebBundleFile{{Path: "remove.js", Sha256: fmt.Sprintf("%x", sha256.Sum256([]byte("remove"))), Bytes: 6}},
 		AddedActions:   []string{"publish"},
 		RemovedActions: []string{"save"},
 	}
@@ -440,12 +455,17 @@ func TestWebBundleDigestAndUpgradeDiff(t *testing.T) {
 	}
 }
 
-func TestWebBundleReviewDistinguishesInstallFromAddOnlyUpgrade(t *testing.T) {
+func TestWebBundleLineageDistinguishesInstallFromAddOnlyUpgrade(t *testing.T) {
 	reg, store, _ := newTestRegistry(t)
 	const entry = "<main>Example</main>"
 	first, _ := installWebFixture(t, reg, webPackageFixture(t, "1.0.0", "privileged",
 		map[string]string{"index.html": entry}, "preview"))
-	initial := first.WebBundleReviewSnapshot("assistant", "page")
+	for _, invalid := range []VerifiedProvenance{{}, KeyRemoved()} {
+		if first.WebBundleOwnerSnapshot("assistant", "page", invalid) != nil {
+			t.Fatalf("created a snapshot with %s provenance", invalid)
+		}
+	}
+	initial := first.WebBundleOwnerSnapshot("assistant", "page", Unsigned())
 	if initial == nil || initial.PriorDigest != "" || first.Record.WebBundleLineage.Pages["page"].PriorDigest != "" ||
 		!slices.Equal(initial.UpgradeActions.Added, []string{"preview"}) {
 		t.Fatal("expected a privileged first install with an added action")
@@ -465,7 +485,10 @@ func TestWebBundleReviewDistinguishesInstallFromAddOnlyUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	current := reloaded.Snapshot(first.Record.ID)
-	upgrade := current.WebBundleReviewSnapshot("assistant", "page")
+	upgrade := current.WebBundleOwnerSnapshot("assistant", "page", Unsigned())
+	if upgrade == nil || !initial.ConsentDigest.Valid() || initial.ConsentDigest != upgrade.ConsentDigest || upgrade.Provenance != extwire.WebBundleUnsigned {
+		t.Fatal("style-only update changed page consent or lost provenance")
+	}
 	if upgrade == nil || len(upgrade.UpgradeDiff) != 1 || upgrade.UpgradeDiff[0].Path != "styles.css" ||
 		upgrade.UpgradeDiff[0].Before != "" || !upgrade.UpgradeDiff[0].After.Valid() ||
 		len(upgrade.UpgradeActions.Added) != 0 || len(upgrade.UpgradeActions.Removed) != 0 {
@@ -475,39 +498,89 @@ func TestWebBundleReviewDistinguishesInstallFromAddOnlyUpgrade(t *testing.T) {
 		t.Fatalf("persisted prior digest = %q, want %q", prior, initial.Digest)
 	}
 	if upgrade.PriorDigest != initial.Digest {
-		t.Fatalf("review snapshot prior digest = %q, want %q", upgrade.PriorDigest, initial.Digest)
+		t.Fatalf("owner snapshot prior digest = %q, want %q", upgrade.PriorDigest, initial.Digest)
 	}
+}
 
-	for _, tc := range []struct {
-		name     string
-		snapshot *extwire.PageSnapshot
-		initial  string
+func TestWebBundlePermissionChanges(t *testing.T) {
+	page := func(id, tier, content, metadata string, actions ...string) string {
+		bundle := webBundleDeclaration(tier, "index.html", webFileDeclaration("index.html", content), actions...)
+		if metadata != "" {
+			bundle = strings.TrimSuffix(bundle, "}") + `,"action_metadata":{"reset":` + metadata + `}}`
+		}
+		return strings.Replace(webUIItem("nav_page", bundle), `"id":"page"`, `"id":"`+id+`"`, 1)
+	}
+	manifest := func(items string) *Manifest {
+		t.Helper()
+		parsed, err := Parse([]byte(webTestManifest("1.0.0", items, true)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return parsed
+	}
+	static := page("page", "static", "v1", "")
+	other := page("other", "privileged", "v1", "", "save")
+	privileged := page("page", "privileged", "v1", "")
+	plain := page("page", "privileged", "v1", "", "reset")
+	confirm := page("page", "privileged", "v1", `{"confirm":true}`, "reset")
+	destructive := page("page", "privileged", "v1", `{"destructive":true}`, "reset")
+	more := page("page", "privileged", "v1", "", "save", "reset")
+	for _, test := range []struct {
+		name, before, after string
+		changed, expanded   bool
 	}{
-		{name: "privileged first install", snapshot: initial, initial: "true"},
-		{name: "add-only upgrade", snapshot: upgrade, initial: "false"},
+		{"new privileged page", other, other + "," + privileged, true, true},
+		{"promote", static, privileged, true, true},
+		{"new action", plain, more, true, true},
+		{"drop confirmation", confirm, plain, true, true},
+		{"drop destructive confirmation", destructive, plain, true, true},
+		{"weaken destructive confirmation", destructive, confirm, true, true},
+		{"ask first", plain, confirm, true, false},
+		{"stronger confirmation", confirm, destructive, true, false},
+		{"remove protected action", destructive, privileged, true, false},
+		{"demote", plain, static, true, false},
+		{"new static page", other, other + "," + static, true, false},
+		{"only file changes", plain, page("page", "privileged", "v2", "", "reset"), false, false},
+		{"explicit false", plain, page("page", "privileged", "v1", `{"confirm":false}`, "reset"), false, false},
+		{"order", other + "," + more, page("page", "privileged", "v1", "", "reset", "save") + "," + other, false, false},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			encoded, err := json.Marshal(tc.snapshot)
-			if err != nil {
-				t.Fatal(err)
+		t.Run(test.name, func(t *testing.T) {
+			before, after := manifest(test.before), manifest(test.after)
+			current := &Extension{Full: before, Record: Record{Granted: before.Permissions, GrantedDigest: Digest(before)}}
+			if changed := Digest(before) != Digest(after); changed != test.changed {
+				t.Errorf("digest changed = %t, want %t", changed, test.changed)
 			}
-			var delivered extwire.PageSnapshot
-			if err := json.Unmarshal(encoded, &delivered); err != nil {
-				t.Fatal(err)
+			if expanded := MorePermissions(current, after); expanded != test.expanded {
+				t.Errorf("more permissions = %t, want %t", expanded, test.expanded)
 			}
-			raw, failure := extwire.WebBundleReviewData(delivered)
-			var evidence struct {
-				HostContext struct {
-					Initial json.RawMessage `json:"is_initial_install"`
-				} `json:"trusted_host_context"`
+			for _, grant := range []string{Digest(before), digestWithWebBundles(before, nil), ""} {
+				current.Record.GrantedDigest = grant
+				if AutoUpgradeNeedsConsent(current, after) != test.expanded {
+					t.Errorf("unexpected auto-upgrade decision for grant %q", grant)
+				}
 			}
-			if failure != "" || json.Unmarshal(raw, &evidence) != nil {
-				t.Fatalf("review evidence: %s (%s)", raw, failure)
-			}
-			if got := string(evidence.HostContext.Initial); got != tc.initial {
-				t.Errorf("is_initial_install = %s, want %s", got, tc.initial)
+			if added := Added(before, after); (len(added) > 0) != test.expanded {
+				t.Errorf("added permissions = %+v, want expansion %t", added, test.expanded)
 			}
 		})
+	}
+	before, after := manifest(plain), manifest(confirm)
+	current := &Extension{Full: before, Record: Record{GrantedDigest: strings.Repeat("a", 64)}}
+	if !AutoUpgradeNeedsConsent(current, after) {
+		t.Error("a tighter policy masked an unrelated grant mismatch")
+	}
+	before.Permissions.Network = []string{"example.com"}
+	current.Record.Granted, current.Record.GrantedDigest = before.Permissions, Digest(before)
+	if !AutoUpgradeNeedsConsent(current, after) {
+		t.Error("a tighter policy bypassed the non-page digest check")
+	}
+	for _, test := range []struct{ item, policy string }{{static, "view only"}, {plain, "without asking"}, {confirm, "ask first"}, {destructive, "destructive"}} {
+		lines := ExplainIn(i18n.En, manifest(test.item))
+		if !slices.ContainsFunc(lines, func(line PermissionLine) bool {
+			return line.Key == "web_bundles" && strings.Contains(line.Detail, "page") && strings.Contains(line.Detail, test.policy) && (test.item == static || strings.Contains(line.Detail, "reset"))
+		}) {
+			t.Errorf("missing page policy %q in %+v", test.policy, lines)
+		}
 	}
 }
 
@@ -524,7 +597,7 @@ func TestWebBundleConfirmationPolicyUpdatesRevision(t *testing.T) {
 		return root
 	}
 	first, _ := installWebFixture(t, reg, makePackage("1.0.0", ""))
-	initial := first.WebBundleReviewSnapshot("assistant", "page")
+	initial := first.WebBundleOwnerSnapshot("assistant", "page", Unsigned())
 	if initial.Digest != "0fb7a2998bff2f2267ca22e1dcd81f23d3f20dc382d4cf9acf7fe9b83b7b3a95" {
 		t.Fatalf("the previously sealed digest without action metadata changed to %s", initial.Digest)
 	}
@@ -546,7 +619,7 @@ func TestWebBundleConfirmationPolicyUpdatesRevision(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		after := updated.WebBundleReviewSnapshot("assistant", "page")
+		after := updated.WebBundleOwnerSnapshot("assistant", "page", Unsigned())
 		if after.BackendArtifactDigest != before.BackendArtifactDigest || after.Identity.InstallID != before.Identity.InstallID {
 			t.Fatalf("%s changed the backend or installation", tc.name)
 		}
@@ -557,7 +630,7 @@ func TestWebBundleConfirmationPolicyUpdatesRevision(t *testing.T) {
 		if !tc.changed {
 			contract, err := json.Marshal(after.ActionContract)
 			if err != nil || string(contract) != `["reset"]` {
-				t.Errorf("false flags changed the review contract: %s (%v)", contract, err)
+				t.Errorf("false flags changed the action contract: %s (%v)", contract, err)
 			}
 		}
 		before = after
@@ -592,24 +665,6 @@ func TestWebBundleKeepsTierZeroDeclarativeExtensions(t *testing.T) {
 	}
 }
 
-func TestWebBundleReviewPermissionsPreserveEveryGrant(t *testing.T) {
-	var granted Permissions
-	for _, field := range grantFields(reflect.TypeFor[Permissions](), "", nil) {
-		field.askMore(t, &granted)
-	}
-	encoded, err := json.Marshal(webBundleReviewPermissions(granted))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var restored Permissions
-	if err := json.Unmarshal(encoded, &restored); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(restored, granted) {
-		t.Fatalf("review evidence changed permissions: %s", encoded)
-	}
-}
-
 func TestWebBundleBackendUpgradePreservesIndependentPage(t *testing.T) {
 	reg, store, _ := newTestRegistry(t)
 	const entry = "<main>Example</main>"
@@ -632,13 +687,17 @@ func TestWebBundleBackendUpgradePreservesIndependentPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	before, after := first.WebBundleReviewSnapshot("assistant", "page"), upgraded.WebBundleReviewSnapshot("assistant", "page")
+	before, after := first.WebBundleOwnerSnapshot("assistant", "page", Unsigned()), upgraded.WebBundleOwnerSnapshot("assistant", "page", Unsigned())
+	if preview.MorePermissions || preview.Digest != first.Record.GrantedDigest ||
+		first.WebBundleSnapshot("page").ConsentDigest() != upgraded.WebBundleSnapshot("page").ConsentDigest() {
+		t.Fatal("backend-only upgrade changed consent")
+	}
 	if before.BackendArtifactDigest == "" || after.BackendArtifactDigest == before.BackendArtifactDigest ||
 		before.Digest == after.Digest || before.SourceRevision == after.SourceRevision ||
 		before.Identity.InstallID != after.Identity.InstallID {
 		t.Fatal("backend-only upgrade did not replace the privileged page in the same installation")
 	}
-	if a, b := first.WebBundleReviewSnapshot("assistant", "help"), upgraded.WebBundleReviewSnapshot("assistant", "help"); a.Digest != b.Digest ||
+	if a, b := first.WebBundleOwnerSnapshot("assistant", "help", Unsigned()), upgraded.WebBundleOwnerSnapshot("assistant", "help", Unsigned()); a.Digest != b.Digest ||
 		a.SourceRevision != b.SourceRevision || b.BackendArtifactDigest != "" {
 		t.Fatal("backend-only upgrade changed the static page")
 	}
@@ -646,7 +705,7 @@ func TestWebBundleBackendUpgradePreservesIndependentPage(t *testing.T) {
 	if err := reloaded.Load(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if actual := reloaded.Snapshot(first.Record.ID).WebBundleReviewSnapshot("assistant", "page"); actual.SourceRevision != after.SourceRevision ||
+	if actual := reloaded.Snapshot(first.Record.ID).WebBundleOwnerSnapshot("assistant", "page", Unsigned()); actual.SourceRevision != after.SourceRevision ||
 		actual.Identity.InstallID != after.Identity.InstallID || actual.Digest != after.Digest {
 		t.Fatal("restart changed the package's sealed activation")
 	}
@@ -654,14 +713,14 @@ func TestWebBundleBackendUpgradePreservesIndependentPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if actual := rolled.WebBundleReviewSnapshot("assistant", "page"); actual.Digest != before.Digest || actual.SourceRevision == before.SourceRevision {
+	if actual := rolled.WebBundleOwnerSnapshot("assistant", "page", Unsigned()); actual.Digest != before.Digest || actual.SourceRevision == before.SourceRevision {
 		t.Fatal("rollback reused the original privilege activation")
 	}
 	if err := reloaded.SetContribution(t.Context(), rolled.Record.ID, "ui", "page", false, "test"); err != nil {
 		t.Fatal(err)
 	}
 	off := reloaded.Snapshot(rolled.Record.ID)
-	if off.WebBundleReviewSnapshot("assistant", "page") != nil || off.WebBundleReviewSnapshot("assistant", "help") == nil {
+	if off.WebBundleOwnerSnapshot("assistant", "page", Unsigned()) != nil || off.WebBundleOwnerSnapshot("assistant", "help", Unsigned()) == nil {
 		t.Fatal("switching off the privileged contribution did not leave the other page available")
 	}
 }
@@ -967,7 +1026,7 @@ func TestWebBundleScanRejectsControlURLAndSrcdocBypasses(t *testing.T) {
 
 	t.Run("iframe srcdoc HTML findings", func(t *testing.T) {
 		const htmlDoc = `<iframe srcdoc='<form><input type="password" autocomplete="current-password"></form><img src=x onerror="void 0"><a href="&#x01;javascript:void 0">x</a>'></iframe>`
-		findings := scanWebFile("web/static/page", "index.html", htmlDoc)
+		findings := scanWebFile("web/static/page", "index.html", htmlDoc, nil)
 		got := map[string]bool{}
 		for _, f := range findings {
 			got[f.Kind] = true

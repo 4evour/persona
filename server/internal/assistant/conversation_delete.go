@@ -12,8 +12,9 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/convtags"
-	"github.com/nwverse/persona/server/internal/assistant/webbundlereview"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -175,7 +176,7 @@ func (s *Service) conversationDeletedError(ctx context.Context) error {
 }
 
 func (s *Service) conversationAvailable(ctx context.Context, machine, id string) error {
-	if err := webbundlereview.CheckSessions(id); err != nil || id == "" {
+	if err := checkReservedWebBundleSessions(id); err != nil || id == "" {
 		return err
 	}
 	_, deleted, err := s.deletedConversation(ctx, machine, id)
@@ -369,6 +370,12 @@ func (s *Service) deleteConversation(ctx context.Context, machine, id string) er
 // finishDeletedConversation is what a deletion takes along once its tombstone is committed: the conversation's chat
 // search index entries, the owner's queued lines, its tags and direction filing. A retry finishes it too.
 func (s *Service) finishDeletedConversation(ctx context.Context, machine, id string) error {
+	if _, err := s.editPin(ctx, convpins.Cleanup(id)); err != nil {
+		if errors.Is(err, settings.ErrProfileConflict) {
+			return &rpc.Error{Code: "cleanup_conflict", Message: i18n.T(s.lang(ctx), "extension-status.settings_moved")}
+		}
+		return err
+	}
 	s.invalidateSpaceCatalog()
 	s.clearConversationOriginDevice(id)
 	s.logicalChanged()
@@ -577,7 +584,7 @@ func conversationWrite(method string) bool {
 // the old transcript it would copy, and neither may bypass a tombstone.
 func (s *Service) conversationParamsAvailable(ctx context.Context, machine string, params any) error {
 	ids := assistantwire.ConversationParamIDs(params)
-	if err := webbundlereview.CheckSessions(ids[:]...); err != nil {
+	if err := checkReservedWebBundleSessions(ids[:]...); err != nil {
 		return err
 	}
 	var err error

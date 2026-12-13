@@ -127,7 +127,7 @@ func TestCodexAssistantCommandResolvedExecutable(t *testing.T) {
 	t.Setenv("PERSONA_MODEL_SOURCE_HOSTS", "")
 	dir := filepath.Join(home, "CLI tools")
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
-	args := []string{"-c", `mcp_servers.persona.command="path with spaces"`, "-c", `features.memories=false`}
+	args := []string{"-c", `mcp_servers.persona.command="path with spaces"`, "--disable", "memories"}
 	for _, name := range []string{"codex", "custom-codex"} {
 		t.Run(name, func(t *testing.T) {
 			exe := writeExecutable(t, filepath.Join(dir, name), "#!/bin/sh\nprintf '%s\\0' persona-args \"$@\"\n")
@@ -146,7 +146,7 @@ func TestCodexAssistantCommandResolvedExecutable(t *testing.T) {
 	}
 }
 
-// Managed Codex must start app-server, retaining the gateway/MCP arguments,
+// Managed Codex must start app-server, retaining the gateway arguments,
 // rather than execing the interactive command behind personad launch.
 func TestManagedCodexAssistantCommandUsesAppServer(t *testing.T) {
 	f := cliTest(t)
@@ -157,10 +157,10 @@ func TestManagedCodexAssistantCommandUsesAppServer(t *testing.T) {
 		Args: []string{"-c", "features.apps=false"},
 	}}
 	n.managed.mu.Unlock()
-	assistantArgs, _ := n.codexAssistantArgs("proc-test", n.dir, "")
+	assistantArgs := n.codexAssistantArgs("proc-test", false)
 	cmd := n.codexAssistantCommand("/bin/bash", "provider", assistantArgs)
 	args := strings.Join(cmd.Args, " ")
-	if strings.Contains(args, " launch ") || !strings.Contains(args, "app-server") || !strings.Contains(args, "mcp_servers.persona") || !strings.Contains(args, "model_providers") {
+	if strings.Contains(args, " launch ") || !strings.Contains(args, "app-server") || strings.Contains(args, "mcp_servers.persona") || !strings.Contains(args, "model_providers") {
 		t.Fatalf("wrong assistant process: %v", cmd.Args)
 	}
 	if strings.Count(args, "features.apps=") != 1 || !strings.Contains(args, "features.apps=false") {

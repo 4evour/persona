@@ -66,6 +66,7 @@ var (
 	CrashWindow           = 15 * time.Minute       // sliding window for repeated OOM / crash circuit breaker
 	OOMBreakerThreshold   = 3                      // SIGKILL / suspected OOM exits in CrashWindow before pausing auto-restart
 	CrashBreakerThreshold = 6                      // rapid non-OOM crashes (< RanAWhile) in CrashWindow before pausing auto-restart
+	BusyExpiry            = 30 * time.Minute       // a host.busy report holds for this long unless the program reports again
 )
 
 // ErrNotRunning is a call to a plugin that is not running and is not started by calls.
@@ -133,7 +134,13 @@ type Spec struct {
 	OnEvent rpc.EventHandler
 	// OnUp is called each time it becomes ready.
 	OnUp func()
-	Logf func(string, ...any)
+	// OnPaused is called once each time auto-restart pauses (the crash or suspected-OOM breaker), with the health that
+	// paused it; only a manual restart starts it again, and a later pause calls this again. It runs on the
+	// supervising goroutine: return quickly.
+	OnPaused func(RestartHealth)
+
+	Logf          func(string, ...any)
+	PrivateOutput bool
 	// Observe, when set, is told what the host sees of the plugin (docs/extensions/extensions.md "Runtime status"): every call, every
 	// run, every line of its log and of the host's own about it.
 	Observe Observer
@@ -263,6 +270,10 @@ type Proc struct {
 	holds      int
 	openHTTP   int
 	calls      int // in flight
+	// busy is the session count the current run last reported through host.busy (extension.EventBusy); it holds
+	// until busyUntil (BusyExpiry after that report) and is cleared when the run ends.
+	busy       int64
+	busyUntil  time.Time
 	lastUse    time.Time
 	strikes    int
 	kill       func() // ends the current run (a restart); nil between runs
@@ -440,15 +451,49 @@ func (p *Proc) touch() {
 // wantedLocked says whether something needs it running now.
 func (p *Proc) wantedLocked() bool {
 	lazy := (p.spec.OnCall || p.spec.OnHTTP) && !p.lastUse.IsZero() && time.Since(p.lastUse) < p.spec.idle()
-	return p.spec.Startup || p.holds > 0 || p.openHTTP > 0 || lazy
+	return p.spec.Startup || p.holds > 0 || p.openHTTP > 0 || lazy || p.busyLocked() > 0
 }
 
-// Idle says whether nothing is using it now: no call in flight, no HTTP request or WebSocket open (a connector's hold
-// does not count: it holds the plugin for as long as it is on).
+// Idle says whether nothing is using it now: no call in flight, no HTTP request or WebSocket open, and no sessions it
+// reported through host.busy (a connector's hold does not count: it holds the plugin for as long as it is on).
 func (p *Proc) Idle() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.calls == 0 && p.openHTTP == 0
+	return p.calls == 0 && p.openHTTP == 0 && p.busyLocked() == 0
+}
+
+// Busy is how many sessions the current run says it serves (host.busy): 0 when it reported none, never reported, its
+// last report is BusyExpiry old, or no run is going.
+func (p *Proc) Busy() int64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.busyLocked()
+}
+
+func (p *Proc) busyLocked() int64 {
+	if p.busy <= 0 || !time.Now().Before(p.busyUntil) {
+		return 0
+	}
+	return p.busy
+}
+
+// reportBusy takes a host.busy from the run of runCtx: the latest count replaces the one before. A report from a run
+// that already ended is dropped (the end cleared the count), and one without a count of zero or more is logged and
+// dropped, keeping the count before it.
+func (p *Proc) reportBusy(runCtx context.Context, params json.RawMessage) {
+	var b extension.BusyParams
+	if err := json.Unmarshal(params, &b); err != nil || b.Sessions == nil || *b.Sessions < 0 {
+		p.note("%s ignored: sessions must be a whole number of zero or more", extension.EventBusy)
+		return
+	}
+	p.mu.Lock()
+	if runCtx.Err() != nil {
+		p.mu.Unlock()
+		return
+	}
+	p.busy, p.busyUntil = *b.Sessions, time.Now().Add(BusyExpiry)
+	p.mu.Unlock()
+	p.poke() // none left: a lazily started one may stop
 }
 
 // Hold keeps it running until release is called (a switched-on connector holds its plugin).
@@ -765,6 +810,7 @@ func (p *Proc) loop(ctx context.Context) {
 		}
 		var again time.Duration
 		paused := false
+		var pausedHealth RestartHealth // what paused it, as OnPaused hears it
 		if p.spec.attached() {
 			if time.Since(start) >= RanAWhile {
 				wait = RestartFirst
@@ -796,14 +842,15 @@ func (p *Proc) loop(ctx context.Context) {
 						"signal": ce.Signal,
 						"window": CrashWindow.String(),
 					})
-					p.setHealth(RestartHealth{
+					pausedHealth = RestartHealth{
 						paused:         true,
 						killedBySignal: ce.Signal,
 						suspectedOOM:   true,
 						oomKills:       kills,
 						recentCrashes:  len(rapidExits),
 						lastExitAt:     now,
-					})
+					}
+					p.setHealth(pausedHealth)
 					p.set(StateError, pauseErr.Error())
 					p.run(RunExit, fmt.Sprintf("killed_by_signal=%s suspected_oom=true: %s", ce.Signal, pauseErr.Error()))
 					p.note("killed_by_signal=%s suspected_oom=true (%d/%d in %s): auto-restart paused; manual restart required", ce.Signal, kills, OOMBreakerThreshold, CrashWindow)
@@ -838,13 +885,14 @@ func (p *Proc) loop(ctx context.Context) {
 						"count":  len(rapidExits),
 						"window": CrashWindow.String(),
 					})
-					p.setHealth(RestartHealth{
+					pausedHealth = RestartHealth{
 						paused:         true,
 						killedBySignal: sig,
 						oomKills:       len(oomExits),
 						recentCrashes:  len(rapidExits),
 						lastExitAt:     now,
-					})
+					}
+					p.setHealth(pausedHealth)
 					p.set(StateError, pauseErr.Error())
 					p.run(RunExit, pauseErr.Error())
 					p.note("%v (auto-restart paused after %d crashes in %s; manual restart required)", err, len(rapidExits), CrashWindow)
@@ -869,6 +917,9 @@ func (p *Proc) loop(ctx context.Context) {
 			}
 		}
 		if paused {
+			if p.spec.OnPaused != nil {
+				p.spec.OnPaused(pausedHealth)
+			}
 			select {
 			case <-ctx.Done():
 				p.set(StateStopped, "")
@@ -1044,6 +1095,7 @@ func (p *Proc) runOnce(ctx context.Context, onReset func()) (wasUp bool, _ error
 		wasUp = p.ready
 		changed := p.sess != nil || p.ready
 		p.sess, p.ready, p.kill, p.strikes = nil, false, nil, 0
+		p.busy, p.busyUntil = 0, time.Time{} // what this run served ended with it
 		if changed {
 			close(p.change)
 			p.change = make(chan struct{})
@@ -1086,7 +1138,15 @@ func (p *Proc) runOnce(ctx context.Context, onReset func()) (wasUp bool, _ error
 				return p.spec.Handle(call, method, params)
 			}
 		}
-		peer.OnEvent = p.spec.OnEvent
+		peer.OnEvent = func(event string, params json.RawMessage) {
+			if event == extension.EventBusy { // the host's own: the hub's side never sees it
+				p.reportBusy(runCtx, params)
+				return
+			}
+			if p.spec.OnEvent != nil {
+				p.spec.OnEvent(event, params)
+			}
+		}
 		if stdout := ch.stdout; stdout != nil {
 			served := make(chan struct{})
 			ch.served = served
@@ -1308,6 +1368,9 @@ func (p *Proc) initialize(ctx context.Context, s *session) error {
 	defer cancel()
 	var res extension.InitializeResult
 	if err := s.peer.Call(ictx, extension.MInitialize, params, &res); err != nil {
+		if p.spec.PrivateOutput {
+			return ErrNotRunning
+		}
 		var re *rpc.Error
 		if errors.As(err, &re) && re.Code == extension.CodeWrongProtocol {
 			return refused{i18n.Err("extension-status.wrong_protocol", i18n.Args{"err": re.Message})}
@@ -1642,6 +1705,9 @@ func (p *Proc) logLines(r io.ReadCloser) {
 
 // logLine passes on one line of the program's log; dropped means some of it was not kept.
 func (p *Proc) logLine(raw []byte, dropped bool) {
+	if p.spec.PrivateOutput {
+		return
+	}
 	line := strings.TrimSpace(string(raw))
 	if line == "" {
 		return
