@@ -67,6 +67,9 @@ var taskSettleDelay = func(c NotifyConfig) time.Duration { return c.doneDelay() 
 func (h *Hub) assistantRoutesRelayed(api *http.ServeMux) {
 	for _, pattern := range assistantwire.Routes {
 		switch pattern {
+		case assistantwire.RouteHealthCatalogMedia:
+			api.HandleFunc(pattern, h.forwardHealthCatalogMedia)
+			continue
 		case assistantwire.RouteUIPlacementsGet, assistantwire.RouteUIPlacementsPatch,
 			assistantwire.RoutePrivatePlacementsGet, assistantwire.RoutePrivatePlacementsPatch:
 			api.HandleFunc(pattern, h.forwardUIPlacements)
@@ -290,8 +293,8 @@ func (l assistantLink) helloBase() assistantwire.Hello {
 	// machine's archived rows apart from its list (fleet.archived, fleet_link.go). TodoAnswerDelivery: it settles the
 	// receipts of recorded answers (todo.answer_delivery, todo_receipts.go).
 	out := assistantwire.Hello{Locale: string(h.userLang()), SecretHandoffGate: true, ArchivedApart: true, ApprovalMirrors: true,
-		SessionsPatch: proto.DecodeChangedSessions, WebBundleReviewSelection: true, ContextViewPush: true, QuestionBodyPush: true, TodoAnswerDelivery: true,
-		ModelOverrideWrites: true, ModelSwitchAll: true}
+		SessionsPatch: proto.DecodeChangedSessions, ContextViewPush: true, QuestionBodyPush: true, TodoAnswerDelivery: true,
+		ModelOverrideWrites: true, ModelSwitchAll: true, NotifyOccurrences: true}
 	if m, ok := h.mutesEvent(); ok { // the hub's mutes, before the manager pushes anything (fleet_link.go)
 		out.Mutes = m.Mutes
 	}
@@ -498,8 +501,8 @@ func (l assistantLink) appCallFrom(ctx context.Context, from string, p assistant
 	}
 	_ = json.Unmarshal(p.Params, &named)
 	if named.MachineID != "" && h.machineOwner(named.MachineID) != from {
-		return nil, &rpc.Error{Code: devicewire.CodeNoDevice, Message: fmt.Sprintf("%s on machine %q: another manager's",
-			clip(p.Method, 64), clip(named.MachineID, 64))}
+		return nil, h.otherManagersMachine(named.MachineID, fmt.Sprintf("%s on machine %q: another manager's",
+			clip(p.Method, 64), clip(named.MachineID, 64)))
 	}
 	if out, ok, err := h.assistantAppCall(ctx, from, p); ok { // assistant_apps.go
 		return out, err

@@ -9,6 +9,16 @@ const windowDays = 7
 
 const scheduledLate = 12 * time.Hour
 
+// location is the zone the manager names. While the user's zone is unknown or invalid, the manager names its own
+// machine's ("Local", extmgr userLocation, where tzguard allows that fallback). A name that does not load, or none
+// (a manager from before that fallback), reads UTC, the hub's zone.
+func location(name string) *time.Location {
+	if loc, err := time.LoadLocation(name); err == nil {
+		return loc
+	}
+	return time.UTC
+}
+
 func zoneOrUTC(loc *time.Location) *time.Location {
 	if loc == nil {
 		return time.UTC

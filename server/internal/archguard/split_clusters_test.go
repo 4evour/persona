@@ -485,6 +485,52 @@ var movedClusters = []struct {
 		"appUploadName", "textPath", "isHomeAttachmentPath", "hasUnsafeAttachmentPath", "attachmentRules",
 		"attachmentPathSlashes", "isPathLeftBoundary", "isPathRightDelim", "isPathRightBoundary", "saidContainsPath",
 		"replaceAttachmentPaths", "isPicturePath"}},
+	// The skill import (#7891): a skill ZIP previewed, installed, cancelled, undone or looked up on the assistant's
+	// computer, from POST /api/v1/skills/import and the MCP tool skill_import, a component on platform.Base whose
+	// accessor, Host adapter and two forwarders are in skillimport_wire.go (which neither prefix matches). The root's
+	// skills_import*_test.go and skill_import_tool_test.go keep their names (the check does not read tests). The row
+	// lists the set's own top-level names that left, which the package keeps unexported (hooks.go gives the root's tool
+	// test the arguments and the answer under other names); the rest were Service methods, which the check does not
+	// read.
+	{"assistant", "assistant/skillimport", []string{"skills_import", "skill_import_tool"}, []string{"skillImportInput",
+		"skillImportOutput", "skillImportTarget", "validSkillImport", "cleanSkillImportError", "writeSkillImportError",
+		"skillImportArguments", "skillImportToolError"}},
+	// The usage-limit waits (#31033): when a subscription's usage limit resets, whether a session waits it out or is
+	// taken up after it, when the manager continues, and a failed scheduled run's provider recovery time. usage_limit.go
+	// moved whole; the root reads the names it calls through aliases under their old names (fleet.go), so the row lists
+	// only the two names that left without one.
+	{"assistant", "assistant/limitwait", []string{"usage_limit"}, []string{"usageLimitTurnText", "maxScheduledRecoveryHorizon"}},
+	// The Integrations v2 settings compatibility (#31033): integrations_compat.go moved whole and its three callers name
+	// the package; the root's route test integrations_compat_test.go stays.
+	{"assistant", "assistant/integrationscompat", []string{"integrations_compat"}, []string{"integrationsV2CompatibilityValue",
+		"acceptIntegrationsV2Write", "channelExpectedRevision"}},
+	// The computers' repository adapters (#7891): the cache of each computer's adapter inventory, the providers it lists
+	// and the routing of an adapter call to a computer, a leaf with no Host. The root keeps node_repo_adapters.go for the
+	// Service's side (the field type nodeRepoInventoryCache as an alias, the struct the registry holds and its
+	// forwarders, the task's computer on the context), so the row has no prefix. It lists the root's top-level names
+	// that left under their names; the rest were methods, which the check does not read.
+	{"assistant", "assistant/nodeadapters", nil, []string{"nodeRepoInventory", "nodeRepoRegistration", "nodeRepoInventoryTTL",
+		"nodeRepoInventoryTimeout"}},
+	// The answered record's rules (#7891): a card's items and their limits, and the whole body (cardanswer.FeedBody).
+	// The root keeps answered.go (taskAnswered appends the body), so the row has no file prefix; its answeredBody and
+	// answeredItem are aliases of assistantwire's FeedAnsweredBody and FeedAnsweredItem, so the row lists only the names
+	// that left without one.
+	{"assistant", "assistant/cardanswer", nil, []string{"answeredItems", "questionAnswers", "countAnswered", "fitAnswered",
+		"answeredTextMax", "answeredTotalMax", "answeredItemsMax"}},
+	// Quick capture (#7891, #13502): taking a capture in and the list, the loop that sorts, tags and files the
+	// captures, its push and the briefing's lines, a component whose accessor, Host adapter and forwarders are in the
+	// root's capture_sort.go, which stays as its side. So the prefixes are the two files that left whole, by their full
+	// names, which neither capture_sort.go nor the root's captures_test.go matches (the check does not read tests). The
+	// row lists the top-level names that left the root, all three files' (the package keeps them unexported); the root
+	// keeps captureWork as an alias of the package's Work, and the rest were Service methods, which the check does not
+	// read.
+	{"assistant", "assistant/captures", []string{"captures.go", "capture_brief.go"}, []string{"captureStore",
+		"captureTextMax", "captureURLMax", "captureBodyMax", "captureListMax", "captureClientID", "captureSources",
+		"captureKinds", "captureStatuses", "captureStrings", "captureCats", "wireCapture", "captureNoteMax",
+		"captureSortTimeout", "captureFileTimeout", "captureAutoFile", "captureMaxAttempts", "captureWorkers",
+		"captureBatch", "capturePoll", "captureTitleMax", "captureActions", "captureSortInput", "captureSpace",
+		"captureSortAnswer", "captureNote", "sortCaptureWith", "captureSortOf", "errNoTrackInbox", "captureFileName",
+		"captureFileContent", "captureLine", "captureBriefRows"}},
 }
 
 const clusterHint = "put the code in the subpackage instead (docs/server/architecture.md, tracking issue #7891)"

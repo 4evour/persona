@@ -21,10 +21,10 @@
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | [scheduled-run-outcomes](#scheduled-run-outcomes) | `P1` | `sync-fix` | `experiment` | `experiment` | `gap` | `gap` | `gap` |
 | [scheduled-task-tags](#scheduled-task-tags) | `P2` | `feature` | `experiment` | `experiment` | `gap` | `gap` | `experiment` |
-| [progressive-context-inspector](#progressive-context-inspector) | `P2` | `feature` | `gap` | `experiment` | `gap` | `gap` | `gap` |
+| [progressive-context-inspector](#progressive-context-inspector) | `P2` | `feature` | `gap` | `experiment` | `gap` | `gap` | `experiment` |
 | [persona-chat-total](#persona-chat-total) | `P2` | `feature` | `experiment` | `experiment` | `gap` | `gap` | `experiment` |
 | [subscription-quota-account-label](#subscription-quota-account-label) | `P2` | `feature` | `experiment` | `experiment` | `gap` | `gap` | `experiment` |
-| [quiet-relay-deliver-now](#quiet-relay-deliver-now) | `P2` | `feature` | `experiment` | `experiment` | `gap` | `gap` | `gap` |
+| [quiet-relay-deliver-now](#quiet-relay-deliver-now) | `P2` | `feature` | `experiment` | `experiment` | `gap` | `gap` | `experiment` |
 | [park-watch-auto-approve](#park-watch-auto-approve) | `P2` | `feature` | `experiment` | `experiment` | `experiment` | `experiment` | `gap` |
 | [task-dependencies-and-one-todo-home](#task-dependencies-and-one-todo-home) | `P1` | `sync-fix` | `gap` | `gap` | `gap` | `gap` | `gap` |
 | [automatic-memory-organization](#automatic-memory-organization) | `P2` | `feature` | `gap` | `gap` | `gap` | `gap` | `gap` |
@@ -50,27 +50,31 @@
 | [new-agent-pin-default-model](#new-agent-pin-default-model) | `P2` | `sync-fix` | `shipped` | `shipped` | `shipped` | `gap` | `shipped` |
 | [reply-language-translate-button](#reply-language-translate-button) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `shipped` |
 | [main-accept-all-verifications](#main-accept-all-verifications) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `shipped` |
-| [assistant-watches](#assistant-watches) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `shipped` |
-| [file-archive-preview](#file-archive-preview) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `shipped` |
+| [assistant-watches](#assistant-watches) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `shipped` | `shipped` |
+| [file-archive-preview](#file-archive-preview) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `shipped` | `shipped` |
 | [home-terminal-space](#home-terminal-space) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `shipped` |
-| [withdrawn-messages](#withdrawn-messages) | `P1` | `sync-fix` | `shipped` | `shipped` | `shipped` | `gap` | `shipped` |
+| [withdrawn-messages](#withdrawn-messages) | `P1` | `sync-fix` | `shipped` | `shipped` | `shipped` | `shipped` | `shipped` |
 | [card-reply-plan-b](#card-reply-plan-b) | `P2` | `feature` | `n/a` | `shipped` | `shipped` | `shipped` | `shipped` |
 | [sent-quote-bar](#sent-quote-bar) | `P2` | `feature` | `n/a` | `shipped` | `shipped` | `shipped` | `shipped` |
 | [machine-remove](#machine-remove) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `shipped` | `shipped` |
 | [assistant-conversation-delete](#assistant-conversation-delete) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `shipped` | `shipped` |
 | [extension-hosted-connectors](#extension-hosted-connectors) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `shipped` | `shipped` |
-| [model-names-and-reply-model](#model-names-and-reply-model) | `P2` | `feature` | `shipped` | `shipped` | `gap` | `gap` | `gap` |
+| [model-names-and-reply-model](#model-names-and-reply-model) | `P2` | `feature` | `shipped` | `shipped` | `gap` | `gap` | `experiment` |
 | [model-inheritance-catalog](#model-inheritance-catalog) | `P2` | `api-migration` | `shipped` | `shipped` | `shipped` | `shipped` | `n/a` |
 | [model-override-reset-restore](#model-override-reset-restore) | `P2` | `api-migration` | `shipped` | `gap` | `shipped` | `shipped` | `n/a` |
 | [model-switch-all](#model-switch-all) | `P2` | `feature` | `shipped` | `shipped` | `gap` | `shipped` | `n/a` |
 | [model-pick-pin](#model-pick-pin) | `P2` | `feature` | `shipped` | `shipped` | `gap` | `shipped` | `n/a` |
-| [share-first-use-and-one-dialog](#share-first-use-and-one-dialog) | `P1` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `gap` |
-| [share-default-hub-address](#share-default-hub-address) | `P1` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `gap` |
-| [question-option-previews](#question-option-previews) | `P2` | `feature` | `shipped` | `shipped` | `gap` | `gap` | `gap` |
+| [share-first-use-and-one-dialog](#share-first-use-and-one-dialog) | `P1` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `experiment` |
+| [share-default-hub-address](#share-default-hub-address) | `P1` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `experiment` |
+| [question-option-previews](#question-option-previews) | `P2` | `feature` | `shipped` | `shipped` | `gap` | `gap` | `experiment` |
+| [published-pages-in-place-versions](#published-pages-in-place-versions) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `n/a` | `shipped` |
 | [published-pages-owner-device-enrollment](#published-pages-owner-device-enrollment) | `P2` | `sync-fix` | `shipped` | `shipped` | `gap` | `n/a` | `gap` |
-| [meeting-bot-attendance-switch](#meeting-bot-attendance-switch) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `gap` |
+| [meeting-bot-attendance-switch](#meeting-bot-attendance-switch) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `experiment` |
 | [cursor-agent-acp-runtime](#cursor-agent-acp-runtime) | `P1` | `feature` | `experiment` | `experiment` | `experiment` | `experiment` | `gap` |
 | [collaboration-role-contract](#collaboration-role-contract) | `P2` | `feature` | `experiment` | `experiment` | `experiment` | `experiment` | `experiment` |
+| [assistant-direction-mentions](#assistant-direction-mentions) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `experiment` |
+| [assistant-conversation-pins](#assistant-conversation-pins) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `shipped` | `shipped` |
+| [new-conversation-call](#new-conversation-call) | `P2` | `feature` | `shipped` | `experiment` | `gap` | `gap` | `gap` |
 
 ## Item profiles
 
@@ -123,17 +127,17 @@
    - Attribute only loaded transcript data; private runtime prompts, schemas and cache boundaries remain unavailable.
    - Bound previews and support message navigation when the client provides a locator.
 2. **Impact**: People can inspect large visible calls and injected context before compacting a conversation.
-3. **Rollout**: Web presentation only; no wire changes. Not deployed.
+3. **Rollout**: Web and HarmonyOS presentation over loaded items. No wire changes or deployment.
 4. **Client status**:
    - **Server** (`gap`): Does not expose private runtime payloads, schema catalogs or cache and delta boundaries.
    - **Web** (`experiment`): Three-layer inspector over loaded messages with explicit estimates and bounded previews.
    - **iOS** (`gap`): Progressive context inspection is not implemented.
    - **Android** (`gap`): Progressive context inspection is not implemented.
-   - **Harmony** (`gap`): Progressive context inspection is not implemented.
-5. **Exit bar**: Verify Web; add authoritative runtime attribution and native client inspection in follow-up work.
+   - **Harmony** (`experiment`): Inspect loaded context from the usage meter, preview bounded text and jump to a visible chat row.
+5. **Exit bar**: Verify Web and HarmonyOS. Add runtime attribution and inspection on iOS and Android.
 6. **Evidence**:
-   - Issues: [#28760](https://github.com/nwverse/persona/issues/28760)
-   - Paths: `web/src/lib/context-inspector.ts`, `web/src/views/chat/ContextInspector.tsx`, `web/src/views/chat/SessionInsightsPopover.tsx`
+   - Issues: [#28760](https://github.com/nwverse/persona/issues/28760), [#31280](https://github.com/nwverse/persona/issues/31280)
+   - Paths: `web/src/lib/context-inspector.ts`, `web/src/views/chat/ContextInspector.tsx`, `web/src/views/chat/SessionInsightsPopover.tsx`, `harmony/entry/src/main/ets/core/ContextInspector.ts`, `harmony/entry/src/main/ets/components/ContextInspectorSheet.ets`, `harmony/entry/src/main/ets/components/Conversation.ets`, `harmony/tests/context-inspector.test.mjs`
 
 ### persona-chat-total
 
@@ -183,17 +187,17 @@
    - Offer an owner-controlled Deliver now action for quiet and deferred relays without a throwaway message.
    - Parse both quiet and deferred sender labels and distinguish queue admission from execution.
 2. **Impact**: Owners can release quiet relays while preserving sender provenance and non-interrupting delivery.
-3. **Rollout**: Web action beside the existing queue summary; existing wake defaults stay unchanged. Native queue-strip controls remain follow-up work under issue 28393.
+3. **Rollout**: Web and HarmonyOS offer delivery beside the queue. Wake defaults stay unchanged. iOS and Android remain follow-up work.
 4. **Client status**:
    - **Server** (`experiment`): Owner-only endpoint atomically promotes kept rows and cancels deadlines; race-tested admission, rollback, reservations, and restart recovery pass. Not deployed.
    - **Web** (`experiment`): Guarded queue action and three-language feedback; 217 focused tests, production build, first-screen budget, and isolated light/dark narrow-screen checks pass. Two unrelated full-suite failures reproduce on the base.
    - **iOS** (`gap`): Add the queue-strip action using the shared relays/deliver endpoint; tracked by issue 28393.
    - **Android** (`gap`): Add the queue-strip action using the shared relays/deliver endpoint; tracked by issue 28393.
-   - **Harmony** (`gap`): No corresponding queue-strip action yet; the shared owner endpoint is available.
+   - **Harmony** (`experiment`): Owners can deliver quiet and deferred messages from the queue. The client reports admission and waits for the Hub to update the rows.
 5. **Exit bar**: Verify and ship the server and Web action, then add native queue-strip parity or record a product decision.
 6. **Evidence**:
-   - Issues: [#28393](https://github.com/nwverse/persona/issues/28393)
-   - Paths: `server/internal/assistantwire/relays_deliver.go`, `server/internal/assistant/keptwatch/deliver.go`, `web/src/views/chat/QueuePanel.tsx`, `docs/assistant/quiet-relay-delivery.md`
+   - Issues: [#28393](https://github.com/nwverse/persona/issues/28393), [#30926](https://github.com/nwverse/persona/issues/30926)
+   - Paths: `server/internal/assistantwire/relays_deliver.go`, `server/internal/assistant/keptwatch/deliver.go`, `web/src/views/chat/QueuePanel.tsx`, `docs/assistant/quiet-relay-delivery.md`, `harmony/entry/src/main/ets/components/ComposerTopStrip.ets`, `harmony/entry/src/main/ets/models/RelayDelivery.ets`, `harmony/tests/composer-queue-craft.test.mjs`
 
 ### park-watch-auto-approve
 
@@ -418,7 +422,7 @@
 5. **Exit bar**: Native clients scope integration reads and writes to the assistant, preserve drafts on `expected_revision` conflicts, and consume the Server projection contract.
 6. **Evidence**:
    - Issues: [#14802](https://github.com/nwverse/persona/issues/14802), [#22476](https://github.com/nwverse/persona/issues/22476), [#18024](https://github.com/nwverse/persona/issues/18024), [#28451](https://github.com/nwverse/persona/issues/28451)
-   - Paths: `server/internal/assistant/integrations_compat.go`, `server/internal/assistant/capability_routes.go`, `server/internal/assistant/channels_revision_test.go`, `server/internal/extmgr/extension_compat.go`, `web/src/lib/integrations-projection.ts`, `web/src/lib/extensions.ts`, `web/src/lib/channels.ts`, `apple/Packages/PersonaIntegrations/Sources/PersonaIntegrations/IntegrationsClient.swift`, `apple/Packages/PersonaIntegrations/Sources/PersonaIntegrations/IntegrationsStore.swift`, `apple/Persona/Features/Integrations/IntegrationsAdapter.swift`, `apple/Persona/Features/Integrations/IntegrationsView.swift`, `apple/Persona/Features/Integrations/IntegrationDetailView.swift`, `apple/Persona/Features/Integrations/IntegrationEditorSheet.swift`, `apple/Persona/Views/Settings/ChannelsModel.swift`, `android/feature/settings/src/main/kotlin/persona/feature/settings/LabsState.kt`, `harmony/entry/src/main/ets/core/IntegrationsV2.ts`, `harmony/entry/src/main/ets/components/IntegrationsV2Page.ets`, `harmony/entry/src/main/ets/models/ManagementModel.ets`, `harmony/entry/src/main/ets/components/LabsSettingsPage.ets`, `harmony/entry/src/main/ets/components/SettingsPage.ets`
+   - Paths: `server/internal/assistant/integrationscompat/integrations_compat.go`, `server/internal/assistant/capability_routes.go`, `server/internal/assistant/channels_revision_test.go`, `server/internal/extmgr/extension_compat.go`, `web/src/lib/integrations-projection.ts`, `web/src/lib/extensions.ts`, `web/src/lib/channels.ts`, `apple/Packages/PersonaIntegrations/Sources/PersonaIntegrations/IntegrationsClient.swift`, `apple/Packages/PersonaIntegrations/Sources/PersonaIntegrations/IntegrationsStore.swift`, `apple/Persona/Features/Integrations/IntegrationsAdapter.swift`, `apple/Persona/Features/Integrations/IntegrationsView.swift`, `apple/Persona/Features/Integrations/IntegrationDetailView.swift`, `apple/Persona/Features/Integrations/IntegrationEditorSheet.swift`, `apple/Persona/Views/Settings/ChannelsModel.swift`, `android/feature/settings/src/main/kotlin/persona/feature/settings/LabsState.kt`, `harmony/entry/src/main/ets/core/IntegrationsV2.ts`, `harmony/entry/src/main/ets/components/IntegrationsV2Page.ets`, `harmony/entry/src/main/ets/models/ManagementModel.ets`, `harmony/entry/src/main/ets/components/LabsSettingsPage.ets`, `harmony/entry/src/main/ets/components/SettingsPage.ets`
 
 ### counts-view
 
@@ -434,7 +438,7 @@
    - **Web** (`shipped`): Advertises `counts_view` in `CLIENT_FEATURES` and drives sidebar and tab counts from server `counts_view` snapshots.
    - **iOS** (`shipped`): iPhone and iPad read `agents_needs_you` and `persona_cards` for primary navigation, and `todos_needs_you` for the drawer and sidebar. The Inbox keeps its existing source. The app icon and assistant switcher withhold totals that require a missing Inbox field. Agent list headings, widgets, watch, and Siri are outside this rollout.
    - **Android** (`shipped`): `CountsViewRepository` and `ShellCounts` consume server `counts_view` snapshots across primary navigation surfaces with old-hub fallback.
-   - **Harmony** (`shipped`): `CountsView.ts` and `ClientModel.ets` advertise `counts_view` and consume per-manager `counts` snapshots across primary navigation and summary counters with legacy fallback.
+   - **Harmony** (`shipped`): `CountsView.ts` and `ClientModel.ets` advertise `counts_view` and consume per-manager `counts` snapshots across primary navigation and summary counters with legacy fallback. The home Needs you dock and the widgets draw the same `agents_needs_you` and `persona_cards` numbers (issue 31053).
 5. **Exit bar**: Primary navigation reads authoritative snapshots for the available count IDs. The iOS fallback requires an old-hub hello, and composite counts require every input.
 6. **Evidence**:
    - Issues: [#15397](https://github.com/nwverse/persona/issues/15397), [#18022](https://github.com/nwverse/persona/issues/18022)
@@ -717,12 +721,12 @@
    - **Server** (`shipped`): Manager-scoped list, pause, resume and delete routes with localized labels and server-computed counts; mutations and matches broadcast `assistant_watches`.
    - **Web** (`shipped`): Watching for you section on `/routines` with a Settings › Assistant link.
    - **iOS** (`shipped`): Watching for You page under Assistant Profile › On Its Own and a row on Scheduled Tasks (`AssistantWatchesView`).
-   - **Android** (`gap`): No watches screen yet; follow-up issue linked from #21594.
+   - **Android** (`shipped`): `ExternalWatch.kt`, `HttpAssistantManagement.kt`, and `AssistantWatchesScreen.kt` add the Watching for you screen under Settings › Assistant and Scheduled tasks with pinned per-manager routing and `assistant_watches` reloads.
    - **Harmony** (`shipped`): `AssistantWatches.ts`, `AssistantWatchesModel.ets`, and `AssistantWatchesPage.ets` add the Watching for you screen under Settings › Assistant and next to Scheduled Tasks with sticky per-manager routing and `assistant_watches` reloads.
 5. **Exit bar**: Android and HarmonyOS list, pause, resume and delete watches against the same hub routes with the same plain-language labels.
 6. **Evidence**:
-   - Issues: [#21594](https://github.com/nwverse/persona/issues/21594), [#22696](https://github.com/nwverse/persona/issues/22696)
-   - Paths: `server/internal/assistant/externalsources/external_watches_routes.go`, `server/internal/assistantwire/external_watches.go`, `web/src/views/assistant/ExternalWatches.tsx`, `apple/Persona/Views/Assistant/AssistantWatches.swift`, `apple/Persona/Views/Assistant/AssistantWatchesView.swift`, `docs/apple/ios.md`, `harmony/entry/src/main/ets/core/AssistantWatches.ts`, `harmony/entry/src/main/ets/models/AssistantWatchesModel.ets`, `harmony/entry/src/main/ets/components/AssistantWatchesPage.ets`, `harmony/tests/wave31a-watching-for-you.test.mjs`
+   - Issues: [#21594](https://github.com/nwverse/persona/issues/21594), [#22694](https://github.com/nwverse/persona/issues/22694), [#22696](https://github.com/nwverse/persona/issues/22696)
+   - Paths: `server/internal/assistant/externalsources/external_watches_routes.go`, `server/internal/assistantwire/external_watches.go`, `web/src/views/assistant/ExternalWatches.tsx`, `apple/Persona/Views/Assistant/AssistantWatches.swift`, `apple/Persona/Views/Assistant/AssistantWatchesView.swift`, `docs/apple/ios.md`, `android/core/contracts/src/main/kotlin/persona/core/contracts/ExternalWatch.kt`, `android/core/hub/src/main/kotlin/persona/core/hub/HttpAssistantManagement.kt`, `android/feature/assistant/src/main/kotlin/persona/feature/assistant/watches/AssistantWatchesModel.kt`, `android/feature/assistant/src/main/kotlin/persona/feature/assistant/watches/AssistantWatchesScreen.kt`, `android/feature/assistant/src/test/kotlin/persona/feature/assistant/watches/AssistantWatchesTest.kt`, `harmony/entry/src/main/ets/core/AssistantWatches.ts`, `harmony/entry/src/main/ets/models/AssistantWatchesModel.ets`, `harmony/entry/src/main/ets/components/AssistantWatchesPage.ets`, `harmony/tests/wave31a-watching-for-you.test.mjs`
 
 ### file-archive-preview
 
@@ -738,12 +742,12 @@
    - **Server** (`shipped`): Node RPCs `file.archive_list` and `file.archive_entry` plus hub routes `GET /api/v1/machines/{mid}/file/archive` and `/file/archive/entry`, gated by `file_archive` with traversal/symlink/bomb/encryption guards.
    - **Web** (`shipped`): Lazy-loaded `ArchiveView` in session file preview and machine file browser with collapsible virtualized tree, single-entry preview/download, and whole-archive fallback.
    - **iOS** (`shipped`): `ArchivePreview.swift`, `ArchiveFileView.swift`, and `FileViewer.swift` gate archive browsing on `file_archive`, render the collapsible directory tree off the main actor with encrypted/symlink/too-large markers and search filter, open individual entries in existing previewers with single-entry and whole-archive download/share, localize plain-language errors in en/zh-Hans/ja, and fall back to download-only on older hubs/nodes.
-   - **Android** (`gap`): Planned as a separate follow-up issue after server, web and iOS land.
+   - **Android** (`shipped`): `ArchivePreview.kt`, `ArchiveView.kt`, `ArchiveEntryView.kt`, `FilesState.kt`, `FilesScreen.kt`, and `HubSessionFiles.kt` gate archive browsing on `file_archive`, build and filter the collapsible directory tree off the main thread with encrypted/symlink/too-large badges, open single entries in existing viewers with single-entry and whole-archive download/share and temp-cache cleanup, map errors into plain en/zh-Hans/ja copy, and fall back to whole-archive download on older hubs or `409 node_outdated` (#24132).
    - **Harmony** (`shipped`): `ArchivePreviewView` (backed by `FileArchive.ts`, `SessionWorkspace`, `SessionTools`, and `RemoteDocumentPage`) renders a filterable collapsible directory tree, single-entry preview (`RichFileContentView` / `previewDocument`) and download, plain-language localized errors, and whole-archive download fallback when `file_archive` is absent or the node returns `409 node_outdated` (#24113).
-5. **Exit bar**: Android renders an archive directory tree and previews/downloads individual entries against the `file_archive` hub routes with download-only fallback on older hubs/nodes.
+5. **Exit bar**: All clients render an archive directory tree and preview/download individual entries against the `file_archive` hub routes with download-only fallback on older hubs/nodes.
 6. **Evidence**:
-   - Issues: [#23801](https://github.com/nwverse/persona/issues/23801), [#24113](https://github.com/nwverse/persona/issues/24113)
-   - Paths: `server/internal/proto/archive.go`, `server/internal/proto/features_file_archive.go`, `server/internal/nodeproto/file_archive.go`, `server/internal/node/file_archive.go`, `server/internal/hub/archive.go`, `web/src/views/session/files/archive.ts`, `web/src/views/session/files/ArchiveView.tsx`, `apple/Persona/Views/Chat/ArchivePreview.swift`, `apple/Persona/Views/Chat/ArchiveFileView.swift`, `apple/Persona/Views/Chat/FileViewer.swift`, `apple/PersonaTests/ArchivePreviewTests.swift`, `harmony/entry/src/main/ets/core/FileArchive.ts`, `harmony/entry/src/main/ets/components/ArchivePreviewView.ets`, `harmony/entry/src/main/ets/components/RemoteDocumentPage.ets`, `harmony/entry/src/main/ets/components/SessionTools.ets`, `harmony/entry/src/main/ets/models/SessionWorkspace.ets`, `harmony/tests/archive-preview.test.mjs`, `docs/protocol/protocol.md`, `docs/web/web.md`, `docs/apple/ios.md`
+   - Issues: [#23801](https://github.com/nwverse/persona/issues/23801), [#24113](https://github.com/nwverse/persona/issues/24113), [#24132](https://github.com/nwverse/persona/issues/24132)
+   - Paths: `server/internal/proto/archive.go`, `server/internal/proto/features_file_archive.go`, `server/internal/nodeproto/file_archive.go`, `server/internal/node/file_archive.go`, `server/internal/hub/archive.go`, `web/src/views/session/files/archive.ts`, `web/src/views/session/files/ArchiveView.tsx`, `apple/Persona/Views/Chat/ArchivePreview.swift`, `apple/Persona/Views/Chat/ArchiveFileView.swift`, `apple/Persona/Views/Chat/FileViewer.swift`, `apple/PersonaTests/ArchivePreviewTests.swift`, `android/core/contracts/src/main/kotlin/persona/core/contracts/api/SessionFiles.kt`, `android/core/hub/src/main/kotlin/persona/core/hub/HubSessionFiles.kt`, `android/app/src/main/java/persona/android/di/GroupTranslation.kt`, `android/app/src/main/java/persona/android/di/MergedServices.kt`, `android/feature/files/src/main/kotlin/persona/feature/files/ArchivePreview.kt`, `android/feature/files/src/main/kotlin/persona/feature/files/ArchiveView.kt`, `android/feature/files/src/main/kotlin/persona/feature/files/ArchiveEntryView.kt`, `android/feature/files/src/test/kotlin/persona/feature/files/ArchivePreviewTest.kt`, `android/feature/files/src/test/kotlin/persona/feature/files/ArchiveViewUiTest.kt`, `harmony/entry/src/main/ets/core/FileArchive.ts`, `harmony/entry/src/main/ets/components/ArchivePreviewView.ets`, `harmony/entry/src/main/ets/components/RemoteDocumentPage.ets`, `harmony/entry/src/main/ets/components/SessionTools.ets`, `harmony/entry/src/main/ets/models/SessionWorkspace.ets`, `harmony/tests/archive-preview.test.mjs`, `docs/protocol/protocol.md`, `docs/web/web.md`, `docs/apple/ios.md`
 
 ### home-terminal-space
 
@@ -783,12 +787,12 @@
    - **Server** (`shipped`): The node judges a withdrawn turn from the transcript and the terminal together, marks the items `withdrawn`, closes the turn, keeps the send as `withdrawn`, and empties Claude's input box before the next send when it still holds exactly those words.
    - **Web** (`shipped`): `lib/turns.ts` leaves withdrawn items out of the chat; `lib/own-sends.ts` and `views/chat/queue-restore.ts` put a tab's own withdrawn message back into its composer.
    - **iOS** (`shipped`): `ChatStore.buildRows` leaves withdrawn items out; `WithdrawnMessages.swift` puts the device's own withdrawn message back into its composer.
-   - **Android** (`gap`): Draws a withdrawn message as an ordinary sent message (#24370).
+   - **Android** (`shipped`): `Item.withdrawn` decoding, `WithdrawnMessages.kt`, `ChatLines.kt`, `OutboxMessageSender.kt`, `MessageSendReceiptState.kt`, `Rewind.kt`, and `WithdrawnMessagesController.kt` (#24370) keep withdrawn items in the store while hiding withdrawn text and sibling `#` image items from rendered lines/Thinking/header Working state, settle pending outbox/send receipts by `client_msg_id`, restore the sending device's newest withdrawn text/images/attachments/contexts once without overwriting new typing, and skip withdrawn prompts in edit-last/rewind.
    - **Harmony** (`shipped`): `WithdrawnMessages.ts`, `ClientModel.ets`, `SessionRevision.ets`, and `Conversation.ets` (#25609) filter `withdrawn: true` items from transcript rows and awaiting-reply state, settle pending outbox/feedback `client_msg_id`, restore clean user text, multi-image attachments, and `sourceContext` once on the sending device, and exclude withdrawn prompts from edit-last/rewind recall.
 5. **Exit bar**: On every client, a message Claude Code took back is not drawn as sent, the sending device gets the words back once, and no client shows the turn as working.
 6. **Evidence**:
    - Issues: [#24231](https://github.com/nwverse/persona/issues/24231), [#24370](https://github.com/nwverse/persona/issues/24370)
-   - Paths: `server/internal/node/withdrawn.go`, `server/internal/transcript/withdrawn.go`, `web/src/lib/own-sends.ts`, `apple/Persona/App/WithdrawnMessages.swift`, `harmony/entry/src/main/ets/core/WithdrawnMessages.ts`, `harmony/entry/src/main/ets/models/ClientModel.ets`, `harmony/entry/src/main/ets/components/Conversation.ets`
+   - Paths: `server/internal/node/withdrawn.go`, `server/internal/transcript/withdrawn.go`, `web/src/lib/own-sends.ts`, `apple/Persona/App/WithdrawnMessages.swift`, `android/core/domain/src/main/kotlin/persona/core/domain/WithdrawnMessages.kt`, `android/feature/chat/src/main/kotlin/persona/feature/chat/WithdrawnMessagesController.kt`, `harmony/entry/src/main/ets/core/WithdrawnMessages.ts`, `harmony/entry/src/main/ets/models/ClientModel.ets`, `harmony/entry/src/main/ets/components/Conversation.ets`
 
 ### card-reply-plan-b
 
@@ -905,11 +909,11 @@
    - **Web** (`shipped`): Composer button, picker rows, reply model label and detail, mismatch note, switch marker, kept effort, one context format and Session info's model chain.
    - **iOS** (`gap`): `SessionModes.modelName` keeps its own formatter and the composer names the echoed model; no reply model label or `model_switch` handling yet.
    - **Android** (`gap`): Tracked in #26575.
-   - **Harmony** (`gap`): Tracked in #26576.
+   - **Harmony** (`experiment`): Shared model names, picked and answering models, switch and fallback attribution, effort, context usage and session details (#26576).
 5. **Exit bar**: Every client passes the shared model-names fixture, names the picked model on its composer, labels each reply with the model that answered (loud when it differs from the pick), and draws a switch as a marker on the next reply.
 6. **Evidence**:
    - Issues: [#26534](https://github.com/nwverse/persona/issues/26534), [#26575](https://github.com/nwverse/persona/issues/26575), [#26576](https://github.com/nwverse/persona/issues/26576)
-   - Paths: `spec/fixtures/model-names/names.json`, `server/internal/modelname/modelname.go`, `server/internal/transcript/user_text.go`, `server/internal/devices/sharing.go`, `web/src/lib/model-display.ts`, `web/src/views/chat/ReplyModel.tsx`, `docs/assistant/model-config.md`
+   - Paths: `harmony/entry/src/main/ets/core/ModelDisplay.ts`, `harmony/entry/src/main/ets/core/ReplyModels.ts`, `harmony/entry/src/main/ets/components/ReplyModelLabel.ets`, `harmony/entry/src/main/ets/components/AssistantModelSheet.ets`, `harmony/tests/reply-model.test.mjs`, `spec/fixtures/model-names/names.json`, `server/internal/modelname/modelname.go`, `server/internal/transcript/user_text.go`, `server/internal/devices/sharing.go`, `web/src/lib/model-display.ts`, `web/src/views/chat/ReplyModel.tsx`, `docs/assistant/model-config.md`
 
 ### model-inheritance-catalog
 
@@ -1008,7 +1012,7 @@
 **Title:** First share on a single-owner hub, one Share entry, and the prerequisite-first Share dialog · **Priority:** `P1` · **Kind:** `feature`
 
 1. **Client changes** (`feature`):
-   - Put a Share button in the conversation header for Persona conversations and Agent sessions; Share first in the conversation menu and in an Agent's More; developer items in one Developer submenu.
+   - Keep conversation Share first in the Persona conversation title menu and in the `⋯` / More menu by default (no standalone top-right Share button in conversation headers by default); developer items in one Developer submenu.
    - When the share sheet opens, read the links, the share catalog and `GET /api/v1/sharing/site` together, list every missing prerequisite at once with its fix, and show the form only when a link can be made.
    - Let the owner set the sharing address with `PUT /api/v1/sharing/site` from the sheet and from Settings.
    - Show each link as one row with Copy and Stop sharing; render previews as Markdown without dropping characters; offer Include work details for Persona conversations too.
@@ -1017,13 +1021,13 @@
 4. **Client status**:
    - **Server** (`shipped`): First-share enrollment (`AutoEnrollFirstShareDevice`), the sharing site setting (`server/internal/hub/sharing_site.go`) and `show_tools` for Persona conversation shares (#26515).
    - **Web** (`shipped`): `web/src/sharing/SharingDialog.tsx`, `web/src/sharing/model.ts`, the menu layout (`web/src/views/agent-menu-layout.ts`), and Settings › Hub › Sharing links (#26515). Share defaults to the `⋯` menu (including old-hub/fallback headers, #30772) unless explicitly pinned in Interface Layout.
-   - **iOS** (`shipped`): `AgentSharingSheet`, `AgentSharingModel`, `AssistantTopBar`, `ChatView`, `AgentActionMenu`, and Settings › Hub › Sharing links (`SharingSiteSettingsView`) (#26838, #26899). On a phone's drawer bar (the Tab Bar and Sidebar layouts) a Persona conversation has no header Share button (#29040); the Share entry is still in the conversation's top area, as the title menu's first item. Agent sessions have no standalone top-bar Share button and open Share from the `⋯` menu (`agent-share`, #30772).
+   - **iOS** (`shipped`): `AgentSharingSheet`, `AgentSharingModel`, `AssistantTopBar`, `ChatView`, `AgentActionMenu`, and Settings › Hub › Sharing links (`SharingSiteSettingsView`) (#26838, #26899). Neither Persona conversations (#29040, #31232) nor Agent sessions (#30772) render a standalone top-bar Share button; Persona opens Share as the title menu's first item (`assistant-share`), and Agent sessions open Share from the `⋯` menu (`agent-share`).
    - **Android** (`gap`): `AgentShareSheet` still follows the earlier flow (#26554).
-   - **Harmony** (`gap`): `AgentSharingSheet.ets` still follows the earlier flow (#26555).
-5. **Exit bar**: Every client opens one Share sheet from the conversation header that lists missing prerequisites with their fixes, sets the sharing address, shows links with Stop sharing, and previews Markdown losslessly.
+   - **Harmony** (`experiment`): One sheet checks links, catalog and sharing address on open. Settings and the sheet offer address setup. Both Persona conversations and Agent sessions default `core/conversation.share` to More (`⋯`) unless explicitly pinned (#30772, #31232). See #26769 for default and private sharing addresses.
+5. **Exit bar**: Every client opens one Share sheet from the conversation menu that lists missing prerequisites with their fixes, sets the sharing address, shows links with Stop sharing, and previews Markdown losslessly.
 6. **Evidence**:
-   - Issues: [#26515](https://github.com/nwverse/persona/issues/26515), [#26554](https://github.com/nwverse/persona/issues/26554), [#26555](https://github.com/nwverse/persona/issues/26555), [#26838](https://github.com/nwverse/persona/issues/26838)
-   - Paths: `server/internal/hub/sharing_site.go`, `server/internal/db/owner_subjects.go`, `web/src/sharing/SharingDialog.tsx`, `web/src/views/settings/SharingSiteSettings.tsx`, `docs/server/agent-sharing.md`, `apple/Persona/Features/AgentSharing/AgentSharingSheet.swift`, `apple/Persona/Views/Settings/SharingSiteSettingsView.swift`, `android/feature/chat/src/main/kotlin/persona/feature/chat/AgentShareSheet.kt`, `harmony/entry/src/main/ets/components/AgentSharingSheet.ets`
+   - Issues: [#26515](https://github.com/nwverse/persona/issues/26515), [#26554](https://github.com/nwverse/persona/issues/26554), [#26555](https://github.com/nwverse/persona/issues/26555), [#26838](https://github.com/nwverse/persona/issues/26838), [#30772](https://github.com/nwverse/persona/issues/30772), [#31232](https://github.com/nwverse/persona/issues/31232)
+   - Paths: `server/internal/hub/sharing_site.go`, `server/internal/db/owner_subjects.go`, `web/src/sharing/SharingDialog.tsx`, `web/src/views/settings/SharingSiteSettings.tsx`, `docs/server/agent-sharing.md`, `apple/Persona/Features/AgentSharing/AgentSharingSheet.swift`, `apple/Persona/Views/Settings/SharingSiteSettingsView.swift`, `android/feature/chat/src/main/kotlin/persona/feature/chat/AgentShareSheet.kt`, `harmony/entry/src/main/ets/components/AgentSharingSheet.ets`, `harmony/entry/src/main/ets/components/SharingAddress.ets`, `harmony/entry/src/main/ets/core/AgentSharing.ts`, `harmony/tests/share-opening.test.mjs`
 
 ### share-default-hub-address
 
@@ -1041,11 +1045,11 @@
    - **Web** (`shipped`): Accepts same-origin share links (`web/src/sharing/model.ts`), adds private-network guidance and one-click fix (`web/src/sharing/SharingDialog.tsx`), and makes separate sharing address optional with revert (`web/src/views/settings/SharingSiteSettings.tsx`) (#26752).
    - **iOS** (`shipped`): Accepts same-origin share links (`AgentSharePublicURLValidator`), reads `default_origin`/`private_network`/`source`, guides private-network hubs with one-click Use this address, and makes separate sharing address optional with Use hub address revert in Settings › Hub › Sharing links (#26838, #26899).
    - **Android** (`gap`): `AgentShareModel` and `AgentShareSheet` need `default_origin`, `private_network`, optional separate address, and `site_private_address` handling (#26768).
-   - **Harmony** (`gap`): `AgentSharing.ts` and `AgentSharingSheet.ets` need `default_origin`, `private_network`, optional separate address, and `site_private_address` handling (#26769).
+   - **Harmony** (`experiment`): Same-origin links work for both chat types. Share and Settings show the public address, distinguish private networks from an unavailable viewer, and offer an eligible current address or a return to the Hub default (#26769).
 5. **Exit bar**: Every client accepts same-origin share links, shares out of the box when the hub has a public address, treats a separate sharing address as optional, and explains private-network hubs with a one-click fix where available.
 6. **Evidence**:
    - Issues: [#26752](https://github.com/nwverse/persona/issues/26752), [#26768](https://github.com/nwverse/persona/issues/26768), [#26769](https://github.com/nwverse/persona/issues/26769), [#26838](https://github.com/nwverse/persona/issues/26838)
-   - Paths: `server/internal/hub/sharing_site.go`, `server/internal/hub/sharing_http.go`, `web/src/sharing/model.ts`, `web/src/sharing/SharingDialog.tsx`, `web/src/views/settings/SharingSiteSettings.tsx`, `docs/server/agent-sharing.md`, `apple/Persona/Features/AgentSharing/AgentSharingTypes.swift`, `apple/Persona/Views/Settings/SharingSiteSettingsView.swift`, `android/feature/chat/src/main/kotlin/persona/feature/chat/AgentShareModel.kt`, `harmony/entry/src/main/ets/core/AgentSharing.ts`
+   - Paths: `server/internal/hub/sharing_site.go`, `server/internal/hub/sharing_http.go`, `web/src/sharing/model.ts`, `web/src/sharing/SharingDialog.tsx`, `web/src/views/settings/SharingSiteSettings.tsx`, `docs/server/agent-sharing.md`, `apple/Persona/Features/AgentSharing/AgentSharingTypes.swift`, `apple/Persona/Views/Settings/SharingSiteSettingsView.swift`, `android/feature/chat/src/main/kotlin/persona/feature/chat/AgentShareModel.kt`, `harmony/entry/src/main/ets/core/AgentSharing.ts`, `harmony/entry/src/main/ets/components/AgentSharingSheet.ets`, `harmony/entry/src/main/ets/components/SharingAddress.ets`, `harmony/tests/share-opening.test.mjs`
 
 ### question-option-previews
 
@@ -1061,11 +1065,31 @@
    - **Web** (`shipped`): `QuestionCard` draws each preview under its option with the question body's well and fold (`web/src/views/chat/Interactions.tsx`, #27102).
    - **iOS** (`gap`): Ignores the field; the question card shows labels and descriptions only.
    - **Android** (`gap`): Ignores the field; the question card shows labels and descriptions only.
-   - **Harmony** (`gap`): Ignores the field; the question card shows labels and descriptions only.
+   - **Harmony** (`experiment`): HarmonyOS shows each preview in a separate foldable monospace block in question forms, the stepper and delegated replies from live events or history. The queue and XiaoYi leave illustrated choices to the full card (#30859).
 5. **Exit bar**: Every client shows an option's preview under it, lines kept and folded when long, without making the preview an answer control.
 6. **Evidence**:
-   - Issues: [#27102](https://github.com/nwverse/persona/issues/27102)
-   - Paths: `server/internal/proto/interaction.go`, `server/internal/node/t3codebridge_questions.go`, `web/src/views/chat/Interactions.tsx`, `docs/protocol/protocol.md`
+   - Issues: [#27102](https://github.com/nwverse/persona/issues/27102), [#30859](https://github.com/nwverse/persona/issues/30859)
+   - Paths: `server/internal/proto/interaction.go`, `server/internal/node/t3codebridge_questions.go`, `web/src/views/chat/Interactions.tsx`, `docs/protocol/protocol.md`, `harmony/entry/src/main/ets/models/InteractionDecision.ets`, `harmony/entry/src/main/ets/components/QuestionOptionPreview.ets`, `harmony/entry/src/main/ets/components/InteractionDecisionForm.ets`, `harmony/entry/src/main/ets/components/BeautifulUI.ets`, `harmony/entry/src/main/ets/components/DelegateViews.ets`, `harmony/entry/src/main/ets/core/XiaoYiInteractiveCardState.ts`, `harmony/entry/src/main/ets/core/DelegateDecisions.ts`, `harmony/tests/wave27b-secrets-diff-delegate.test.mjs`, `harmony/entry/src/main/ets/components/Conversation.ets`, `harmony/entry/src/main/ets/components/InteractionHistoryPage.ets`, `harmony/entry/src/main/ets/models/InteractionHistory.ets`, `harmony/tests/interaction-history.test.mjs`, `harmony/tests/interaction-decision.test.mjs`, `harmony/tests/agent-decision-queue.test.mjs`, `harmony/tests/wave34c-xiaoyi2-lockscreen-liveform.test.mjs`
+
+### published-pages-in-place-versions
+
+**Title:** Upload a new version of a published page at the same link · **Priority:** `P2` · **Kind:** `feature`
+
+1. **Client changes** (`feature`):
+   - Let an owner choose HTML, a ZIP archive or pasted HTML from an active page and review a draft bound to that page.
+   - Keep the public link and current expiry unless the owner changes the expiry. Label owner versions and offer rollback only while online.
+2. **Impact**: Uploading a replacement as a new page leaves visitors with an outdated link.
+3. **Rollout**: Available in Published Pages when publishing is configured. Reject an update if the server did not return the requested target.
+4. **Client status**:
+   - **Server** (`shipped`): Accepts target_artifact_id in the query or JSON and retains the page link and expiry on update.
+   - **Web** (`shipped`): PublishedPages supports owner updates and version history.
+   - **iOS** (`shipped`): UploadArtifactModel carries the selected artifact through preview and publication.
+   - **Android** (`n/a`): Android has no Published Pages management screen.
+   - **Harmony** (`shipped`): WebPublishPage reuses the owner's active page and supports a new version through file or paste.
+5. **Exit bar**: An update shows an owner version, keeps its original link and allows a restore while the page is active.
+6. **Evidence**:
+   - Issues: [#26440](https://github.com/nwverse/persona/issues/26440), [#26444](https://github.com/nwverse/persona/issues/26444), [#26825](https://github.com/nwverse/persona/issues/26825)
+   - Paths: `server/internal/hub/artifacts_http.go`, `server/internal/hub/artifacts_test.go`, `web/src/views/artifacts/PublishedPages.tsx`, `apple/Persona/Views/WebPublishing/UploadArtifactModel.swift`, `harmony/entry/src/main/ets/components/WebPublishPage.ets`, `harmony/entry/src/main/ets/core/WebPublish.ts`, `harmony/tests/web-publish-versions.test.mjs`
 
 ### published-pages-owner-device-enrollment
 
@@ -1100,11 +1124,11 @@
    - **Web** (`shipped`): `MeetingAttendance` on the meeting page with optimistic switch, inline rollback and `meeting_live` sync (#27632).
    - **iOS** (`shipped`): `KBRecordingMetaSection` Persona row with a menu picker while switchable; `HubMeetingAttendance` follows `meeting_live`, reconnects and foreground (#28480).
    - **Android** (`gap`): No role row or switch on a meeting-bot recording yet (#28521).
-   - **Harmony** (`gap`): No role row or switch on a meeting-bot recording yet (#28522).
+   - **Harmony** (`experiment`): Recording facts show the meeting bot's role. MeetingAttendance follows room changes, switches while speaking is available, and rolls back refusals (#28522).
 5. **Exit bar**: Every client that opens a meeting-bot recording shows Persona's role and offers the switch exactly while the meeting runs and the hub reports `can_speak`.
 6. **Evidence**:
    - Issues: [#27480](https://github.com/nwverse/persona/issues/27480), [#28480](https://github.com/nwverse/persona/issues/28480), [#28521](https://github.com/nwverse/persona/issues/28521), [#28522](https://github.com/nwverse/persona/issues/28522)
-   - Paths: `server/internal/modules/recording/meeting_conversation.go`, `web/src/modules/recording/RecordingConversation.tsx`, `apple/Persona/Recording/HubMeetingAttendance.swift`, `apple/Persona/Views/Knowledge/KBRecordingDetailSections.swift`
+   - Paths: `server/internal/modules/recording/meeting_conversation.go`, `web/src/modules/recording/RecordingConversation.tsx`, `apple/Persona/Recording/HubMeetingAttendance.swift`, `apple/Persona/Views/Knowledge/KBRecordingDetailSections.swift`, `harmony/entry/src/main/ets/models/MeetingAttendance.ets`, `harmony/entry/src/main/ets/components/MeetingAttendanceRow.ets`, `harmony/entry/src/main/ets/components/KnowledgeWorkspacePage.ets`, `harmony/tests/meeting-attendance.test.mjs`
 
 ### cursor-agent-acp-runtime
 
@@ -1148,3 +1172,64 @@
 6. **Evidence**:
    - Issues: [#30331](https://github.com/nwverse/persona/issues/30331), [#30391](https://github.com/nwverse/persona/issues/30391), [#30392](https://github.com/nwverse/persona/issues/30392), [#30395](https://github.com/nwverse/persona/issues/30395)
    - Paths: `server/internal/assistantwire/model_profiles.go`, `server/internal/assistant/models/tier_pick.go`, `server/internal/assistant/models/launch_catalog.go`, `server/internal/assistant/tasks_plan.go`, `server/internal/assistant/task_spawn.go`, `web/src/views/settings/CollaborationRoleEditor.tsx`, `web/src/views/settings/CollaborationRoles.tsx`, `web/src/lib/collaboration-roles.ts`, `apple/Shared/ModelRoles.swift`, `apple/Shared/ModelProfiles.swift`, `apple/Persona/Views/Settings/CollaborationRoleDraft.swift`, `apple/Persona/Views/Settings/CollaborationRolesViews.swift`, `apple/Persona/Views/Chat/SubagentCard.swift`, `harmony/entry/src/main/ets/core/CollaborationRoles.ts`, `harmony/entry/src/main/ets/core/CollaborationTranscript.ts`, `harmony/entry/src/main/ets/components/CollaborationRolesSection.ets`, `android/core/contracts/src/main/kotlin/persona/core/contracts/api/ModelProfiles.kt`, `android/feature/settings/src/main/kotlin/persona/feature/settings/CollaborationRolesState.kt`, `android/core/domain/src/main/kotlin/persona/core/domain/lines/CollaborationCalls.kt`, `docs/assistant/model-profiles.md`
+
+### assistant-direction-mentions
+
+**Title:** Mention directions from the Assistant composer · **Priority:** `P2` · **Kind:** `feature`
+
+1. **Client changes** (`feature`):
+   - Offer directions in the Assistant mention and attachment pickers. Match names, titles and IDs, excluding the current conversation.
+   - Keep the direction ID and the linked conversation or Agent together. Preserve the current recipient for text and images.
+2. **Impact**: People can ask about work in another direction without leaving the current conversation.
+3. **Rollout**: Reuse the existing direction list and context blocks. Keep the Agent picker and older context readers compatible.
+4. **Client status**:
+   - **Server** (`shipped`): Provides the existing Assistant leaders and conversation data. No new API is needed.
+   - **Web** (`shipped`): AssistantComposerPanel and MentionDirections tests cover both pickers, identity and image sending (#29064).
+   - **iOS** (`shipped`): MentionMenu keeps direction mentions distinct from links to the same Agent (#29161).
+   - **Android** (`gap`): ComposerMentions still needs a separate direction choice and context identity (#29051).
+   - **Harmony** (`experiment`): Assistant mentions reuse the current directory, preserve separate Agent references and open readable history targets (#29051).
+5. **Exit bar**: All chat clients can reference another direction with an optional image while keeping the current chat as the recipient.
+6. **Evidence**:
+   - Issues: [#29051](https://github.com/nwverse/persona/issues/29051), [#29064](https://github.com/nwverse/persona/issues/29064), [#29161](https://github.com/nwverse/persona/issues/29161)
+   - Paths: `web/src/views/chat/AssistantComposerPanel.tsx`, `web/src/views/chat/MentionDirections.test.tsx`, `apple/Persona/Views/Chat/MentionMenu.swift`, `android/feature/chat/src/main/kotlin/persona/feature/chat/ComposerMentions.kt`, `harmony/entry/src/main/ets/core/MentionMenu.ts`, `harmony/entry/src/main/ets/models/MentionMenuModel.ets`, `harmony/entry/src/main/ets/components/MentionReferences.ets`, `harmony/tests/direction-mentions.test.mjs`
+
+### assistant-conversation-pins
+
+**Title:** Pin ordinary Assistant chats without making them directions · **Priority:** `P2` · **Kind:** `feature`
+
+1. **Client changes** (`feature`):
+   - Show Directions and Pinned separately. Resolve pins in manager order before Recent limits, without changing filings or tags.
+   - Apply Pin and Unpin immediately. Confirm direction changes and use only `end-and-pin` to convert a direction to a pinned chat.
+2. **Impact**: People can keep a chat handy across devices without changing who supervises their tasks.
+3. **Rollout**: No Labs switch. Only the selected manager's `conversation_pins_supported: true` enables pin changes and conversion. Older hubs or managers keep existing direction actions.
+4. **Client status**:
+   - **Server** (`shipped`): Stores up to 50 ordinary pins per manager, retains their sessions and commits direction conversion atomically (#31313).
+   - **Web** (`shipped`): Sidebar, All Chats and Forward use manager pins instead of browser-local pins (#31358).
+   - **iOS** (`shipped`): iOS and iPadOS separate the sidebar and Forward sections and keep pinned chats ordinary in the Home widget (#31365).
+   - **Android** (`shipped`): The drawer and Forward use Assistant pins independently of Agent session pins and refresh on `assistant_settings` (#31372).
+   - **Harmony** (`shipped`): HarmonyOS separates directions and pins in the drawer and Spaces, and restores cached pins without write access (#31350).
+   - **Desktop**: Standalone macOS shipped separate Directions and Pinned sections in the Loom sidebar (#31365). Electron follows Web (#31358).
+5. **Exit bar**: Pins sync within one manager without changing supervision. Existing leaders stay directions on upgrade, and a failed conversion never falls back to ending a direction.
+6. **Evidence**:
+   - Issues: [#31269](https://github.com/nwverse/persona/issues/31269), [#31313](https://github.com/nwverse/persona/issues/31313), [#31358](https://github.com/nwverse/persona/issues/31358), [#31365](https://github.com/nwverse/persona/issues/31365), [#31372](https://github.com/nwverse/persona/issues/31372), [#31350](https://github.com/nwverse/persona/issues/31350)
+   - Paths: `server/internal/assistant/convpins/integration/service_test.go`, `server/internal/assistant/convpins/integration/postgres_test.go`, `web/src/views/SidebarConversationPins.test.tsx`, `apple/PersonaTests/ConversationPinsTests.swift`, `apple/Mac/Tests/PersonaMacLoomTests/ConversationSidebarTests.swift`, `android/core/data/src/test/kotlin/persona/core/data/AssistantConversationPinsTest.kt`, `harmony/tests/conversation-pins.test.mjs`
+
+### new-conversation-call
+
+**Title:** Call Persona from the new-conversation screen · **Priority:** `P2` · **Kind:** `feature`
+
+1. **Client changes** (`feature`):
+   - Offer the composer's call button where there is no conversation yet, on the same terms as in a conversation.
+   - On press show Calling at once, open the conversation with an empty prompt and the page's picks, and bind the call to it.
+2. **Impact**: People can start a voice call before typing anything, and the call lands in a listed conversation.
+3. **Rollout**: Uses the existing empty-prompt start. A slow start must not end the call; count any hand-off wait from when the conversation is open.
+4. **Client status**:
+   - **Server** (`shipped`): An empty prompt opens an idle conversation; tests pin it as the call-first start (#31271).
+   - **Web** (`experiment`): The Starter's starter.trailingAction slot and the voice module's dialing hand-off (#31271).
+   - **iOS** (`gap`): StarterComposer passes no voice entry and VoiceAvailability answers noConversation without a session.
+   - **Android** (`gap`): NewChatPage has no call button and voice speaks protocol 1 (#31272, #31058).
+   - **Harmony** (`gap`): The Persona tab offers no call before a main conversation exists (#31273).
+5. **Exit bar**: Every client calls from the new-conversation screen and the call connects in a listed conversation, also when its start takes over 20 seconds.
+6. **Evidence**:
+   - Issues: [#31254](https://github.com/nwverse/persona/issues/31254), [#31271](https://github.com/nwverse/persona/issues/31271), [#31272](https://github.com/nwverse/persona/issues/31272), [#31273](https://github.com/nwverse/persona/issues/31273)
+   - Paths: `server/internal/assistant/start_voice_test.go`, `server/internal/modules/voice/empty_target_test.go`, `web/src/modules/voice/dialing.ts`, `web/src/views/PersonaAssistant.tsx`, `docs/assistant/voice.md`

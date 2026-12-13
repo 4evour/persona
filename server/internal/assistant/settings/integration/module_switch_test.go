@@ -20,7 +20,82 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/execpoolhost"
 	"github.com/nwverse/persona/server/internal/modapi"
+	"github.com/nwverse/persona/server/internal/proto"
 )
+
+func TestModuleSettingsSurviveUnloadingAndReset(t *testing.T) {
+	ctx, store := t.Context(), moduleSettingsStore(t)
+	hub := newBatchTestHub("en", false, assistant.Device{ID: "server", Online: true})
+	var modules []modapi.Module
+	for _, module := range kernel.Builtin() {
+		if id := module.Info().ID; id == "task-workspace" {
+			modules = append(modules, module)
+		}
+	}
+	if len(modules) != 1 {
+		t.Skip("requires task workspace")
+	}
+	start := func() *assistant.Service {
+		return assistant.New(assistant.Options{Hub: hub, Store: func() assistant.Store { return store }, Modules: modules, Logf: safeBatchLogf(t)})
+	}
+	service := start()
+	read := func(key string) string {
+		t.Helper()
+		result := callSettingsTool(ctx, service, "conversation", map[string]string{"action": "get", "key": key})
+		if result.IsError || len(result.Content) != 1 {
+			t.Fatalf("read %s: %+v", key, result)
+		}
+		return result.Content[0].Text
+	}
+	set := func(key, value string) {
+		t.Helper()
+		done := make(chan proto.ToolResult, 1)
+		go func() {
+			done <- callSettingsTool(ctx, service, "conversation", map[string]any{"action": "set", "key": key, "value": json.RawMessage(value)})
+		}()
+		card := awaitBatchCard(t, hub)
+		if !strings.Contains(string(card.ToolInput), key) {
+			t.Fatalf("unexpected approval for %s: %+v", key, card)
+		}
+		answerCard(t, ctx, service, card.ID, true)
+		if result := <-done; result.IsError {
+			t.Fatalf("set %s: %+v", key, result)
+		}
+	}
+	values := map[string]string{
+		modapi.OwnerWordsProgressAwayKey:  "3.5",
+		modapi.OwnerWordsTriageEnabledKey: "true",
+		modapi.OwnerWordsTriageEveryKey:   "30",
+	}
+	defaults := make(map[string]string)
+	for key, value := range values {
+		defaults[key] = read(key)
+		set(key, value)
+	}
+	service = newBatchService(t, hub, store)
+	for key := range values {
+		list := callSettingsTool(ctx, service, "conversation", map[string]string{"action": "list", "query": key})
+		if list.IsError || len(list.Content) != 1 || strings.Contains(list.Content[0].Text, key) {
+			t.Fatalf("hidden %s listed: %+v", key, list)
+		}
+		for _, action := range []string{"get", "set"} {
+			result := callSettingsTool(ctx, service, "conversation", map[string]any{"action": action, "key": key, "value": nil})
+			if !result.IsError || !strings.Contains(result.Content[0].Text, "module is off") {
+				t.Fatalf("hidden %s %s: %+v", action, key, result)
+			}
+		}
+	}
+	service = start()
+	for key, value := range values {
+		if got := read(key); got != value {
+			t.Fatalf("reloaded %s = %s, want %s", key, got, value)
+		}
+		set(key, "null")
+		if got := read(key); got != defaults[key] {
+			t.Fatalf("reset %s = %s, want %s", key, got, defaults[key])
+		}
+	}
+}
 
 func TestConcurrentModulePUTsStayOnTheExplicitManager(t *testing.T) {
 	st, otherStore := &platformtest.MemStore{}, &platformtest.MemStore{}
@@ -65,6 +140,76 @@ func TestConcurrentModulePUTsStayOnTheExplicitManager(t *testing.T) {
 	}
 	if w := put(s, manager, execpoolhost.ModuleID); w.Code != http.StatusOK || st.Puts() != 2 {
 		t.Fatalf("repeated PUT = %d %s, writes = %d", w.Code, w.Body, st.Puts())
+	}
+}
+
+type aliasHost struct {
+	assistant.ExtensionTools
+	enabled bool
+	change  assistantwire.ModuleSwitchUpdate
+	actor   string
+}
+
+func (host *aliasHost) ProjectModuleAliases(_ context.Context, view *assistantwire.ModuleSwitchView) error {
+	view.HotReload = append(view.HotReload, "weekly-review")
+	if !host.enabled {
+		view.Disabled = append(view.Disabled, "weekly-review")
+	}
+	return nil
+}
+
+func (host *aliasHost) SwitchModuleAlias(_ context.Context, change assistantwire.ModuleSwitchUpdate, actor string) error {
+	host.change, host.actor = change, actor
+	host.enabled = change.State == assistantwire.ModuleSwitchStateEnabled
+	return nil
+}
+
+func TestExtensionModuleAliasBinding(test *testing.T) {
+	store := new(platformtest.MemStore)
+	service := assistant.New(assistant.Options{ID: assistantwire.AssistantID, Store: func() assistant.Store { return store }, Modules: []modapi.Module{}})
+	host := &aliasHost{enabled: true}
+	service.SetExtensions(host)
+	disable := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(test.Context(), http.MethodPut, assistantwire.ModulesPath, strings.NewReader(`{"module":"weekly-review","state":"disabled"}`))
+		req.Header.Set(assistant.RoleHeader, "full")
+		req.Header.Set(assistantwire.ManagerHeader, assistantwire.AssistantID)
+		req.Header.Set(assistantwire.DeviceIDHeader, "phone")
+		reply := httptest.NewRecorder()
+		service.ServeHTTP(reply, req)
+		return reply
+	}
+	writes := store.Puts()
+	reply := disable()
+	var view assistantwire.ModuleSwitchView
+	if reply.Code != http.StatusOK || json.Unmarshal(reply.Body.Bytes(), &view) != nil || !slices.Contains(view.Disabled, "weekly-review") || !slices.Contains(view.HotReload, "weekly-review") {
+		test.Fatalf("alias projection: %d %s", reply.Code, reply.Body)
+	}
+	if host.actor != "phone" || host.change.Module != "weekly-review" || host.change.State != assistantwire.ModuleSwitchStateDisabled || store.Puts() != writes {
+		test.Fatalf("alias write: %q %+v, local writes: %d", host.actor, host.change, store.Puts()-writes)
+	}
+	service.SetExtensions(nil)
+	if reply := disable(); reply.Code != http.StatusServiceUnavailable || store.Puts() != writes {
+		test.Fatalf("detached host: %d %s", reply.Code, reply.Body)
+	}
+}
+
+func TestModuleReplacementChecksInstallationAtApproval(test *testing.T) {
+	ctx, store := test.Context(), new(platformtest.MemStore)
+	const alias = "weekly-review"
+	legacy := settings.ModuleSwitch{Disabled: []string{alias, "glasses"}}
+	if off := legacy.OffFor(nil); !slices.Equal(off, []string{"glasses"}) {
+		test.Fatalf("legacy settings overrode the installation: %v", off)
+	}
+	changes := settings.NewModuleChanges(nil)
+	host := new(aliasHost)
+	changes.BindAliases(host)
+	proposal, err := changes.Prepare(ctx, store, new(kernel.Kernel), json.RawMessage(`{"disabled":["weekly-review","glasses"]}`))
+	if err != nil || proposal.Unchanged() {
+		test.Fatalf("prepare legacy replacement: %v", err)
+	}
+	host.enabled = true
+	if err := changes.Replace(ctx, store, proposal); !errors.Is(err, approval.ErrStale) || store.Puts() != 0 || host.change.Module != "" {
+		test.Fatalf("changed alias should invalidate approval before writing, got %v (%d writes)", err, store.Puts())
 	}
 }
 

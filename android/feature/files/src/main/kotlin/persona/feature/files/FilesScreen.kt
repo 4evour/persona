@@ -11,7 +11,9 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -19,7 +21,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import persona.core.moduleapi.SecondaryAction.*
 import persona.core.moduleapi.SecondaryAction.FileDownload as DownloadPlacement
 import persona.core.moduleapi.SecondaryAction.FileMove as MovePlacement
@@ -69,6 +73,7 @@ fun SessionFilesScreen(
             }
         } else {
             val scope = rememberCoroutineScope()
+            val context = LocalContext.current
             val resources = LocalResources.current
             val controller = remember { FilesController(api, session.machineId, base, scope, { filesLoadError(resources, it) },
                 { resources.getString(if (it) R.string.files_git_pulled else R.string.files_git_pull_current) }, connection) }
@@ -77,6 +82,14 @@ fun SessionFilesScreen(
             val state by controller.state.collectAsStateWithLifecycle()
             var pane by rememberSaveable { mutableStateOf(if (asked != null) FilesPane.Files else initialPane) }
             LaunchedEffect(controller) { controller.start(asked, initialLine) }
+            DisposableEffect(context) {
+                val appCacheDir = context.cacheDir
+                onDispose {
+                    kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+                        ArchiveEntryCache.clear(appCacheDir)
+                    }
+                }
+            }
             val back: () -> Unit = { if (!controller.back(pane)) onBackToChat() }
             BackHandler(onBack = back)
             Box(modifier.fillMaxSize()) {
@@ -85,6 +98,12 @@ fun SessionFilesScreen(
                     is FileSelection.Commit -> CommitPage(top.hash, state, controller, back)
                     is FileSelection.CommitFile -> CommitFilePage(top, state, controller, back)
                     is FileSelection.Compare -> ComparePage(top, state, controller, back)
+                    is FileSelection.ArchiveEntry -> ArchiveEntryPage(top, controller, images, back, downloads)
+                    is FileSelection.File -> {
+                        val openArchive = state.archive
+                        if (openArchive != null) ArchiveBrowserPage(openArchive, controller, downloads, back)
+                        else FilePreview(state, controller, images, onInsertPath, back, downloads)
+                    }
                     else -> FilePreview(state, controller, images, onInsertPath, back, downloads)
                 }
             }
@@ -106,6 +125,8 @@ private fun FilesBrowser(
     val pathCopied = stringResource(R.string.files_path_copied)
     var hidden by rememberShowHidden()
     var menu by remember { mutableStateOf(false) }
+    var createMenu by remember { mutableStateOf(false) }
+    var creating by rememberSaveable { mutableStateOf<NewItemKind?>(null) }
     var renaming by rememberSaveable { mutableStateOf<String?>(null) }
     var trashing by rememberSaveable { mutableStateOf<String?>(null) }
     var moving by remember { mutableStateOf<MoveSource?>(null) }
@@ -113,7 +134,11 @@ private fun FilesBrowser(
     val downloadProgress by downloads.coordinator.progress.collectAsStateWithLifecycle()
     val activeDownload = downloadProgress
     val report = rememberFileEditReport(controller)
+    val feedback = LocalAppFeedback.current
+    val resources = LocalResources.current
     val edits = controller.editsFiles
+    val canCreateFolder = controller.createsFolders && moveStatus == null
+    val canCreateText = controller.writesTextFiles && moveStatus == null
     val here = state.here
     val placement = rememberSecondaryPlacement(SecondaryPlacementRegion.FileBrowser)
     val workspace = rememberSecondaryPlacement(SecondaryPlacementRegion.FileWorkspace)
@@ -140,11 +165,17 @@ private fun FilesBrowser(
         }
     }
     val folderActions = placement.menu(buildList {
-        add(FileHidden to JAction(stringResource(R.string.files_show_hidden), PhIcons.Eye, checked = hidden) { hidden = !hidden })
+        if (canCreateFolder) add(null to JAction(stringResource(R.string.files_new_folder), PersonaIcons.folder) { creating = NewItemKind.Folder })
+        if (canCreateText) add(null to JAction(stringResource(R.string.files_new_text), PersonaIcons.fileText) { creating = NewItemKind.TextFile })
+        add(FileHidden to JAction(stringResource(R.string.files_show_hidden), PhIcons.Eye, checked = hidden, separatorBefore = canCreateFolder || canCreateText) { hidden = !hidden })
         state.parent?.let { add(null to JAction(stringResource(R.string.files_parent_folder), PhIcons.ArrowUp) { controller.up() }) }
         add(FileCopyPath to JAction(stringResource(R.string.files_copy_folder), PhIcons.Copy) { copy(here, pathCopied) })
         add(null to JAction(stringResource(R.string.files_insert_folder), PhIcons.CursorText) { onInsertPath(here) })
     })
+    val createActions = buildList {
+        if (canCreateFolder) add(JAction(stringResource(R.string.files_new_folder), PersonaIcons.folder) { creating = NewItemKind.Folder })
+        if (canCreateText) add(JAction(stringResource(R.string.files_new_text), PersonaIcons.fileText) { creating = NewItemKind.TextFile })
+    }
     JListPage(
         title = FilesPaths.name(here), subtitle = here, onBack = onBackToChat, largeTitle = true,
         actions = {
@@ -182,6 +213,21 @@ private fun FilesBrowser(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (state.belowRoot) JIconButton(PhIcons.ArrowUp, stringResource(R.string.files_up), controller::up)
                     Crumbs(state.crumbs, onPick = { controller.directory(it) }, modifier = Modifier.weight(1f))
+                    if (createActions.isNotEmpty()) Box {
+                        JIconButton(
+                            icon = PersonaIcons.add,
+                            contentDescription = stringResource(R.string.files_new),
+                            onClick = {
+                                if (createActions.size == 1) {
+                                    creating = if (canCreateFolder) NewItemKind.Folder else NewItemKind.TextFile
+                                } else {
+                                    createMenu = true
+                                }
+                            },
+                            modifier = Modifier.testTag("files-new-action"),
+                        )
+                        JMenu(createMenu, { createMenu = false }, createActions)
+                    }
                     if (folderActions.isNotEmpty()) JIconButton(PhIcons.DotsThree, stringResource(R.string.files_options), { menu = true })
                 }
             }
@@ -193,6 +239,32 @@ private fun FilesBrowser(
         } else gitBrowser(state, controller, includeHistory = workspace.pinned(GitHistory) || workspace.more(GitHistory) && showHistory)
     }
     if (menu && folderActions.isNotEmpty()) JActionSheet(folderActions, { menu = false }, title = stringResource(R.string.files_folder_actions))
+    creating?.let { kind ->
+        var createdFile by remember(kind, here) { mutableStateOf<SessionWrittenFile?>(null) }
+        NewFileSheet(
+            kind = kind,
+            folderName = FilesPaths.name(here),
+            onCreate = { name ->
+                if (kind == NewItemKind.Folder) {
+                    controller.createFolder(here, name)
+                } else {
+                    val written = controller.createTextFile(here, name)
+                    createdFile = written
+                    written.path
+                }
+            },
+            onCreated = { path, name ->
+                if (kind == NewItemKind.Folder) {
+                    feedback?.notice(resources.getString(R.string.files_new_created_folder, name), FeedbackStyle.Success)
+                } else {
+                    val written = createdFile
+                    if (written != null) controller.openCreatedTextFile(written)
+                    else controller.push(FileSelection.File(path, startEditing = true))
+                }
+            },
+            onDismiss = { creating = null },
+        )
+    }
     renaming?.let { path -> RenameFileDialog(FilesPaths.name(path), { controller.rename(path, it, report) }, { renaming = null }) }
     trashing?.let { path -> TrashFileDialog(FilesPaths.name(path), { controller.trash(listOf(path), report) }, { trashing = null }) }
     moving?.let { source ->
@@ -311,12 +383,15 @@ private fun FileRow(entry: SessionFileEntry, change: SessionGitFile?, now: Insta
     if (menu && actions.isNotEmpty()) JActionSheet(actions, { menu = false }, entry.name)
 }
 
-/** The icon of a file by its kind: documents, images, code and config, anything else. */
-internal fun fileIcon(name: String): PhIcon = when (FilesPaths.extension(name)) {
-    "md", "markdown", "mdx", "txt", "rtf", "pdf" -> PhIcons.FileText
-    "png", "jpg", "jpeg", "gif", "webp", "heic", "bmp", "svg" -> PhIcons.Image
-    "kt", "kts", "java", "go", "rs", "swift", "ts", "tsx", "js", "jsx", "py", "rb", "c", "h", "cpp", "m", "sh", "zsh",
-    "json", "yaml", "yml", "toml", "xml", "html", "css", "sql", "gradle", "plist" -> PhIcons.Code
+/** The icon of a file by its kind: archives, documents, images, code and config, anything else. */
+internal fun fileIcon(name: String): PhIcon = when {
+    ArchiveFileType.matches(name) -> PersonaIcons.archive
+    FilesPaths.extension(name) in setOf("md", "markdown", "mdx", "txt", "rtf", "pdf") -> PhIcons.FileText
+    FilesPaths.extension(name) in setOf("png", "jpg", "jpeg", "gif", "webp", "heic", "bmp", "svg") -> PhIcons.Image
+    FilesPaths.extension(name) in setOf(
+        "kt", "kts", "java", "go", "rs", "swift", "ts", "tsx", "js", "jsx", "py", "rb", "c", "h", "cpp", "m", "sh", "zsh",
+        "json", "yaml", "yml", "toml", "xml", "html", "css", "sql", "gradle", "plist",
+    ) -> PhIcons.Code
     else -> PhIcons.File
 }
 

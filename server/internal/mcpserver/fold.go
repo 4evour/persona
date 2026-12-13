@@ -121,7 +121,7 @@ func foldGroup(name string) string {
 	case name == "decision_record" || name == "decisions_query" || name == "rulebook_read":
 		return "decisions"
 	case strings.HasPrefix(name, "secret_") || strings.HasPrefix(name, "model_") ||
-		name == "persona_settings" || name == "launcher_import" || name == "skill_import" || name == "page" ||
+		name == "persona_settings" || name == "extension_discover" || name == "launcher_import" || name == "skill_import" || name == "page" ||
 		name == "owner_action_prepare" || name == "owner_messages" || name == "view_show" || name == "view_update" ||
 		name == "view_get" || name == "urgent_call":
 		return "settings"
@@ -277,7 +277,9 @@ func foldSearchRoute(ctx context.Context, rawArgs json.RawMessage, alias bool) f
 		compact = *in.Compact
 	}
 	render := func(promoted []string) map[string]any {
-		return renderFoldSearchWithPromotion(st, in.Query, in.Names, in.Limit, compact, promoted)
+		result := renderFoldSearchWithPromotion(st, in.Query, in.Names, in.Limit, compact, promoted)
+		stageSearch(ctx, result, snap.SOTA != nil)
+		return result
 	}
 	if stageFoldPromotion(ctx, snap, in.Query, in.Names, in.Limit, render) {
 		return foldRoute{matched: true, deferredAnswer: true}
@@ -371,7 +373,9 @@ func foldCallRoute(ctx context.Context, metaName string, rawArgs json.RawMessage
 			"Tool folding is not active for this session, so "+metaName+" cannot dispatch a folded tool; call the original tool by name.", true))}
 	}
 	if inner == "" {
-		return foldRoute{matched: true, answer: renderFoldSearch(st, env.Query, nil, 0, true)}
+		result := renderFoldSearch(st, env.Query, nil, 0, true)
+		stageSearch(ctx, result, snap.SOTA != nil)
+		return foldRoute{matched: true, answer: result}
 	}
 	// ④ No meta-tool recursion.
 	if foldMetaNames[inner] {

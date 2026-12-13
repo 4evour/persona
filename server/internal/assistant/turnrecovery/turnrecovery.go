@@ -1,8 +1,8 @@
-// Package turnrecovery reads the words of turn errors an agent runtime vouches for with a structured code: a runtime
-// step desync (proto.TurnErrorRuntimeStepDesync, #18239), which the manager continues once per input, and the model
-// service's bare generic HTTP 400 (proto.TurnErrorUpstreamInvalidArgument), which it never continues by itself
-// (docs/assistant/agent-work.md "Runtime step desync" and "Upstream invalid argument"). It only reads the words; the
-// assistant root package checks the code and kind, and decides what the turn's work does.
+// Package turnrecovery holds the pure rules for recovering stopped turns: reading the words of turn errors an agent
+// runtime vouches for with a structured code (proto.TurnErrorRuntimeStepDesync, #18239, continued once per input;
+// proto.TurnErrorUpstreamInvalidArgument, bounded 1+1 recovery under autonomous only and stopped at once in the default
+// tier; docs/assistant/agent-work.md "Runtime step desync" and "Upstream invalid argument"), deciding bounded continues
+// and same-launcher alternative model selection, and computing wake/limit backoff schedules.
 //
 //persona:layer library
 package turnrecovery
@@ -25,6 +25,10 @@ var (
 	// bareInvalidArgument is the service's bare 400 as the Antigravity runtime words it (its whole generic message,
 	// nothing naming a cause), with the planned tool steps it names as not run when it names them.
 	bareInvalidArgument = lazyre.New(`^(?:INVALID_ARGUMENT \(code 400\): )?Request contains an invalid argument\.?(?: \(not run: [\w.:-]{1,80}(?:, [\w.:-]{1,80}){0,7}\))?$`)
+	// bareInvalidArgumentClipped is a bare 400 whose "(not run: ...)" tool list was clipped by textfmt.Clip when stored
+	// in Work.Wait (past 200 runes, ending in "…"). It stays anchored to the bare-400 prefix and "(not run: " tool-name
+	// syntax so cause-bearing 400 errors clipped with "…" never match.
+	bareInvalidArgumentClipped = lazyre.New(`^(?:INVALID_ARGUMENT \(code 400\): )?Request contains an invalid argument\.? \(not run: [\w.:-]{1,80}(?:, [\w.:-]{1,80})*(?:, ?)?…$`)
 )
 
 // DesyncWords: text is the runtime's words for a runtime step desync.
@@ -53,4 +57,11 @@ func DesyncTools(text string) []string {
 // words (a context or token limit, a picture, a sign-in, a cancel, another status) name a cause the user must see to.
 func InvalidArgumentWords(text string) bool {
 	return bareInvalidArgument.MatchString(strings.TrimSpace(text))
+}
+
+// InvalidArgumentWaitWords reports whether stored Work.Wait text represents a bare generic 400, either in full or
+// clipped inside its "(not run: ...)" tool list with a trailing ellipsis ("…") as textfmt.Clip stores it.
+func InvalidArgumentWaitWords(text string) bool {
+	text = strings.TrimSpace(text)
+	return bareInvalidArgument.MatchString(text) || bareInvalidArgumentClipped.MatchString(text)
 }

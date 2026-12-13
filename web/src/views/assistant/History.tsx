@@ -10,7 +10,7 @@ import { conversationChannel, useChannels } from "../../lib/channels";
 import { ChannelMark, OriginMark } from "../../ui/ChannelMark";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { api, credentialOwner, enc, errorText, subscribeCredentialOwner } from "../../lib/api";
-import { ago, activityOf } from "../../lib/format";
+import { ago, copyableSessionId, activityOf } from "../../lib/format";
 import { plainMarkdown } from "../../lib/plain-markdown";
 import { conversationPage } from "../../lib/conversation-page";
 import { executionMachineId, isSwitchedMachine, machineWithHub } from "../../lib/mesh";
@@ -19,7 +19,9 @@ import { markRead, onHubEvent, refreshAssistant, useStore } from "../../lib/stor
 import { manualRead } from "../../lib/manual-read";
 import { isResumed } from "../../lib/reconnect";
 import type { AssistantInfo, Session } from "../../lib/types";
-import { ConversationDeleteConfirmation, leaderItem } from "../ConversationMenuItems";
+import { canConvertDirectionToPin, canPinConversation } from "../../lib/assistant-conversation-pin-actions";
+import { isConversationPinned } from "../../lib/assistant-conversation-pins";
+import { ConversationDeleteConfirmation, conversationRoleItems } from "../ConversationMenuItems";
 import { GroupCount } from "../SidebarSection";
 import { Button, Collapse, copyText, cx, Dialog, IconButton, Loading, Menu, StatePill, toast, useMenu, useNow, type MenuItem } from "../../ui/atoms";
 import { InfoTip } from "../../ui/InfoTip";
@@ -33,7 +35,7 @@ import { t } from "../../i18n";
 import { ASSISTANT_SEARCH_FEATURE, markParts, mergeSearch, useAssistantSearch, type AssistantSearchHit } from "../../lib/assistant-search";
 import { PHONE, useMedia } from "../../lib/viewport";
 import { saveRecentTaskChats } from "../../lib/recent-task-chats";
-import { RECENT_COUNTS, setRecentCount, useRecentCount } from "../../lib/sidebar-recent";
+import { useRecentChatsSetting } from "../display-placement-edits";
 import { composing } from "../../lib/send-history";
 import { useConversationArrange } from "../../lib/use-conversation-arrange";
 import { holdArrangeDown, preloadHoldArrange } from "./hold-arrange-trigger";
@@ -265,9 +267,9 @@ export function History({ origin, onToggleSidebar }: { origin?: string; onToggle
 
   const loading = fetched === null && !error;
   const options = useMenu();
-  const recentCount = useRecentCount();
+  const recent = useRecentChatsSetting();
   // The sidebar's Recent, from here (#8324): "Show scheduled task chats" (the hub's, for all devices; only from a hub
-  // that has it) and how many it lists (this browser's), the same settings as Settings has.
+  // that has it) and how many it lists, the same settings as Settings has.
   const recentTaskChats = assistant?.recent_task_chats;
   const optionItems: MenuItem[] = [
     ...(conversationOrder?.length ? [{ key: "order-reset", label: t("conversation-order.order_reset"), icon: "clock" as const, onSelect: reset }] : []),
@@ -279,8 +281,8 @@ export function History({ origin, onToggleSidebar }: { origin?: string; onToggle
         }]
       : []),
     {
-      key: "count", label: t("ui-look.recent_chats"), hint: String(recentCount), onSelect: () => {},
-      children: RECENT_COUNTS.map((n) => ({ key: `count-${n}`, label: String(n), radio: true, checked: n === recentCount, onSelect: () => setRecentCount(n) })),
+      key: "count", label: t("ui-look.recent_chats"), hint: recent.label(recent.count), onSelect: () => {},
+      children: recent.options.map((value) => ({ key: `count-${value}`, label: recent.label(value), radio: true, checked: value === recent.count, onSelect: () => recent.save(value) })),
     },
   ];
 
@@ -546,8 +548,12 @@ function ConvRow({ s, main, now, said, fit, order, onRename, onArchive, onEditTa
   // opened by the hub itself (#3758, #5195): what opened it, in the channel's place, as on its sidebar row; decided as the
   // filters decide it, the background supervisor with the scheduled tasks' whatever its row says (#5082)
   const origin = autoOrigin(s, builtIn ? s.session_id : undefined);
-  // the chats outside the sidebar live here: 设为常驻 puts one in its 常驻 group (#4331)
-  const leader = useStore((x) => !!x.assistant?.leaders?.includes(s.session_id));
+  const assistant = useStore((x) => x.assistant);
+  const readOnlySession = useStore((x) => x.readOnlySession);
+  const leader = !main && !builtIn && !!assistant?.leaders?.includes(s.session_id);
+  const pinned = !main && !builtIn && !leader && isConversationPinned(assistant, s.session_id);
+  const canPin = canPinConversation(s, { assistant, main, leader, builtIn, readOnly: readOnlySession });
+  const canConvertToPin = canConvertDirectionToPin(s, { assistant, main, leader, builtIn, readOnly: readOnlySession });
   const own = !main && !builtIn;
   const canDelete = useCanDeleteConversation(s, main, builtIn);
   const topicsNeedsAction = hasTopicsNeedsAction(s) ? s.topic_summary!.needs_action : 0;
@@ -567,11 +573,11 @@ function ConvRow({ s, main, now, said, fit, order, onRename, onArchive, onEditTa
   const items: MenuItem[] = [
     // Manual mark as read (#7356): an Unread conversation is read from its row, as from its chat's header
     ...(manualRead() && st === "unread" ? [{ key: "mark-read", label: t("mark-read.action"), icon: "check" as const, onSelect: () => markRead(s.machine_id, s.session_id) }] : []),
-    ...(own && !s.archived ? [leaderItem(s, leader)] : []),
+    ...(own && !s.archived ? conversationRoleItems(s, { leader, pinned, canPin, canConvertToPin }) : []),
     ...(own ? [{ key: "rename", label: t("assistant-history.rename_ellipsis"), icon: "pencil" as const, onSelect: () => onRename(s) }] : []),
     // tags are user labels the main chat carries too; only the built-in supervisor keeps its copy-id-only menu
     ...(!builtIn ? [{ key: "tags", label: t("assistant-history.edit_tags_ellipsis"), icon: "tag" as const, onSelect: () => onEditTags(s) }] : []),
-    { key: "copy", label: t("assistant-history.copy_session_id"), icon: "copy", onSelect: () => void copyText(s.session_id) },
+    { key: "copy", label: t("assistant-history.copy_session_id"), icon: "copy", onSelect: () => void copyText(copyableSessionId(s)) },
     ...(own
       ? [s.archived
           ? { key: "unarchive", label: t("assistant-history.unarchive"), icon: "archive" as const, onSelect: () => onArchive(s, false) }
@@ -613,6 +619,12 @@ function ConvRow({ s, main, now, said, fit, order, onRename, onArchive, onEditTa
             {/* the two marks the sidebar row carries and this page did not (#25035): pinned (the sidebar says it by the
                 group a chat sits in, which a flat page has no room for) and the to-do a chat works on */}
             {leader && (
+              <span data-testid="row-direction" title={t("sidebar.direction_badge")} className="shrink-0 text-accent">
+                <Icon name="target" size={11} stroke={2.3} />
+                <span className="sr-only">{t("sidebar.direction_badge")}</span>
+              </span>
+            )}
+            {pinned && (
               <span data-testid="row-pinned" title={t("sidebar.pinned")} className="shrink-0 text-accent">
                 <Icon name="pin" size={11} stroke={2.3} />
                 <span className="sr-only">{t("sidebar.pinned")}</span>

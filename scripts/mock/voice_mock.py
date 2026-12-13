@@ -1,5 +1,5 @@
 """MOCK_VOICE for the iOS and web voice modes (docs/assistant/voice.md 6.8, 6.11; web/e2e/voice.mjs): the voice extension at protocol 2, beside the protocol 1 script
-that mock_hub.py keeps for Android (docs/android/android.md"Voice conversations"). mock_hub.py loads it when MOCK_VOICE is set and hands
+that mock_hub.py keeps for Android (docs/android/android.md"Voice chat"). mock_hub.py loads it when MOCK_VOICE is set and hands
 it its own module (`install`); everything here is made up.
 
 What it adds, under /api/v1/extensions and the old /api/v1/plugins alike:
@@ -44,7 +44,7 @@ What it adds, under /api/v1/extensions and the old /api/v1/plugins alike:
                                                0x02 Opus ([gen 4B][pts_us 8B] + packet) while the voice speaks, 0x01
                                                PCM otherwise; GET …/voice/avatar/ws?call=<token> (404
                                                avatar_not_found for any other; a newer one closes the older, 1000
-                                               replaced) gets the made-up face (scripts/mock/avatar/fixture.bin,
+                                               replaced) gets the made-up avatar (scripts/mock/avatar/fixture.bin,
                                                make_fixture.sh) once the app said avatar_view{on:true}, from a keyframe:
                                                teal idle pictures (gen 0) between replies, orange speech pictures with
                                                the reply's gen while the voice speaks. A clear says the cut gen; the
@@ -791,7 +791,7 @@ _FIXTURE = {}
 
 
 def fixture():
-    """The made-up face and voice (scripts/mock/avatar/make_fixture.swift): {'I': idle pictures, 'S': speech pictures,
+    """The made-up avatar pictures and voice (scripts/mock/avatar/make_fixture.swift): {'I': idle pictures, 'S': speech pictures,
     'A': voice packets}, each a list of (keyframe, payload)."""
     if not _FIXTURE:
         data = open(FIXTURE_PATH, "rb").read()

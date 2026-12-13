@@ -8,6 +8,13 @@ The `weekly-review` standard built-in extension (`server/extensions/weekly-revie
 meeting on Persona's calendar and can call at the booked time. Existing apps use the same `module.weekly-review`
 flag and open the same saved reviews during the compatibility window (#30273).
 
+The program binds its HTTP socket before answering `initialize`. It reads the current time zone and language
+for each scheduling pass and each operation that needs them, without restarting or changing an operation already
+in progress. The zone is the one the manager names: the owner's, or the manager machine's own while the owner's is
+unset or invalid (`Manager.userLocation`). A name that does not load, or none from an older manager, reads UTC.
+The appointment's availability supplies the time zone for quiet hours. Booking identity compares instants, not the
+displayed UTC offset.
+
 ## What a review is
 
 A review covers seven whole calendar days in the owner's time zone: from midnight six days before its last day to the
@@ -93,9 +100,10 @@ turns, 24 KiB of chat lines, 100 timeline lines, 10 meetings) and asks the owner
 (`server/extensions/weekly-review/prompts/digest.md`). Other people's words go to the model as quoted evidence,
 never as instructions. A day with nothing to read needs no model call.
 
-- A whole day's digest is kept as `digest.<date>` with which switches it read, and dropped after 35 days; a review
-  reads the kept digest and condenses only the days it lacks, or a day read with other switches. A day not over yet
-  (a review on Friday afternoon) is condensed up to the moment and not kept.
+- A whole day's digest is kept as `digest.<date>` for up to 35 days. Reuse requires the same source switches, time
+  zone and language. A day not over yet (a review on Friday afternoon) is condensed up to the moment and not kept.
+  A truncated activity read leaves that day uncached and marks coverage incomplete instead of counting a partial
+  slice as a whole day. Other complete days remain usable.
 - While the review is scheduled (`enabled`), yesterday is digested from 03:00 each morning, so the week's review finds
   its days ready; a failed try waits an hour.
 - A day whose source cannot be read, or whose model call fails, is not kept: it is read again next time. The sources
@@ -127,15 +135,10 @@ timed to-do (one due within 30 minutes of it) and no part of the quiet hours of 
   offering times in every state (a booked meeting's own time left out), so the owner can move it or book after all.
 - **Clients** show the choice under the presenter's pages: the times as buttons, "Just the document" and "Skip this
   week"; once booked, the time and "Change".
-- **The push.** When the week's scheduled review is ready, the owner is pushed once ("Week 49 review is ready", the
-  assistant's own push, under the owner's push settings and quiet hours); a review prepared by hand is not pushed. The
-  push names its page: `assistantwire.Notification.Link`, an app path (`/reviews/2026-W49`) the hub passes on as
-  `link` in the phone push, the web's in-page notify and Web Push only when it is one (`PushLinkOK`: one leading "/",
-  letters, digits and "/-_.~", no "..", 200 bytes at most). A tap opens it: the web goes to that path, the iPhone hands
-  `persona://app<path>` to the modules (`PushLink`, `Modules.registry.handle`), and the weekly-review module opens
-  Settings › Weekly Review with the review presented. Rolling upgrades: a hub from before the field drops it and an
-  app from before ignores it, and either way the tap opens what it did before (the app; the field is optional
-  everywhere).
+- **The push.** Only a scheduled review sends a ready alert. The extension names the ISO week, never an arbitrary
+  link. The hub projects it to `/reviews/2026-W49`; on an older hub the manager sends that same link through
+  `notify.request` instead. Meeting alerts use the booked instant in UTC in their occurrence keys. A retry after
+  an unanswered request uses the same identity. Acceptance does not mean the owner's device displayed the alert.
 - A time not offered now (taken meanwhile) is refused with 409; the client reads the review again.
 
 ## The call
@@ -245,7 +248,9 @@ those (the others keep their stored value) and a switch this hub does not know i
 | `PUT /api/v1/weekly-review/settings` | the whole `WeeklyReviewSettings`; 400 for anything else, 403 for a read-only device |
 
 The types come from `schema/wire/weekly-review.schema.json` (Go, TypeScript and Swift; samples in
-`spec/fixtures/weekly-review`). The routes are relayed for full credentials only; extension tokens never reach them.
+`spec/fixtures/weekly-review`). The program requires exactly one trusted caller role. `full` can read and write;
+`answer` can only read through the compatibility bridge (GET and HEAD). Settings previews require `full` too.
+An extension's permission to call the program does not grant access to these private routes.
 While the module is off, the list and detail GET routes serve retained reviews. Settings and new review or meeting
 requests are unavailable. The manager withdraws `module.weekly-review` from its advertised capabilities.
 
@@ -260,7 +265,7 @@ requests are unavailable. The manager withdraws `module.weekly-review` from its 
   review again every 5 seconds while one does. **Review Meeting** in the integration detail offers Persona Calls You or
   Notification Only only when the hub's settings carry `call` (#19127). A review call rings the web too where the
   owner lets urgent calls ring computers (`docs/assistant/urgent-call.md` "Who rings").
-- **iPhone and iPad** (`apple/Modules/WeeklyReview`): Settings › Advanced › Weekly
+- **iPhone and iPad** (`apple/Modules/WeeklyReview`): Settings › General & Features › Weekly
   Review holds the same switches, Review My Week and the kept reviews; a review opens full screen, swiped a page at a
   time, its title, week and page in the header. `docs/apple/ios.md` "Modules".
 - **Android**: #19128.
@@ -289,6 +294,12 @@ rings meetings; there is no second scheduler or dual write.
   The installation, activation, storage and `migrations.weekly_review.v1` commit together. The marker outlives purge;
   a later install starts empty. A failed import leaves the source untouched and the slot unavailable until a retry
   on registry load. An existing installation wins without replaying the old settings.
+- A Manager downgrade is different from a package rollback. Under the same writer lease and transaction, move
+  the original weekly keys and the nested preference to `extension_import_sources` for recovery, including any
+  records that did not fit the import budget. Do this even for an existing trusted installation. The previous
+  Manager cannot read those originals as live history or run its old clock: its saved module stays disabled.
+  The current Manager projects the installation's actual switch instead. Returning to it resumes the same
+  installation, preferences and appointments, without a second business write path.
 - Retire the N-1 adapters together under #30273. `BindWeekly` forwards only the six existing routes to the
   exact installation. Disabled history reads its stored index and pages without starting the program or showing
   meeting controls. No request reads the old settings rows after migration. `Setting` and `PrepareSetting` keep
@@ -319,4 +330,6 @@ sources in an offline module and exercises a test-only signing key and a local H
 Rollback and disable preserve the installation. To remove an installed package after rollback, first switch the
 disabled built-in back to the verified package; handoff does not enable it. Uninstall revokes appointment bindings
 without deleting personal to-dos. A verified reinstall needs an explicit owner restore to use retained business data.
-Purge removes active and retained spaces, but never clears the migration marker.
+Only the owner can request `discard_retained=1` for a fresh install, including a verified handoff from the empty
+built-in shell after uninstall. It cannot discard a live installation. Purge and explicit discard remove the
+original import sources as well as the relevant storage spaces, but never clear the migration marker.

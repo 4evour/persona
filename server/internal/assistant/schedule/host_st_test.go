@@ -148,7 +148,6 @@ func (f *hubST) appCall(_ context.Context, app, method string, _ any) (any, erro
 type hostST struct {
 	*briefingOwnerHost
 	f        *hubST
-	schedule *Component
 	settings settingsST
 }
 
@@ -164,7 +163,7 @@ func newServiceOnST(t testing.TB, f *hubST, st platform.Store) *Component {
 	l4.models = models.New(mh)
 	// As the root's withSettings (fake_test.go): the fake hub's launchers are each taken as opted in.
 	l4.models.AllowAllDiscovered(true)
-	c.host = &hostST{briefingOwnerHost: &briefingOwnerHost{&tagsTestHost{l4}}, f: f, schedule: c}
+	c.host = &hostST{briefingOwnerHost: &briefingOwnerHost{&tagsTestHost{l4}}, f: f}
 	c.ScheduleRoutes()
 	return c
 }
@@ -278,24 +277,6 @@ func (h *hostST) SkillCatalogFor(ctx context.Context, machine, sid string, param
 	return inv.SkillCatalog(ctx, machine, sid, params)
 }
 
-// PageRoutineTask is the page routines' Task (pageroutine.Component), as the root answers it: the saved task with
-// that id.
-func (h *hostST) PageRoutineTask(ctx context.Context, id string) (Task, bool) {
-	if id == "" {
-		return Task{}, false
-	}
-	tasks, _, _, err := h.schedule.PeekSchedule(ctx)
-	if err != nil {
-		return Task{}, false
-	}
-	for _, t := range tasks {
-		if t.ID == id {
-			return t, true
-		}
-	}
-	return Task{}, false
-}
-
 // modelsHostST is the models component's Host as the root's Service answered it (models_wire.go's modelsHost) for
 // these tests: the platform's base, and what the models ask of the schedule.
 type modelsHostST struct {
@@ -322,6 +303,34 @@ func (h *modelsHostST) TaskModelOn(ctx context.Context, machine string, inherite
 // TaskTierCandidates is the schedule's own, as the root's modelsHost answers it.
 func (h *modelsHostST) TaskTierCandidates(ctx context.Context, tier, machine string, candidates []assistantwire.TierCandidate, requireCatalog bool) ([]assistantwire.TierCandidate, error) {
 	return h.schedule.TaskTierCandidates(ctx, tier, machine, candidates, requireCatalog)
+}
+
+// A tier pick with one candidate reads that candidate's cached headroom (#31225), which asks the three below.
+
+// GatewayPool is the root's gatewayPool (gateway_quota_wait.go) with no admission group or managed channel saved, as in
+// every test here: no launcher draws on a gateway's quota pool.
+func (h *modelsHostST) GatewayPool(context.Context, string) (models.GatewayQuotaPool, bool) {
+	return models.GatewayQuotaPool{}, false
+}
+
+// HistoryTimeout is the root's historyTimeout (fleet_ix.go), which its TestMain does not shorten.
+func (h *modelsHostST) HistoryTimeout() time.Duration { return 5 * time.Second }
+
+// MachineByName is the root's machineByName (tools.go): the hub's machine with that id, else the one with that name or
+// SSH host in any case.
+func (h *modelsHostST) MachineByName(ctx context.Context, id string) (assistantwire.Device, bool) {
+	devices := h.FakeBase.DeviceList(ctx)
+	for _, m := range devices {
+		if m.ID == id {
+			return m, true
+		}
+	}
+	for _, m := range devices {
+		if strings.EqualFold(m.Name, id) || strings.EqualFold(m.SSHHost, id) {
+			return m, true
+		}
+	}
+	return assistantwire.Device{}, false
 }
 
 // The root's Service in these tests has no device layer of its own (Options.Devices; s.devs nil): canonical names a

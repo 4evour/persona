@@ -15,6 +15,16 @@
         <item quantity="one">%1$d time in a row</item>
         <item quantity="other">%1$d times in a row</item>
     </plurals>
+    <string name="chat_api_error_context_too_long_hint">Persona can compact the earlier messages and resend your last message.</string>
+    <string name="chat_api_error_compact_and_resend">Compact and send again</string>
+    <string name="chat_api_error_compacting">Compacting…</string>
+    <string name="chat_api_error_resending">Sending again…</string>
+    <string name="chat_compact_resend_unrecoverable">Couldn\'t recover the original attachments. Compact and resend manually.</string>
+    <string name="chat_compact_resend_text_unavailable">Couldn\'t load the full original message. Compact and resend manually.</string>
+    <string name="chat_compact_resend_start_failed">Couldn\'t start compaction: %1$s</string>
+    <string name="chat_compact_resend_failed">Compaction didn\'t finish, so your message wasn\'t sent again. Try again or compact manually.</string>
+    <string name="chat_compact_resend_failed_reason">Compaction failed: %1$s. Your message wasn\'t sent again.</string>
+    <string name="chat_compact_resend_timeout">Compaction took too long, so your message wasn\'t sent again. Try again once it finishes.</string>
     <string name="chat_recap_title">While you were away</string>
     <string name="chat_recap_written">Written %1$s</string>
     <plurals name="chat_recap_count">
@@ -87,6 +97,8 @@
     <string name="chat_chrome_connected">Connected</string>
     <string name="chat_chrome_conn_cert">Check the hub\'s certificate, then scan the code to pair again.</string>
     <string name="chat_chrome_conn_revoked">Scan the code to pair again.</string>
+    <string name="chat_chrome_conn_app_too_old">This app is too old for the hub. Update the Android app to reconnect.</string>
+    <string name="chat_chrome_conn_hub_too_old">The hub is too old for this app. Update the hub to reconnect.</string>
     <string name="chat_chrome_conn_local_network">Allow local network access in system settings.</string>
     <string name="chat_chrome_conn_other">The chat updates on its own once the connection is back. What you see may not be in sync yet.</string>
     <string name="chat_chrome_conn_details">Diagnostics</string>
@@ -394,6 +406,7 @@
     </plurals>
     <string name="chat_queue_deleted">Removed from the queue</string>
     <string name="chat_queue_restored">Moved back to the input box. Edit it and send again.</string>
+    <string name="chat_withdrawn_restored">Interrupted before %1$s replied. Your message is back in the input box.</string>
     <plurals name="chat_queue_photos_lost">
         <item quantity="one">Moved back to the input box. %1$d photo couldn\'t be put back.</item>
         <item quantity="other">Moved back to the input box. %1$d photos couldn\'t be put back.</item>

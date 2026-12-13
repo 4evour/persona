@@ -111,4 +111,129 @@ class HubUpdateContractTest {
         assertTrue(clients[1].collapsed)
         assertTrue(clients[1].previouslyIncompatible)
     }
+
+    @Test fun unknownFutureUpgradeRiskFailsClosedAsHardBlock() {
+        val raw = """{
+            "version":"0.17.0","build":170,"channel":"release","can_update":true,"state":"available","auto":true,
+            "latest":{"version":"0.18.0","build":180,"newer":true},
+            "confirm_client_compat":"token-ignored",
+            "upgrade":{
+                "epoch":"11111111111111111111111111111111","revision":4,
+                "risk":"future_database_lock"
+            }
+        }"""
+        val status = JsonCodec.decodeFromString<HubUpdateStatus>(raw)
+        assertEquals(persona.core.contracts.generated.HubUpgradeRisk.Unknown("future_database_lock"), status.upgrade?.risk)
+        assertTrue(status.isHardBlocked)
+        assertFalse(status.isClientCompatWarning)
+        assertFalse(status.isAutoPausedForClientCompat)
+        assertNull(persona.core.contracts.api.HubNotice.of(status))
+
+        val blankRisk = status.copy(
+            upgrade = status.upgrade!!.copy(risk = persona.core.contracts.generated.HubUpgradeRisk.Unknown("")),
+        )
+        assertFalse(blankRisk.isHardBlocked)
+    }
+
+    @Test fun channelSwitchAndCancelFieldsDecodeAndDefaultSafelyOnLegacyHubs() {
+        val raw = """{
+            "version":"web-dev-abcdef123456-202612131200","build":202612131200,"channel":"release",
+            "source":"beta","can_update":true,"can_cancel":true,"cancelling":true,"supports_preview":true,
+            "state":"building","development":{"configured":true,"branch":"main"}
+        }"""
+        val status = JsonCodec.decodeFromString<HubUpdateStatus>(raw)
+        assertTrue(status.canCancel)
+        assertTrue(status.cancelling)
+        assertTrue(status.supportsPreview)
+        assertEquals("beta", status.effectiveSource)
+        assertEquals("web-dev", status.runningChannel)
+        assertTrue(status.working)
+
+        val legacy = JsonCodec.decodeFromString<HubUpdateStatus>(
+            """{"version":"1.40.0","build":400,"channel":"release","can_update":true,"state":"idle"}""",
+        )
+        assertFalse(legacy.canCancel)
+        assertFalse(legacy.cancelling)
+        assertFalse(legacy.supportsPreview)
+        assertEquals("release", legacy.effectiveSource)
+        assertEquals("release", legacy.runningChannel)
+        assertNull(legacy.development)
+    }
+
+    @Test fun hubChangelogAndPreferenceDecodeFullAndFallbackPayloads() {
+        val raw = """{
+            "head_sha":"abc123def456",
+            "since_sha":"000111222333",
+            "locale":"zh-Hans",
+            "has_user_facing_changes":true,
+            "summary_status":"cached",
+            "summary_pending":false,
+            "truncated":true,
+            "auto_popup_enabled":true,
+            "highlights":[
+                {
+                    "title":"Manual mark as read",
+                    "description":"Keep chats unread until you mark them.",
+                    "pr_number":7356,
+                    "pr_url":"https://github.com/nwverse/persona/pull/7356",
+                    "try_it":{
+                        "action":"toggle",
+                        "setting_key":"sessions.read_settings",
+                        "settings_path":"/settings/hub#read-group",
+                        "enabled":false
+                    }
+                },
+                {
+                    "title":"Orchestration policy",
+                    "description":"Choose how independently the assistant works.",
+                    "try_it":{
+                        "action":"open_settings",
+                        "setting_key":"assistant.orchestration_policy",
+                        "settings_path":"/settings/automation#orchestration-policy"
+                    }
+                }
+            ],
+            "changes":[
+                {"kind":"feature","title":"Add Hub What's New","pr_number":31370,"pr_url":"https://github.com/nwverse/persona/pull/31370"},
+                {"kind":"fix","title":"Fix reconnect race"},
+                {"kind":"performance","title":"Speed up sync"},
+                {"kind":"improvement","title":"Polish dark mode"},
+                {"kind":"future_kind","title":"New category from newer hub"}
+            ],
+            "unknown_future_field":{"ok":true}
+        }"""
+        val changelog = JsonCodec.decodeFromString<persona.core.contracts.api.HubChangelog>(raw)
+        assertEquals("abc123def456", changelog.headSha)
+        assertEquals("000111222333", changelog.sinceSha)
+        assertEquals("zh-Hans", changelog.locale)
+        assertTrue(changelog.hasUserFacingChanges)
+        assertEquals("cached", changelog.summaryStatus)
+        assertFalse(changelog.summaryPending)
+        assertTrue(changelog.truncated)
+        assertTrue(changelog.autoPopupEnabled)
+        assertEquals(2, changelog.cachedHighlights.size)
+        assertEquals(7356, changelog.cachedHighlights[0].prNumber)
+        assertEquals("toggle", changelog.cachedHighlights[0].tryIt?.action)
+        assertEquals(false, changelog.cachedHighlights[0].tryIt?.enabled)
+        assertEquals("open_settings", changelog.cachedHighlights[1].tryIt?.action)
+        assertNull(changelog.cachedHighlights[1].tryIt?.enabled)
+        assertEquals(5, changelog.changes.size)
+        assertEquals("future_kind", changelog.changes.last().kind)
+
+        val fallback = changelog.copy(summaryStatus = "fallback")
+        assertTrue(fallback.cachedHighlights.isEmpty())
+
+        val minimal = JsonCodec.decodeFromString<persona.core.contracts.api.HubChangelog>(
+            """{"head_sha":"def999","highlights":null,"changes":null}""",
+        )
+        assertEquals("def999", minimal.headSha)
+        assertTrue(minimal.highlights.isEmpty())
+        assertTrue(minimal.changes.isEmpty())
+        assertEquals("empty", minimal.summaryStatus)
+
+        val pref = JsonCodec.decodeFromString<persona.core.contracts.api.HubChangelogPreference>(
+            """{"auto_popup_enabled":false}""",
+        )
+        assertFalse(pref.autoPopupEnabled)
+    }
 }

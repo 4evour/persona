@@ -45,7 +45,8 @@ type Hello struct {
 	// ModelOverrideWrites means this hub relays the two manager-scoped model override commands.
 	ModelOverrideWrites bool `json:"model_override_writes,omitempty"`
 	// ModelSwitchAll means this hub relays Switch all models to the selected manager.
-	ModelSwitchAll bool `json:"model_switch_all,omitempty"`
+	ModelSwitchAll    bool `json:"model_switch_all,omitempty"`
+	NotifyOccurrences bool `json:"notify_occurrences,omitempty"`
 	// Locale is the user's language (zh-Hans / en / ja, docs/protocol/i18n.md): the assistant answers in it. "" (an older hub)
 	// is zh-Hans.
 	Locale string `json:"locale,omitempty"`
@@ -86,9 +87,6 @@ type Hello struct {
 	// TodoAnswerDelivery means the hub takes EventTodoAnswerDelivery: it settles the receipts of answers the manager
 	// answered with delivered "pending" (#25289). An older hub never sends it, and drops the event.
 	TodoAnswerDelivery bool `json:"todo_answer_delivery,omitempty"`
-	// WebBundleReviewSelection means the Hub binds an optional reviewer choice
-	// to the owner request and supports jobs executed entirely by the manager.
-	WebBundleReviewSelection bool `json:"web_bundle_review_selection,omitempty"`
 	// QuietPush: the hub's push tiering switch (the low-distraction switch, docs/server/server.md) is on. The manager
 	// then holds back what is its own to send, by the same levels the hub filters pushes by: a supervised card is not
 	// handed to the owner on a timeout, a P1 escalation and conclusion / progress cards post nothing. An older hub never

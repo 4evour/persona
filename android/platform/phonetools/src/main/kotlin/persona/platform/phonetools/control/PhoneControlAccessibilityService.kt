@@ -8,8 +8,8 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Path
+import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -40,7 +40,23 @@ class PhoneControlAccessibilityService : AccessibilityService() {
             }
         }
         _instance.value = this
+        syncEditorFlag()
         TaskStatusOverlay.recheckActiveWindow()
+        PrivacySafePauseStore.onAccessibilityServiceConnected(this)
+    }
+
+    // Dynamic flag only while remote control is enabled. This does not replace the user's keyboard.
+    internal fun syncEditorFlag() {
+        if (Build.VERSION.SDK_INT < 33 || instance.value !== this) return
+        val _ = runCatching {
+            val info = serviceInfo ?: return
+            val flag = AccessibilityServiceInfo.FLAG_INPUT_METHOD_EDITOR
+            val flags = if (PhoneControlGateState.isMasterEnabled()) info.flags or flag else info.flags and flag.inv()
+            if (flags != info.flags) {
+                info.flags = flags
+                serviceInfo = info
+            }
+        }
     }
 
     // Screens are read on demand when a call asks. The only event used is a change in the window list, after which the
@@ -54,11 +70,13 @@ class PhoneControlAccessibilityService : AccessibilityService() {
     override fun onUnbind(intent: Intent?): Boolean {
         val _ = _instance.compareAndSet(this, null)
         TaskStatusOverlay.recheckActiveWindow()
+        PrivacySafePauseStore.onAccessibilityServiceDisconnected()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         val _ = _instance.compareAndSet(this, null)
+        PrivacySafePauseStore.onAccessibilityServiceDisconnected()
         super.onDestroy()
     }
 
@@ -80,14 +98,23 @@ class PhoneControlAccessibilityService : AccessibilityService() {
         return windowsOnAllDisplays[displayId].orEmpty()
     }
 
-    suspend fun tap(displayId: Int, x: Float, y: Float, durationMs: Long = 60L): Boolean {
+    // The keyboard can appear or move between observe and gesture dispatch.
+    internal fun tapOutsideIme(displayId: Int, x: Int, y: Int): Boolean {
         if (!PhoneControlGateState.isMasterEnabled()) return false
+        return runCatching {
+            val bounds = ScreenTreeCollector.imeBounds(windowsOnDisplay(displayId))
+            bounds.isEmpty() || !bounds.blocksImeTap(x, y)
+        }.getOrDefault(false)
+    }
+
+    suspend fun tap(displayId: Int, x: Float, y: Float, durationMs: Long = 60L): Boolean {
+        if (!tapOutsideIme(displayId, x.toInt(), y.toInt())) return false
         val path = Path().apply { moveTo(x, y) }
         return dispatchStrokes(displayId, listOf(GestureDescription.StrokeDescription(path, 0L, durationMs.coerceAtLeast(1L))))
     }
 
     suspend fun doubleTap(displayId: Int, x: Float, y: Float): Boolean {
-        if (!PhoneControlGateState.isMasterEnabled()) return false
+        if (!tapOutsideIme(displayId, x.toInt(), y.toInt())) return false
         val path = Path().apply { moveTo(x, y) }
         val first = GestureDescription.StrokeDescription(path, 0L, 45L)
         val second = GestureDescription.StrokeDescription(path, 110L, 45L)
@@ -95,7 +122,7 @@ class PhoneControlAccessibilityService : AccessibilityService() {
     }
 
     suspend fun longPress(displayId: Int, x: Float, y: Float, durationMs: Long = 650L): Boolean {
-        if (!PhoneControlGateState.isMasterEnabled()) return false
+        if (!tapOutsideIme(displayId, x.toInt(), y.toInt())) return false
         val path = Path().apply { moveTo(x, y) }
         return dispatchStrokes(displayId, listOf(GestureDescription.StrokeDescription(path, 0L, durationMs)))
     }
@@ -112,9 +139,10 @@ class PhoneControlAccessibilityService : AccessibilityService() {
         )
     }
 
-    fun setNodeText(node: AccessibilityNodeInfo, text: String, clearFirst: Boolean): Boolean {
+    fun setNodeText(node: AccessibilityNodeInfo, text: String, clearFirst: Boolean, canWrite: () -> Boolean = { true }): Boolean {
         if (!PhoneControlGateState.isMasterEnabled()) return false
-        val _ = node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        if (!node.isFocused) { val _ = node.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
+        if (!canWrite()) return false
         if (clearFirst) {
             val clearArgs = Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
@@ -124,7 +152,7 @@ class PhoneControlAccessibilityService : AccessibilityService() {
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
-        return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        return PhoneControlGateState.isMasterEnabled() && canWrite() && node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
 
     /** A global action (Back, Home, Recents); refused while the switch is off. */
@@ -226,15 +254,27 @@ class PhoneControlAccessibilityService : AccessibilityService() {
         val instance: StateFlow<PhoneControlAccessibilityService?> = _instance.asStateFlow()
 
         /** Whether the person enabled the service in Android's accessibility settings (bound or not yet bound). */
-        fun isEnabled(context: Context): Boolean {
-            if (_instance.value != null) return true
-            val component = ComponentName(context, PhoneControlAccessibilityService::class.java)
-            val enabled = runCatching {
-                Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
-            }.getOrNull().orEmpty()
-            return enabled.split(':').any { entry ->
-                entry.isNotBlank() && ComponentName.unflattenFromString(entry) == component
+        fun isEnabled(context: Context): Boolean =
+            PrivacySafePauseStore.isAccessibilityServiceEnabled(
+                context = context,
+                component = ComponentName(context, PhoneControlAccessibilityService::class.java),
+                liveBound = _instance.value != null,
+            )
+
+        internal var disableSelfInvoker: (AccessibilityService) -> Unit = { service ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                service.disableSelf()
             }
+        }
+
+        /** Calls official AccessibilityService.disableSelf() when API >= 24 and an instance is live. */
+        fun requestDisableSelf(): Boolean {
+            val current = _instance.value ?: return false
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+            return runCatching {
+                disableSelfInvoker(current)
+                true
+            }.getOrDefault(false)
         }
 
         internal const val SCREENSHOT_THROTTLE_RETRY_DELAY_MS = 1_050L

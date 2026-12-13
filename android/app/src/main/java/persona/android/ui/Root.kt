@@ -258,6 +258,17 @@ private fun PersonaRootContent(
                         }
                     }
                     active.phone?.let { PhoneConfirmationHost(it.confirmations) }
+                    val hubConnState by active.connection.state.collectAsStateWithLifecycle()
+                    HubWhatsNewAutoPopupHost(
+                        hubUpdates = services.hubUpdates,
+                        hubIdentity = active.identity,
+                        connectionState = hubConnState,
+                        enabled = !shell.automation && active.demo == null,
+                        readSettings = services.readSettings,
+                        onNavigate = { key ->
+                            openNavigation.value = { router -> router.parse(RouteInput.Internal(key)) }
+                        },
+                    )
                 }
                 persona.core.designsystem.JToastHost(toast, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = persona.core.designsystem.ToastTopBarClearance), toastDock)
             }
@@ -792,14 +803,8 @@ internal fun PersonaShell(session: ShellSession, openNavigation: MutableState<((
         val uriHandler = LocalUriHandler.current
         // Each page shows the connection state in its own title, so the shell adds no banner above it.
         val style = PersonaTheme.style
-        val connected = connection == ConnectionState.Online
         val working = sessions.any { it.agentState == AgentState.Working && currentAssistant.ownsOn(it.machineId, it.manager) }
-        val ambience = when {
-            !connected && connection != ConnectionState.Connecting && connection != ConnectionState.Updating -> Ambience.Alert
-            agentNeeds + inboxNeeds > 0 -> Ambience.NeedsYou
-            working -> Ambience.Working
-            else -> Ambience.Calm
-        }
+        val ambience = shellAmbience(connection, agentNeeds + inboxNeeds, working)
         val demoBadge = if (session.demo != null) stringResource(R.string.app_demo_badge) else null
         val items = navigationItems(badges)
         val extensionPages = slotsState?.navPages.orEmpty()
@@ -1015,7 +1020,7 @@ internal fun PersonaShell(session: ShellSession, openNavigation: MutableState<((
                             settingsSheetStack.add(SettingsRoute)
                             settingsOpened = true
                         },
-                        onInbox = { sidebarDestination(InboxRoute) }, onOverview = { sidebarDestination(persona.android.navigation.OverviewRoute) }, overviewCount = agentNeeds, overviewDot = needsYou.total > 0,
+                        onInbox = { sidebarDestination(InboxRoute) }, onOverview = { sidebarDestination(OverviewRoute) }, overviewCount = agentNeeds, overviewDot = needsYou.total > 0,
                         onKnowledge = { sidebarDestination(KnowledgeRoute) },
                         onTodos = { sidebarDestination(CoreTasksRoute) }, todoCount = uncompletedTodosCount, showTodos = todosSupported, tasksSplit = shellTasksSidebarSplit(currentAssistant, hubFeatures, session, ::sidebarDestination),
                         inboxCount = inboxUnread, settingsCount = slotBadge.count, settingsDot = slotBadge.dot, settingsBadge = demoBadge,
@@ -1025,7 +1030,7 @@ internal fun PersonaShell(session: ShellSession, openNavigation: MutableState<((
                                 key == "starred" -> sidebarDestination(persona.core.navigation.StarredMessagesRoute)
                                 key == "messages" && showLarkMessages -> sidebarDestination(LarkMessagesRoute)
                                 key == "machines" -> sidebarDestination(MachinesRoute)
-                                key == "workspace-board" -> sidebarDestination(persona.android.navigation.WorkspaceBoardRoute)
+                                key == "workspace-board" -> sidebarDestination(WorkspaceBoardRoute)
                                 else -> extensionPages.firstOrNull { extensionRailKey(it.extension, it.id) == key }?.let { page ->
                                     sidebarDestination(ExtensionUiRoute(page.extension, page.id, page.title.ifBlank { page.id }))
                                 }
@@ -1265,7 +1270,9 @@ internal fun PersonaShell(session: ShellSession, openNavigation: MutableState<((
                 panes = shell.terminalPanes.takeIf { session.demo == null }, sessions = session.sessions,
                 routed = shell::groupTerminal,
                 resumer = SessionTerminalResumer({ session.sessions.sessions.value }, { session.agentsWiring.state.value.creation },
-                    { session.sessions.machines.value })) }
+                    { session.sessions.machines.value }),
+                machines = session.machines.takeIf { session.demo == null },
+                hostAbilities = session.hostAbilities) }
                 ?: run {
                     entry<TerminalRoute> { UnavailablePage(stringResource(R.string.app_demo_no_terminal), navigator) }
                     entry<persona.core.navigation.TerminalPanesRoute> { UnavailablePage(stringResource(R.string.app_demo_no_terminal), navigator) }
@@ -1868,6 +1875,13 @@ internal fun UnavailablePage(message: String, navigator: Navigator) {
         Text(message)
         TextButton(onClick = navigator::back) { Text(stringResource(R.string.app_back), maxLines = 1) }
     }
+}
+
+internal fun shellAmbience(connection: ConnectionState, needsYouCount: Int, working: Boolean): Ambience = when {
+    connection != ConnectionState.Online && connection != ConnectionState.Connecting && connection != ConnectionState.Updating -> Ambience.Alert
+    needsYouCount > 0 -> Ambience.NeedsYou
+    working -> Ambience.Working
+    else -> Ambience.Calm
 }
 
 /** The link pill under the home bar ([JLinkPill]) while the hub isn't connected; it appears and goes without moving the page. */

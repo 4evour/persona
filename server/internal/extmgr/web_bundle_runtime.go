@@ -1,6 +1,7 @@
 package extmgr
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -56,16 +57,22 @@ func (h *Manager) webBundleRuntime(w http.ResponseWriter, r *http.Request, op ex
 		return
 	}
 	defer lease.Close()
-	bundle := p.ReviewableWebBundle(r.PathValue("page"))
+	bundle := p.ActiveWebBundle(r.PathValue("page"))
 	if invoke {
 		h.webBundleAction(w, r, request, p, bundle, lease)
+		return
+	}
+	encoded, err := bundle.Payload(use.WebBundleInstance).Encode()
+	if err != nil {
+		writeExtensionResponseError(w, r, http.StatusInternalServerError, "web_bundle_payload_too_large", i18n.Err("extension-source.package_too_big"))
 		return
 	}
 	if err := lease.Check(); err != nil {
 		writeWebBundleError(w, r, err)
 		return
 	}
-	writeJSON(w, bundle.Payload(use.WebBundleInstance))
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_, _ = w.Write(encoded)
 }
 
 func webBundleStale() error { return &rpc.Error{Code: extwire.CodeWebBundleStale} }
@@ -128,7 +135,8 @@ func (h *Manager) webBundleAction(w http.ResponseWriter, r *http.Request, in ext
 	item := items[slices.IndexFunc(items, func(u extension.UIItem) bool { return u.ID == page })]
 	slot, _ := extension.Slot(item.Placement)
 	params := extension.UIParams{Contribution: page, Action: action, Values: in.Payload, Placement: item.Placement, Size: slot.Size,
-		UIVersion: extension.UIVersion, Platform: "web", Locale: string(h.requestLang(r))}
+		UIVersion: extension.UIVersion, Platform: cmp.Or(requestUIPlatform(r, ""), wire.PlatformWeb),
+		ViewerDeviceID: viewerDeviceID(r.Context()), Locale: string(h.requestLang(r))}
 	if err := hp.proc.Call(lease.Context(), extwire.MethodUIAction, params, &result); err != nil {
 		if lease.Context().Err() != nil {
 			writeWebBundleError(w, r, webBundleStale())

@@ -66,6 +66,9 @@ class PhoneControlExecutor(
     private var lastSnapshot: ScreenSnapshot? = null
 
     @Volatile
+    private var textOwner: OverlayControlState? = null
+
+    @Volatile
     private var lastKnownStep: Int = 0
 
     /** What the task waits for while `waiting_on_phone`; null otherwise. */
@@ -86,6 +89,9 @@ class PhoneControlExecutor(
 
     val hasActiveSession: Boolean
         get() = _controlState.value.taskId != null
+
+    val isUsingVirtualDisplay: Boolean
+        get() = screenRef.get()?.isUsingVirtualDisplay() == true
 
     private fun screen(): ScreenPort {
         screenRef.get()?.let { return it }
@@ -167,12 +173,14 @@ class PhoneControlExecutor(
             }
         }
 
+        val owner = _controlState.value
         val captured = screen().captureSnapshot(
             includeScreenshot = includeScreenshot,
             screenshotMaxEdge = maxEdge,
             screenshotQuality = quality,
         )
         lastSnapshot = captured
+        textOwner = owner.takeIf { taskId != null && it.taskId == taskId && attention == null }
         // A code already read or filled stays on screen (in the field it was typed into); it is not sent again,
         // neither in the text nor in the screenshot.
         val codes = handedOutCodes()
@@ -199,9 +207,12 @@ class PhoneControlExecutor(
             put("width", snap.width)
             put("height", snap.height)
             snap.topPackage?.let { put("top_package", it) }
-            put("using_virtual_display", false)
+            put("using_virtual_display", snap.usingVirtualDisplay)
             put("has_password_field", snap.hasPasswordField)
             put("ime_visible", snap.imeVisible)
+            if (snap.imeVisible) putJsonArray("ime_bounds") {
+                snap.imeBounds.forEach { rect -> add(buildJsonArray { rect.forEach { add(it) } }) }
+            }
             snap.windowDiagnostics?.let { put("window_diagnostics", it) }
             put("ui_hash", snap.uiHash)
             put("prompt_summary", snap.toPromptSummary())
@@ -252,10 +263,13 @@ class PhoneControlExecutor(
         val snapshotId = body.string("snapshot_id").orEmpty()
         val action = body.string("action")?.lowercase().orEmpty()
         val params = (body["params"] as? JsonObject) ?: (body["args"] as? JsonObject) ?: JsonObject(emptyMap())
+        // A text action cannot adopt a task: the exact observe and its owner are required.
+        val observedOwner = textOwner
+        textOwner = null
         if (action.isEmpty()) {
             throw PhoneControlException("invalid_params", "action is required")
         }
-        if (taskId != null) {
+        if (taskId != null && action != "input_text") {
             ensureSessionTaskId(taskId)
             rememberStep(body.int("step") ?: lastKnownStep)
             markActive()
@@ -281,7 +295,17 @@ class PhoneControlExecutor(
                 error = copy.paused,
             )
         }
-        body.string("narration")?.let { if (attention == null) publish(status = "running", summary = it) }
+        if (action == "input_text") {
+            if (taskId == null || taskId != ctrl.taskId || observedOwner !== ctrl || attention != null ||
+                snapshotId.isBlank() || snapshotId != lastSnapshot?.snapshotId ||
+                ("ref" in params && params.string("ref") == null) || "x" in params || "y" in params ||
+                params.rawString("text") in handedOutCodes()
+            ) return actionFailed("Text target expired; hand to user", lastApp)
+            rememberStep(body.int("step") ?: lastKnownStep)
+            markActive()
+        } else {
+            body.string("narration")?.let { if (attention == null) publish(status = "running", summary = it) }
+        }
 
         // With no screen held, a tap_xy would be checked against nothing (no package, label or visible text) and pass
         // every gate, payment blocking included. Read the screen first so the gate sees what the point lands on.
@@ -292,9 +316,16 @@ class PhoneControlExecutor(
         val tapX = params.int("x")
         val tapY = params.int("y")
         val targetEl = when {
-            ref != null -> snap?.findRef(ref)
             action == "tap_xy" && tapX != null && tapY != null -> snap?.findElementAt(tapX, tapY)
+            ref != null -> snap?.findRef(ref)
             else -> null
+        }
+        if (snap?.imeVisible == true && action in setOf("tap_xy", "tap", "double_tap", "long_press")) {
+            val x = if (action == "tap_xy") tapX else targetEl?.centerX
+            val y = if (action == "tap_xy") tapY else targetEl?.centerY
+            if (x == null || y == null || snap.imeBounds.blocksImeTap(x, y)) {
+                return actionFailed("Keyboard may cover this target; dismiss and re-observe", app)
+            }
         }
         val explicitReason = params.string("reason") ?: params.string("message")
         val targetLabel = listOfNotNull(
@@ -352,7 +383,13 @@ class PhoneControlExecutor(
                 sid.ifBlank { null },
                 params.rawString("text") ?: return actionFailed("input_text requires params.text", app),
                 params.bool("clear_first") ?: true,
-            )
+            ) { risk ->
+                val state = deviceStateProvider.snapshot()
+                state.interactive && state.userUnlocked && !state.keyguardShowing && !state.deviceLocked &&
+                    state.helperAvailable && state.permissions.accessibility && state.masterEnabled &&
+                    masterEnabledProvider() && _controlState.value === observedOwner && attention == null &&
+                    lastSnapshot === snap && risk.currentPackage == app && gate.evaluate(risk) == GateDecision.Allow
+            }
             "press_back" -> port.pressBack()
             "press_home" -> port.pressHome()
             "press_recents" -> port.pressRecents()
@@ -526,6 +563,10 @@ class PhoneControlExecutor(
     fun takeOverFromPhone(): Boolean {
         val cur = _controlState.value
         if (cur.taskId == null || cur.stopRequested) return false
+        val currentScreen = screenRef.get()
+        if (currentScreen?.isUsingVirtualDisplay() == true) {
+            val _ = currentScreen.bringVirtualTaskToForeground()
+        }
         // A request that needs the full screen gets it at once; anything else is handled in place first.
         val phase = if (attention?.fullscreen == true) HandoverPhase.FULLSCREEN else HandoverPhase.INLINE
         setControl(cur.copy(takeoverRequested = true, resumedFromPhone = false, handoverPhase = phase))
@@ -569,6 +610,7 @@ class PhoneControlExecutor(
         setAttention(null)
         publish(status = "cancelled", summary = copy.stopped, active = false)
         lastSnapshot = null
+        screenRef.get()?.releaseVirtualDisplay()
         screenRef.get()?.clearCaches()
         onSessionLifecycle(false, true)
         return true
@@ -595,6 +637,7 @@ class PhoneControlExecutor(
         lastKnownStep = 0
         lastSnapshot = null
         lastApp = null
+        screenRef.get()?.releaseVirtualDisplay()
         screenRef.get()?.clearCaches()
     }
 

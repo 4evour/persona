@@ -1,6 +1,7 @@
 package extension
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -52,8 +54,8 @@ func (b *WebBundleSpec) UnmarshalJSON(raw []byte) error {
 			}
 		}
 		total += file.Bytes
-		if total > PackageMost {
-			return errors.New("web_bundle files exceed the package size limit")
+		if total > wire.WebBundlePageBytesMost {
+			return errors.New("web_bundle files exceed the page size limit")
 		}
 	}
 	if !entryListed {
@@ -89,6 +91,66 @@ func (m *Manifest) WebBundleItems() []UIItem {
 	return out
 }
 
+type webBundleCapability struct {
+	Page           extwire.WebBundlePageID                 `json:"page"`
+	Tier           wire.WebBundleTier                      `json:"tier"`
+	AllowedActions []string                                `json:"allowed_actions,omitempty"`
+	ActionMetadata map[string]wire.WebBundleActionMetadata `json:"action_metadata,omitempty"`
+}
+
+func (item UIItem) webBundleCapability() webBundleCapability {
+	page := webBundleCapability{
+		Page: extwire.WebBundlePageID(item.ID), Tier: item.WebBundle.Tier,
+		AllowedActions: slices.Clone(item.WebBundle.AllowedActions),
+		ActionMetadata: maps.Clone(item.WebBundle.ActionMetadata),
+	}
+	slices.Sort(page.AllowedActions)
+	maps.DeleteFunc(page.ActionMetadata, func(_ string, metadata wire.WebBundleActionMetadata) bool {
+		return metadata == (wire.WebBundleActionMetadata{})
+	})
+	return page
+}
+
+func webBundleCapabilities(manifest *Manifest) []webBundleCapability {
+	var pages []webBundleCapability
+	for _, item := range manifest.WebBundleItems() {
+		pages = append(pages, item.webBundleCapability())
+	}
+	slices.SortFunc(pages, func(left, right webBundleCapability) int { return cmp.Compare(left.Page, right.Page) })
+	return pages
+}
+
+func expandedWebBundles(old, next *Manifest) []webBundleCapability {
+	before := make(map[extwire.WebBundlePageID]webBundleCapability)
+	for _, page := range webBundleCapabilities(old) {
+		before[page.Page] = page
+	}
+	var added []webBundleCapability
+	for _, page := range webBundleCapabilities(next) {
+		if page.Tier != wire.WebBundleTierPrivileged {
+			continue
+		}
+		prior := before[page.Page]
+		if prior.Tier == wire.WebBundleTierPrivileged {
+			page.AllowedActions = slices.DeleteFunc(page.AllowedActions, func(action string) bool {
+				if _, existed := slices.BinarySearch(prior.AllowedActions, action); !existed {
+					return false
+				}
+				was, now := prior.ActionMetadata[action], page.ActionMetadata[action]
+				if was.Destructive {
+					return now.Destructive
+				}
+				return !was.Confirm || now.Confirm || now.Destructive
+			})
+			if len(page.AllowedActions) == 0 {
+				continue
+			}
+		}
+		added = append(added, page)
+	}
+	return added
+}
+
 // WebBundleDir is the package-relative directory of a declared page.
 func (u UIItem) WebBundleDir() string {
 	return "web/" + string(u.WebBundle.Tier) + "/" + u.ID
@@ -112,12 +174,14 @@ func (s webBundleSnapshots) containsPath(name string) bool {
 // The file contents and metadata can be shared with review and serving without reopening a pathname.
 type WebBundleSnapshot struct {
 	contract wire.WebBundle
-	data     []string
+	data     []sealedWebFile
 	scan     staticScanReport
 	digest   string
+	consent  string
 	backend  string
 }
 
+func (s *WebBundleSnapshot) ConsentDigest() string    { return s.consent }
 func (s *WebBundleSnapshot) Digest() string           { return s.digest }
 func (s *WebBundleSnapshot) Tier() wire.WebBundleTier { return s.contract.Tier }
 func (s *WebBundleSnapshot) Entry() string            { return s.contract.Entry }
@@ -141,7 +205,7 @@ func (s *WebBundleSnapshot) Open(name string) (*strings.Reader, bool) {
 	if !ok {
 		return nil, false
 	}
-	return strings.NewReader(s.data[i]), true
+	return strings.NewReader(s.data[i].body), true
 }
 
 // WithBackendArtifactDigest binds a privileged page to an independently verified backend artifact.
@@ -334,14 +398,9 @@ func sealWebBundle(ctx context.Context, root string, item UIItem) (*WebBundleSna
 	}
 	contract := wire.WebBundle(item.WebBundle)
 	contract.Files = slices.Clone(contract.Files)
-	contract.AllowedActions = slices.Clone(contract.AllowedActions)
-	contract.ActionMetadata = maps.Clone(contract.ActionMetadata)
-	// Treat absent and false flags alike in both the digest and the reviewed action contract.
-	maps.DeleteFunc(contract.ActionMetadata, func(_ string, metadata wire.WebBundleActionMetadata) bool {
-		return !metadata.Confirm && !metadata.Destructive
-	})
-	slices.Sort(contract.AllowedActions)
-	s := &WebBundleSnapshot{contract: contract, data: make([]string, len(contract.Files))}
+	page := item.webBundleCapability()
+	contract.AllowedActions, contract.ActionMetadata = page.AllowedActions, page.ActionMetadata
+	s := &WebBundleSnapshot{contract: contract, data: make([]sealedWebFile, len(contract.Files))}
 	pos := make(map[string]int, len(contract.Files))
 	for i, f := range contract.Files {
 		pos[f.Path] = i
@@ -370,7 +429,7 @@ func sealWebBundle(ctx context.Context, root string, item UIItem) (*WebBundleSna
 		if err != nil {
 			return err
 		}
-		s.data[i], found[i] = data, true
+		s.data[i].body, found[i] = data, true
 		return nil
 	})
 	if err != nil {
@@ -380,16 +439,25 @@ func sealWebBundle(ctx context.Context, root string, item UIItem) (*WebBundleSna
 		if !found[i] {
 			return nil, webPackageError("missing_file", dir+"/"+f.Path)
 		}
-		for _, finding := range scanWebFile(dir, f.Path, s.data[i]) {
+		file := &s.data[i]
+		for _, finding := range scanWebFile(dir, f.Path, file.body, pos) {
 			switch {
 			case finding.Kind == StaticCrossBundle:
 				return nil, webPackageError("cross_bundle", dir+"/"+f.Path)
 			case finding.Kind == StaticPrivilegedBridge && s.Tier() == wire.WebBundleTierStatic:
 				return nil, webPackageError("static_bridge", dir+"/"+f.Path)
+			case finding.Kind == StaticExternalURL:
+				return nil, webPackageError("external_url", dir+"/"+f.Path)
 			}
 			s.scan.Findings = append(s.scan.Findings, finding)
 		}
+		file.media = sealedWebMediaType(f.Path, file.body)
+		if file.media == "" || (f.Path == contract.Entry) != (file.media == "text/html") {
+			return nil, webPackageError("unsupported_asset", dir+"/"+f.Path)
+		}
 	}
+	capability, _ := json.Marshal(page)
+	s.consent = fmt.Sprintf("%x", sha256.Sum256(append([]byte("persona:web_bundle:consent:v1\n"), capability...)))
 	s.digest = digestWebBundle(contract, "")
 	return s, nil
 }

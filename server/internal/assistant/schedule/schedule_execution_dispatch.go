@@ -36,10 +36,10 @@ func TaskResumeParams(t Task, text string, ex TaskExecution) map[string]any {
 	return params
 }
 
-func (c *Component) startScheduledConversation(ctx context.Context, task, snapshot Task, text string, ex TaskExecution, clean, canNameSession bool) (proto.Session, bool, error) {
+func (c *Component) startScheduledConversation(ctx context.Context, task, snapshot Task, text string, ex TaskExecution, clean, canNameSession bool, dispatch *scheduledDispatchTracker) (proto.Session, bool, error) {
 	briefing := snapshot.ScheduledBriefingAllowed()
 	if briefing && !canNameSession {
-		return c.startBriefingInNativeSession(ctx, task, snapshot, text, ex)
+		return c.startBriefingInNativeSession(ctx, task, snapshot, text, ex, dispatch)
 	}
 	startedAt := time.Now()
 	var newID string
@@ -61,7 +61,7 @@ func (c *Component) startScheduledConversation(ctx context.Context, task, snapsh
 	return sess, err != nil && c.host.SendUnknown(err), err
 }
 
-func (c *Component) startBriefingInNativeSession(ctx context.Context, task, snapshot Task, text string, ex TaskExecution) (proto.Session, bool, error) {
+func (c *Component) startBriefingInNativeSession(ctx context.Context, task, snapshot Task, text string, ex TaskExecution, dispatch *scheduledDispatchTracker) (proto.Session, bool, error) {
 	sess, err := c.host.StartTaskConversation(ctx, task, "", ex, "")
 	if err != nil {
 		return sess, false, err
@@ -71,12 +71,15 @@ func (c *Component) startBriefingInNativeSession(ctx context.Context, task, snap
 	}
 	task.RunSessionID = sess.SessionID
 	params := TaskResumeParams(task, text, ex)
+	if dispatch.onceID != "" {
+		params["once_id"] = dispatch.onceID
+	}
 	launched := assistantwire.ModelBinding{Provider: models.LauncherProvider(ex.Launcher), Model: ex.Model, Effort: ex.Effort}
 	if err := c.host.Models().FinishModel(ctx, "task."+task.ID, params, launched); err != nil {
 		return sess, false, err
 	}
 	c.NoteRound(sess.MachineID, sess.SessionID, task.ID, task.RunGrantBasis, time.Now(), snapshot)
-	if err := c.ResumeOwn(ctx, sess.MachineID, sess.SessionID, params, task.PromptSelections); err != nil {
+	if err := c.resumeOwn(ctx, sess.MachineID, sess.SessionID, params, task.PromptSelections, dispatch); err != nil {
 		c.EndRound(sess.MachineID, sess.SessionID, task.ID)
 		return sess, c.host.SendUnknown(err), err
 	}
@@ -144,7 +147,7 @@ func (c *Component) failTaskRun(ctx context.Context, t Task, run ScheduleRun, er
 	id, streak := c.recordRunResult(run)
 	run.ID = id
 	if t.PageID != "" {
-		c.host.PageStatusChanged(t.PageID)
+		c.pages.StatusChanged(t.PageID)
 		return proto.Session{}, err
 	}
 	if !unknown && run.Execution != nil {

@@ -7,6 +7,8 @@
     <string name="chat_connection_local_network">Needs local network access</string>
     <string name="chat_connection_certificate">The hub\'s certificate changed</string>
     <string name="chat_connection_revoked">Pairing is no longer valid</string>
+    <string name="chat_connection_app_too_old">App update required</string>
+    <string name="chat_connection_hub_too_old">Hub update required</string>
     <string name="chat_action_renamed">Renamed</string>
     <string name="chat_action_info_unavailable">Session info isn\'t connected yet</string>
     <string name="chat_action_interrupt_sent">Interrupt sent, waiting for the computer to confirm</string>
@@ -324,6 +326,8 @@
     <string name="chat_tasks_now_cut_plain">Model service error, interrupted</string>
     <string name="chat_tasks_now_failed">Didn\'t start: %1$s</string>
     <string name="chat_tasks_now_starting">Starting the agent</string>
+    <string name="chat_tasks_waiting_for_other_tasks">Waiting for other tasks</string>
+    <string name="chat_tasks_waiting_for_named_tasks">Waiting for %1$s</string>
     <string name="chat_tasks_now_quiet">Nothing yet</string>
     <string name="chat_tasks_list_separator">", "</string>
     <string name="chat_tasks_subagents">Subagents running: %1$s</string>

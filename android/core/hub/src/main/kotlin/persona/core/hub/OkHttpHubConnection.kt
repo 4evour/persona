@@ -6,6 +6,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.first
 import persona.core.contracts.*
 import persona.core.contracts.api.*
+import java.io.IOException
 import java.security.MessageDigest
 import java.time.Instant
 import java.util.Base64
@@ -224,6 +225,7 @@ class OkHttpHubConnection(
     private var heldSince: Long? = null
     private val pingIds = AtomicLong()
     private val timeoutClients = ConcurrentHashMap<Long, OkHttpClient>()
+    private val readWriteTimeoutClients = ConcurrentHashMap<Pair<Long?, Long>, OkHttpClient>()
     private val policy = config.reconnectPolicy
     @Volatile override var lastHello: Hello? = null
         private set
@@ -507,7 +509,10 @@ class OkHttpHubConnection(
             runner?.cancel()
             toCancel = socket
             socket = null
-            if (promotion == null) _compatibility.value = HubCompat.Ok
+            if (promotion == null) {
+                _compatibility.value = HubCompat.Ok
+                recoveryTarget = null
+            }
             clearRoute()
             runner = scope.launch {
                 dialLock.withLock { connectLoop(promotion?.takeIf { it.preferred != null }) }
@@ -522,7 +527,14 @@ class OkHttpHubConnection(
             if (network == value) return
             network = value
             _networkAvailable.value = value.available
-            _compatibility.value == HubCompat.AppTooOld
+            recoveryTarget = null
+            val compat = _compatibility.value
+            if (compat == HubCompat.AppTooOld) {
+                setState(incompatibleState(compat, value.available))
+                true
+            } else {
+                false
+            }
         }
         // A tunnel's connection was made on the network before: it is made again on this one.
         closeTunnels(forget = false)
@@ -535,18 +547,26 @@ class OkHttpHubConnection(
      * hub answers straight does not drop the socket.
      */
     fun updateTunnels(value: List<HubTunnel>) {
-        val previous = synchronized(lock) { tunnels.also { tunnels = value.toList() } }
-        if (previous == value) return
+        val (previous, skipReconnect) = synchronized(lock) {
+            if (tunnels == value) return
+            val prev = tunnels
+            tunnels = value.toList()
+            recoveryTarget = null
+            prev to (_compatibility.value == HubCompat.AppTooOld)
+        }
         val ways = ways
         if (ways != null) previous.filter { old -> value.none { it.sameWay(old) } }.forEach { ways.close(it.hubId, it.kind) }
         val through = _tunnel.value
         val newAlways = value.any { tunnel -> tunnel.always && previous.none { it.sameWay(tunnel) && it.always } }
-        if (_route.value == null || newAlways || through != null && value.none { it == through }) reconnect()
+        if (!skipReconnect && (_route.value == null || newAlways || through != null && value.none { it == through })) reconnect()
     }
 
     fun updateEndpoints(value: List<Endpoint>) {
-        if (value == _endpoints.value) return
-        _endpoints.value = value.toList()
+        synchronized(lock) {
+            if (value == _endpoints.value) return
+            _endpoints.value = value.toList()
+            recoveryTarget = null
+        }
         reconnect()
     }
 
@@ -674,8 +694,10 @@ class OkHttpHubConnection(
         readTimeoutSeconds: Long? = null,
         sharingFence: HubSharingFence? = null,
         allowNotModified: Boolean = false,
+        /** Longer write timeout for large streaming uploads (e.g. Feishu files up to 100 MiB). */
+        writeTimeoutSeconds: Long? = null,
     ): Response {
-        val (call, owner) = prepareRequest(path, method, body, headers, expectedRoute, readTimeoutSeconds, sharingFence)
+        val (call, owner) = prepareRequest(path, method, body, headers, expectedRoute, readTimeoutSeconds, sharingFence, writeTimeoutSeconds)
         return checkedResponse(call.awaitResponse(buffered), owner, sharingFence, allowNotModified)
     }
 
@@ -709,6 +731,7 @@ class OkHttpHubConnection(
     private suspend fun prepareRequest(
         path: String, method: String, body: RequestBody?, headers: Map<String, String>,
         expectedRoute: HubRoute?, readTimeoutSeconds: Long?, sharingFence: HubSharingFence?,
+        writeTimeoutSeconds: Long? = null,
     ): Pair<Call, Owner> {
         sharingFence?.requireCurrent()
         val selected = awaitRoute()
@@ -731,13 +754,22 @@ class OkHttpHubConnection(
         val request = Request.Builder().url(url).apply {
             headers.forEach { (name, value) -> header(name, value) }
         }.header("Authorization", "Bearer ${owner.token}").method(method, compatibleRequestBody(path, body)).build()
-        return clientForReadTimeout(readTimeoutSeconds).newCall(request) to owner
+        return clientForTimeout(readTimeoutSeconds, writeTimeoutSeconds).newCall(request) to owner
     }
 
     internal fun clientForReadTimeout(readTimeoutSeconds: Long?): OkHttpClient =
         if (readTimeoutSeconds == null) http.client
         else timeoutClients.computeIfAbsent(readTimeoutSeconds) { seconds ->
             http.client.newBuilder().readTimeout(seconds, java.util.concurrent.TimeUnit.SECONDS).build()
+        }
+
+    internal fun clientForTimeout(readTimeoutSeconds: Long?, writeTimeoutSeconds: Long?): OkHttpClient =
+        if (writeTimeoutSeconds == null) clientForReadTimeout(readTimeoutSeconds)
+        else readWriteTimeoutClients.computeIfAbsent(readTimeoutSeconds to writeTimeoutSeconds) { (read, write) ->
+            http.client.newBuilder().apply {
+                read?.let { readTimeout(it, java.util.concurrent.TimeUnit.SECONDS) }
+                writeTimeout(write, java.util.concurrent.TimeUnit.SECONDS)
+            }.build()
         }
 
     private fun checkedResponse(
@@ -773,7 +805,7 @@ class OkHttpHubConnection(
         val owner = ownerFor(selected.endpoint)
         synchronized(lock) {
             if (closed || revoked) throw HubFailure(HubError.NoNetwork, retryable = false)
-            recoveryTarget = selected to owner
+            if (network === attemptNetwork) recoveryTarget = selected to owner
         }
         return selected
     }
@@ -803,7 +835,19 @@ class OkHttpHubConnection(
         val request = Request.Builder().url(url).apply {
             headers.forEach { (name, value) -> header(name, value) }
         }.header("Authorization", "Bearer ${owner.token}").method(method, body).build()
-        return checkedResponse(http.client.newCall(request).awaitResponse(buffered), owner, sharingFence = null)
+        return try {
+            checkedResponse(http.client.newCall(request).awaitResponse(buffered), owner, sharingFence = null)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: IOException) {
+            val status = (error as? HubFailure)?.status
+            if (status == null || status !in RecoveryKeepTargetStatuses) {
+                synchronized(lock) {
+                    if (recoveryTarget?.first === selected) recoveryTarget = null
+                }
+            }
+            throw error
+        }
     }
 
     private fun recordRequestFailure(error: HubFailure, owner: Owner) {
@@ -911,6 +955,7 @@ class OkHttpHubConnection(
     private fun deferFailedDirectRoute(
         routes: DirectRoutes, transport: HubNetworkTransport, failed: HubRoute, failure: HubFailure, previous: HubRoute?,
     ): Boolean {
+        if (failure.kind == HubError.Incompatible) return false
         val key = endpointKey(failed.endpoint.url)
         if (routePreferences.isDeferred(transport, key)) return false
         // A proxy can refuse a WebSocket upgrade even while another ingress accepts the same credential.
@@ -1812,12 +1857,13 @@ class OkHttpHubConnection(
                     publishState(ConnectionState.Revoked)
                 }
                 HubError.Incompatible -> {
-                    HubCompat.fromErrorCode(error.code)?.let { _compatibility.value = it }
+                    val compat = HubCompat.fromErrorCode(error.code)?.also { _compatibility.value = it }
+                        ?: _compatibility.value
                     runner?.cancel()
                     toCancel = socket
                     socket = null
                     clearRoute()
-                    setState(if (network.available) ConnectionState.Connecting else ConnectionState.WaitingForNetwork)
+                    setState(incompatibleState(compat, network.available))
                 }
                 HubError.CertificateMismatch, HubError.HubMismatch -> publishState(ConnectionState.CertificateMismatch)
                 HubError.LocalNetworkPermission -> publishState(ConnectionState.NeedsLocalNetworkPermission)
@@ -1836,6 +1882,7 @@ class OkHttpHubConnection(
     private fun publishState(value: ConnectionState, graceMillis: Long? = null) = synchronized(lock) {
         if (revoked && value != ConnectionState.Revoked) return@synchronized
         if (value == ConnectionState.Revoked || value == ConnectionState.Online ||
+            value == ConnectionState.AppTooOld || value == ConnectionState.HubTooOld ||
             _state.value != ConnectionState.Online && pendingState == null) {
             setState(value)
             return@synchronized
@@ -1933,6 +1980,12 @@ class OkHttpHubConnection(
         closeTunnels(forget = false)
     }
 
+    private fun incompatibleState(compat: HubCompat, networkAvailable: Boolean): ConnectionState = when {
+        !networkAvailable -> ConnectionState.WaitingForNetwork
+        compat == HubCompat.AppTooOld -> ConnectionState.AppTooOld
+        else -> ConnectionState.HubTooOld
+    }
+
     companion object {
         /** How often a direct connection checks for a better verified route. */
         const val RECHECK_MILLIS = 300_000L
@@ -1940,6 +1993,7 @@ class OkHttpHubConnection(
         const val TUNNEL_PROBE_MILLIS = 10_000L
         /** How long an address has to answer while the socket goes through a tunnel. */
         const val DIRECT_PROBE_MILLIS = 3_000L
+        private val RecoveryKeepTargetStatuses = setOf(204, 401, 403, 404, 409)
         private val ConnectingOrOnlineStates = setOf(
             ConnectionState.Online, ConnectionState.Connecting, ConnectionState.Updating,
         )

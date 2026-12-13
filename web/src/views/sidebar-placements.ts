@@ -2,13 +2,19 @@
 // `core/navigation.sidebar-agents`, and `core/navigation.sidebar-footer` (#28869 Phase 3-a3, Phase 7-1 & Phase 8-1).
 // Keeps `core/navigation.switch-assistant`, main-chat navigation, and sidebar collapse host-protected,
 // never reads or writes legacy `/navigation` page groups, and preserves zero-disturbance bundled defaults.
-import type { SidebarRowDisplayPrefs } from "../lib/sidebar-display";
+import { DEFAULT_ROW_DISPLAY, type SidebarRowDisplayPrefs } from "../lib/sidebar-display";
 import { RECENT_DEFAULT } from "../lib/sidebar-recent";
 import type { PublicPlacements } from "../lib/ui-placements-client";
 import { effectiveUIPlacements } from "../lib/ui-placements-effective";
-import { scopeLayers, webUIPlacementScope, type UIPlacementFormFactor } from "../lib/ui-placements-projection";
+import { webUIPlacementScope, type UIPlacementFormFactor } from "../lib/ui-placements-projection";
 import type { WebUIPlacementEntryID, WebUIPlacementRegionID } from "../lib/ui-placements-registry";
-import type { UIPlacementBucket, UIPlacementVisibility } from "../lib/ui-placements-wire";
+import type {
+  UIPlacementBucket,
+  UIPlacementIndent,
+  UIPlacementIndentAnchor,
+  UIPlacementIndentChoices,
+  UIPlacementVisibility,
+} from "../lib/ui-placements-wire";
 
 export type SidebarHeaderVariant = "icon" | "icon-label";
 export type SidebarSpacesVariant = "icon-label" | "icon" | "icon-badge";
@@ -130,22 +136,23 @@ export type SidebarAgentsEntryID = keyof typeof sidebarAgentsPlacementBinding.en
 export type SidebarFooterEntryID = keyof typeof sidebarFooterPlacementBinding.entries;
 
 const HEADER_BAR_IDS = new Set<string>([NAV_SEARCH_CHATS, NAV_OPEN_SPLIT, NAV_FULLSCREEN]);
-const CONVERSATION_ACTION_IDS = new Set<string>([NAV_CONVERSATION_DISPLAY, NAV_CONVERSATION_CREATE]);
-const CONVERSATION_SECTION_IDS = new Set<string>([
-  NAV_CONVERSATION_PINNED_SECTION,
-  NAV_CONVERSATION_TAG_GROUPS,
-  NAV_CONVERSATION_WAITING_SECTION,
-  NAV_CONVERSATION_RECENT_SECTION,
-]);
-
 const BUNDLED_HEADER_BAR: readonly SidebarHeaderBarEntryID[] = [NAV_SEARCH_CHATS, NAV_OPEN_SPLIT];
-const BUNDLED_CONV_ACTIONS: readonly SidebarConversationActionEntryID[] = [NAV_CONVERSATION_DISPLAY, NAV_CONVERSATION_CREATE];
-const BUNDLED_CONV_SECTIONS: readonly SidebarConversationSectionEntryID[] = [
+export const CONVERSATION_ACTION_IDS: readonly SidebarConversationActionEntryID[] = [NAV_CONVERSATION_DISPLAY, NAV_CONVERSATION_CREATE];
+export const CONVERSATION_SECTION_IDS: readonly SidebarConversationSectionEntryID[] = [
   NAV_CONVERSATION_PINNED_SECTION,
   NAV_CONVERSATION_TAG_GROUPS,
   NAV_CONVERSATION_WAITING_SECTION,
   NAV_CONVERSATION_RECENT_SECTION,
 ];
+
+export function orderPlacementGroup<EntryID extends string>(
+  catalog: readonly EntryID[], liveById: ReadonlyMap<string, unknown>,
+): EntryID[] {
+  const members = new Set<string>(catalog);
+  const projected = [...liveById.keys()].filter((id): id is EntryID => members.has(id));
+  let next = 0;
+  return catalog.map((id) => liveById.has(id) ? projected[next++]! : id);
+}
 
 const DEFAULT_HEADER_VARIANTS: Readonly<Record<SidebarHeaderEntryID, SidebarHeaderVariant>> = {
   [NAV_SEARCH_CHATS]: "icon",
@@ -255,6 +262,32 @@ export function projectSidebarHeader(
   };
 }
 
+export interface SidebarConversationIndent {
+  heading_units: number;
+  row_units: number;
+  anchor: UIPlacementIndentAnchor;
+}
+
+export const DEFAULT_SIDEBAR_CONVERSATION_INDENT: SidebarConversationIndent = {
+  heading_units: 3,
+  row_units: 6,
+  anchor: "disclosure",
+};
+
+const clamp = (v: number | undefined, lo: number, hi: number, fb: number) =>
+  Number.isFinite(v) ? Math.min(hi, Math.max(lo, Math.round(v!))) : fb;
+
+export function resolveSidebarConversationIndent(
+  indent: UIPlacementIndent | undefined,
+  choice?: UIPlacementIndentChoices,
+): SidebarConversationIndent {
+  const h = clamp(indent?.heading_units, choice?.min_heading_units ?? 0, choice?.max_heading_units ?? 4, choice?.default_heading_units ?? 3);
+  const r = clamp(indent?.row_units, choice?.min_row_units ?? 0, choice?.max_row_units ?? 8, choice?.default_row_units ?? 6);
+  const a = indent?.anchor;
+  const anchor = a && (choice ? choice.anchors.includes(a) : a === "disclosure" || a === "dot") ? a : (choice?.default_anchor ?? "disclosure");
+  return h === 3 && r === 6 && anchor === "disclosure" ? DEFAULT_SIDEBAR_CONVERSATION_INDENT : { heading_units: h, row_units: r, anchor };
+}
+
 export interface ProjectedSidebarConversations {
   /** Visible section-header action buttons in projected order. */
   actions: readonly SidebarConversationActionEntryID[];
@@ -271,20 +304,18 @@ export interface ProjectedSidebarConversations {
   showRecentSection: boolean;
   showDirectionTodos: boolean;
   showDirectionDetails: boolean;
-  showRowTodoTag: boolean;
-  showRowMachine: boolean;
-  showRowOrigin: boolean;
-  showRowTimestamp: boolean;
-  showRowSecondaryHints: boolean;
+  rowDisplay: SidebarRowDisplayPrefs;
   /** Effective Recent conversations count (`MAX_SAFE_INTEGER` when placement limit is `0`). */
   recentLimit: number;
   /** Raw projected placement limit when available (`undefined` if unconfigured). */
   limit?: number;
+  /** Effective scoped list indentation in 4px units and alignment anchor. */
+  indent: SidebarConversationIndent;
 }
 
 export const DEFAULT_SIDEBAR_CONVERSATIONS: ProjectedSidebarConversations = {
-  actions: BUNDLED_CONV_ACTIONS,
-  sectionOrder: BUNDLED_CONV_SECTIONS,
+  actions: CONVERSATION_ACTION_IDS,
+  sectionOrder: CONVERSATION_SECTION_IDS,
   showDisplay: true,
   showCreate: true,
   showStatusCounts: true,
@@ -296,120 +327,65 @@ export const DEFAULT_SIDEBAR_CONVERSATIONS: ProjectedSidebarConversations = {
   showRecentSection: true,
   showDirectionTodos: true,
   showDirectionDetails: true,
-  showRowTodoTag: true,
-  showRowMachine: true,
-  showRowOrigin: true,
-  showRowTimestamp: true,
-  showRowSecondaryHints: true,
+  rowDisplay: DEFAULT_ROW_DISPLAY,
   recentLimit: RECENT_DEFAULT,
+  indent: DEFAULT_SIDEBAR_CONVERSATION_INDENT,
 };
-
-/** Reconcile legacy browser-local row-display opt-outs with synced `uiplacements` visibility. */
-export function effectiveSidebarRowDisplay(
-  local: SidebarRowDisplayPrefs,
-  projected: Pick<
-    ProjectedSidebarConversations,
-    "showRowMachine" | "showRowOrigin" | "showRowTimestamp" | "showRowSecondaryHints"
-  >,
-): SidebarRowDisplayPrefs {
-  return {
-    machineBadge: projected.showRowMachine && local.machineBadge,
-    originMark: projected.showRowOrigin && local.originMark,
-    timestamp: projected.showRowTimestamp && local.timestamp,
-    secondaryHints: projected.showRowSecondaryHints && local.secondaryHints,
-  };
-}
 
 export function projectSidebarConversations(
   placements: PublicPlacements | undefined,
   formFactor: UIPlacementFormFactor,
   localRecentCount: number = RECENT_DEFAULT,
+  readOnly = false,
 ): ProjectedSidebarConversations {
-  if (!placements) {
-    return localRecentCount === RECENT_DEFAULT
-      ? DEFAULT_SIDEBAR_CONVERSATIONS
-      : { ...DEFAULT_SIDEBAR_CONVERSATIONS, recentLimit: localRecentCount };
-  }
-  const scope = webUIPlacementScope(formFactor);
   const bucket = webRegionBucket(placements, formFactor, SIDEBAR_CONVERSATIONS_REGION);
+  const defaultLimit = placements && !readOnly ? RECENT_DEFAULT : localRecentCount;
   if (!bucket) {
-    return localRecentCount === RECENT_DEFAULT
+    return defaultLimit === RECENT_DEFAULT
       ? DEFAULT_SIDEBAR_CONVERSATIONS
-      : { ...DEFAULT_SIDEBAR_CONVERSATIONS, recentLimit: localRecentCount };
+      : { ...DEFAULT_SIDEBAR_CONVERSATIONS, recentLimit: defaultLimit };
   }
 
-  const actions: SidebarConversationActionEntryID[] = [];
-  const presentSections: SidebarConversationSectionEntryID[] = [];
   const visById = new Map<string, UIPlacementVisibility>();
   for (const entry of bucket.entries ?? []) {
     if (!entry.binding?.hosts.includes("web") || !entry.visibility) continue;
     visById.set(entry.id, entry.visibility);
-    if (CONVERSATION_ACTION_IDS.has(entry.id) && entry.visibility !== "hidden") {
-      actions.push(entry.id as SidebarConversationActionEntryID);
-    }
-    if (CONVERSATION_SECTION_IDS.has(entry.id)) {
-      presentSections.push(entry.id as SidebarConversationSectionEntryID);
-    }
   }
+  const actions = orderPlacementGroup(CONVERSATION_ACTION_IDS, visById)
+    .filter((id) => visById.has(id) && visById.get(id) !== "hidden");
+  const sectionOrder = orderPlacementGroup(CONVERSATION_SECTION_IDS, visById)
+    .filter((id) => visById.get(id) !== "hidden");
 
-  // Merge projected order for adopted sections with canonical order for unadopted sections.
-  const sectionOrder: SidebarConversationSectionEntryID[] = [];
-  const emitted = new Set<string>();
-  let cursor = 0;
-  for (const id of BUNDLED_CONV_SECTIONS) {
-    if (visById.has(id)) {
-      while (cursor < presentSections.length) {
-        const nextId = presentSections[cursor++]!;
-        if (emitted.has(nextId)) continue;
-        emitted.add(nextId);
-        if (visById.get(nextId) !== "hidden") sectionOrder.push(nextId);
-        break;
-      }
-    } else if (!emitted.has(id)) {
-      emitted.add(id);
-      sectionOrder.push(id);
-    }
-  }
-  for (const nextId of presentSections) {
-    if (!emitted.has(nextId)) {
-      emitted.add(nextId);
-      if (visById.get(nextId) !== "hidden") sectionOrder.push(nextId);
-    }
-  }
-
-  const layers = scopeLayers(scope);
-  const hasExplicitLimitOverride = placements.layout.overrides.some(
-    (b) => b.region_id === SIDEBAR_CONVERSATIONS_REGION && layers.includes(b.scope) && b.limit !== undefined,
+  const limit = readOnly ? undefined : bucket.limit;
+  const on = (id: string) => visById.get(id) !== "hidden";
+  const scope = webUIPlacementScope(formFactor);
+  const choice = placements?.recommendation.indent_choices?.find(
+    (c) => c.scope === scope && c.region_id === SIDEBAR_CONVERSATIONS_REGION,
   );
-
-  let recentLimit = localRecentCount;
-  if (bucket.limit !== undefined && bucket.limit >= 0) {
-    if (hasExplicitLimitOverride || localRecentCount === RECENT_DEFAULT) {
-      recentLimit = bucket.limit === 0 ? Number.MAX_SAFE_INTEGER : bucket.limit;
-    }
-  }
-
   return {
     actions,
     sectionOrder,
     showDisplay: actions.includes(NAV_CONVERSATION_DISPLAY),
     showCreate: actions.includes(NAV_CONVERSATION_CREATE),
-    showStatusCounts: visById.get(NAV_CONVERSATION_STATUS_COUNTS) !== "hidden",
-    showHoverCard: visById.get(NAV_CONVERSATION_HOVER_CARD) !== "hidden",
-    showViewAll: visById.get(NAV_CONVERSATION_VIEW_ALL) !== "hidden",
-    showPinnedSection: visById.get(NAV_CONVERSATION_PINNED_SECTION) !== "hidden",
-    showTagGroups: visById.get(NAV_CONVERSATION_TAG_GROUPS) !== "hidden",
-    showWaitingSection: visById.get(NAV_CONVERSATION_WAITING_SECTION) !== "hidden",
-    showRecentSection: visById.get(NAV_CONVERSATION_RECENT_SECTION) !== "hidden",
-    showDirectionTodos: visById.get(NAV_CONVERSATION_DIRECTION_TODOS) !== "hidden",
-    showDirectionDetails: visById.get(NAV_CONVERSATION_DIRECTION_DETAILS) !== "hidden",
-    showRowTodoTag: visById.get(NAV_CONVERSATION_ROW_TODO_TAG) !== "hidden",
-    showRowMachine: visById.get(NAV_CONVERSATION_ROW_MACHINE) !== "hidden",
-    showRowOrigin: visById.get(NAV_CONVERSATION_ROW_ORIGIN) !== "hidden",
-    showRowTimestamp: visById.get(NAV_CONVERSATION_ROW_TIMESTAMP) !== "hidden",
-    showRowSecondaryHints: visById.get(NAV_CONVERSATION_ROW_SECONDARY_HINTS) !== "hidden",
-    recentLimit,
-    limit: bucket.limit,
+    showStatusCounts: on(NAV_CONVERSATION_STATUS_COUNTS),
+    showHoverCard: on(NAV_CONVERSATION_HOVER_CARD),
+    showViewAll: on(NAV_CONVERSATION_VIEW_ALL),
+    showPinnedSection: on(NAV_CONVERSATION_PINNED_SECTION),
+    showTagGroups: on(NAV_CONVERSATION_TAG_GROUPS),
+    showWaitingSection: on(NAV_CONVERSATION_WAITING_SECTION),
+    showRecentSection: on(NAV_CONVERSATION_RECENT_SECTION),
+    showDirectionTodos: on(NAV_CONVERSATION_DIRECTION_TODOS),
+    showDirectionDetails: on(NAV_CONVERSATION_DIRECTION_DETAILS),
+    rowDisplay: {
+      todoTag: on(NAV_CONVERSATION_ROW_TODO_TAG),
+      machineBadge: on(NAV_CONVERSATION_ROW_MACHINE),
+      originMark: on(NAV_CONVERSATION_ROW_ORIGIN),
+      timestamp: on(NAV_CONVERSATION_ROW_TIMESTAMP),
+      secondaryHints: on(NAV_CONVERSATION_ROW_SECONDARY_HINTS),
+    },
+    recentLimit: limit === 0 ? Number.MAX_SAFE_INTEGER : limit ?? defaultLimit,
+    limit,
+    indent: resolveSidebarConversationIndent(bucket.indent, choice),
   };
 }
 
@@ -439,14 +415,15 @@ export function projectSidebarAgents(
 ): ProjectedSidebarAgents {
   const visById = webVisibilityMap(placements, formFactor, SIDEBAR_AGENTS_REGION);
   if (!visById) return DEFAULT_SIDEBAR_AGENTS;
+  const on = (id: string) => visById.get(id) !== "hidden";
   return {
-    showSection: visById.get(NAV_SIDEBAR_AGENTS_SECTION) !== "hidden",
-    showCounts: visById.get(NAV_SIDEBAR_AGENTS_COUNTS) !== "hidden",
-    showPinnedChip: visById.get(NAV_SIDEBAR_AGENTS_PINNED_CHIP) !== "hidden",
-    showDisplay: visById.get(NAV_SIDEBAR_AGENTS_DISPLAY) !== "hidden",
-    showAdd: visById.get(NAV_SIDEBAR_AGENTS_ADD) !== "hidden",
-    showHistory: visById.get(NAV_SIDEBAR_HISTORY) !== "hidden",
-    showTerminal: visById.get(NAV_SIDEBAR_TERMINAL) !== "hidden",
+    showSection: on(NAV_SIDEBAR_AGENTS_SECTION),
+    showCounts: on(NAV_SIDEBAR_AGENTS_COUNTS),
+    showPinnedChip: on(NAV_SIDEBAR_AGENTS_PINNED_CHIP),
+    showDisplay: on(NAV_SIDEBAR_AGENTS_DISPLAY),
+    showAdd: on(NAV_SIDEBAR_AGENTS_ADD),
+    showHistory: on(NAV_SIDEBAR_HISTORY),
+    showTerminal: on(NAV_SIDEBAR_TERMINAL),
   };
 }
 

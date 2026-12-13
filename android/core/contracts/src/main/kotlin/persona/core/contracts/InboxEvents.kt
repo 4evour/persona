@@ -12,7 +12,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 
-// Inbox phase 1 (docs/assistant/inbox.md"Events, handling chains, and suggestions"): an inbox item grows into an event. Every field is optional and an
+// Inbox phase 1 (docs/assistant/inbox.md"Events and handling chain"): an inbox item grows into an event. Every field is optional and an
 // older hub sends none of them, so an item without them reads exactly as before.
 
 /** The processing conversation bound to an event (`handling`). */
@@ -78,6 +78,28 @@ data class InboxLinkedTask(
     @SerialName("leader_machine_id") val leaderMachineId: String? = null,
     @SerialName("leader_session_id") val leaderSessionId: String? = null,
     @SerialName("status_line") val statusLine: String? = null,
+)
+
+/** A personal to-do linked to an inbox item (`linked_personal_todos`). */
+@KeepGeneratedSerializer
+@Serializable(with = InboxLinkedPersonalTodoSerializer::class)
+data class InboxLinkedPersonalTodo(
+    val id: String = "",
+    val title: String = "",
+    val done: Boolean = false,
+)
+
+/** A bindable external entity projected on an inbox item (`external_entities`). */
+@KeepGeneratedSerializer
+@Serializable(with = InboxExternalEntitySerializer::class)
+data class InboxExternalEntity(
+    val ref: persona.core.contracts.api.ExternalRef,
+    val kind: String = "",
+    val label: String = "",
+    val name: String? = null,
+    val detail: String? = null,
+    @SerialName("default_bind") val defaultBind: Boolean = false,
+    @SerialName("delivery_route") val deliveryRoute: String = "supervisor_first",
 )
 
 /** One message of a `received` entry. */
@@ -146,6 +168,10 @@ data class InboxEventFields(
     val externalPath: List<persona.core.contracts.api.ExternalRef> = emptyList(),
     /** Tasks linked to this item with projected rolling progress and governance state (`linked_tasks`). */
     val linkedTasks: List<InboxLinkedTask> = emptyList(),
+    /** Personal to-dos created from or linked to this item (`linked_personal_todos`). */
+    val linkedPersonalTodos: List<InboxLinkedPersonalTodo> = emptyList(),
+    /** Bindable external entities offered for continuous task follow-up (`external_entities`). */
+    val externalEntities: List<InboxExternalEntity> = emptyList(),
 ) {
     /** The hub sent any of them: the item opens as an event (Summary, Recap, Suggestion, Handling chain) rather than straight into its source. */
     val present: Boolean get() = status != null || recap != null || handling != null || suggestion != null || chain.isNotEmpty()
@@ -181,6 +207,12 @@ fun inboxEventFields(item: JsonObject): InboxEventFields = InboxEventFields(
     linkedTasks = (item["linked_tasks"] as? JsonArray).orEmpty()
         .mapNotNull { it.decoded<InboxLinkedTask>() }
         .filter { it.id.isNotBlank() },
+    linkedPersonalTodos = (item["linked_personal_todos"] as? JsonArray).orEmpty()
+        .mapNotNull { it.decoded<InboxLinkedPersonalTodo>() }
+        .filter { it.id.isNotBlank() },
+    externalEntities = (item["external_entities"] as? JsonArray).orEmpty()
+        .mapNotNull { it.decoded<InboxExternalEntity>() }
+        .filter { it.ref.provider.isNotBlank() },
 )
 
 /** The sections an open item can be in (`status`). */
@@ -196,6 +228,8 @@ object InboxLinkedTaskSerializer : WireSerializer<InboxLinkedTask>(InboxLinkedTa
         return if (decoded.linkState.isBlank()) decoded.copy(linkState = "confirmed") else decoded
     }
 }
+object InboxLinkedPersonalTodoSerializer : WireSerializer<InboxLinkedPersonalTodo>(InboxLinkedPersonalTodo.generatedSerializer())
+object InboxExternalEntitySerializer : WireSerializer<InboxExternalEntity>(InboxExternalEntity.generatedSerializer())
 object InboxChainMessageSerializer : WireSerializer<InboxChainMessage>(InboxChainMessage.generatedSerializer())
 object InboxChainLinkSerializer : WireSerializer<InboxChainLink>(InboxChainLink.generatedSerializer())
 object InboxChainEntrySerializer : WireSerializer<InboxChainEntry>(InboxChainEntry.generatedSerializer())

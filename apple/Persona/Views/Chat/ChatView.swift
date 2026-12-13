@@ -466,7 +466,15 @@ struct ChatView: View {
     }
 
     @inline(never) private func buildSwipeablePanes() -> AnyView {
-        AnyView(swipeablePanes)
+        // An iPad's voice chat with a talking-head avatar: its column beside the conversation (#30533). It reads the call
+        // itself and takes no room without one; the iPhone's page is as it was.
+        if VoicePlatform.isPad, let voice = model.voice {
+            return AnyView(HStack(spacing: Theme.Space.flush) {
+                voice.avatarColumn(key: key, top: headerRoom)
+                swipeablePanes
+            })
+        }
+        return AnyView(swipeablePanes)
     }
 
     @inline(never) private func applyChatPageShell(_ base: AnyView) -> AnyView {
@@ -866,16 +874,19 @@ struct ChatView: View {
         .sheet(item: $link) { t in LinkSheet(target: t, key: key, choosePreview: { openPort($0.link, name: $0.name) }) }
         .readinessSheets($readinessRoute)
         .onChange(of: showAssistantModel) { _, on in
-            if on, assistantPanel == nil {
-                assistantPanel = AssistantModelPanelModel(
+            if on, assistantPanel?.key != key {
+                assistantPanel = model.assistantModelPanel(
                     key: key,
                     machine: session?.executionMachineRef ?? key.machineRef,
                     defaultRule: conversationDefaultRule
                 )
             }
         }
-        .sheet(isPresented: $showAssistantModel, onDismiss: { assistantPanel = nil }) {
-            if let assistantPanel {
+        .sheet(isPresented: $showAssistantModel, onDismiss: {
+            assistantPanel?.cancelSwitch()
+            assistantPanel = nil
+        }) {
+            if let assistantPanel, assistantPanel.key == key {
                 AssistantModelSheet(session: model.session(key), panel: assistantPanel)
             }
         }
@@ -1955,6 +1966,7 @@ struct ChatView: View {
         case .work(let id, let items, let live, let start, let end):
             WorkLine(items: items, live: live, start: start, end: end, open: isOpen(id, live: live), agents: live ? agentsWorking : nil,
                      compaction: live ? model.liveCompaction(key) : nil,
+                     retryLabel: live ? assistantRetryLabel : nil,
                      accepting: live && items.isEmpty && sendPhase == .processing && !status.isActive,
                      minimal: minimalReplies,
                      openTerminal: live && style == .dev && session?.canTerminal == true ? { openTerminal() } : nil) {
@@ -3783,7 +3795,7 @@ struct ChatView: View {
                 }
             }
         }
-        // Out of the way of a voice call (docs/assistant/voice.md 6.2「通话期间」), back when it ends.
+        // Out of the way of a voice call (docs/assistant/voice.md 6.2「During call」), back when it ends.
         HiddenDuringCall(key: key) {
             // Needs You (always visible), In Progress and neutral Wrap Up in one row (#3393, #16165); Finished opens
             // from the tray header instead of staying persistent on the collapsed bar.
@@ -4261,11 +4273,21 @@ struct ChatView: View {
         .background { ChatPin.Finder(pin: pin) }
     }
 
+    private var assistantRetryLabel: String? {
+        !backgroundActivity && isAssistantConversation ? model.liveRetry(shownKey)?.attemptText : nil
+    }
+
     private func transientRows(lines: [ChatLine], pending: [PendingMessage]) -> [ChatStackRow] {
         guard !editBranches.viewingHistory else { return [] }
         var rows: [ChatStackRow] = []
-        if hasLiveTail, !ChatLines.hidesLiveSupervision(lines, open: openSupervision, openAll: Self.debugOpenSupervision) {
+        let retry = frozen == nil ? assistantRetryLabel : nil
+        if hasLiveTail, retry == nil || !showsMinimalReplyProgress,
+           !ChatLines.hidesLiveSupervision(lines, open: openSupervision, openAll: Self.debugOpenSupervision) {
             rows.append(.live)
+        }
+        if let retry {
+            if let row = ChatStackRow.standaloneRetry(retry, lines: lines) { rows.append(row) }
+            return rows
         }
         // Before the turn is running, keep feedback in the same list as the work line that will replace it.
         if frozen == nil {
@@ -4296,6 +4318,10 @@ struct ChatView: View {
             } else {
                 ChatLiveText(store: store, held: frozen?.text, hidesBotmuxSentinel: isBotmuxSession && botmuxMode == .decoded)
             }
+        case .retry(let label):
+            TypingIndicator(text: label, compact: minimalReplies)
+                .minimumScaleFactor(0.5)
+                .flippedBack()
         case .sendFeedback(let phase):
             TypingIndicator(text: phase.label)
                 .flippedBack()
@@ -7260,7 +7286,9 @@ struct SessionLiveRetryNote: View {
                 ThemedIcon(Theme.Icon.retry).font(Theme.Font.labelStrong).foregroundStyle(Theme.cautionText)
                 VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                     Text(retry.attemptText).font(Theme.Font.secondaryStrong).foregroundStyle(Theme.cautionText)
-                    Text(retry.error.reason).font(Theme.Font.secondary)
+                    if retry.maxAttempts != nil {
+                        Text(retry.error.reason).font(Theme.Font.secondary)
+                    }
                     Text(retry.error.raw).font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(2)
                         .textSelection(.enabled)
                 }
@@ -8141,6 +8169,8 @@ struct Composer: View, Equatable {
         let showsModelFallback = session.flatMap { ModelFallbackText.card($0, headless: $0.assistant == true) } != nil
         let showsVoiceEnded = voice != nil && !inCall && voice?.showsEnded(on: key) == true
         let activeSuggestion = inCall ? nil : suggestion
+        let assistantConversation = AssistantModelChoice.isAssistantConversation(
+            pageIsAssistant: assistantChrome, isMain: isMainAssistantChat, sessionAssistant: session?.assistant == true)
         let advisory: ComposerAdvisoryBanner? = assistantChrome ? ComposerBannerCoordinator.advisory(for: .init(
             critical: .init(
                 stoppedAgent: session?.isStopped == true,
@@ -8175,7 +8205,7 @@ struct Composer: View, Equatable {
         }
         return VStack(spacing: Theme.Space.s) {
             // Critical prompts below are never gated or suppressed by advisory arbitration.
-            SessionLiveRetryNote(key: key)
+            if !assistantConversation { SessionLiveRetryNote(key: key) }
             BackgroundTasksBlockerBanner(key: key)
             if offlineManager == nil, let session, let away = model.offlineAgent(session) {
                 Text(verbatim: away.line)
@@ -8815,7 +8845,7 @@ struct Composer: View, Equatable {
             routeAttachment = RouteAttachmentPrompt(conversation: key.sessionID, todoID: todoID, title: todo.title, raw: raw)
             return false
         }
-        // Routed to a task ("Tell “xx”"): straight to its agent, not to Persona (docs/assistant/unified-entry.md「指向谁」).
+        // Routed to a task ("Tell “xx”"): straight to its agent, not to Persona (docs/assistant/unified-entry.md「Routing」).
         // Not with videos: they are on this conversation's machine, the task's agent may be on another.
         if images.isEmpty, files.isEmpty, key.group == (model.hub?.group ?? ""), TasksStore.shared.sendRouted(key.sessionID, text: message) {
             clearSentDraft(ifMatching: raw)
@@ -9979,7 +10009,7 @@ struct WorkLine: View, Equatable {
     nonisolated static func == (a: Self, b: Self) -> Bool {
         a.isEmpty == b.isEmpty && a.counts == b.counts && a.live == b.live && a.accepting == b.accepting && a.start == b.start && a.end == b.end
             && a.open == b.open && (a.openTerminal == nil) == (b.openTerminal == nil) && a.agents == b.agents && a.doing == b.doing
-            && a.compaction == b.compaction && a.minimal == b.minimal
+            && a.compaction == b.compaction && a.retryLabel == b.retryLabel && a.minimal == b.minimal
     }
 
     private let isEmpty: Bool
@@ -9995,6 +10025,7 @@ struct WorkLine: View, Equatable {
     /// Otherwise, while it runs, the step it names instead of its counts (#2987); drawn as `shown`, which follows it at
     /// most about twice a second.
     private let doing: WorkNow?
+    private let retryLabel: String?
     /// Persona's plugin says the main loop is compacting: the running line says so for as long as the same push lasts.
     private let compaction: SessionLiveCompactionPresentation?
     @State private var shown: WorkNow?
@@ -10003,7 +10034,7 @@ struct WorkLine: View, Equatable {
     let toggle: () -> Void
 
     init(items: [WorkItem], live: Bool, start: Date?, end: Date?, open: Bool, agents: AgentsWorking? = nil,
-         compaction: SessionLiveCompactionPresentation? = nil,
+         compaction: SessionLiveCompactionPresentation? = nil, retryLabel: String? = nil,
          accepting: Bool = false, minimal: Bool = false, openTerminal: (() -> Void)?, toggle: @escaping () -> Void) {
         isEmpty = items.isEmpty
         counts = WorkSummary(items, minimal: minimal)
@@ -10014,6 +10045,7 @@ struct WorkLine: View, Equatable {
         self.open = open
         self.minimal = minimal
         self.agents = live && !minimal ? agents : nil
+        self.retryLabel = retryLabel
         self.compaction = live && !minimal ? compaction : nil
         doing = live && !minimal && self.agents == nil ? WorkNow.of(items) : nil
         _shown = State(initialValue: doing)
@@ -10030,7 +10062,9 @@ struct WorkLine: View, Equatable {
     }
 
     private var compact: some View {
-        let summary = if live && counts.steps > 0 {
+        let summary = if let retryLabel {
+            retryLabel
+        } else if live && counts.steps > 0 {
             String(localized: "Working · \(counts.steps) steps")
         } else if live {
             accepting ? String(localized: "Processing…") : String(localized: "Working…")
@@ -10065,6 +10099,7 @@ struct WorkLine: View, Equatable {
                 .accessibilityIdentifier("work-head")
             }
         }
+        .minimumScaleFactor(retryLabel == nil ? 1 : 0.5)
         // Borrow from the stack's spacing on both sides while preserving the full button frame.
         .padding(.vertical, -Theme.Space.sm)
     }
@@ -10154,7 +10189,15 @@ struct WorkLine: View, Equatable {
     }
 
     @ViewBuilder private func summary(now: Date) -> some View {
-        if let compaction { compactionSummary(compaction) } else if let step { stepSummary(step, now: now) } else { counted(now: now) }
+        if let retryLabel {
+            Text(retryLabel).buttonLabelLine(minimumScale: 0.5)
+        } else if let compaction {
+            compactionSummary(compaction)
+        } else if let step {
+            stepSummary(step, now: now)
+        } else {
+            counted(now: now)
+        }
     }
 
     /// The same words as the web for this push, with the elapsed time the node sent.
@@ -10191,6 +10234,7 @@ struct WorkLine: View, Equatable {
     }
 
     private func label(now: Date, short: Bool) -> String {
+        if let retryLabel { return retryLabel }
         if accepting { return String(localized: "Processing…") }
         if let compaction {
             let took = compaction.compactDuration

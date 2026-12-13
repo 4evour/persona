@@ -39,6 +39,9 @@ import SwiftUI
     func endedLine(key: SessionKey) -> AnyView
     /// The call's captions as the thread's last rows; `held`: the chat holds back what arrives.
     func threadTail(key: SessionKey, held: Bool) -> AnyView
+    /// An iPad's voice chat with a talking-head avatar (#30533): its box in a column beside `key`'s conversation while it
+    /// has one to show, from under the page's top bar (`top`, its height); nothing otherwise (no room taken).
+    func avatarColumn(key: SessionKey, top: CGFloat) -> AnyView
     /// Calls `follow` as the captions grow, as streamed words keep a following chat at its newest end. Draws nothing.
     func tailFollower(key: SessionKey, follow: @escaping () -> Void) -> AnyView
     /// The composer's side: asks the hub about voice while the app is `active`, says why a call could not start, and the
@@ -62,7 +65,7 @@ extension AppModel {
     var voice: (any ConversationVoice)? { Modules.registry.capability((any ConversationVoice).self) }
 }
 
-/// What steps aside while a call is on in `key`'s page (docs/assistant/voice.md 6.2「通话期间」): the main conversation's task
+/// What steps aside while a call is on in `key`'s page (docs/assistant/voice.md 6.2「During call」): the main conversation's task
 /// dock and route chip. A view of its own, so only it reads the call.
 struct HiddenDuringCall<Content: View>: View {
     let key: SessionKey
