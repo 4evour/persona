@@ -50,7 +50,8 @@ export interface ConversationHeaderLayout {
   limit: number;
 }
 
-export function conversationHeaderLayout(read: UIPlacementRead | undefined, formFactor: UIPlacementFormFactor): ConversationHeaderLayout {
+export function conversationHeaderLayout(read: UIPlacementRead | undefined,
+  formFactor: UIPlacementFormFactor): ConversationHeaderLayout {
   const actions = headerActions(formFactor);
   const projection = read ? projectUIPlacements(read.layout, read.recommendation, headerRegion(actions), formFactor) : undefined;
   const visibility = new Map<ConversationHeaderAction, UIPlacementVisibility>();

@@ -30,9 +30,12 @@ type SourceStatus struct {
 	Until     time.Time `json:"until,omitzero"` // the end of a rest, quiet period or pause
 	Calls     int       `json:"calls,omitempty"`
 	LastCall  *LogLine  `json:"last_call,omitempty"`
-	LastSlow  *Event    `json:"last_slow,omitempty"`
+	LastSlow  *Event    `json:"last_slow,omitempty"` // Latest slowdown across both tracks for older readers.
 	LastPause *Event    `json:"last_pause,omitempty"`
 	LastStop  *Event    `json:"last_stop,omitempty"`
+	// Events outlive backoff and can precede the first pace snapshot (a plan refresh).
+	RemoteLastSlow *Event `json:"remote_last_slow,omitempty"`
+	LocalLastSlow  *Event `json:"local_last_slow,omitempty"`
 	// SlowUntil: kb_history_resume with slow: the slowest pace until then. SlowPending: asked for, and the two hours
 	// start with the next call (the first after the resume).
 	SlowUntil   time.Time `json:"slow_until,omitzero"`
@@ -44,8 +47,10 @@ type SourceStatus struct {
 	// HistoryFill is the read mode last reported by the source. A different value releases conversations deferred
 	// under the previous mode.
 	HistoryFill string `json:"history_fill,omitempty"`
-	// RequeueDeferred is set by kb_history_resume with requeue_deferred until the next run consumes it.
+	// RequeueDeferred is set by kb_history_resume with requeue_deferred until the writer persists the released checkpoints.
 	RequeueDeferred bool `json:"requeue_deferred,omitempty"`
+	// RequeueVersion distinguishes a newer request arriving during a checkpoint scan.
+	RequeueVersion uint64 `json:"requeue_version,omitempty"`
 	// Read, Written and Deferred are the totals over Chats. Deferred counts deferred pages; DeferredChats is the
 	// number currently waiting in the deferred state.
 	Read          int `json:"read,omitempty"`
@@ -57,6 +62,19 @@ type SourceStatus struct {
 	// Chats is each conversation's progress, keyed by the same 12-hex HMAC reference the call log uses (never the
 	// source chat id). It is the reconciliation view; the authoritative resume state remains history/state/<chat>.json.
 	Chats map[string]historyChatStatus `json:"chats,omitempty"`
+}
+
+func (st *SourceStatus) requestRequeue() {
+	st.RequeueDeferred = true
+	st.RequeueVersion++
+}
+
+// A marker without a version came from an older writer and can still be consumed.
+func (st *SourceStatus) acknowledgeRequeue(observed SourceStatus) {
+	if observed.RequeueDeferred && st.RequeueVersion == observed.RequeueVersion {
+		st.RequeueDeferred = false
+		st.RequeueVersion = 0
+	}
 }
 
 // historyChatStatus is one conversation's line in status.json. Cursor and filter state stay in the chat's state
@@ -136,16 +154,27 @@ func ReadStatus(data string) map[string]SourceStatus {
 }
 
 func UpdateStatus(data, source string, f func(*SourceStatus)) {
+	_ = updateStatus(data, source, f)
+}
+
+// Control requests need to know whether their marker reached disk.
+func updateStatus(data, source string, f func(*SourceStatus)) error {
 	if source == "" || f == nil {
-		return
+		return nil
 	}
 	historyStatusMu.Lock()
 	defer historyStatusMu.Unlock()
-	all := ReadStatus(data)
+	all := map[string]SourceStatus{}
+	if _, err := ReadJSONFile(historyStatusPath(data), &all); err != nil {
+		return err
+	}
+	if all == nil {
+		all = map[string]SourceStatus{}
+	}
 	st := all[source]
 	f(&st)
 	all[source] = st
-	_ = writeJSONFile(historyStatusPath(data), all)
+	return writeJSONFile(historyStatusPath(data), all)
 }
 
 func (d *historyDriver) status(source string) SourceStatus {

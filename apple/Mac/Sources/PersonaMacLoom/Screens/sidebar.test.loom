@@ -33,7 +33,7 @@ test "to-do work is listed open under Agents and folds" {
     set(conversations: ["main": ["id": "main", "path": "/persona/main", "running": true, "needsYou": 2,
         "stuck": 0, "review": 0, "userCheck": 0, "agents": [], "tasks": [["id": "task", "title": "Plan a picnic",
             "path": "/todos/task", "state": "working", "agents": [["id": "a1", "path": "/s/node/agent", "title": "Find a park", "state": "working"]]]]],
-        "pinned": [], "recent": []])
+        "directions": [], "pinned": [], "recent": []])
     expect(!element("nav-persona").exists && element("chat-main").exists)
     set(sidebarOmitted: ["persona"])
     expect(!element("nav-persona").exists && !element("chat-main").exists)
@@ -45,7 +45,7 @@ test "to-do work is listed open under Agents and folds" {
     expect(!element("agent-chat-main-task-a1").exists)
     tap("task-chat-main-task")
     expectEvent("openPath", args: ["/todos/task"])
-    set(conversations: ["main": nil, "pinned": [], "recent": []])
+    set(conversations: ["main": nil, "directions": [], "pinned": [], "recent": []])
     expect(element("nav-persona").exists && !element("chat-main").exists)
 }
 
@@ -54,12 +54,28 @@ test "the Agents filter keeps the work in one state" {
         "stuck": 0, "review": 0, "userCheck": 0, "agents": [], "tasks": [
             ["id": "t1", "title": "One", "path": "/todos/t1", "state": "working", "agents": []],
             ["id": "t2", "title": "Two", "path": "/todos/t2", "state": "needs_you", "agents": []]]],
-        "pinned": [], "recent": []])
+        "directions": [], "pinned": [], "recent": []])
     expect(element("task-chat-main-t1").exists && element("task-chat-main-t2").exists)
     tap("filter-needs_you")
     expect(!element("task-chat-main-t1").exists && element("task-chat-main-t2").exists)
     tap("filter-all")
     expect(element("task-chat-main-t1").exists)
+}
+
+test "directions and ordinary pinned conversations render in separate sections" {
+    set(conversations: [
+        "main": nil,
+        "directions": [["id": "dir-1", "path": "/persona/dir-1", "title": "Product direction", "running": false,
+            "needsYou": 1, "stuck": 0, "review": 0, "userCheck": 0, "tasks": [], "agents": []]],
+        "pinned": [["id": "pin-1", "path": "/persona/pin-1", "title": "Trip checklist", "running": false,
+            "needsYou": 0, "stuck": 0, "review": 0, "userCheck": 0, "tasks": [], "agents": []]],
+        "recent": []
+    ])
+    expect(element("chat-dir-1").exists && element("chat-pin-1").exists && element("directions-title").exists && element("pinned-title").exists)
+    tap("chat-pin-1")
+    expectEvent("openPath", args: ["/persona/pin-1"])
+    set(conversations: ["main": nil, "directions": [], "pinned": [], "recent": []])
+    expect(!element("chat-dir-1").exists && !element("chat-pin-1").exists)
 }
 
 test "an app too old for the hub opens the compatibility guide on tap" {

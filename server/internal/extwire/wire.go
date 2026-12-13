@@ -23,8 +23,8 @@ import (
 var Routes = []string{
 	"/api/v1/extensions",
 	"/api/v1/extensions/",
+	"GET /api/v1/extensions/-/discover",
 	"GET " + webBundlePath,
-	"POST " + webBundlePath + "/review",
 	"POST " + webBundlePath + "/authorize",
 	"POST " + webBundlePath + "/revoke",
 	"GET " + webBundleRuntimePath + "/payload",

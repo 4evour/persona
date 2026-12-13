@@ -1,3 +1,4 @@
+import { catalogModelName, modelDisplayName, explicitEffort } from '../core/ModelDisplay';
 import { util } from '@kit.ArkTS';
 import type { MutationRecord } from './MutationStore';
 import type { ClientModel } from './ClientModel';
@@ -15,6 +16,8 @@ import {
 } from '../core/ModelSpeed';
 import type { JsonObject } from '../core/Domain';
 import type { PendingSwitchInfo } from '../core/EngineSwitch';
+import type { UltracodeAsk, UltracodeSwitch } from '../core/Ultracode';
+import { ultracodeOffered, ultracodeRefusalKey, ultracodeSwitch } from '../core/Ultracode';
 import {
   isPiEffortSwitchingAllowed,
   isPiSessionRow,
@@ -77,11 +80,7 @@ function readPendingSwitch(data: Fields): PendingSwitchInfo | undefined {
 }
 
 export function composerModelName(id: string): string {
-  const match = /^claude-([a-z]+)((?:-[0-9]{1,2})*)(?:-[0-9]{8})?(\[1m\])?$/i.exec(id);
-  if (!match) return id;
-  const name = match[1];
-  return name.charAt(0).toUpperCase() + name.slice(1) +
-    (match[2] ? ' ' + match[2].slice(1).replace(/-/g, '.') : '') + (match[3] || '');
+  return modelDisplayName(id);
 }
 
 // PersonaWire.ModelID: ASCII IDs, including a gateway's tilde-prefixed latest alias.
@@ -166,6 +165,8 @@ function mapSessionModeSwitchError(err: Fields): string {
   if (Wire.bool(err, 'resultUnknown')) return 'result_unknown';
   if (Wire.number(err, 'status') === 403) return 'permission_denied';
   const code = Wire.text(err, 'code').trim().toLowerCase();
+  const refusal = ultracodeRefusalKey(code);
+  if (refusal) return refusal;
   if (code === 'busy') return 'pi_mode_busy';
   if (code === 'not_running') return 'pi_session_not_running';
   if (code === 'unsupported') return 'pi_mode_unsupported';
@@ -192,6 +193,8 @@ export class SessionComposerModes {
   @Trace error: string = '';
   @Trace pending: string = '';
   @Trace stagedSwitch: PendingSwitchInfo | undefined = undefined;
+  /** What this device asked of the ultracode switch while its request is out. */
+  @Trace ultracodeAsk: UltracodeAsk | undefined = undefined;
   private sequence: number = 0;
   private key: string = '';
   private owner: ClientModel | undefined;
@@ -260,6 +263,17 @@ export class SessionComposerModes {
 
   data(client: ClientModel): Fields { return liveRow(client)?.data() || {}; }
 
+  /** Claude Code's ultracode switch for the running Agent (core/Ultracode.ts). */
+  ultracodeOffered(client: ClientModel): boolean {
+    const row = liveRow(client);
+    return !!row && !this.isAssistantRow(client, row) && ultracodeOffered(row.data(), client.features || [], modes(row.data()));
+  }
+  /** This device's ask counts while its request is out and while the node says the change waits for the turn. */
+  ultracodeSwitch(client: ClientModel): UltracodeSwitch {
+    const d = this.data(client);
+    return ultracodeSwitch(d, this.saving || Wire.bool(d, 'ultracode_pending') ? this.ultracodeAsk : undefined);
+  }
+
   pendingSwitch(client: ClientModel): PendingSwitchInfo | undefined {
     return this.stagedSwitch || readPendingSwitch(this.data(client));
   }
@@ -312,26 +326,28 @@ export class SessionComposerModes {
     return resolvePreTranscriptDisplayModel(this.data(client) as Object as JsonObject, optimistic) || '';
   }
 
+  usesLauncherDefault(client: ClientModel): boolean {
+    return Wire.has(this.data(client), 'requested_model') && !this.currentModel(client);
+  }
+
   modelName(client: ClientModel): string {
     const d = this.data(client);
     const pick = Wire.object(d, 'model_pick');
-    const pickedModel = Wire.text(pick, 'model').trim();
-    const id = pickedModel || this.currentModel(client);
-    if (!id) {
-      const pickedLauncher = Wire.text(pick, 'launcher').trim();
-      return pickedLauncher ? composerModelName(pickedLauncher) : '';
-    }
+    const requested = Wire.text(d, 'requested_model').trim();
+    const hasPick = Wire.has(pick, 'model') || !!Wire.text(pick, 'launcher');
+    const id = this.isAssistant(client) ? (hasPick ? Wire.text(pick, 'model').trim() : requested) : this.currentModel(client);
+    if (!id) return '';
     const match = findCatalogEntry(this.catalog, id, true);
-    return match && Wire.text(match, 'name') || composerModelName(id);
+    return match ? catalogModelName(id, Wire.text(match, 'name')) : composerModelName(id);
   }
 
   currentEffort(client: ClientModel): string {
     const d = this.data(client);
     const pick = Wire.object(d, 'model_pick');
-    return Wire.text(pick, 'effort') || Wire.text(d, 'effort');
+    return explicitEffort(Wire.text(pick, 'launcher') ? Wire.text(pick, 'effort') : Wire.text(d, 'effort'));
   }
 
-  pendingEffort(client: ClientModel): string { return Wire.text(this.data(client), 'pending_effort') || this.pending; }
+  pendingEffort(client: ClientModel): string { return explicitEffort(Wire.text(this.data(client), 'pending_effort') || this.pending); }
   efforts(client: ClientModel): string[] { return effortValues(this.data(client)); }
   speedOptions(client: ClientModel): SpeedOption[] { return speedOptionsForSession(this.data(client)); }
   currentServiceTier(client: ClientModel): string { return readCurrentServiceTier(this.data(client)); }
@@ -373,6 +389,7 @@ export class SessionComposerModes {
 
   chosenModel(client: ClientModel): string {
     const id = this.currentModel(client);
+    if (!id && Wire.has(this.data(client), 'requested_model')) return 'default';
     const exact = findCatalogEntry(this.catalog, id, false);
     const resolved = this.catalog.find((c: Fields) => Wire.text(c, 'id').trim() !== 'default' && Wire.text(c, 'resolved') === id);
     return Wire.text(exact || resolved || {}, 'id') || id;
@@ -494,22 +511,34 @@ export class SessionComposerModes {
     if (field === 'effort') return this.efforts(client).includes(value) && (value !== this.currentEffort(client) || !!this.pendingEffort(client));
     if (field === 'service_tier') return speedOptionsForSession(actual.data()).some((opt: SpeedOption) => opt.id === value) &&
       !speedUnavailableReason(actual.data()) && readCurrentServiceTier(actual.data()) !== value;
+    if (field === 'ultracode') return this.ultracodeOffered(client) && (value === 'on') !== ultracodeSwitch(actual.data()).on;
     if (field === 'header_permission') return new SessionHeaderPermissions(actual).permits(value);
     if (field === 'permission_mode') return this.modeValues(client).includes(value) && Wire.text(actual.data(), 'permission_mode') !== value;
     if (field === 'custom_model') return this.allowsTypedModel(client) && validComposerModelID(value) && this.currentModel(client) !== value && this.chosenModel(client) !== value && !shouldSkipPreTranscriptPick(actual.data() as Object as JsonObject, value);
     return field === 'model' && this.acceptsModel(client) && this.chosenModel(client) !== value && !shouldSkipPreTranscriptPick(actual.data() as Object as JsonObject, value) && this.catalog.some((entry: Fields) => catalogEntryMatchesModel(entry, value) || Wire.text(entry, 'id') === value);
   }
 
+  unsupportedEffort(client: ClientModel, value: string): string {
+    const target = findCatalogEntry(this.catalog, value, false);
+    const effort = this.currentEffort(client);
+    return target && Wire.has(target, 'efforts') && !Wire.strings(target, 'efforts').includes(effort) ? effort : '';
+  }
+
   async change(client: ClientModel, field: string, value: string, showing: () => boolean): Promise<boolean> {
     const row = this.current(client), repo = this.repo;
     if (!row || !repo || this.saving || !showing() || !this.allowed(client, field, value)) return false;
     const seq = this.sequence, op = util.generateRandomUUID(), path = modePath(row);
+    const target = field === 'model' ? findCatalogEntry(this.catalog, value, false) : undefined;
+    const before = this.currentEffort(client);
+    const keep = target && before && Wire.strings(target, 'efforts').includes(before) ? before : '';
     const body = field === 'service_tier'
       ? buildServiceTierPayload(value)
+      : field === 'ultracode' ? Wire.payload(['ultracode'], [value === 'on'])
       : Wire.payload([field === 'custom_model' ? 'model' : field === 'header_permission' ? 'permission_mode' : field], [value]);
     if (field === 'effort') body['queue_effort'] = true;
     this.saving = true;
     this.error = '';
+    if (field === 'ultracode') this.ultracodeAsk = { on: value === 'on' };
     const admit = (): boolean => this.sequence === seq && showing() && this.allowed(client, field, value, op);
     try {
       const result = await repo.call(path, 'POST', body, op, admit);
@@ -518,11 +547,28 @@ export class SessionComposerModes {
       const ps = readPendingSwitch(result);
       if (ps) this.stagedSwitch = ps;
       await client.refresh();
+      // A live Agent takes separate mode requests. Only restore a level if a confirmed
+      // switch actually reset it to this model's default. Never overwrite a newer choice.
+      if (target && keep && this.sequence === seq && this.current(client) && showing()) {
+        const fallback = explicitEffort(Wire.text(target, 'default_effort'));
+        const restore = (own: string): boolean => this.sequence === seq && !!this.current(client) && showing() &&
+          this.chosenModel(client) === value && !this.pendingEffort(client) &&
+          this.currentEffort(client) === fallback && this.allowed(client, 'effort', keep, own);
+        if (restore('')) {
+          const request = util.generateRandomUUID();
+          const response = await repo.call(path, 'POST', Wire.payload(['effort','queue_effort'], [keep,true]),
+            request, (): boolean => restore(request));
+          if (this.sequence !== seq || !this.current(client)) return false;
+          this.pending = Wire.text(response, 'pending_effort');
+          await client.refresh();
+        }
+      }
       return !!this.current(client) && this.sequence === seq;
     } catch (e) {
       if (this.current(client) && this.sequence === seq) {
         this.error = mapSessionModeSwitchError(e as Object as Fields);
       }
+      if (field === 'ultracode') this.ultracodeAsk = undefined;
       return false;
     } finally {
       if (this.current(client) && seq === this.sequence) this.saving = false;
