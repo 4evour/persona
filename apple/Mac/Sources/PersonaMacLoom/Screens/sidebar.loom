@@ -250,8 +250,8 @@ VStack(spacing: 0, alignment: .leading) {
     } else if quotaName != "" && quotaLeft >= 0 {
         HStack(spacing: 6) {
             Rect().fill(contains(lower(quotaName), "claude") ? "#d97757|#e08a6c" : cInk).cornerRadius(3).frame(width: 14, height: 14)
-            Text(quotaName).font(size: 12, weight: .medium).color(cInk).lineLimit(1)
+            Text(quotaName).font(size: 12).color(cNav).lineLimit(1).grow()
             Text("\(quotaLeft)%").font(size: 12, weight: .semibold).color(quotaLeft < 10 ? cRed : quotaLeft < 25 ? cOrange : cInk).lineLimit(1)
-        }.padding(h: 10).frame(height: 30).background(cSurface).cornerRadius(15).margin(bottom: 8).id("footer")
+        }.padding(h: 10).frame(height: 30).fillWidth().background(cSurface).cornerRadius(12).margin(bottom: 8).id("footer")
     }
 }.padding(h: 10).background(cCanvas).fillHeight()
