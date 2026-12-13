@@ -29,6 +29,10 @@ final class HostedScreen {
             let view = LoomView(document: document, theme: theme(), environment: DefaultEnvironment(strings: controller.strings),
                                 initialState: state, trust: .app)
             view.install(libraries: libs)
+            // keys reach a screen's on key handler (Return, arrows, Escape on a card) while no control or field takes
+            // them; a screen without one never sees a key, and one that does not act on a key passes it (app.passKey)
+            view.routesKeys = true
+            libraries.view = view
             return HostedScreen(name: name, view: view, libraries: libraries)
         } catch {
             NSLog("Persona: screen %@ failed to compile: %@", name, String(describing: error))

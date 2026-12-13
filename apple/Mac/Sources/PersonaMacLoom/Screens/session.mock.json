@@ -459,7 +459,9 @@
     "app.openWeb": null,
     "app.open": null,
     "app.openTerminalMenu": null,
-    "hub.watch": null
+    "hub.watch": null,
+    "app.copy": null,
+    "app.passKey": null
   },
   "scenarios": {
     "loaded": {
@@ -1422,7 +1424,29 @@
                       "tools": 2,
                       "thoughts": 1,
                       "through_seq": 5,
-                      "until": "2026-12-06T09:03:00Z"
+                      "until": "2026-12-06T09:03:00Z",
+                      "tasks": [
+                        {
+                          "replace": "todo",
+                          "entries": [
+                            {
+                              "id": "todo:0",
+                              "subject": "Read the test",
+                              "status": "completed"
+                            },
+                            {
+                              "id": "todo:1",
+                              "subject": "Fix the sum",
+                              "status": "in_progress"
+                            },
+                            {
+                              "id": "todo:2",
+                              "subject": "Run the suite",
+                              "status": "pending"
+                            }
+                          ]
+                        }
+                      ]
                     }
                   },
                   {

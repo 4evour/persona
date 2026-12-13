@@ -4,6 +4,7 @@ meta height = 640
 import hub
 import app
 import scroll
+import time
 import "./Shared/chat.loom"
 import "./Shared/cards.loom"
 
@@ -34,6 +35,12 @@ state field1 = ""
 state field2 = ""
 state field3 = ""
 state busy = ""
+state details = false
+// The option the arrow keys are on in the shown question (-1: none); Return picks it (web: number keys and Enter).
+state cursor = -1
+// Unix seconds for the live work clock and "N minutes ago", ticking each second only while the chat works.
+// the working row's clock (seconds); ticks only while the turn works
+state nowS = 0 from time.now(1000, working)
 // The transcript's scroll extents: a short transcript sits at the top as on the web, and a refresh follows the newest
 // row only while the reader is at the bottom (or on the first load).
 state scrollBox = ["fromBottom": 0]
@@ -115,6 +122,8 @@ func resetCard() {
     choosing = false
     revising = false
     feedback = ""
+    cursor = -1
+    details = false
     field0 = ""
     field1 = ""
     field2 = ""
@@ -194,6 +203,29 @@ on sendAnswers(id) {
 // Hand back: the card goes away and the Agent waits for an answer typed on the computer (web: { dismiss: true }).
 on handBack() { if currentCard() != nil { emit("submit", currentCard().id, ["dismiss": true]) } }
 on planChoose() { choosing = !choosing }
+on planDetails() { details = !details }
+on copyText(text) { app.copy(text) }
+on openOnWeb() { app.openWeb(webPath()) }
+// Keys on the shown card while no field has the keyboard: Up / Down move through a question's options and Return picks
+// the one they are on, or sends a card whose answers are complete; Escape leaves the options.
+on key(name, modifiers) {
+    let c = count(ownCards()) > 0 ? currentCard() : nil
+    let qs = c?.kind == "question" && answersHere(c) ? (c.questions ?? []) : []
+    let q = count(qs) > 0 ? qs[min(qPage, count(qs) - 1)] : nil
+    let n = count(q?.options ?? [])
+    if q != nil && n > 0 && (name == "down" || name == "up") {
+        cursor = name == "down" ? (cursor + 1) % n : (cursor <= 0 ? n - 1 : cursor - 1)
+    } else if q != nil && name == "return" && cursor >= 0 && cursor < n {
+        emit("pick", c.id, min(qPage, count(qs) - 1), q.options[cursor].label)
+        cursor = -1
+    } else if q != nil && name == "return" && !singleChoice(c) {
+        if qPage < count(qs) - 1 { if answeredQ(picks, customs, qPage) { emit("nextQuestion", c.id) } } else { emit("sendAnswers", c.id) }
+    } else if q != nil && name == "escape" && cursor >= 0 {
+        cursor = -1
+    } else {
+        app.passKey()
+    }
+}
 on planApprove(id, mode) { emit("submit", id, ["approve": true, "mode": mode]) }
 on planRevising() { revising = !revising }
 on planRevise(id) { if trim(feedback) != "" { emit("submit", id, ["approve": false, "feedback": trim(feedback)]) } }
@@ -242,17 +274,20 @@ Page(title: title != "" ? title : params.sid, subtitle: "\(params.mid) · \(info
     ScrollView {
         List(spacing: 14) {
             for r in rows() key r.id {
-                ChatRow(row: r, open: contains(openWork, r.id), loaded: loaded).id("row-\(r.id)")
+                ChatRow(row: r, open: contains(openWork, r.id), loaded: loaded, now: floor(nowS)).id("row-\(r.id)")
             }
         }.padding(h: 41, top: 28, bottom: 20)
     }.geometry($scrollBox).grow().background(cCanvas()).id("items")
+    if count(newestPlan(items)) >= 2 && (working || planDone(newestPlan(items)) < count(newestPlan(items))) {
+        PlanPill(todos: newestPlan(items)).padding(bottom: 8).background(cCanvas())
+    }
     if count(ownCards()) > 0 {
         let c = currentCard()
         VStack(spacing: 0) {
             if c.kind == "question" && answersHere(c) {
-                QuestionCard(card: c, page: qPage, picks: picks, customs: customs, custom: $custom, pager: pagerText(), busy: busy == c.id).id("card-\(c.id)")
+                QuestionCard(card: c, page: qPage, picks: picks, customs: customs, custom: $custom, pager: pagerText(), busy: busy == c.id, cursor: cursor).id("card-\(c.id)")
             } else if c.kind == "plan" {
-                PlanCard(card: c, choosing: choosing, revising: revising, feedback: $feedback, pager: pagerText(), busy: busy == c.id).id("card-\(c.id)")
+                PlanCard(card: c, choosing: choosing, revising: revising, feedback: $feedback, pager: pagerText(), busy: busy == c.id, details: details).id("card-\(c.id)")
             } else if c.kind == "permission" && answersHere(c) {
                 PermissionCard(card: c, quick: quickPermission(c) || (count(c.fields ?? []) > 0 && fieldsFilled(c)), values: [], pager: pagerText(), busy: busy == c.id) {
                     if count(c.fields ?? []) > 0 { TextField(c.fields[0].label ?? c.fields[0].key, text: $field0).font(size: 13).accessibilityLabel(c.fields[0].label ?? c.fields[0].key).id("field-0") }

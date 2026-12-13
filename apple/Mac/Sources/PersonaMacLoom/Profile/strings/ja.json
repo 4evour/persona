@@ -288,5 +288,12 @@
   "Chat.Dur.MinutesSeconds": "{0}分{1}秒",
   "Chat.Dur.HoursMinutes": "{0}時間{1}分",
   "Card.SendBack": "差し戻す",
-  "Card.Ask": "質問"
+  "Card.Ask": "質問",
+  "Chat.PlanStep": "ステップ {0} / {1}",
+  "Chat.Copy": "コピー",
+  "Chat.Fork": "Web で分岐",
+  "Chat.Translate": "Web で翻訳",
+  "Chat.Pin": "Web でピン留め",
+  "Chat.More": "Web でその他",
+  "Card.PlanDetails": "詳細"
 }

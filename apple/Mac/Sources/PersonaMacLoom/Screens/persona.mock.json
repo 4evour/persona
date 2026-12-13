@@ -195,7 +195,9 @@
       },
       "delayMs": 5
     },
-    "hub.watch": null
+    "hub.watch": null,
+    "app.copy": null,
+    "app.passKey": null
   },
   "scenarios": {
     "loaded": {

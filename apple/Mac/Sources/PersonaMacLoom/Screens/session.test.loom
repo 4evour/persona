@@ -226,3 +226,53 @@ test "the session's saved prompt fills without sending" {
     handle("fillSavedPrompt", args: [["id": "p1", "machine": "laptop", "session": "s-2"]])
     expectCall("app.savedPromptDraft", count: 1)
 }
+
+test "a finished answer's bar (none while the turn works) copies its words; the web's other actions open the web page" {
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    handle("appear")
+    advance(20)
+    expect(!element("copy-i4").exists)
+    set(working: false)
+    expect(element("copy-i4").exists && element("more-i4").exists)
+    tap("copy-i4")
+    expectCall("app.copy", count: 1)
+    tap("fork-i4")
+    expectCall("app.openWeb", args: ["/s/laptop/s-1"], count: 1)
+}
+
+test "the plan's progress shows above the composer while it is not done" {
+    scenario("fold")
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    expect(element("plan-pill").exists)
+}
+
+test "a plan card opens to its details" {
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    set(cardIndex: 2)
+    handle("appear")
+    advance(20)
+    expect(element("plan-details").exists && !state("details"))
+    tap("plan-details")
+    expect(state("details"))
+}
+
+test "arrow keys move through a question's options and Return picks the one they are on" {
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    set(cardIndex: 1)
+    handle("appear")
+    advance(20)
+    key("down")
+    key("down")
+    expect(state("cursor") == 1)
+    key("return")
+    advance(20)
+    expectCall("hub.post", args: ["/api/v1/interactions/q1/resolve", ["answers": ["Which runner?": "vitest"]]], count: 1)
+}
+
+test "keys the card does not use go on to the app" {
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    handle("appear")
+    advance(20)
+    key("down")
+    expectCall("app.passKey", count: 1)
+}

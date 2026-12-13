@@ -288,5 +288,12 @@
   "Chat.Dur.MinutesSeconds": "{0}m {1}s",
   "Chat.Dur.HoursMinutes": "{0}h {1}m",
   "Card.SendBack": "Send back",
-  "Card.Ask": "Question"
+  "Card.Ask": "Question",
+  "Chat.PlanStep": "Step {0} / {1}",
+  "Chat.Copy": "Copy",
+  "Chat.Fork": "Fork on the web",
+  "Chat.Translate": "Translate on the web",
+  "Chat.Pin": "Pin on the web",
+  "Chat.More": "More on the web",
+  "Card.PlanDetails": "Details"
 }

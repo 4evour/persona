@@ -51,7 +51,7 @@ component CardFooter() {
     HStack(spacing: 8) { content }.padding(h: 12, v: 4).frame(minHeight: 26).fillWidth().background(cWell()).border(cHair(), top: 1)
 }
 
-component QuestionCard(card, page, picks, customs, custom, pager = "", busy = false) {
+component QuestionCard(card, page, picks, customs, custom, pager = "", busy = false, cursor = -1) {
     let qs = card.questions ?? []
     let qi = min(page, count(qs) - 1)
     let q = qs[qi]
@@ -69,7 +69,7 @@ component QuestionCard(card, page, picks, customs, custom, pager = "", busy = fa
                     if recommended(q, o) { Text(l10n("Card.Recommended")).font(size: 11, weight: .medium).color(cLink()).padding(h: 4).background(cTag()).cornerRadius(4) }
                     if trim(o.description ?? "") != "" { Text(o.description).font(size: 12).lineHeight(points: 18).color(cInk2()).lineLimit(2).grow() } else { Spacer() }
                 }.padding(h: 12, v: 6).frame(minHeight: 44).fillWidth().background(cInset()).cornerRadius(8)
-                    .border(on || (recommended(q, o) && count(picked(picks, qi)) == 0) ? cLink() : cInset(), on ? 2 : recommended(q, o) && count(picked(picks, qi)) == 0 ? 1.5 : 0)
+                    .border(on || oi == cursor || (cursor < 0 && recommended(q, o) && count(picked(picks, qi)) == 0) ? cLink() : cInset(), on ? 2 : oi == cursor || (cursor < 0 && recommended(q, o) && count(picked(picks, qi)) == 0) ? 1.5 : 0)
                     .onTap { emit("pick", card.id, qi, o.label) }.disabled(busy).accessibilityLabel(optionLabel(o)).id("option-\(card.id)-\(qi)-\(oi)")
             }
             HStack(spacing: 10) {
@@ -93,10 +93,21 @@ component QuestionCard(card, page, picks, customs, custom, pager = "", busy = fa
     }
 }
 
-component PlanCard(card, choosing, revising, feedback, pager = "", busy = false) {
+component PlanCard(card, choosing, revising, feedback, pager = "", busy = false, details = false) {
     CardShell(kicker: l10n("Card.PlanKicker"), tone: "plan", pager: pager, handBack: false) {
         Text(l10n("Card.PlanTitle")).font(size: 13.5, weight: .medium).lineHeight(points: 20).color(cInk())
-        VStack(spacing: 0, alignment: .leading) { Markdown(text: card.plan ?? "", small: true) }.padding(12).fillWidth().background(cWell()).cornerRadius(8)
+        // six lines of the plan, and Details for all of it (Interactions.tsx CardText lines={6}, CardDetails)
+        VStack(spacing: 4, alignment: .leading) {
+            Markdown(text: details ? (card.plan ?? "") : join(slice(split(card.plan ?? "", "
+"), 0, 7), "
+"), small: true)
+            if trim(card.plan ?? "") != "" {
+                HStack(spacing: 4) {
+                    Image(details ? "chevron.down" : "chevron.right").frame(width: 9, height: 9).color(cInk2())
+                    Text(l10n("Card.PlanDetails")).font(size: 12.5).color(cInk2())
+                }.padding(v: 2).onTap { emit("planDetails") }.accessibilityLabel(l10n("Card.PlanDetails")).id("plan-details")
+            }
+        }.padding(12).fillWidth().background(cWell()).cornerRadius(8)
         if choosing {
             VStack(spacing: 6, alignment: .leading) {
                 for m in [["key": "default", "label": l10n("Card.ModeDefault"), "means": l10n("Card.ModeDefaultMeans")],

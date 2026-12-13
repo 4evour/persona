@@ -288,5 +288,12 @@
   "Chat.Dur.MinutesSeconds": "{0} 分 {1} 秒",
   "Chat.Dur.HoursMinutes": "{0} 小时 {1} 分",
   "Card.Ask": "提问",
-  "Card.SendBack": "退回"
+  "Card.SendBack": "退回",
+  "Chat.PlanStep": "第 {0} / {1} 步",
+  "Chat.Copy": "复制",
+  "Chat.Fork": "在网页上分叉",
+  "Chat.Translate": "在网页上翻译",
+  "Chat.Pin": "在网页上置顶",
+  "Chat.More": "在网页上查看更多",
+  "Card.PlanDetails": "详情"
 }

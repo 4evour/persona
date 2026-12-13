@@ -116,6 +116,51 @@ component Markdown(text, small = false) {
 
 // ---- Turns and work groups ----
 
+// The live clock's form (work-groups.ts TICKING_DURATION): from "0 s", and "1 min 0 s" rather than "1 min".
+func tickDuration(total) = total >= 3600 ? l10n("Chat.Dur.HoursMinutes", floor(total / 3600), floor((total % 3600) / 60))
+    : total >= 60 ? l10n("Chat.Dur.MinutesSeconds", floor(total / 60), total % 60) : l10n("Chat.Dur.Seconds", max(0, total))
+
+// The chat's newest plan (views/chat/latest-plan.ts): the newest plan list among the items, the hub's snapshot on a call
+// or a fold, a fold's to-do list, or a TodoWrite's own; fewer than two items is no plan. A record of todos (status only).
+func planOf(it) = it.plan_snapshot != nil ? map(it.plan_snapshot.items ?? [], p => ["status": p.status ?? "pending"])
+    : it.fold?.plan_snapshot != nil ? map(it.fold.plan_snapshot.items ?? [], p => ["status": p.status ?? "pending"])
+    : count(filter(it.fold?.tasks ?? [], t => t.replace == "todo" && count(t.entries ?? []) >= 2)) > 0
+        ? map(last(filter(it.fold.tasks, t => t.replace == "todo" && count(t.entries ?? []) >= 2)).entries, e => ["status": e.status ?? "pending"])
+    : it.kind == "tool_use" && it.tool_name == "TodoWrite" ? map(it.tool_input?.todos ?? [], t => ["status": t.status ?? "pending"])
+    : []
+func newestPlan(items) = reduce(items, [], (acc, it) => count(planOf(it)) >= 2 ? planOf(it) : acc)
+func planDone(todos) = count(filter(todos, t => t.status == "completed"))
+// work-groups.ts planProgress: the step in progress, else the first pending one, else the last; all done is the total
+func planStep(todos) = planDone(todos) >= count(todos) ? count(todos)
+    : (findIndex(todos, t => t.status == "in_progress") >= 0 ? findIndex(todos, t => t.status == "in_progress") : findIndex(todos, t => t.status == "pending") >= 0 ? findIndex(todos, t => t.status == "pending") : count(todos) - 1) + 1
+
+// The pill above the composer that says where the plan stands (views/chat/PlanCard.tsx PlanPill).
+component PlanPill(todos) {
+    HStack(spacing: 0) {
+        Spacer()
+        HStack(spacing: 8) {
+            RadialProgress("impossible", progress: count(todos) > 0 ? planStep(todos) / count(todos) : 0, lineWidth: 2.5, animated: false).color(cInk()).frame(width: 16, height: 16)
+            Text(l10n("Chat.PlanStep", planStep(todos), count(todos))).font(size: 13).color(cInk())
+        }.padding(h: 14, v: 6).background(cCard()).border(cHair(), 1).cornerRadius(16).accessibilityLabel(l10n("Chat.PlanStep", planStep(todos), count(todos))).id("plan-pill")
+        Spacer()
+    }.fillWidth()
+}
+
+// The row under a finished answer (ChatView's assistant action bar): copy, the web's other actions, and how long ago.
+component AnswerBar(item, now = 0) {
+    HStack(spacing: 2) {
+        for a in [["k": "copy", "i": "doc.on.doc", "l": "Chat.Copy"], ["k": "fork", "i": "arrow.triangle.branch", "l": "Chat.Fork"],
+                  ["k": "translate", "i": "character.bubble", "l": "Chat.Translate"], ["k": "pin", "i": "pin", "l": "Chat.Pin"],
+                  ["k": "more", "i": "ellipsis", "l": "Chat.More"]] key a.k {
+            Image(a.i).frame(width: 15, height: 15).color(cInk3()).frame(width: 28, height: 28).cornerRadius(6)
+                .onTap { if a.k == "copy" { emit("copyText", item.text ?? "") } else { emit("openOnWeb") } }
+                .accessibilityLabel(l10n(a.l)).tooltip(l10n(a.l)).id("\(a.k)-\(item.id)")
+        }
+        if now > 0 && secs(item.ts) > 0 { Text(relativeDate(secs(item.ts), now)).font(size: 13).color(cInk3()).padding(leading: 2) }
+    }.padding(leading: -6, top: 4)
+}
+
+
 // The hub writes microseconds; dateParse reads at most three fractional digits, so the fraction is dropped.
 func wholeTs(t) = indexOf(t, ".") < 0 ? t : substring(t, 0, indexOf(t, ".")) + (endsWith(t, "Z") ? "Z" : substring(t, count(t) - 6))
 func secs(ts) = dateParse(wholeTs(ts ?? ""))?.seconds ?? 0
@@ -147,6 +192,7 @@ func chatRows(items, working, cwd, more) {
         "seconds": max(0, round(max(secs(i + 1 < count(rows) && rows[i + 1].kind == "answer" ? rows[i + 1].item.ts : ""),
                                     reduce(r.members, 0, (m, it) => max(m, secs(it.fold?.until ?? it.ts))))
                      - secs(i > 0 && rows[i - 1].kind == "user" ? rows[i - 1].item.ts : r.item.ts))),
+        "start": secs(i > 0 && rows[i - 1].kind == "user" ? rows[i - 1].item.ts : r.item.ts),
         "live": working && i > lastUser])
     return !more && trim(cwd ?? "") != "" ? [["kind": "start", "id": "start", "cwd": cwd]] + shaped : shaped
 }
@@ -208,7 +254,7 @@ component WorkStep(it, loaded) {
 }
 
 // A transcript row. open: the work group is unfolded; loaded: the steps read for its folded stretches.
-component ChatRow(row, open = false, loaded = []) {
+component ChatRow(row, open = false, loaded = [], now = 0) {
     VStack(spacing: 0, alignment: .leading) {
         if row.kind == "start" {
             Text(l10n("Chat.StartedIn", homePath(row.cwd))).font(size: 11.5).lineHeight(points: 17).color(cInk3()).textAlign(.center).fillWidth()
@@ -224,12 +270,16 @@ component ChatRow(row, open = false, loaded = []) {
             }.fillWidth()
         } else if row.kind == "answer" {
             Markdown(text: row.item.text ?? "")
+            if !row.live { AnswerBar(item: row.item, now: now) }
         } else {
             VStack(spacing: 4, alignment: .leading) {
                 HStack(spacing: 6) {
                     if row.live {
+                        RadialProgress("impossible", progress: 0.3, lineWidth: 1.5).color(cWork()).frame(width: 11, height: 11)
                         Text(l10n("Chat.Working")).font(size: 14, weight: .medium).color(cWork())
                         Text("· \(l10n("Chat.StepsDone", row.steps))").font(size: 14).color(cWork())
+                        // the live clock (work-groups.ts TICKING_DURATION), from the question to now
+                        if now > 0 && row.start > 0 { Text("· \(tickDuration(max(0, now - row.start)))").font(size: 14).color(cWork()) }
                     } else {
                         Text(l10n("Chat.Worked", workDuration(row.seconds))).font(size: 14).color(cWork())
                     }
