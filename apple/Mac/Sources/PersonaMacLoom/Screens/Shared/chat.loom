@@ -22,6 +22,8 @@ func cDone() = color(light: "#1B7F3B", dark: "#4CD07D")
 func cDoneBg() = color(light: "#E6F6EC", dark: "#12301F")
 func cPrimary() = color(light: "#111113", dark: "#F5F5F7")
 func cOnPrimary() = color(light: "#FFFFFF", dark: "#161618")
+func cOrange() = color(light: "#9C4700", dark: "#F0A66C")
+func cTrack() = color(light: "#525252", dark: "#A3A3A3", opacity: 0.45)
 
 // ---- Markdown blocks ----
 
@@ -53,62 +55,135 @@ func mdCells(l) {
     return map(slice(parts, startsWith(t, "|") ? 1 : 0, endsWith(t, "|") ? count(parts) - 1 : count(parts)), c => trim(c))
 }
 
-component MdTable(lines, small = false) {
+// A bare http(s) address. markdown(.rich) colours only an explicit [text](url), so a bare one is found and drawn as a link.
+func mdURLs(text) = regexFindAll(text ?? "", "https?://[^ \\t\\n)]+") ?? []
+func markURL(text, url) {
+    let i = indexOf(text, url)
+    if i < 0 || (i > 0 && (substring(text, i - 1, i) == "(" || substring(text, i - 1, i) == "«")) { return text }
+    return substring(text, 0, i) + "«" + url + "»" + substring(text, i + count(url))
+}
+func mdAutolink(text) {
+    let urls = mdURLs(text)
+    let marked = reduce(urls, text ?? "", (acc, u) => markURL(acc, u))
+    return reduce(urls, marked, (acc, u) => replace(acc, "«" + u + "»", "[" + u + "](" + u + ")"))
+}
+func linkRun(rest, url) {
+    let i = indexOf(rest.text, url)
+    if i < 0 { return rest }
+    let head = substring(rest.text, 0, i)
+    let link = ["text": url, "link": url, "underline": true, "color": color(light: "#0160C2", dark: "#7EC0FF")]
+    return ["text": substring(rest.text, i + count(url)), "spans": head != "" ? rest.spans + [["text": head], link] : rest.spans + [link]]
+}
+func linkRuns(text) {
+    let done = reduce(slice(mdURLs(text), 0, 8), ["text": text ?? "", "spans": []], (acc, u) => linkRun(acc, u))
+    return done.text != "" ? done.spans + [["text": done.text]] : done.spans
+}
+// Plain text with a bare address becomes spans (the web's link ink, underlined). Markdown stays markdown, with those
+// addresses rewritten as links so a tap still opens them.
+component MdInline(text, size, line, ink, link = true) {
+    if contains(text ?? "", "](") || contains(text ?? "", "*") || contains(text ?? "", "`") || count(mdURLs(text)) == 0 {
+        if link {
+            Text(mdAutolink(text)).markdown(.rich).selectable().font(size: size).lineHeight(points: line).color(ink).onLink { emit("openLink", url) }
+        } else {
+            Text(mdAutolink(text)).markdown(.rich).selectable().font(size: size).lineHeight(points: line).color(ink)
+        }
+    } else if link {
+        Text(spans: linkRuns(text)).selectable().font(size: size).lineHeight(points: line).color(ink).onLink { emit("openLink", url) }
+    } else {
+        Text(spans: linkRuns(text)).selectable().font(size: size).lineHeight(points: line).color(ink)
+    }
+}
+
+// A column is as wide as its longest cell (about 7.2 pt a character, plus the 10 pt padding each side), and never wider
+// than 40 em (520 pt). A short cell stays on one line; a long one keeps at least 7 em. The last header leaves room for
+// the web's copy control. Wider than the column, the weights take over and the table fills the width.
+func colLongest(rows, c) = reduce(rows, 0, (m, r) => max(m, count(mdCells(r)[c] ?? "")))
+func colNatural(rows, c, last) {
+    let n = colLongest(rows, c)
+    let w = n * 7.2 + 20 + (last ? 26 : 0)
+    return min(520, max(n <= 10 ? 28 : 91, round(w)))
+}
+
+component MdCell(text, header, fit, width, weight, nowrap) {
+    if fit {
+        if header {
+            MdInline(text: text, size: 13, line: 21, ink: cInk2(), link: false).font(size: 13, weight: .semibold).lineLimit(1).padding(h: 10, v: 6).frame(width: width)
+                .onTap { if count(mdURLs(text)) > 0 { emit("openLink", mdURLs(text)[0]) } }
+        } else {
+            MdInline(text: text, size: 13, line: 21, ink: cInk(), link: false).lineLimit(nowrap ? 1 : 0).padding(h: 10, v: 6).frame(width: width)
+                .onTap { if count(mdURLs(text)) > 0 { emit("openLink", mdURLs(text)[0]) } }
+        }
+    } else if header {
+        MdInline(text: text, size: 13, line: 21, ink: cInk2(), link: false).font(size: 13, weight: .semibold).lineLimit(1).padding(h: 10, v: 6).grow(weight)
+            .onTap { if count(mdURLs(text)) > 0 { emit("openLink", mdURLs(text)[0]) } }
+    } else {
+        MdInline(text: text, size: 13, line: 21, ink: cInk(), link: false).lineLimit(nowrap ? 1 : 0).padding(h: 10, v: 6).grow(weight)
+            .onTap { if count(mdURLs(text)) > 0 { emit("openLink", mdURLs(text)[0]) } }
+    }
+}
+
+component MdTable(lines, small = false, width = 0) {
     let rows = filter(lines, l => !mdRule(l))
     let head = mdCells(first(rows) ?? "")
     let body = slice(rows, 1, count(rows))
     let cols = slice(range(count(head)), 0, 12)
-    let weights = map(cols, c => clamp(reduce(rows, 2, (m, r) => max(m, count(mdCells(r)[c] ?? ""))), 2, 28))
+    let weights = map(cols, c => clamp(colLongest(rows, c), 2, 28))
+    let naturals = map(cols, c => colNatural(rows, c, c == count(cols) - 1))
+    let total = reduce(naturals, 0, (s, w) => s + w)
+    let fit = width <= 0 || total <= width
     VStack(spacing: 0, alignment: .leading) {
         HStack(spacing: 0, alignment: .top) {
             for c in slice(cols, 0, 12) key c {
-                Text(head[c]).markdown(.rich).font(size: 13, weight: .semibold).lineHeight(points: 21).color(cInk2())
-                    .padding(h: 10, v: 6).grow(weights[c])
+                MdCell(text: head[c] ?? "", header: true, fit: fit, width: naturals[c], weight: weights[c], nowrap: true).id("head-\(c)")
             }
         }.background(cWell())
         for r, ri in slice(body, 0, 60) key ri {
             Rect().fill(cHair()).frame(height: 1).fillWidth()
             HStack(spacing: 0, alignment: .top) {
                 for c in slice(cols, 0, 12) key c {
-                    Text(mdCells(r)[c] ?? "").markdown(.rich).selectable().font(size: 13).lineHeight(points: 21).color(cInk())
-                        .padding(h: 10, v: 6).grow(weights[c])
+                    MdCell(text: mdCells(r)[c] ?? "", header: false, fit: fit, width: naturals[c], weight: weights[c], nowrap: colLongest(rows, c) <= 10).id("cell-\(ri)-\(c)")
                 }
             }
         }
-    }.border(cHair(), 1).cornerRadius(10).clip().fillWidth()
+    }.border(cHair(), 1).cornerRadius(10).clip().frame(width: fit ? (width > 0 ? min(total, width) : total) : width)
 }
 
-// One message's Markdown. small: a card's body (13 pt), else a chat answer (15 pt on 24 pt lines).
-component Markdown(text, small = false) {
+// One message's Markdown. small: a card's body (13 pt), else a chat answer (15 pt on 24 pt lines). compact: a plan's
+// inset (tighter lists, a bolder heading). width: the column, so a table stays as wide as its words until it must squeeze.
+component Markdown(text, small = false, compact = false, width = 0) {
     let size = small ? 13 : 15
     let line = small ? 20 : 24
-    VStack(spacing: small ? 6 : 10, alignment: .leading) {
+    VStack(spacing: compact ? 4 : small ? 6 : 10, alignment: .leading) {
         for b in slice(mdBlocks(text), 0, 120) key b.id {
             if b.kind == "code" {
                 Text(join(b.lines, "\n")).selectable().monospaced().font(size: 12.5).lineHeight(points: 19).color(cInk())
                     .padding(h: 12, v: 10).fillWidth().background(cWell()).cornerRadius(8)
             } else if b.kind == "table" {
-                MdTable(lines: b.lines, small: small)
+                MdTable(lines: b.lines, small: small, width: width)
             } else if b.kind == "hr" {
                 Rect().fill(cHair()).frame(height: 1).fillWidth()
             } else if b.kind == "h" {
                 let l = first(b.lines)
-                Text(mdStrip(l, "h")).markdown(.rich).selectable().font(size: mdLevel(l) <= 1 ? size + 3 : mdLevel(l) == 2 ? size + 1 : size, weight: .semibold)
-                    .lineHeight(points: line).color(cInk())
+                let hs = mdLevel(l) <= 1 ? size + 3 : mdLevel(l) == 2 ? size + 1 : size
+                if mdLevel(l) <= 2 {
+                    MdInline(text: mdStrip(l, "h"), size: hs, line: line, ink: cInk()).font(size: hs, weight: .semibold).bold()
+                } else {
+                    MdInline(text: mdStrip(l, "h"), size: hs, line: line, ink: cInk()).font(size: hs, weight: .semibold)
+                }
             } else if b.kind == "ul" || b.kind == "ol" {
                 let l = first(b.lines)
                 HStack(spacing: 6, alignment: .top) {
                     Text(b.kind == "ul" ? "•" : mdOlMark(l)).font(size: size).lineHeight(points: line).color(b.kind == "ul" ? cInk3() : cInk())
                         .frame(minWidth: b.kind == "ul" ? 10 : 16)
-                    Text(mdStrip(l, b.kind)).markdown(.rich).selectable().font(size: size).lineHeight(points: line).color(cInk()).grow()
-                }.padding(leading: 4 + floor(mdIndent(l) / 2) * 16).padding(top: -4)
+                    MdInline(text: mdStrip(l, b.kind), size: size, line: line, ink: cInk()).grow()
+                }.padding(leading: 4 + floor(mdIndent(l) / 2) * 16).padding(top: compact ? 0 : -4)
             } else if b.kind == "quote" {
                 HStack(spacing: 10, alignment: .top) {
                     Rect().fill(cHair()).frame(width: 3).fillHeight().cornerRadius(1.5)
-                    Text(join(map(b.lines, l => mdStrip(l, "quote")), "\n")).markdown(.rich).selectable().font(size: size).lineHeight(points: line).color(cInk2()).grow()
+                    MdInline(text: join(map(b.lines, l => mdStrip(l, "quote")), "\n"), size: size, line: line, ink: cInk2()).grow()
                 }
             } else {
-                Text(join(b.lines, "\n")).markdown(.rich).selectable().font(size: size).lineHeight(points: line).color(cInk()).fillWidth()
+                MdInline(text: join(b.lines, "\n"), size: size, line: line, ink: cInk()).fillWidth()
             }
         }
     }.fillWidth()
@@ -134,15 +209,48 @@ func planDone(todos) = count(filter(todos, t => t.status == "completed"))
 func planStep(todos) = planDone(todos) >= count(todos) ? count(todos)
     : (findIndex(todos, t => t.status == "in_progress") >= 0 ? findIndex(todos, t => t.status == "in_progress") : findIndex(todos, t => t.status == "pending") >= 0 ? findIndex(todos, t => t.status == "pending") : count(todos) - 1) + 1
 
-// The pill above the composer that says where the plan stands (views/chat/PlanCard.tsx PlanPill).
-component PlanPill(todos) {
-    HStack(spacing: 0) {
-        Spacer()
-        HStack(spacing: 8) {
-            RadialProgress("impossible", progress: count(todos) > 0 ? planStep(todos) / count(todos) : 0, lineWidth: 2.5, animated: false).color(cInk()).frame(width: 16, height: 16)
-            Text(l10n("Chat.PlanStep", planStep(todos), count(todos))).font(size: 13).color(cInk())
-        }.padding(h: 14, v: 6).background(cCard()).border(cHair(), 1).cornerRadius(16).accessibilityLabel(l10n("Chat.PlanStep", planStep(todos), count(todos))).id("plan-pill")
-        Spacer()
+// A still ring. RadialProgress draws nothing in a shot; a circle plus an arc (InfiniteProgress with a fraction) does.
+component StepRing(p) {
+    ZStack {
+        Svg("""
+            <svg width="16" height="16" viewBox="0 0 16 16">
+              <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="2"/>
+            </svg>
+        """).frame(width: 16, height: 16).color(cTrack())
+        InfiniteProgress(p, lineWidth: 2).color(cInk()).frame(width: 16, height: 16)
+    }.frame(width: 16, height: 16)
+}
+
+// The working mark: a short arc in the status orange. A fixed Svg, so a shot and the app draw the same shape.
+component WorkSpinner() {
+    Svg("""
+        <svg width="18" height="18" viewBox="0 0 18 18">
+          <circle cx="9" cy="9" r="6.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-dasharray="11.4 29.4" transform="rotate(-90 9 9)"/>
+        </svg>
+    """).frame(width: 11, height: 11).color(cOrange())
+}
+
+// The pill above the composer that says where the plan stands (views/chat/PlanCard.tsx PlanPill). While the turn
+// works, "Interrupt" and Esc sit at the right, as the web's running bar does on that row.
+component PlanPill(todos, working = false) {
+    ZStack {
+        HStack(spacing: 0) {
+            Spacer()
+            HStack(spacing: 8) {
+                StepRing(p: count(todos) > 0 ? planStep(todos) / count(todos) : 0)
+                Text(l10n("Chat.PlanStep", planStep(todos), count(todos))).font(size: 13).color(cInk())
+            }.padding(h: 14, v: 6).frame(minHeight: 30).background(cCard()).border(cHair(), 1).cornerRadius(16).accessibilityLabel(l10n("Chat.PlanStep", planStep(todos), count(todos))).id("plan-pill")
+            Spacer()
+        }.fillWidth()
+        if working {
+            HStack(spacing: 0) {
+                Spacer()
+                HStack(spacing: 4) {
+                    Text(l10n("Chat.Interrupt")).font(size: 12, weight: .medium).color(cInk2())
+                    Text("Esc").monospaced().font(size: 11).color(cInk3()).padding(h: 4, v: 1).background(cInset()).cornerRadius(4)
+                }.padding(h: 6, v: 2).onTap { emit("interrupt") }.accessibilityLabel(l10n("Chat.Interrupt")).id("interrupt")
+            }.fillWidth().padding(trailing: 8)
+        }
     }.fillWidth()
 }
 
@@ -152,18 +260,28 @@ component AnswerBar(item, now = 0) {
         for a in [["k": "copy", "i": "doc.on.doc", "l": "Chat.Copy"], ["k": "fork", "i": "arrow.triangle.branch", "l": "Chat.Fork"],
                   ["k": "translate", "i": "character.bubble", "l": "Chat.Translate"], ["k": "pin", "i": "pin", "l": "Chat.Pin"],
                   ["k": "more", "i": "ellipsis", "l": "Chat.More"]] key a.k {
-            Image(a.i).frame(width: 15, height: 15).color(cInk3()).frame(width: 28, height: 28).cornerRadius(6)
+            Image(a.i).frame(width: 14, height: 14).color(cInk3()).frame(width: 24, height: 24).cornerRadius(6)
                 .onTap { if a.k == "copy" { emit("copyText", item.text ?? "") } else { emit("openOnWeb") } }
                 .accessibilityLabel(l10n(a.l)).tooltip(l10n(a.l)).id("\(a.k)-\(item.id)")
         }
-        if now > 0 && secs(item.ts) > 0 { Text(relativeDate(secs(item.ts), now)).font(size: 13).color(cInk3()).padding(leading: 2) }
-    }.padding(leading: -6, top: 4)
+        if now > 0 && secs(item.ts) > 0 { Text(relativeDate(secs(item.ts), now)).font(size: 12).color(cInk3()).padding(leading: 2) }
+    }.padding(top: 6)
 }
 
 
 // The hub writes microseconds; dateParse reads at most three fractional digits, so the fraction is dropped.
 func wholeTs(t) = indexOf(t, ".") < 0 ? t : substring(t, 0, indexOf(t, ".")) + (endsWith(t, "Z") ? "Z" : substring(t, count(t) - 6))
 func secs(ts) = dateParse(wholeTs(ts ?? ""))?.seconds ?? 0
+func newestSecs(items) = reduce(items, 0, (m, it) => max(m, secs(it.ts)))
+// The web's clock() (lib/format.ts): today is 24-hour HH:mm; an older day is M/D. dateParts is local.
+func two(n) = n < 10 ? "0\(floor(n))" : "\(floor(n))"
+func bubbleWhen(ts, now) {
+    let p = time.dateParts(ts)
+    let n = time.dateParts(now > 0 ? now : ts)
+    if p == nil { return "" }
+    if n != nil && p.year == n.year && p.month == n.month && p.day == n.day { return "\(two(p.hour)):\(two(p.minute))" }
+    return "\(floor(p.month))/\(floor(p.day))"
+}
 // lib/work-groups.ts workDuration: "6 s", "1 min 5 s", "2 min", from an hour "1 h 0 min".
 func workDuration(total) = total < 60 ? l10n("Chat.Dur.Seconds", max(1, total)) : total >= 3600 ? l10n("Chat.Dur.HoursMinutes", floor(total / 3600), floor((total % 3600) / 60))
     : total % 60 > 0 ? l10n("Chat.Dur.MinutesSeconds", floor(total / 60), total % 60) : l10n("Chat.Dur.Minutes", floor(total / 60))
@@ -247,14 +365,14 @@ component WorkStep(it, loaded) {
             }.padding(h: 14, v: 5)
         }
     } else if isAnswer(it) {
-        Markdown(text: it.text, small: true).padding(h: 14, v: 4)
+        Markdown(text: it.text, small: true, width: 0).padding(h: 14, v: 4)
     } else {
         Text(l10n("Chat.Thinking")).font(size: 13).italic().color(cInk3()).padding(h: 14, v: 4)
     }
 }
 
 // A transcript row. open: the work group is unfolded; loaded: the steps read for its folded stretches.
-component ChatRow(row, open = false, loaded = [], now = 0) {
+component ChatRow(row, open = false, loaded = [], now = 0, budget = 0) {
     VStack(spacing: 0, alignment: .leading) {
         if row.kind == "start" {
             Text(l10n("Chat.StartedIn", homePath(row.cwd))).font(size: 11.5).lineHeight(points: 17).color(cInk3()).textAlign(.center).fillWidth()
@@ -265,21 +383,25 @@ component ChatRow(row, open = false, loaded = [], now = 0) {
                 VStack(spacing: 6, alignment: .trailing) {
                     Text(row.item.text ?? "").selectable().font(size: 15).lineHeight(points: 24).color(cInk())
                         .padding(h: 16, v: 10).frame(maxWidth: 390).background(cBubble()).cornerRadius(12)
-                    if row.live && row.lastUser { Text(formatDate(secs(row.item.ts), "time")).font(size: 11).color(cInk3()) }
+                    if row.lastUser && secs(row.item.ts) > 0 { Text(bubbleWhen(secs(row.item.ts), now)).font(size: 11).color(cInk3()).id("bubble-time") }
                 }
             }.fillWidth()
         } else if row.kind == "answer" {
-            Markdown(text: row.item.text ?? "")
+            Markdown(text: row.item.text ?? "", width: budget)
             if !row.live { AnswerBar(item: row.item, now: now) }
         } else {
             VStack(spacing: 4, alignment: .leading) {
                 HStack(spacing: 6) {
                     if row.live {
-                        RadialProgress("impossible", progress: 0.3, lineWidth: 1.5).color(cWork()).frame(width: 11, height: 11)
+                        WorkSpinner()
                         Text(l10n("Chat.Working")).font(size: 14, weight: .medium).color(cWork())
-                        Text("· \(l10n("Chat.StepsDone", row.steps))").font(size: 14).color(cWork())
+                        Text("·").font(size: 12).color(cInk3())
+                        Text(l10n("Chat.StepsDone", row.steps)).font(size: 12).color(cWork())
                         // the live clock (work-groups.ts TICKING_DURATION), from the question to now
-                        if now > 0 && row.start > 0 { Text("· \(tickDuration(max(0, now - row.start)))").font(size: 14).color(cWork()) }
+                        if now > 0 && row.start > 0 {
+                            Text("·").font(size: 12).color(cInk3())
+                            Text(tickDuration(max(0, floor(now - row.start)))).font(size: 12).color(cWork()).id("work-clock")
+                        }
                     } else {
                         Text(l10n("Chat.Worked", workDuration(row.seconds))).font(size: 14).color(cWork())
                     }

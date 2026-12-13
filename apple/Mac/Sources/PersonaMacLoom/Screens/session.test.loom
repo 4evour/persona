@@ -269,6 +269,42 @@ test "arrow keys move through a question's options and Return picks the one they
     expectCall("hub.post", args: ["/api/v1/interactions/q1/resolve", ["answers": ["Which runner?": "vitest"]]], count: 1)
 }
 
+test "a working row shows how long the turn has run, before the clock's first tick" {
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    handle("appear")
+    advance(20)
+    expect(element("work-clock").exists)
+    expect(contains(element("work-clock").text, "2"))
+}
+
+test "the last message shows a 24-hour time the same day" {
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    handle("appear")
+    advance(20)
+    expect(element("bubble-time").exists)
+    expect(contains(element("bubble-time").text, ":"))
+}
+
+test "an older message shows the month and day, and a bare address is a link" {
+    scenario("links")
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    expect(element("bubble-time").exists)
+    expect(contains(element("bubble-time").text, "/"))
+    expect(contains(element("cell-0-1").text, "192.0.2.10"))
+    expect(contains(element("cell-1-1").text, "wikipedia.org"))
+    tap("cell-0-1")
+    expectCall("app.openURL", args: ["http://192.0.2.10:23140/"], count: 1)
+}
+
+test "interrupting a working turn posts to the session" {
+    scenario("fold")
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    expect(element("plan-pill").exists && element("interrupt").exists)
+    tap("interrupt")
+    advance(20)
+    expectCall("hub.post", args: ["/api/v1/sessions/laptop/s-1/interrupt"], count: 1)
+}
+
 test "keys the card does not use go on to the app" {
     set(params: ["mid": "laptop", "sid": "s-1"])
     handle("appear")

@@ -235,6 +235,17 @@ on cardPage(delta) {
     resetCard()
 }
 
+on interrupt() {
+    try {
+        await hub.post(base() + "/interrupt")
+    } catch err {
+        error = str(err)
+    }
+}
+on openLink(url) {
+    if startsWith(url, "http://") || startsWith(url, "https://") { app.openURL(url) }
+}
+
 on fillSavedPrompt(choice) {
     if choice.machine == params.mid && choice.session == params.sid {
         let text = app.savedPromptDraft(choice)
@@ -274,12 +285,12 @@ Page(title: title != "" ? title : params.sid, subtitle: "\(params.mid) · \(info
     ScrollView {
         List(spacing: 14) {
             for r in rows() key r.id {
-                ChatRow(row: r, open: contains(openWork, r.id), loaded: loaded, now: floor(nowS)).id("row-\(r.id)")
+                ChatRow(row: r, open: contains(openWork, r.id), loaded: loaded, now: nowS > 0 ? floor(nowS) : newestSecs(items), budget: max(0, (scrollBox.width ?? 0) - 82)).id("row-\(r.id)")
             }
         }.padding(h: 41, top: 28, bottom: 20)
     }.geometry($scrollBox).grow().background(cCanvas()).id("items")
     if count(newestPlan(items)) >= 2 && (working || planDone(newestPlan(items)) < count(newestPlan(items))) {
-        PlanPill(todos: newestPlan(items)).padding(bottom: 8).background(cCanvas())
+        PlanPill(todos: newestPlan(items), working: working).padding(bottom: 8).background(cCanvas())
     }
     if count(ownCards()) > 0 {
         let c = currentCard()

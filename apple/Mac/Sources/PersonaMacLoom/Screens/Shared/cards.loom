@@ -23,9 +23,9 @@ func singleChoice(card) = count(card.questions ?? []) == 1 && first(card.questio
 func recommended(q, o) = q.recommend == o.label || endsWith(o.label ?? "", "(Recommended)")
 func optionLabel(o) = trim(replace(o.label ?? "", "(Recommended)", ""))
 
-component CardShell(kicker, detail = "", tone = "needs", pager = "", handBack = true) {
+component CardShell(kicker, detail = "", tone = "needs", pager = "", handBack = true, contentGap = 6) {
     VStack(spacing: 0, alignment: .leading) {
-        VStack(spacing: 6, alignment: .leading) {
+        VStack(spacing: contentGap, alignment: .leading) {
             HStack(spacing: 6) {
                 if tone == "plan" { Circle().fill(cNeeds()).frame(width: 6, height: 6) } else { Image("hand.raised").frame(width: 12, height: 12).color(cNeeds()) }
                 Text(kicker).font(size: tone == "plan" ? 11 : 12, weight: tone == "plan" ? .medium : .semibold).color(cNeeds())
@@ -94,20 +94,19 @@ component QuestionCard(card, page, picks, customs, custom, pager = "", busy = fa
 }
 
 component PlanCard(card, choosing, revising, feedback, pager = "", busy = false, details = false) {
-    CardShell(kicker: l10n("Card.PlanKicker"), tone: "plan", pager: pager, handBack: false) {
+    // Gaps measured on the web card: header to title 1, title to the inset 9, inset to Details 4, then 8 before the
+    // 44 pt choice and 8 before the hand-back chip. Details sits outside the inset. The footer is 49 pt.
+    CardShell(kicker: l10n("Card.PlanKicker"), tone: "plan", pager: pager, handBack: false, contentGap: 1) {
         Text(l10n("Card.PlanTitle")).font(size: 13.5, weight: .medium).lineHeight(points: 20).color(cInk())
-        // six lines of the plan, and Details for all of it (Interactions.tsx CardText lines={6}, CardDetails)
-        VStack(spacing: 4, alignment: .leading) {
-            Markdown(text: details ? (card.plan ?? "") : join(slice(split(card.plan ?? "", "
+        Markdown(text: details ? (card.plan ?? "") : join(slice(split(card.plan ?? "", "
 "), 0, 7), "
-"), small: true)
-            if trim(card.plan ?? "") != "" {
-                HStack(spacing: 4) {
-                    Image(details ? "chevron.down" : "chevron.right").frame(width: 9, height: 9).color(cInk2())
-                    Text(l10n("Card.PlanDetails")).font(size: 12.5).color(cInk2())
-                }.padding(v: 2).onTap { emit("planDetails") }.accessibilityLabel(l10n("Card.PlanDetails")).id("plan-details")
-            }
-        }.padding(12).fillWidth().background(cWell()).cornerRadius(8)
+"), small: true, compact: true).padding(12).fillWidth().background(cWell()).cornerRadius(8).margin(top: 8)
+        if trim(card.plan ?? "") != "" {
+            HStack(spacing: 4) {
+                Image(details ? "chevron.down" : "chevron.right").frame(width: 9, height: 9).color(cInk2())
+                Text(l10n("Card.PlanDetails")).font(size: 12.5).color(cInk2())
+            }.frame(height: 28).margin(top: 3).onTap { emit("planDetails") }.accessibilityLabel(l10n("Card.PlanDetails")).id("plan-details")
+        }
         if choosing {
             VStack(spacing: 6, alignment: .leading) {
                 for m in [["key": "default", "label": l10n("Card.ModeDefault"), "means": l10n("Card.ModeDefaultMeans")],
@@ -119,26 +118,26 @@ component PlanCard(card, choosing, revising, feedback, pager = "", busy = false,
                     }.padding(h: 12, v: 6).frame(minHeight: 40).fillWidth().background(cInset()).cornerRadius(8)
                         .onTap { emit("planApprove", card.id, m.key) }.disabled(busy).accessibilityLabel(m.label).id("plan-mode-\(m.key)")
                 }
-            }
+            }.margin(top: 7)
         } else {
             HStack(spacing: 0) { Spacer(); Text(l10n("Card.ChooseMode")).font(size: 12.5, weight: .medium).color(cOnPrimary()); Spacer() }
-                .frame(height: 44).fillWidth().background(cPrimary()).cornerRadius(8)
+                .frame(height: 44).fillWidth().background(cPrimary()).cornerRadius(8).margin(top: 7)
                 .onTap { emit("planChoose") }.disabled(busy).accessibilityLabel(l10n("Card.ChooseMode")).id("plan-choose")
         }
-        HStack(spacing: 5) { Image("desktopcomputer").frame(width: 12, height: 12).color(cInk2()); Text(l10n("Card.HandBack")).font(size: 12.5).color(cInk2()) }
-            .padding(h: 8, v: 4).background(cWell()).border(cHair(), 1).cornerRadius(6).onTap { emit("handBack") }.id("plan-hand-back")
+        HStack(spacing: 5) { Image("desktopcomputer").frame(width: 12, height: 12).color(cInk2()); Text(l10n("Card.HandBack")).font(size: 12).color(cInk2()) }
+            .padding(h: 10, v: 4).frame(height: 26).background(cInset()).cornerRadius(8).margin(top: 7).onTap { emit("handBack") }.id("plan-hand-back")
         if revising {
             HStack(spacing: 8) {
                 TextField(l10n("Card.PlanFeedback"), text: feedback).font(size: 13).lineLimit(4).grow().accessibilityLabel(l10n("Card.PlanFeedback")).id("plan-feedback")
                 Button(l10n("Card.SendBack")) { emit("planRevise", card.id) }.disabled(busy).id("plan-send-back")
-            }.padding(h: 10, v: 6).background(cWell()).cornerRadius(8)
+            }.padding(h: 10, v: 6).background(cWell()).cornerRadius(8).margin(top: 8)
         }
         slot footer {
-            CardFooter {
-                Text(l10n("Card.RequestChanges")).font(size: 12.5, weight: .medium).color(cInk2()).padding(v: 6)
+            HStack(spacing: 8) {
+                Text(l10n("Card.RequestChanges")).font(size: 12.5, weight: .medium).color(cInk2()).frame(height: 32)
                     .onTap { emit("planRevising") }.accessibilityLabel(l10n("Card.RequestChanges")).id("plan-revise")
                 Spacer()
-            }
+            }.padding(h: 12, v: 8).frame(height: 49).fillWidth().background(cWell()).border(cHair(), top: 1)
         }
     }
 }

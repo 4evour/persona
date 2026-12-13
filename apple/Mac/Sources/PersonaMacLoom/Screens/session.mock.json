@@ -461,7 +461,16 @@
     "app.openTerminalMenu": null,
     "hub.watch": null,
     "app.copy": null,
-    "app.passKey": null
+    "app.passKey": null,
+    "app.openURL": null,
+    "time.now": {
+      "publish": [
+        {
+          "value": 1796547750,
+          "delayMs": 1
+        }
+      ]
+    }
   },
   "scenarios": {
     "loaded": {
@@ -1731,6 +1740,48 @@
         },
         {
           "advance": 20
+        }
+      ]
+    },
+    "links": {
+      "libraries": {
+        "time.now": {
+          "publish": [
+            {
+              "value": 1797120000,
+              "delayMs": 1
+            }
+          ]
+        }
+      },
+      "actions": [
+        {
+          "handle": "appear"
+        },
+        {
+          "advance": 20
+        },
+        {
+          "set": {
+            "items": [
+              {
+                "id": "u-old",
+                "seq": 1,
+                "ts": "2026-10-24T18:24:00Z",
+                "role": "user",
+                "kind": "text",
+                "text": "Where is the box?"
+              },
+              {
+                "id": "a-links",
+                "seq": 2,
+                "ts": "2026-10-24T18:25:00Z",
+                "role": "assistant",
+                "kind": "text",
+                "text": "See the page.\n\n| Where | Address |\n|---|---|\n| Box | http://192.0.2.10:23140/ |\n| Page | https://en.wikipedia.org/wiki/Example |"
+              }
+            ]
+          }
         }
       ]
     }

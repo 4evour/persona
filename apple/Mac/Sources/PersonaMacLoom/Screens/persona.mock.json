@@ -197,7 +197,16 @@
     },
     "hub.watch": null,
     "app.copy": null,
-    "app.passKey": null
+    "app.passKey": null,
+    "app.openURL": null,
+    "time.now": {
+      "publish": [
+        {
+          "value": 1796547750,
+          "delayMs": 1
+        }
+      ]
+    }
   },
   "scenarios": {
     "loaded": {

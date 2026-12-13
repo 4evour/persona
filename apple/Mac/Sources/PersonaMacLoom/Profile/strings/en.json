@@ -290,6 +290,7 @@
   "Card.SendBack": "Send back",
   "Card.Ask": "Question",
   "Chat.PlanStep": "Step {0} / {1}",
+  "Chat.Interrupt": "Interrupt",
   "Chat.Copy": "Copy",
   "Chat.Fork": "Fork on the web",
   "Chat.Translate": "Translate on the web",

@@ -290,6 +290,7 @@
   "Card.Ask": "提问",
   "Card.SendBack": "退回",
   "Chat.PlanStep": "第 {0} / {1} 步",
+  "Chat.Interrupt": "中断",
   "Chat.Copy": "复制",
   "Chat.Fork": "在网页上分叉",
   "Chat.Translate": "在网页上翻译",

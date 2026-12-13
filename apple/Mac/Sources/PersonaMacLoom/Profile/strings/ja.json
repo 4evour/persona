@@ -290,6 +290,7 @@
   "Card.SendBack": "差し戻す",
   "Card.Ask": "質問",
   "Chat.PlanStep": "ステップ {0} / {1}",
+  "Chat.Interrupt": "中断",
   "Chat.Copy": "コピー",
   "Chat.Fork": "Web で分岐",
   "Chat.Translate": "Web で翻訳",
