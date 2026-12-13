@@ -148,6 +148,8 @@ type conversation struct {
 	queue            []*sentWords          // what waits for the insertion gate
 	userAt           time.Time             // the user's open caption last grew
 	connectedAt      time.Time             // the upstream session came up
+	// tagCuts cut the expression tag the model's lines open with from their words, by the words' source (avatarTagged).
+	tagCuts map[string]*avatarTagCut
 	// kept is everything said in the call for its archive (archive.go, #13249), only with archive_machine set;
 	// keptDropped counts the lines past archiveLinesMost.
 	kept                   []keptLine
@@ -466,7 +468,7 @@ func (c *conversation) negotiate(s *startFrame) error {
 	c.version = 2
 	if !meeting && s.Avatar.takes() && c.pl.cfg.HasAvatar() {
 		// The avatar stage (avatar_stage.go): from here on every binary frame to the app is typed.
-		c.av = newAvatarStage()
+		c.av = newAvatarStage(c.pl.cfg.Avatar().size)
 		c.typed.Store(true)
 		c.pl.avatarCalls.Store(c.av.token, c)
 		c.pl.posters.refresh() // the avatar's poster as the service has it now, in the background (avatar_poster.go)

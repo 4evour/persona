@@ -33,6 +33,7 @@ import persona.core.designsystem.JDialog
 import persona.core.designsystem.LocalAppFeedback
 import persona.core.designsystem.operationFeedback
 import persona.core.domain.sort.AgentSession
+import persona.core.domain.sort.AgentSpace
 import persona.core.domain.sort.agentSpaces
 import persona.core.navigation.AppTab
 import persona.core.navigation.ChatRoute
@@ -150,7 +151,7 @@ private fun SpacePage(route: SpaceRoute, model: AgentsViewModel, navigator: Navi
         }
     }
     val spaces = page.spaces
-    val space = spaces.firstOrNull { it.id == route.spaceId }
+    val space = resolveSpace(spaces, route.spaceId)
     val workspace = space?.members?.first()?.session?.operationWorkspaceId
     // An Orca space is its worktree: New worktree… from it (#17054), resolved against the catalog's Orca rows.
     val creationService = LocalAgentCreationService.current
@@ -159,6 +160,11 @@ private fun SpacePage(route: SpaceRoute, model: AgentsViewModel, navigator: Navi
     }
     val orcaRows by model.orcaWorkspaces.collectAsStateWithLifecycle()
     val worktrees = rememberOrcaWorktreeActions(creationService, page.machines, orcaRows, model::refreshWorkspaceCatalog)
+    val closeSpace = rememberCloseSpaceActions(model.operationsApi, page.sessions, onRefresh = model::refresh,
+        onRestored = model::revealRestoredAgents, toast = toast, onClosed = navigator::back)
+    LaunchedEffect(closeSpace, space?.machineId) {
+        space?.machineId?.let { closeSpace?.ensureAccess(it) }
+    }
     fun openRow(row: AgentSession) {
         model.opened(row)
         navigator.navigate(ChatRoute(row.session.machineId, row.session.sessionId))
@@ -216,11 +222,13 @@ private fun SpacePage(route: SpaceRoute, model: AgentsViewModel, navigator: Navi
                 val session = shown.members.first().session
                 val markAll = markAllSeenBatch(shown.members)
                 val worktreeAction = worktrees?.let { w -> w.targetOf(shown.members.map { it.session })?.let { w.newWorktreeAction(it) } }
+                val closeTarget = closeSpace?.targetFor(shown)
                 AgentSpaceMenu(session, shown.preferenceKey in page.preferences.pins.spaces, shown.preferenceKey in page.preferences.mutes.spaces,
                     operations.busy, onPin = { model.spacePin(session) }, onMute = { model.spaceMute(session) },
                     onRename = { operationDialog = AgentOperationDialog.RenameSpace(session) },
                     onMarkRead = markAll.takeIf { it.unread.isNotEmpty() }?.let { batch -> { confirmRead = batch } },
-                    extra = listOfNotNull(worktreeAction))
+                    extra = listOfNotNull(worktreeAction),
+                    onCloseSpace = closeTarget?.let { target -> { closeSpace.open(target) } })
             },
             sessionMenu = rowMenu, title = route.title,
             onMachine = { navigator.navigate(MachineSpacesRoute(it)) },
@@ -245,6 +253,7 @@ private fun SpacePage(route: SpaceRoute, model: AgentsViewModel, navigator: Navi
     }
     if (takeoverClient != null) CodexTakeoverDialogs(takeoverCoordinator)
     OrcaWorktreeDialogs(worktrees)
+    CloseSpaceHost(closeSpace)
     confirmRead?.let { markAll ->
         MarkAllReadDialog(markAll.unread.size, onDismiss = { confirmRead = null }) {
             model.markRead(markAll.unread, clear = true, release = markAll.release)
@@ -256,5 +265,29 @@ private fun SpacePage(route: SpaceRoute, model: AgentsViewModel, navigator: Navi
             onOpenProvider = { navigator.navigate(persona.core.navigation.ModelProviderRoute(it)) }) { newAgent = false }
         else JDialog(onDismiss = { newAgent = false }, title = stringResource(R.string.agents_action_new_session),
             text = stringResource(R.string.agents_new_session_offline), confirm = stringResource(R.string.agents_close) to { newAgent = false }, dismiss = null)
+    }
+}
+
+/**
+ * Resolves [routeSpaceId] against [spaces]:
+ * 1. Exact `space.id == routeSpaceId` match first for real spaces/projects (Agents list taps and `space_id` links),
+ *    excluding synthetic loose-session buckets (`id = "<machine>/-"` or `"<machine>/-/<cwd>"`).
+ * 2. Fallback for canonical web `/space/<machine>/<space name>` links (`web/src/lib/space-page.ts`): splits on the
+ *    first `'/'` into `(machineId, spaceSegment)` and matches within the same machine only spaces backed by a real
+ *    terminal `space_id` whose canonical name (`spaceName.ifBlank { spaceId }`) equals `spaceSegment`.
+ */
+internal fun resolveSpace(spaces: List<AgentSpace>, routeSpaceId: String): AgentSpace? {
+    spaces.firstOrNull { it.id == routeSpaceId && (it.terminalSession != null || it.orderId.isNotEmpty()) }?.let { return it }
+    val slash = routeSpaceId.indexOf('/')
+    if (slash <= 0 || slash == routeSpaceId.lastIndex) return null
+    val machineId = routeSpaceId.substring(0, slash)
+    val spaceSegment = routeSpaceId.substring(slash + 1)
+    return spaces.firstOrNull { space ->
+        space.machineId == machineId && space.members.any { member ->
+            val session = member.session
+            val id = session.spaceId?.takeIf { it.isNotEmpty() && it != "-" } ?: return@any false
+            val canonicalName = session.spaceName?.takeIf(String::isNotBlank) ?: id
+            canonicalName == spaceSegment
+        }
     }
 }

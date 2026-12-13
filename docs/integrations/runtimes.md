@@ -83,6 +83,12 @@ Optional (for each one present, the SDK declares the capability in `runtime.hell
 | `listHistory({since, until, cursor, limit})` | Sessions active in a time window, archived, finished and offline ones too (`caps.history`); returns `{rows, next_cursor, complete}`. See "History" below |
 | `watchChanged(id, watching, {transcript})` | The phone starts / stops watching a session (when a new node connects or the runtime stops, all stop): for runtimes that only follow a session while someone is watching (Paseo subscribes to the timeline per session). A watch is the one sign that someone has the chat open: every App watches a chat it opens, the manager watches only the turn of a message a channel delivered there, and background reads never watch. A runtime whose engine would start a stopped agent just to read it (Paseo loads an agent it let go, relaunching its provider, #8132) reads such a session only while it is watched, and answers other reads from what it already has or refuses them with `RpcError(…, 'not_loaded')` (`items`, `item`) |
 
+The SDK caches send results in memory. A driver that owns pending input can opt into
+`createQueueJournal` in `integrations/runtime-sdk/lib/queue-journal.js` (#17774). Restore before listing the queue,
+save changes before acknowledging them and mark dispatch immediately before the native write. The driver supplies
+private atomic storage, decides which settings can be reused and confirms delivery from native evidence.
+Antigravity uses this helper. Drivers that hand off to a native queue keep that queue as the sole owner.
+
 In `createRuntime`'s options, a runtime that runs several Agents can also pass `launchers: [{name, model, agent, models, auto_accept}]`: besides `launcher`, the new-session form then has these entries, one per provider,
 each with the Agent and models it starts; when they change later, call `rt.launchersChanged(list)`. `auto_accept: true` marks an entry whose Agents ask for approval
 unless a switch is on, which its `start` turns on for `permission_mode: "bypassPermissions"` (Paseo's Auto Accept): the manager starts its own Agents there in
@@ -1158,7 +1164,7 @@ generic `Agent execution terminated due to error.`, the text is the native short
 as it is (a picture in the history it cannot decode, an invalid argument): a Continue sends it again, so it is published
 as `turn_error_kind: "user"` (#11742). The one exception is the service's bare generic 400 with nothing naming a cause (no
 reason, no field violation, the generic provider message): it is `turn_error_kind: "transient"` with `turn_error_code:
-"upstream_invalid_argument"`, which no tier continues by itself (`docs/assistant/agent-work.md`, "Upstream invalid
+"upstream_invalid_argument"`, which the default tier never continues by itself and only the autonomous tier recovers within a bounded 1+1 budget (`docs/assistant/agent-work.md`, "Upstream invalid
 argument"). New input clears the session's `turn_error` while the error stays in the
 history; a rewind drops recovered errors past its cut. Rejected ACP prompts also publish their failure through the session's error state.
 agy can also stream a failed model request as the turn's only message text, `⚠ FAILED_PRECONDITION (code 400): …`, end
@@ -1443,10 +1449,30 @@ Antigravity Agent and Assistant sessions publish waiting messages in `Session.qu
 photo-only message. Send Now cancels only the active prompt and starts the next queued message when it settles.
 Interrupt cancels the active prompt and clears the queue.
 
-A `/compact` turn settles its compaction (`session.compaction.settled`) as soon as the export shows the `CHECKPOINT`
-agy wrote after the turn's base, not only when agy answers the prompt (#28400). agy can keep working in that prompt
-after the checkpoint, for example when a restart notice wakes the model and it leaves a background command running,
-and then not answer for a long time. Once exported work follows the checkpoint, the queued messages are steered into
+Once Antigravity returns `queued: true`, the companion owns the input (#17774). It flushes a private queue file
+in the conversation's brain directory and replaces it atomically before acknowledging an enqueue or an edit.
+The file is scoped to the runtime, launcher and session prefix. It holds the ordered text, pictures and client IDs.
+It excludes environment variables, context, policies and credentials. A write failure leaves the old queue intact.
+
+After a restart the queue is visible again. Send Now can resume plain inputs in order when their execution
+settings still match. For requests that need fresh context or authorization, including the main Assistant's write
+policy, use Edit to return each input to the composer and resend it with the current settings from the node.
+For several such inputs, take them back and resend them in order, then use Send Now once all are refreshed.
+
+Before writing a queued prompt to ACP, including a steer into a running turn, the companion saves a dispatch
+marker. An unconfirmed dispatch stays visible and blocks resuming the queue. Check the conversation before
+withdrawing it. A matching explicit native user input clears the marker and the payload. When the export lacks
+a client ID, this requires a text-only match at the expected input ordinal, after the saved step and at or after
+dispatch. The companion keeps the last 512 confirmed or withdrawn client IDs to suppress retries after a restart.
+
+An explicit `/compact` settles (`session.compaction.settled`) as soon as the export shows a new `CHECKPOINT` (#28400).
+For automatic compaction the node sends `silent_compaction: true`. The companion reports `session.compaction.checkpoint`
+to let waiting input reach the queue, then settles when the prompt finishes or a new message is successfully steered
+into it (#31119). This keeps the previous reply and timestamp in the session list while agy runs tools or acknowledges
+the checkpoint. A runtime without checkpoint notifications releases waiting input on settlement.
+
+The prompt can stay open after the checkpoint, for example when a restart notice wakes the model and it leaves a
+background command running. Once exported work follows the checkpoint, the queued messages are steered into
 that prompt in order, under the same conditions as Send Now, and later messages are steered instead of queued. A
 `/compact` that answers at its checkpoint leaves its queue to run as turns of their own, and other turns keep the
 queue as described above.

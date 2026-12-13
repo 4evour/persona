@@ -279,6 +279,7 @@ type profileTaskStore struct {
 	*memStore
 	planMu sync.Mutex
 	plans  map[string]db.TaskPlanRow
+	feed   []db.FeedRow
 }
 
 func (st *profileTaskStore) CreateTaskPlan(_ context.Context, p db.TaskPlanRow) error {
@@ -309,7 +310,42 @@ func (st *profileTaskStore) UpdateTaskPlan(_ context.Context, id, from, to strin
 	st.plans[id] = p
 	return true, nil
 }
-func (*profileTaskStore) AppendFeed(context.Context, db.FeedRow) error { return nil }
+func (st *profileTaskStore) AppendFeed(_ context.Context, row db.FeedRow) error {
+	st.planMu.Lock()
+	defer st.planMu.Unlock()
+	row.Body = slices.Clone(row.Body)
+	st.feed = append(st.feed, row)
+	return nil
+}
+func (st *profileTaskStore) Feed(_ context.Context, conversation string, since time.Time, limit int) ([]db.FeedRow, error) {
+	st.planMu.Lock()
+	defer st.planMu.Unlock()
+	var out []db.FeedRow
+	for _, row := range st.feed {
+		if row.Conversation != conversation || (!since.IsZero() && !row.At.After(since)) {
+			continue
+		}
+		cp := row
+		cp.Body = slices.Clone(row.Body)
+		out = append(out, cp)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+func (st *profileTaskStore) FeedItem(_ context.Context, id string) (*db.FeedRow, error) {
+	st.planMu.Lock()
+	defer st.planMu.Unlock()
+	for _, row := range st.feed {
+		if row.ID == id {
+			cp := row
+			cp.Body = slices.Clone(row.Body)
+			return &cp, nil
+		}
+	}
+	return nil, nil
+}
 
 func profileMCPCall(t *testing.T, s *Service, session, name string, args any, assistant, guest bool) proto.ToolResult {
 	t.Helper()
@@ -415,6 +451,49 @@ func requireProfileStoreUnchanged(t *testing.T, st *memStore, values map[string]
 	if !reflect.DeepEqual(got, values) || n != puts {
 		t.Fatalf("failed or no-op operation changed stored settings: writes %d -> %d", puts, n)
 	}
+}
+
+// memOver is memStore with some methods replaced, the shared type of the tests' slow, failing or watched memory stores
+// (each type that embeds memStore costs the test binary a compiled wrapper per method): a func field set runs instead of
+// the method of its name, and passes through by calling the memStore itself; a nil one runs memStore's own.
+type memOver struct {
+	*memStore
+	setting                func(ctx context.Context, key string, out any) (bool, error)
+	putSetting             func(ctx context.Context, key string, v any) error
+	putSettings            func(ctx context.Context, values map[string]any) error
+	insertChannelAdmission func(ctx context.Context, row db.ChannelAdmission, settings map[string]any) (int64, error)
+	feedByRef              func(ctx context.Context, ref string, kinds []string, limit int) ([]db.FeedRow, error)
+}
+
+func (o *memOver) Setting(ctx context.Context, key string, out any) (bool, error) {
+	if o.setting != nil {
+		return o.setting(ctx, key, out)
+	}
+	return o.memStore.Setting(ctx, key, out)
+}
+func (o *memOver) PutSetting(ctx context.Context, key string, v any) error {
+	if o.putSetting != nil {
+		return o.putSetting(ctx, key, v)
+	}
+	return o.memStore.PutSetting(ctx, key, v)
+}
+func (o *memOver) PutSettings(ctx context.Context, values map[string]any) error {
+	if o.putSettings != nil {
+		return o.putSettings(ctx, values)
+	}
+	return o.memStore.PutSettings(ctx, values)
+}
+func (o *memOver) InsertChannelAdmission(ctx context.Context, row db.ChannelAdmission, settings map[string]any) (int64, error) {
+	if o.insertChannelAdmission != nil {
+		return o.insertChannelAdmission(ctx, row, settings)
+	}
+	return o.memStore.InsertChannelAdmission(ctx, row, settings)
+}
+func (o *memOver) FeedByRef(ctx context.Context, ref string, kinds []string, limit int) ([]db.FeedRow, error) {
+	if o.feedByRef != nil {
+		return o.feedByRef(ctx, ref, kinds, limit)
+	}
+	return o.memStore.FeedByRef(ctx, ref, kinds, limit)
 }
 func profilesOf(t *testing.T, s *Service) models.ModelProfilesView {
 	t.Helper()
@@ -1108,10 +1187,6 @@ func resultText(res proto.ToolResult) string {
 		return ""
 	}
 	return res.Content[0].Text
-}
-func jsonInt(n int64) string {
-	raw, _ := json.Marshal(n)
-	return string(raw)
 }
 
 // pickerService is an assistant on machine server, which lists claude and fast, with one profile in use.

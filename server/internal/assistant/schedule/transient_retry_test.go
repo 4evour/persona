@@ -188,7 +188,7 @@ func newTransientHarness(t *testing.T, taskID string, runCtx context.Context, se
 		models: models.New(mh),
 		runCtx: runCtx,
 	}
-	c := New(h)
+	c := NewWithFeatures(h, nil, nil, h.PushRoutine)
 	c.sched.Loaded = true
 	c.setTransientRandForTest(func(int64) int64 { return 0 })
 	return c, h, base
@@ -225,22 +225,18 @@ func (h *transientTestHost) Device(ctx context.Context, id string) (assistantwir
 	return h.base.Device(ctx, id)
 }
 func (h *transientTestHost) KnownMain(context.Context) (string, bool) { return "main-chat", true }
-func (h *transientTestHost) OwnersPresent(time.Time) map[string]time.Time {
-	return nil
-}
-func (h *transientTestHost) RunHold(map[string]time.Time, Task, time.Time, time.Time) time.Duration {
-	return 0
+func (h *transientTestHost) OwnerHold(time.Time) func(Task, time.Time) time.Duration {
+	return noOwnerHold
 }
 func (h *transientTestHost) Models() *models.Component                    { return h.models }
 func (h *transientTestHost) DefaultPermissionMode(context.Context) string { return "default" }
-func (h *transientTestHost) KbReady(context.Context) bool                 { return false }
+func (h *transientTestHost) TaskKnowledge(context.Context) (string, bool) { return "", false }
 func (h *transientTestHost) IsStopping() bool                             { return h.stopping.Load() }
 func (h *transientTestHost) StoreInstalled() bool                         { return true }
 func (h *transientTestHost) SnapshotOld()                                 {}
 func (h *transientTestHost) PublishSessions(string)                       {}
 func (h *transientTestHost) NoteReportTurn(string)                        {}
 func (h *transientTestHost) NoteAsked(string)                             {}
-func (h *transientTestHost) PageStatusChanged(string)                     {}
 func (h *transientTestHost) ClearConversationOriginDevice(string)         {}
 func (h *transientTestHost) DirectionClearInProgress(context.Context, string, string) bool {
 	return false
@@ -264,9 +260,6 @@ func (h *transientTestHost) LoadWork(context.Context) bool                      
 func (h *transientTestHost) ErrNotReady() error                                      { return nil }
 func (h *transientTestHost) ScheduleFailureTarget(context.Context, Task) (string, bool) {
 	return "", false
-}
-func (h *transientTestHost) PrepareRoutineFacts(context.Context, *Task, time.Time, func() bool) bool {
-	return false
 }
 func (h *transientTestHost) GateRun(context.Context, Task) error                         { return nil }
 func (h *transientTestHost) RetargetFormerMainTask(context.Context, *Task, *ScheduleRun) {}

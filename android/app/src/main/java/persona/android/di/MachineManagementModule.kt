@@ -438,12 +438,19 @@ object MachineManagementModule {
         private fun api() = HttpHubUpdates(runtime.connection())
         override suspend fun status() = api().status()
         override suspend fun check() = api().check()
+        override suspend fun check(preview: Boolean) = api().check(preview)
         override suspend fun start(now: Boolean) = api().start(now)
         override suspend fun start(now: Boolean, confirmClientCompat: String?) = api().start(now, confirmClientCompat)
         override suspend fun settings(auto: Boolean?, noticeSeen: Boolean?) = api().settings(auto, noticeSeen)
         override suspend fun settings(auto: Boolean?, noticeSeen: Boolean?, hideUpdateNotice: Boolean?) =
             api().settings(auto, noticeSeen, hideUpdateNotice)
+        override suspend fun settings(auto: Boolean?, noticeSeen: Boolean?, hideUpdateNotice: Boolean?, source: String?) =
+            api().settings(auto, noticeSeen, hideUpdateNotice, source)
+        override suspend fun cancel() = api().cancel()
         override suspend fun history() = api().history()
+        override suspend fun changelog(since: String?, lang: String?) = api().changelog(since, lang)
+        override suspend fun changelogSettings() = api().changelogSettings()
+        override suspend fun setChangelogAutoPopup(enabled: Boolean) = api().setChangelogAutoPopup(enabled)
     }
 
     // Settings › Managers (docs/assistant/managers.md): the selected group's hub, reading the list again on its `managers` pushes.

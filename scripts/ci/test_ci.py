@@ -270,6 +270,7 @@ class ManualWorkflowTests(unittest.TestCase):
         workflows = sorted((root / '.github/workflows').glob('*.yml'))
         self.assertTrue(workflows)
         release_triggers = {
+            'ui-governance.yml': {'pull_request': ''},
             'release.yml': {'push': {'tags': ['v*']}},
             'release-publish.yml': {'workflow_run': {'workflows': ['release-pr'], 'types': ['completed']}},
             'release-schedule.yml': {'schedule': [{'cron': '0 4 * * *'}, {'cron': '0 */2 * * *'}]},
@@ -378,6 +379,28 @@ class ManualWorkflowTests(unittest.TestCase):
                 checkout = next(step for step in job['steps'] if step.get('uses') == 'actions/checkout@v4')
                 self.assertEqual(checkout['with'],
                                  {'fetch-depth': '0', 'filter': 'blob:none', 'persist-credentials': 'false'})
+
+    def test_ui_governance_always_checks_the_merge_with_read_only_access(self):
+        path = Path(__file__).resolve().parents[2] / '.github/workflows/ui-governance.yml'
+        workflow = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
+        self.assertEqual(set(workflow['on']), {'pull_request', 'workflow_dispatch'})
+        self.assertEqual(workflow['on']['pull_request'], '')
+        self.assertEqual(workflow['permissions'], {'contents': 'read'})
+        job = workflow['jobs']['governance']
+        self.assertEqual(job['name'], 'Core UI Governance')
+        self.assertNotIn('if', job)
+        checkout, check = job['steps']
+        self.assertEqual(checkout['with']['fetch-depth'], '2')
+        self.assertEqual(checkout['with']['filter'], 'blob:none')
+        self.assertEqual(checkout['with']['sparse-checkout'], '/scripts/ci/')
+        self.assertEqual(checkout['with']['sparse-checkout-cone-mode'], 'false')
+        self.assertEqual(checkout['with']['persist-credentials'], 'false')
+        self.assertNotIn('if', check)
+        self.assertNotIn('continue-on-error', check)
+        self.assertEqual(check['env']['PERSONA_UI_FETCH_TYPESCRIPT'], '1')
+        self.assertIn('"$base:scripts/ci"', check['run'])
+        self.assertIn('python3 -I -B "$RUNNER_TEMP/scripts/ci/changed_ratchets.py" --ui-only', check['run'])
+        self.assertNotRegex(check['run'], r'\b(?:npm|npx|node)\b')
 
     def test_standalone_scripts_checkout_can_merge_base_origin_main(self):
         root = Path(__file__).resolve().parents[2]
@@ -805,13 +828,42 @@ class ServerTestGoFlagsTests(unittest.TestCase):
         self.environment = dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"],
                                 TMPDIR=str(fixtures), FIXTURE_STEPS=str(self.steps), GOFLAGS="-mod=readonly")
         self.environment.pop("PERSONA_GO_TEST_DWARF", None)
+        self.environment.pop("PERSONA_CI_SERVER_VETTED", None)
 
-    def trace(self, **env):
+    def trace(self, lane="all", **env):
         self.steps.write_text("")
-        result = subprocess.run(["bash", str(self.root / "server.sh"), "all"], cwd=self.root,
+        result = subprocess.run(["bash", str(self.root / "server.sh"), lane], cwd=self.root,
                                 env=dict(self.environment, **env), capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         return [line.split("|", 2) for line in self.steps.read_text().splitlines()]
+
+    def test_only_the_plain_shards_after_the_server_vet_skip_go_tests_vet(self):
+        # With every lane, 'Server vet' (go vet ./... in server/, no tag, this GOOS) runs first, so the plain shards
+        # pass --vetted and server-shards.py adds -vet=off to their go test; core only's tag selects files that vet has
+        # not read, and a shard lane run alone (each hosted job) runs no vet: both keep go test's vet.
+        rows = self.trace()
+        labels = [label for label, _, _ in rows]
+        vet = [(goflags, command) for label, goflags, command in rows if label == "Server vet"]
+        self.assertEqual(vet, [("-mod=readonly -trimpath", "bash -c cd server && go vet -ldflags= ./...")])
+        vetted = [label for label, _, command in rows if "--vetted" in command.split()]
+        self.assertEqual(set(vetted), self.SHARD_STEPS)
+        self.assertLess(labels.index("Server vet"), min(labels.index(label) for label in vetted))
+        for label, goflags, command in rows:
+            if label in self.SHARD_STEPS:
+                self.assertEqual(command.split()[-1], "--vetted")
+                self.assertNotIn("-tags", goflags)
+        for lane in ("node", "managers", "other", "core-node", "core-managers", "core-other", "build"):
+            with self.subTest(lane=lane):
+                self.assertFalse([label for label, _, command in self.trace(lane) if "--vetted" in command])
+                # scripts/ci/full.sh sets PERSONA_CI_SERVER_VETTED=0 when its server-build lane is not in the run, and
+                # 1 when it is.
+                for value in ("0", ""):
+                    self.assertFalse([label for label, _, command in self.trace(lane, PERSONA_CI_SERVER_VETTED=value)
+                                      if "--vetted" in command], value)
+                vetted = [label for label, _, command in self.trace(lane, PERSONA_CI_SERVER_VETTED="1")
+                          if "--vetted" in command.split()]
+                self.assertEqual(vetted, [f"Server {lane} tests with Postgres"] if lane in ("node", "managers", "other")
+                                 else [])
 
     def test_only_the_test_binary_steps_leave_dwarf_out(self):
         rows = self.trace()

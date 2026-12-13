@@ -173,22 +173,7 @@ func (ps *extensions) fromTrustedMarket(ctx context.Context, p *extension.Extens
 	if p.Record.MarketKey == "" || !slices.Contains(officialMarketKeys, keyIDOf(p.Record.MarketKey)) {
 		return false
 	}
-	mid := extension.FromMarket(p.Record.Origin)
-	if mid == "" || ps.h == nil || ps.h.marketsLoad(ctx) != nil {
-		return false
-	}
-	ms := ps.h.marketsState()
-	ms.mu.Lock()
-	s := ms.byID[mid]
-	key := ""
-	if s != nil && extension.IsOfficialMarket(s.rec.Spec) && p.Record.MarketKey == extension.Official.SigningKey && s.rec.Signature.State == extension.SigSigned && s.rec.Signature.KeyID == keyIDOf(p.Record.MarketKey) {
-		key = p.Record.MarketKey
-	}
-	ms.mu.Unlock()
-	if key == "" {
-		return false
-	}
-	return slices.Contains(officialMarketKeys, keyIDOf(key))
+	return ps.h != nil && ps.h.verifiedProvenance(ctx, p.Record) == extension.OfficialSigned()
 }
 
 func (sb *extensionSandboxes) proxyIfStarted() *egress.Proxy {
@@ -454,6 +439,23 @@ func (ps *extensions) confine(ctx context.Context, p *extension.Extension, hp *h
 		return name, a, env, nil
 	}
 	return nil
+}
+
+// reusedToolReachable is sandbox.ToolReachable (tests replace it).
+var reusedToolReachable = sandbox.ToolReachable
+
+// reusedToolsUsable is nil when the machine programs a version of id reuses (manifest.tools) are still there and, with
+// inLinuxSandbox, still run in its sandbox; else the owner's words for the first that does not
+// (extension.Registry.CheckReusedTools). Install decided to reuse them and a start does not decide again, so a program
+// gone since, or one the sandbox cannot see (a reuse recorded before the hub checked that, #31218), would otherwise
+// fail inside the program with "node: No such file or directory". Recovering is installing again (uninstall keeping
+// the data), which puts the extension's own copy in place of one the sandbox cannot run.
+func (ps *extensions) reusedToolsUsable(id, version string, inLinuxSandbox bool) error {
+	var reachable func(string) error
+	if inLinuxSandbox {
+		reachable = reusedToolReachable
+	}
+	return ps.reg.CheckReusedTools(id, version, reachable)
 }
 
 // nodeRuntimeSocket is where agent runtimes reach this machine's node (node.RuntimeSocketPath); tests replace it.

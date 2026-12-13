@@ -499,6 +499,10 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 		if !p.WithVisibility {
 			delete(out, "tool_visibility")
 		}
+		if p.CatalogOnly {
+			delete(out, "tools")
+			return out, true, nil
+		}
 		if p.ToolSet == assistantwire.ToolSetDesktop {
 			return out, true, nil
 		}
@@ -539,6 +543,17 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 			ctx = devicewire.WithSourcePermission(ctx, sp)
 		}
 		p = p.WithName(compat.MCPToolIdentity(p.Name()))
+		// Check the attested role before consulting receipts. A former main
+		// conversation cannot replay its board after the owner switches chats.
+		if assistantwire.IsResourceLaneTool(p.Name()) {
+			main := s.isMainOn(ctx, machine, p.SessionID())
+			if !p.VerifiedLaneCaller(main) || p.Origin() == OriginAside ||
+				main && !s.assistantCaller(ctx, machine, p.SessionID()) ||
+				!main && (!s.laneAgent(ctx, machine, p.SessionID()) || !s.a2aToolAllowed(ctx, s.a2aConfig(ctx), a2aRef{s.canonical(machine), p.SessionID()})) {
+				return proto.TextResult("lane tool requires a verified caller with the matching role", true), true, nil
+			}
+			ctx = context.WithValue(ctx, verifiedLaneCallerKey{}, p.SessionID())
+		}
 		if p.Name() == expandEventTool {
 			if !p.VerifiedEventCaller() || p.VisibilityUnattributed() || p.SessionID() == "" || p.Guest() {
 				return proto.TextResult("expand_event requires a verified conversation", true), true, nil
@@ -567,7 +582,10 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 		if res, refused := s.guestRefuses(ctx, machine, p.SessionID(), p.Name(), p.Guest()); refused {
 			return res, true, nil
 		}
+		ctx = p.WithSchema(ctx, machine, scene, s.sessionMCPToolsChecked, s.toolLanguage, s.logf)
+		executed := false
 		run := s.fleet.telemetry.ObserveMCP(scene, p, func(ctx context.Context) proto.ToolResult {
+			executed = true
 			if id, handoff, err := s.handoffOf(ctx, machine, p.SessionID()); err == nil && handoff {
 				return s.larkModule().HandoffToolCall(ctx, id, p.Name(), p.Args())
 			}
@@ -604,6 +622,9 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 			return res
 		})
 		res, err := s.fleet.mcpOps.Do(ctx, mcpdedup.StoreOf(s.store()), machine, p, run)
+		if !executed && err == nil && !res.IsError && p.Name() == assistantwire.ResourceLaneTool {
+			res = s.sharedResources().RecheckLane(ctx, s.canonical(machine), p.SessionID(), res)
+		}
 		return res, true, err
 	}
 	if reply, ok, err := s.kernel.Answer(ctx, method, params); ok { // module node methods (kb.cli_put_doc)
@@ -724,7 +745,7 @@ func (s *Service) FleetEvent(ctx context.Context, name string, params json.RawMe
 		}
 	case assistantwire.EventArtifactDraftSettled, assistantwire.EventArtifactStateSettled:
 		// Settlement belongs to the manager's port, including work admitted before a live switch.
-		if wp := s.moduleRuntime.Current().Kernel().WebPublish(); wp != nil {
+		if wp := s.origins.publishing; wp != nil {
 			wp.OnHubEvent(name, params)
 		}
 	default:

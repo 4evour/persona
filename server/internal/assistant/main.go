@@ -24,6 +24,7 @@ import (
 
 	"github.com/nwverse/persona/sdk/go/wire"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
 	"github.com/nwverse/persona/server/internal/assistant/dbpools"
 	"github.com/nwverse/persona/server/internal/assistant/devupdate"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
@@ -33,15 +34,14 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/owndb"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/assistant/reviews"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/views"
-	"github.com/nwverse/persona/server/internal/assistant/webbundlereview"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/errreport"
-	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -51,7 +51,6 @@ import (
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/update"
-	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Main is `personad assistant`: the assistant as its own process, on the hub's bus. The hub starts one beside itself
@@ -409,6 +408,7 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 	// ConfigFile: its usage section (the account-pool gateways and their keys) is the devices', read and written there.
 	peers, devs := managerhost.New(devices.Options{Edition: build.Edition, PackageHub: func() *bus.Client { return bh.Client() }, Store: database, ConfigFile: o.ConfigFile, SecretKey: o.SecretKey, TailcatKey: o.TailcatKey, ManagerID: o.ID,
 		MachineAliases: machineAliases,
+		UsageOwners:    func(ctx context.Context) (devices.UsageOwnerLookup, error) { return svc.usageOwners(ctx) },
 		Logf:           log.New(stderr, "devices: ", log.LstdFlags).Printf,
 		ProjectState:   func(st devicewire.States) devicewire.States { return svc.logicalProjectStates(st) },
 		Answer: func(ctx context.Context, machine, method string, params json.RawMessage) (any, bool, error) {
@@ -476,7 +476,8 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 		ModulesOff: modulesOff,
 		KB:         &knowledge.Options{Dir: o.KBDir, KeyDir: o.HandlesDir}, SecretKey: o.SecretKey,
 		Trust: devs, AgentDirs: devs, HerdrSessions: devs, OrcaChats: devs, ID: o.ID, Build: version, RepositoryConfig: o.ConfigFile,
-		RemoteImageCache: filepath.Join(home, "cache", "remote-images")})
+		RemoteImageCache: filepath.Join(home, "cache", "remote-images"),
+		HealthCatalogDir: filepath.Join(home, "health-assets", "catalog")})
 	// The assistant's pages (Dashboards, #15017) are the built-in manager's: the hub relays the extensions' routes to
 	// the default manager, and no other has pages (views/pages_ui.go).
 	var pages extmgr.Pages
@@ -486,8 +487,9 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 	// The extensions, connectors and bots (internal/extmgr): the data directory here, its own sections in manager.json
 	// (as moveConfig read and checked them) and its own secret.key.
 	ext := peers.NewExtensions(extmgr.Options{Modules: moduleswitch.Off(modulesOff...), Dir: home, ConfigFile: o.ConfigFile, Config: o.ExtConfig, SecretKey: o.SecretKey,
-		BuiltinBootstraps:    map[string]extension.BuiltinBootstrap{reviews.WeeklyID: reviews.WeeklyBootstrap(writerLease.Epoch > 1, svc.location(ctx))},
-		BuiltinModuleAliases: []string{reviews.WeeklyID},
+		ScopedReview:         svc.sessionReviews.scoped,
+		BuiltinBootstraps:    settings.BuiltinBootstraps(reviews.WeeklyBootstrap(writerLease.Epoch > 1, svc.location(ctx))),
+		BuiltinModuleAliases: settings.BuiltinModuleAliases(),
 		ModuleAliasesChanged: bh.PublishManagerStatus,
 		Store:                database, Build: build, ManagerID: o.ID, HubURL: hub, HubClient: httpClient, HubProofKey: extwire.ProofKey(token), HubRemote: deploy != "child",
 		WorkspaceTurns: func() extmgr.WorkspaceTurns {
@@ -495,15 +497,6 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 		},
 		Logf: log.New(stderr, "extensions: ", log.LstdFlags).Printf,
 		Hub:  lazyHost{c: bh.Client, b: func() *BusHub { return bh }}, Devices: devs,
-		WebBundleReviewOptions: func(ctx context.Context) []extwire.WebBundleReviewOption {
-			if !svc.hello(ctx).WebBundleReviewSelection {
-				return nil
-			}
-			return svc.models().WebBundleReviewCatalog(ctx, devs).Options()
-		},
-		WebBundleReviewer: func(ctx context.Context, selection *extwire.WebBundleReviewerSelection) (wireids.MachineID, webbundlereview.Run, error) {
-			return svc.models().WebBundleReviewCatalog(ctx, devs).Select(selection)
-		},
 		TranscriptionChanged: svc.transcriptionReadinessChanged,
 		TracksChanged:        svc.tracksChanged,
 		MCPToolsChanged:      svc.extensionToolsChanged,
@@ -521,8 +514,8 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 		Lang:     func() i18n.Lang { return svc.lang(context.Background()) },
 		Timezone: svc.userTZ,
 		Pages:    pages, LegacyUIPlaces: legacyUIPlacementFeed}, bh, svc)
+	bh.opts.Extensions = ext.SocketRelay(extmgr.Options{DialRelay: dialRelay, AssistantSocket: svc.ServeSocket, Logf: logf})
 	if ext != nil {
-		bh.opts.Extensions = ext
 		svc.SetExtensions(ext)
 		o.Errors.ext.Store(ext)
 		defer o.Errors.ext.Store(nil)
@@ -702,4 +695,49 @@ func managerErrorBuild(b update.Build) errreport.Build {
 		out.Build = strconv.FormatInt(b.Number, 10)
 	}
 	return out
+}
+
+// usageOwners snapshots the same books the direction tree uses, once per
+// background write batch. It never asks a node or reads a transcript.
+func (s *Service) usageOwners(ctx context.Context) (devices.UsageOwnerLookup, error) {
+	saved, ok := s.settingsLastGood(ctx)
+	if !ok {
+		return nil, errAssistantSettingsUnread
+	}
+	cfg := s.effective(ctx, saved)
+	_, index, err := s.readLogicalIndex(false, true)
+	if err != nil {
+		return nil, err
+	}
+	special, known, err := s.directionSpecialSessions(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	records, err := s.directionSessionRecords(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.ensureTodosLoaded(ctx); err != nil {
+		return nil, err
+	}
+	for key := range special {
+		if d := s.directionOf(key[1]); d != nil && d.Outside != nil {
+			delete(special, key) // registered for workers, no leader conversation
+		}
+	}
+	owners := managerhost.NewUsageMembership(cfg.Main, special, known)
+	for key, e := range s.directionEntries(records) {
+		owners.File(key, e.Direction, e.live())
+	}
+	s.todos.mu.RLock()
+	for _, t := range s.todos.todos {
+		for _, a := range t.Agents {
+			owners.Link(a.MachineID, a.SessionID, t.ID, t.DirectionID, t.directionStored, a.LinkedAt, a.ReleasedAt, a.DismissedAt)
+		}
+	}
+	s.todos.mu.RUnlock()
+	return owners.Lookup(s.canonical, conversationhistory.IndexLookup(index, s.physicalAliases), func(directions map[string]string) map[string]string {
+		items := s.treeTodos()
+		return s.directionOwners(items).resolveEffectiveDirections(items, directions)
+	}), nil
 }

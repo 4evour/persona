@@ -10,6 +10,9 @@ import type { TasksPageSlotProps } from "../../core/module-host";
 import { getCachedTaskDetail, taskCompositeKey, taskIdleCue, type TaskSummary } from "../../features/tasks";
 import { t } from "../../i18n";
 import { credentialOwner, errorText, subscribeCredentialOwner } from "../../lib/api";
+import { sameManager } from "../../lib/manager-choice";
+import { useStore } from "../../lib/store";
+import { useUILab } from "../../lib/ui-lab-preferences";
 import { navigate } from "../../lib/router";
 import { parseTodoBoardSectionKey, type TodoBoardProjection } from "../../lib/todo-board-wire";
 import { Button, cx, IconButton, Menu, PageLoading, useMenu } from "../../ui/atoms";
@@ -68,6 +71,8 @@ import {
   buildProjectSections,
   CLOSED_BUCKETS,
   findAncestorTaskIds,
+  focusDirectionSections,
+  type WorkspaceDirectionSectionModel,
   matchesTaskSearch,
   UNCATEGORIZED_DIRECTION_KEY,
   type WorkspaceGrouping,
@@ -179,6 +184,10 @@ export function TaskWorkspaceBoard({
   detailPane,
 }: TasksPageSlotProps) {
   const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const focused = useUILab("focused_directions", manager);
+  const leaders = useStore(({ assistant }) =>
+    focused && sameManager(assistant?.manager, manager) ? assistant?.leaders : undefined,
+  );
   const currentScope = `${owner}\u0000${manager?.trim() || ""}`;
   const initialSnap = getCachedWorkspaceSnapshot(owner, manager);
 
@@ -210,6 +219,7 @@ export function TaskWorkspaceBoard({
   const [foldedProjects, setFoldedProjects] = useState<Record<string, boolean>>({});
   const [foldedStatuses, setFoldedStatuses] = useState<Record<string, boolean>>({});
   const [collapsedParents, setCollapsedParents] = useState<Record<string, boolean>>({});
+  const [pastDirectionsOpen, setPastDirectionsOpen] = useState(false);
   const [doneOpen, setDoneOpen] = useState(false);
   const [cancelledOpen, setCancelledOpen] = useState(false);
   const [doneDirectionFilter, setDoneDirectionFilter] = useState<string | null>(null);
@@ -257,6 +267,7 @@ export function TaskWorkspaceBoard({
     setRepoSearchQuery("");
     setStaleOnly(false);
     setFilterOpen(false);
+    setPastDirectionsOpen(false);
     setDoneOpen(false);
     setCancelledOpen(false);
     setDoneDirectionFilter(null);
@@ -576,6 +587,9 @@ export function TaskWorkspaceBoard({
 
   const uncategorizedLabel = t("task-workspace.uncategorized_direction");
 
+  const endedIds = useMemo(() => focused
+    ? new Set(directions.filter((d) => d.ended_at).map((d) => d.id))
+    : undefined, [directions, focused]);
   const directionSections = useMemo(
     () =>
       buildDirectionSections({
@@ -585,9 +599,14 @@ export function TaskWorkspaceBoard({
         uncategorizedLabel,
         normalizedQuery,
         activeDirectionId,
+        endedIds,
       }),
-    [board, openTaskById, directionLabelById, uncategorizedLabel, normalizedQuery, activeDirectionId],
+    [board, openTaskById, directionLabelById, uncategorizedLabel, normalizedQuery, activeDirectionId, endedIds],
   );
+
+  const railGroups = useMemo(() => endedIds && grouping === "direction"
+    ? focusDirectionSections(directionSections, openTaskById, endedIds, leaders ?? [])
+    : null, [endedIds, grouping, directionSections, openTaskById, leaders]);
 
   const projectSections = useMemo(
     () =>
@@ -695,6 +714,21 @@ export function TaskWorkspaceBoard({
     [board, activeDirectionId],
   );
 
+  const [directionDoneExpanded, setDirectionDoneExpanded] = useState<boolean>();
+  const directionDoneCount = activeDirectionId ? canvasBoard?.counts.done ?? 0 : 0;
+  const directionDoneOpen = directionDoneExpanded ?? (canvasBoard?.counts.open_total === 0);
+  const directionDoneRef = useRef<HTMLButtonElement>(null);
+  const directionFeed = useWorkspaceHistoryFeed({
+    enabled: directionDoneCount > 0 && directionDoneOpen && canvasTab === "overview" && !selectedId && (!narrow || narrowCanvasOpen),
+    status: "done",
+    direction: activeDirectionId,
+    repositories: repositoryFilters,
+    q: "",
+    manager,
+    owner,
+    refreshKey: historyRefreshKey,
+  });
+
   const scopedTaskIds = useMemo(
     () => collectDirectionScopedTaskIds(activeDirectionId, board, unfilteredSnap?.board),
     [activeDirectionId, board, unfilteredSnap?.board],
@@ -765,8 +799,10 @@ export function TaskWorkspaceBoard({
 
   const openWorkspaceScope = useCallback(
     (nextDirectionId: string, tab?: WorkspaceCanvasTab) => {
+      setDirectionDoneExpanded(undefined);
       setActiveDirectionId(nextDirectionId);
       if (tab) setCanvasTab(tab);
+      else if (focused && nextDirectionId) setCanvasTab("overview");
       if (selectedId) {
         navigate({ name: "tasks" });
       }
@@ -774,7 +810,7 @@ export function TaskWorkspaceBoard({
         setNarrowCanvasOpen(true);
       }
     },
-    [selectedId, narrow],
+    [selectedId, narrow, focused],
   );
 
   const scopeContextValue = useMemo<WorkspaceScopeContextValue>(
@@ -1367,6 +1403,132 @@ export function TaskWorkspaceBoard({
     observeKey: `${hostRendersDetail ? "host" : "self"}:${showDesktopSplitter ? "on" : "off"}`,
   });
 
+  function renderDirection(dir: WorkspaceDirectionSectionModel) {
+    const holdsSelected = Boolean(selectedId && dir.openTaskIds.has(selectedId));
+    const foldKey = focused && dir.uncategorized ? "focused:loose" : dir.id;
+    const isFolded =
+      !holdsSelected && !normalizedQuery && (foldedDirections[foldKey] ?? (focused && dir.uncategorized));
+    const isScopeActive =
+      !selectedId && !dir.uncategorized && activeDirectionId === dir.id;
+    const toggleDir = () =>
+      setFoldedDirections((prev) => ({ ...prev, [foldKey]: !isFolded }));
+
+    return (
+      <section
+        key={dir.id}
+        className="tw-dir-section"
+        data-testid="tw-direction-section"
+        data-direction-id={dir.id}
+        data-uncategorized={dir.uncategorized ? "true" : "false"}
+        aria-label={dir.label}
+      >
+        <div
+          className="tw-dir-row"
+          data-testid="tw-direction-row"
+          data-active={isScopeActive ? "true" : "false"}
+        >
+          {dir.openCount > 0 ? (
+            <button
+              type="button"
+              data-testid="tw-direction-toggle"
+              data-direction-id={dir.id}
+              aria-expanded={!isFolded}
+              aria-label={t("task-workspace.direction_toggle", { direction: dir.label })}
+              onClick={toggleDir}
+              className="tw-dir-chevron-btn touch-hit"
+            >
+              <DisclosureChevron open={!isFolded} size={11} className="shrink-0" />
+            </button>
+          ) : (
+            <span className="tw-dir-chevron-spacer" aria-hidden="true" />
+          )}
+
+          <button
+            type="button"
+            data-testid={
+              dir.uncategorized ? "tw-direction-uncategorized" : `tw-scope-dir-${dir.id}`
+            }
+            data-active={isScopeActive ? "true" : "false"}
+            aria-current={isScopeActive ? "page" : undefined}
+            title={
+              dir.uncategorized
+                ? dir.label
+                : t("task-workspace.open_direction_workspace", { direction: dir.label })
+            }
+            onClick={
+              dir.uncategorized
+                ? toggleDir
+                : () => openWorkspaceScope(dir.id)
+            }
+            className="tw-dir-title-btn"
+          >
+            <Icon
+              name={dir.uncategorized ? "inbox" : "target"}
+              size={13}
+              stroke={2}
+              className={cx("shrink-0", dir.uncategorized ? "text-ink-3" : "text-ink-2")}
+            />
+            <span
+              data-testid="tw-direction-title"
+              className="min-w-0 flex-1 truncate text-meta font-semibold text-ink"
+            >
+              {dir.label}
+            </span>
+            {leaders?.includes(dir.id) && <Icon name="pin" size={12} className="shrink-0 text-ink-3" />}
+            {isFolded && dir.hasRunning && (
+              <StatusMark state="working" size="sm" label={false} />
+            )}
+            {isFolded && dir.needsYouCount > 0 && (
+              <span className="shrink-0 text-submeta font-medium whitespace-nowrap text-attention tabular-nums">
+                {t("task-workspace.direction_needs_you_compact", { count: dir.needsYouCount })}
+              </span>
+            )}
+            <span
+              data-testid="tw-direction-open-count"
+              className="shrink-0 text-submeta text-ink-3 tabular-nums"
+            >
+              {dir.openCount}
+            </span>
+          </button>
+
+          {dir.doneCount > 0 && (
+            <button
+              type="button"
+              data-testid="tw-direction-done-count"
+              data-direction-id={dir.id}
+            aria-label={t("task-workspace.direction_review_done_label", {
+                count: dir.doneCount,
+                direction: dir.label,
+              })}
+              title={t("task-workspace.direction_review_done_label", {
+                count: dir.doneCount,
+                direction: dir.label,
+              })}
+              onClick={(e) => {
+                e.stopPropagation();
+                openDoneHistoryForDirection(dir.id);
+              }}
+              className="tw-dir-done-btn touch-hit"
+            >
+              <Icon name="check" size={10} stroke={2.2} className="shrink-0" />
+              <span>{t("task-workspace.direction_done_count", { count: dir.doneCount })}</span>
+            </button>
+          )}
+        </div>
+
+        {dir.roots.length > 0 && (
+          <DisclosureBody open={!isFolded} lazy>
+            <div className="tw-tree-group" role="list">
+              {dir.roots.map((node) =>
+                renderTreeNode(node, { hideDirectionTag: true, depth: 0 }),
+              )}
+            </div>
+          </DisclosureBody>
+        )}
+      </section>
+    );
+  }
+
   const rightPaneElement = selectedId ? (
     <WorkspaceScopeContext.Provider value={scopeContextValue}>
       {detailPane}
@@ -1381,6 +1543,35 @@ export function TaskWorkspaceBoard({
         canWrite={canWrite}
         loading={isColdLoading}
         board={canvasBoard}
+        directionHistory={directionDoneCount > 0 && (
+          <section className="flex flex-col gap-2" data-testid="tw-direction-history">
+            <DisclosureHeader
+              ref={directionDoneRef}
+              open={directionDoneOpen}
+              onToggle={() => setDirectionDoneExpanded(!directionDoneOpen)}
+              className="tw-overview-heading flex min-h-7 items-center gap-2"
+            >
+              {t("task-workspace.done_fold_label", { count: directionDoneCount })}
+            </DisclosureHeader>
+            <DisclosureBody open={directionDoneOpen} lazy className="tw-overview-list">
+              {renderHistoryFeed({
+                status: "done",
+                feed: directionFeed,
+                items: directionFeed.fallback404
+                  ? (doneDirectionBuckets.find((bucket) => bucket.id === activeDirectionId)?.tasks ?? [])
+                      .map((task) => sidebarTaskToHistoryItem(task, "done"))
+                  : directionFeed.items,
+                hideDirection: true,
+              })}
+            </DisclosureBody>
+          </section>
+        )}
+        onShowDirectionHistory={() => {
+          setDirectionDoneExpanded(true);
+          directionDoneRef.current?.focus({ preventScroll: true });
+          directionDoneRef.current?.scrollIntoView?.({ block: "start" });
+        }}
+        focused={focused}
         activeTab={canvasTab}
         onSelectTab={setCanvasTab}
         directionFilter={activeDirectionId}
@@ -1886,130 +2077,14 @@ export function TaskWorkspaceBoard({
                     />
                   )}
 
-                  {grouping === "direction" &&
-                    directionSections.map((dir) => {
-                      const holdsSelected = Boolean(selectedId && dir.openTaskIds.has(selectedId));
-                      const isFolded =
-                        !holdsSelected && !normalizedQuery && Boolean(foldedDirections[dir.id]);
-                      const isScopeActive =
-                        !selectedId && !dir.uncategorized && activeDirectionId === dir.id;
-                      const toggleDir = () =>
-                        setFoldedDirections((prev) => ({ ...prev, [dir.id]: !isFolded }));
-
-                      return (
-                        <section
-                          key={dir.id}
-                          className="tw-dir-section"
-                          data-testid="tw-direction-section"
-                          data-direction-id={dir.id}
-                          data-uncategorized={dir.uncategorized ? "true" : "false"}
-                          aria-label={dir.label}
-                        >
-                          <div
-                            className="tw-dir-row"
-                            data-testid="tw-direction-row"
-                            data-active={isScopeActive ? "true" : "false"}
-                          >
-                            {dir.openCount > 0 ? (
-                              <button
-                                type="button"
-                                data-testid="tw-direction-toggle"
-                                data-direction-id={dir.id}
-                                aria-expanded={!isFolded}
-                                aria-label={t("task-workspace.direction_toggle", { direction: dir.label })}
-                                onClick={toggleDir}
-                                className="tw-dir-chevron-btn touch-hit"
-                              >
-                                <DisclosureChevron open={!isFolded} size={11} className="shrink-0" />
-                              </button>
-                            ) : (
-                              <span className="tw-dir-chevron-spacer" aria-hidden="true" />
-                            )}
-
-                            <button
-                              type="button"
-                              data-testid={
-                                dir.uncategorized ? "tw-direction-uncategorized" : `tw-scope-dir-${dir.id}`
-                              }
-                              data-active={isScopeActive ? "true" : "false"}
-                              aria-current={isScopeActive ? "page" : undefined}
-                              title={
-                                dir.uncategorized
-                                  ? dir.label
-                                  : t("task-workspace.open_direction_workspace", { direction: dir.label })
-                              }
-                              onClick={
-                                dir.uncategorized
-                                  ? toggleDir
-                                  : () => openWorkspaceScope(dir.id)
-                              }
-                              className="tw-dir-title-btn"
-                            >
-                              <Icon
-                                name={dir.uncategorized ? "inbox" : "target"}
-                                size={13}
-                                stroke={2}
-                                className={cx("shrink-0", dir.uncategorized ? "text-ink-3" : "text-ink-2")}
-                              />
-                              <span
-                                data-testid="tw-direction-title"
-                                className="min-w-0 flex-1 truncate text-meta font-semibold text-ink"
-                              >
-                                {dir.label}
-                              </span>
-                              {isFolded && dir.hasRunning && (
-                                <StatusMark state="working" size="sm" label={false} />
-                              )}
-                              {isFolded && dir.needsYouCount > 0 && (
-                                <span className="shrink-0 text-submeta font-medium whitespace-nowrap text-attention tabular-nums">
-                                  {t("task-workspace.direction_needs_you_compact", { count: dir.needsYouCount })}
-                                </span>
-                              )}
-                              <span
-                                data-testid="tw-direction-open-count"
-                                className="shrink-0 text-submeta text-ink-3 tabular-nums"
-                              >
-                                {dir.openCount}
-                              </span>
-                            </button>
-
-                            {dir.doneCount > 0 && (
-                              <button
-                                type="button"
-                                data-testid="tw-direction-done-count"
-                                data-direction-id={dir.id}
-                                aria-label={t("task-workspace.direction_review_done_label", {
-                                  count: dir.doneCount,
-                                  direction: dir.label,
-                                })}
-                                title={t("task-workspace.direction_review_done_label", {
-                                  count: dir.doneCount,
-                                  direction: dir.label,
-                                })}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  openDoneHistoryForDirection(dir.id);
-                                }}
-                                className="tw-dir-done-btn touch-hit"
-                              >
-                                <Icon name="check" size={10} stroke={2.2} className="shrink-0" />
-                                <span>{t("task-workspace.direction_done_count", { count: dir.doneCount })}</span>
-                              </button>
-                            )}
-                          </div>
-
-                          {dir.roots.length > 0 && (
-                            <DisclosureBody open={!isFolded} lazy>
-                              <div className="tw-tree-group" role="list">
-                                {dir.roots.map((node) =>
-                                  renderTreeNode(node, { hideDirectionTag: true, depth: 0 }),
-                                )}
-                              </div>
-                            </DisclosureBody>
-                          )}
-                        </section>
-                      );
-                    })}
+                  {railGroups && railGroups.active.length > 0 && (
+                    <div className="mb-1 flex justify-between px-2 text-submeta font-medium text-ink-3">
+                      <span>{t("task-workspace.active_directions")}</span>
+                      <span className="tabular-nums">{railGroups.active.length}</span>
+                    </div>
+                  )}
+                  {grouping === "direction" && (railGroups?.active ?? directionSections).map(renderDirection)}
+                  {railGroups?.loose && renderDirection(railGroups.loose)}
 
                   {grouping === "status" &&
                     openStatusSections.map((group) => {
@@ -2104,9 +2179,29 @@ export function TaskWorkspaceBoard({
                       );
                     })}
 
-                  {/* Unified bottom folded Completed & Cancelled history sections */}
-                  {(showDoneFold || showCancelledFold) && (
-                    <div className="tw-history-root" data-testid="tw-history-section">
+                  {(Boolean(railGroups?.history.length) || showDoneFold || showCancelledFold) && (
+                    <div className="tw-history-root" data-testid="tw-history-section" data-focused={railGroups ? "true" : undefined}>
+                      {railGroups && railGroups.history.length > 0 && (
+                        <div className="tw-history-fold">
+                          <DisclosureHeader
+                            testId="tw-history-directions"
+                            open={pastDirectionsOpen}
+                            onToggle={() => setPastDirectionsOpen((v) => !v)}
+                            className="tw-history-toggle"
+                            chevronSize={11}
+                            chevronClassName="text-ink-3"
+                          >
+                            <Icon name="archive" size={12} stroke={2.2} className="shrink-0 text-ink-3" />
+                            <span className="truncate">
+                              {t("task-workspace.past_directions", { count: railGroups.history.length })}
+                            </span>
+                          </DisclosureHeader>
+
+                          <DisclosureBody open={pastDirectionsOpen} lazy>
+                            {railGroups.history.map(renderDirection)}
+                          </DisclosureBody>
+                        </div>
+                      )}
                       {showDoneFold && (
                         <div ref={doneFoldRef} className="tw-history-fold">
                           <DisclosureHeader

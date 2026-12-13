@@ -22,6 +22,8 @@ func (n *Node) codexBoundaryCommand(key string) string {
 	return codexHookCommandLineFor(n.dir, n.bin, nodeclient.CodexBoundaryCommand) + " " + key
 }
 
+// Codex 0.177.4 only lists this as sessionFlags before thread creation with -c.
+// Thread config arrives too late to attest its hash; config.toml reports source user.
 func (n *Node) codexBoundaryArgs(key string) []string {
 	quoted, _ := json.Marshal(n.codexBoundaryCommand(key))
 	return []string{"-c", "hooks.PreToolUse=[{matcher=" +
@@ -81,14 +83,14 @@ func (c *codexConn) boundaryHook(ctx context.Context, params map[string]any) (co
 
 // A session-only config entry trusts the exact declaration returned by the native engine. It does not write to the
 // user's config or trust other hooks.
-func (c *codexConn) trustBoundaryHook(ctx context.Context, cwd string, params map[string]any) error {
+func (c *codexConn) trustBoundaryHook(ctx context.Context, cwd string, config map[string]any) error {
 	hook, err := c.boundaryHook(ctx, map[string]any{"cwds": []string{cwd}})
 	if err != nil {
 		return err
 	}
-	params["config"] = map[string]any{"hooks.state": map[string]any{hook.Key: map[string]string{
+	config["hooks.state"] = map[string]any{hook.Key: map[string]string{
 		"trusted_hash": hook.CurrentHash,
-	}}}
+	}}
 	c.mu.Lock()
 	c.boundaryHookHash = hook.CurrentHash
 	c.mu.Unlock()
@@ -146,12 +148,20 @@ func (n *Node) handleCodexBoundaryHook(ctx context.Context, req sockRequest) nod
 		!model.IsMain || origin == originInbox {
 		return reject(nodeclient.CodexBoundaryUnavailable)
 	}
-	cfg := n.assistantLark(ctx)
-	if cfg.WriteBoundary.IsZero() {
+	// The process's own boundary (immutable) says it was started with it: a hook is registered only then. Allowed outright
+	// only when the node's policy is known to have the boundary off; while it has none to go by, and while its state
+	// does not mark the conversation main, the process's word keeps it checked as the main conversation's.
+	launched := p.writeLaunchPolicy
+	cfg, known := n.assistantLarkKnown(ctx)
+	generation := n.writePolicyGeneration()
+	if cfg.WriteBoundary.IsZero() && (known || launched.IsZero()) {
 		return nodeclient.NewCodexBoundaryReply(true, "")
 	}
-	if _, main := n.writeBoundaryMain(id); !main {
+	if _, main := n.writeBoundaryMain(id); !main && launched.IsZero() {
 		return reject(nodeclient.CodexBoundaryUnavailable)
+	}
+	if !launched.IsZero() {
+		ctx = withWriteBoundaryVouched(ctx)
 	}
 	now := time.Now()
 	ix := proto.Interaction{ID: codexInteractionID(id, "pre-tool", in.ToolUse, "", ""), SessionID: id,
@@ -161,6 +171,14 @@ func (n *Node) handleCodexBoundaryHook(ctx context.Context, req sockRequest) nod
 	var input struct{ Command string }
 	if json.Unmarshal(in.Input, &input) != nil {
 		return reject(nodeclient.CodexBoundaryUnavailable)
+	}
+	// remember keeps what this call allowed for the approval Codex may ask for next, under the policy it was decided
+	// under: only when the node's policy is still the one read above, at the same generation (the check may have
+	// refreshed it, even back to the same value); otherwise that approval is checked afresh.
+	remember := func(command string, paths []string) {
+		if now, nowGeneration, current := n.currentWritePolicy(ctx); current && nowGeneration == generation && now.Equal(cfg.WriteBoundary) {
+			c.rememberBoundaryApproval(in.ToolUse, in.Turn, in.Cwd, command, paths, cfg.WriteBoundary, generation)
+		}
 	}
 	switch in.Tool {
 	case "Bash":
@@ -172,7 +190,7 @@ func (n *Node) handleCodexBoundaryHook(ctx context.Context, req sockRequest) nod
 			return reject(reason)
 		}
 		if decision == "allow" {
-			c.rememberBoundaryApproval(in.ToolUse, in.Turn, in.Cwd, unwrapShell(input.Command), nil)
+			remember(unwrapShell(input.Command), nil)
 		}
 	case "apply_patch":
 		paths := codexBoundaryPatchPaths(input.Command)
@@ -181,7 +199,7 @@ func (n *Node) handleCodexBoundaryHook(ctx context.Context, req sockRequest) nod
 			if err != nil || res.Allow == nil || !*res.Allow {
 				return reject(res.Message)
 			}
-			c.rememberBoundaryApproval(in.ToolUse, in.Turn, in.Cwd, "", paths)
+			remember("", paths)
 		}
 	default:
 		return reject(nodeclient.CodexBoundaryUnavailable)
@@ -223,9 +241,14 @@ func codexBoundaryPatchPaths(patch string) []string {
 type codexBoundaryApproval struct {
 	turn, cwd, command string
 	paths              []string
+
+	// policy and generation are the boundary the hook decided under (currentWritePolicy): the approval stands only
+	// while the node's policy is still it, at that generation.
+	policy     proto.AssistantWriteBoundary
+	generation int64
 }
 
-func (c *codexConn) rememberBoundaryApproval(use, turn, cwd, command string, paths []string) {
+func (c *codexConn) rememberBoundaryApproval(use, turn, cwd, command string, paths []string, policy proto.AssistantWriteBoundary, generation int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if len(c.boundaryApprovals) >= 64 || c.boundaryApprovals == nil {
@@ -233,7 +256,7 @@ func (c *codexConn) rememberBoundaryApproval(use, turn, cwd, command string, pat
 	}
 	targets := slices.Clone(paths)
 	slices.Sort(targets)
-	c.boundaryApprovals[use] = codexBoundaryApproval{turn, cwd, command, targets}
+	c.boundaryApprovals[use] = codexBoundaryApproval{turn, cwd, command, targets, policy, generation}
 }
 
 func (c *codexConn) hasBoundaryApprovals() bool {
@@ -242,12 +265,15 @@ func (c *codexConn) hasBoundaryApprovals() bool {
 	return len(c.boundaryApprovals) > 0
 }
 
-func (c *codexConn) takeBoundaryApproval(use, turn, cwd, command string, paths []string) bool {
+// takeBoundaryApproval takes what the hook approved for use, if it matches and policy and generation, the node's
+// current boundary policy (currentWritePolicy), are still the ones it was approved under.
+func (c *codexConn) takeBoundaryApproval(use, turn, cwd, command string, paths []string, policy proto.AssistantWriteBoundary, generation int64) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	got, ok := c.boundaryApprovals[use]
 	delete(c.boundaryApprovals, use)
 	targets := slices.Clone(paths)
 	slices.Sort(targets)
-	return ok && got.turn == turn && got.cwd == cwd && got.command == command && slices.Equal(got.paths, targets)
+	return ok && got.turn == turn && got.cwd == cwd && got.command == command && slices.Equal(got.paths, targets) &&
+		got.policy.Equal(policy) && got.generation == generation
 }

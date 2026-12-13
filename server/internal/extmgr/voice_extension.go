@@ -133,7 +133,7 @@ func voiceAvatarPropertiesSchema() string {
 		{"avatar_room_url", field{"type": "string", "title": t("room_url_title"), "description": t("room_url_description"),
 			"pattern": `^wss?://[^/?#@\s]+(/[^?#\s]*)?$`}},
 		{"avatar_video", field{"type": "string", "title": t("video_title"), "description": t("video_description"),
-			"pattern": `^[0-9]{3,4}@[0-9]{1,2}$`}},
+			"pattern": `^[0-9]{3,4}(x[0-9]{3,4})?@[0-9]{1,2}$`}},
 	} {
 		b, _ := json.Marshal(f.spec)
 		out += `,"` + f.name + `":` + string(b)
@@ -406,20 +406,23 @@ func (ps *extensions) voiceVolcSpec(ctx context.Context, withKey bool) json.RawM
 	if ps == nil || ps.reg == nil || !ok || voice.VolcProvider == nil {
 		return nil
 	}
-	p := ps.reg.Get(volcID(ps.modules()))
-	name := volcSecretKey(ps.modules())
-	if !isVolc(ps.modules(), p) || !p.Record.Enabled || !ps.reg.SecretsSet(ctx, p)[name] || volcOldConsole(ps.reg.Config(p)) {
+	provider, epoch := ps.reg.SnapshotExactWithSettingsEpoch(volcSpeechID)
+	if !trustedVolcSpeech(provider) || !provider.SpeechAllowed() || volcOldConsole(ps.reg.Config(provider)) {
+		return nil
+	}
+	name := provider.SpeechProvider().Credential
+	if !ps.reg.SecretsSet(ctx, provider)[name] {
 		return nil
 	}
 	key := "set"
 	if withKey {
-		secrets, err := ps.programSecrets(ctx, p.Record.ID)
-		if err != nil {
+		secrets, err := ps.programSecrets(ctx, provider.Record.ID)
+		if err != nil || ps.reg.SettingsMoved(provider.Record.ID, epoch) {
 			return nil
 		}
 		key = secrets[name]
 	}
-	b, _ := voice.VolcProvider(p.Full.Name, key)
+	b, _ := voice.VolcProvider(provider.Full.Name, key)
 	return b
 }
 
