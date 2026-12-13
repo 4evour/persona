@@ -73,12 +73,7 @@ func leafName(p) {
     return last(parts) ?? ""
 }
 func sessionStatus() = join(filter([leafName(info.cwd ?? ""), contextStatus(info.context_tokens, info.context_window)], s => s != ""), " · ")
-func sessionModel() {
-    let launcher = info.launcher ?? ""
-    let model = info.model ?? ""
-    if launcher != "" && model != "" { return "\(launcher) · \(model)" }
-    return launcher != "" ? launcher : model
-}
+func sessionModel() = (info.launcher ?? "") != "" && (info.model ?? "") != "" ? "\(info.launcher) · \(info.model)" : (info.launcher ?? "") != "" ? info.launcher : (info.model ?? "")
 
 on appear() {
     // live items reach hubEvent only for the session this connection watches; leaving the screen stops it

@@ -312,3 +312,21 @@ test "keys the card does not use go on to the app" {
     key("down")
     expectCall("app.passKey", count: 1)
 }
+
+test "the composer is a card: a plus that opens the web page, a send that waits for words, and the folder and context under it" {
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    handle("appear")
+    advance(20)
+    expect(element("composer").exists && element("attach").exists && element("send").exists)
+    expect(element("send").disabled)
+    expect(contains(element("composer-status").text, "app"))
+    tap("attach")
+    expectCall("app.openWeb", args: ["/s/laptop/s-1"], count: 1)
+}
+
+test "the header is one slim line with only the title and the icon actions" {
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    handle("appear")
+    advance(20)
+    expect(element("web").exists && element("web").frame.y < 60)
+}

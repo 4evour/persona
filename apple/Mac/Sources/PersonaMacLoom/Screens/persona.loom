@@ -333,9 +333,9 @@ HStack(spacing: 0) {
     }.frame(width: 240).background(.surface)
     VStack(spacing: 0) {
         HStack(spacing: 8) {
-            Text(selected.title ?? l10n("Persona.Untitled")).font(size: 13.5, weight: .medium).color(cInk).lineLimit(1).grow()
+            Text(selected.title ?? l10n("Persona.Untitled")).font(size: 13.5, weight: .medium).color(cInk()).lineLimit(1).grow()
             IconButton(symbol: "safari", label: l10n("Action.OpenInBrowser")).onTap { app.openWeb("/persona/\(seg(selected.session_id))") }.id("web")
-        }.padding(h: 16).frame(height: 40).fillWidth().border(cLine, bottom: 1)
+        }.padding(h: 16).frame(height: 40).fillWidth().border(cHair(), bottom: 1)
         if error != "" { ErrorBanner(text: l10n("Error.\(error)")).id("error") }
         ScrollView {
             List(spacing: 14) {

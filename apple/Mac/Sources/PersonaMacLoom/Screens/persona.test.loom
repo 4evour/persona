@@ -95,3 +95,11 @@ test "saved prompt places only fill the active conversation's draft" {
     tap("chat-main-1")
     expect(state("draft") == "Review the plan.")
 }
+
+test "the chat's header and composer card are the web's: a slim title row and a plus that opens the chat on the web" {
+    handle("appear")
+    advance(50)
+    expect(element("web").exists && element("composer").exists && element("attach").exists)
+    tap("attach")
+    expectCall("app.openWeb", args: ["/persona/main-1"], count: 1)
+}
