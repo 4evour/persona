@@ -15,6 +15,12 @@ state now = 0 from time.now(60000)
 state timeZone = ""
 
 func cadence(t) = t.repeat == "daily" ? l10n("Routines.Daily", t.time ?? "") : t.repeat == "interval" ? l10n("Routines.Interval") : t.repeat == "once" ? l10n("Routines.Once") : (t.cron ?? t.repeat ?? "")
+// Title keywords the web matches for the row's glyph (views/assistant/Routines.tsx taskIcon).
+func taskIcon(t) = contains(str(t.title ?? ""), "早") || contains(lower(str(t.title ?? "")), "morning") ? "sun.max" : contains(str(t.title ?? ""), "巡检") || contains(lower(str(t.title ?? "")), "patrol") ? "magnifyingglass" : contains(str(t.title ?? ""), "报告") || contains(str(t.title ?? ""), "周报") || contains(lower(str(t.title ?? "")), "report") ? "doc.text" : t.repeat == "once" ? "bell" : "clock" // i18n-ignore: title keywords
+func daysWord(t) = count(t.weekdays ?? []) == 0 ? l10n("Routines.EveryDay") : join(t.weekdays ?? [], ",") == "1,2,3,4,5" ? l10n("Routines.EveryWeekday") : l10n("Routines.EveryDay")
+func rule(t) = t.repeat == "once" ? ((t.session_id ?? "") != "" ? l10n("Routines.FollowUpSame") : l10n("Routines.FollowUpNew")) : t.repeat == "interval" ? l10n("Routines.Interval") : l10n("Routines.RuleDaily", daysWord(t), t.time ?? "") + (t.inbox == "every" ? " · " + l10n("Routines.InboxEvery") : t.inbox == "worthy" ? " · " + l10n("Routines.InboxWorthy") : "")
+func lastFailed(t) = (t.last_status ?? t.last_phase ?? "") == "failed"
+func gearLine(t) = join(filter([(t.permission_mode ?? "") == "auto" || (t.permission_mode ?? "") == "bypassPermissions" ? l10n("Routines.AutoApprove") : "", (t.effort ?? "") == "" ? "" : l10n("Routines.Effort", t.effort ?? "")], x => x != ""), " · ")
 
 func seg(t) = replace(replace(replace(replace(replace(replace(str(t ?? ""), "%", "%25"), "/", "%2F"), "?", "%3F"), "#", "%23"), "\\", "%5C"), " ", "%20")
 // Hub times as Unix seconds: dateParse takes at most three fractional digits, the hub may send six.
@@ -32,6 +38,9 @@ func isoDay(d) = weekday(d) % 7 == 0 ? 7 : weekday(d) % 7
 func dayLabel(ts) = ymd(ts) == ymd(now) ? l10n("Routines.Today") : ymd(ts) == ymd(now + 86400) ? l10n("Routines.Tomorrow") : ymd(ts) == ymd(now - 86400) ? l10n("Routines.Yesterday") : abs(daysBetween(ts)) < 7 ? l10n("Routines.Weekday", split(l10n("Routines.DayNames"), ",")[isoDay(ymd(ts)) - 1]) : formatDate(ts, "medium")
 // The web's untilLabel: right away / in N min / in N hours / in N days; past due.
 func until(ts) = ts - now < 60 ? (ts - now < -60 ? l10n("Routines.PastDue") : l10n("Routines.RightAway")) : ts - now < 3600 ? l10n("Routines.InMinutes", floor((ts - now) / 60)) : ts - now < 86400 ? l10n("Routines.InHours", floor((ts - now) / 3600)) : l10n("Routines.InDays", max(1, daysBetween(ts)))
+func nextLine(t) = t.enabled == false ? l10n("Routines.Off") : secs(t.next_run) <= 0 ? "" : l10n("Routines.Next", dayLabel(secs(t.next_run)) + " " + hm(secs(t.next_run)), until(secs(t.next_run)))
+func lastMoment(t) = secs(t.last_phase_at) > 0 ? secs(t.last_phase_at) : secs(t.last_run)
+func lastLine(t) = lastMoment(t) <= 0 ? "" : l10n("Routines.Last", dayLabel(lastMoment(t)) + " " + hm(lastMoment(t)), lastFailed(t) ? l10n("Routines.Failed") : l10n("Routines.Ran")) + (lastFailed(t) && (t.last_error ?? "") != "" ? ": " + (t.last_error ?? "") : "")
 // Up next: the three soonest enabled, not skipped next runs (lib/routines.ts upcoming).
 func upcoming() = slice(sortBy(filter(tasks, t => t.enabled != false && secs(t.next_run) > 0 && (t.skip_next_at ?? "") == ""), t => secs(t.next_run)), 0, 3)
 func failed(r) = r.phase == "failed" || (r.phase == nil && r.status == "failed")
@@ -65,21 +74,54 @@ on hubEvent(type, event) {
 }
 
 component RoutineRow(t) {
-    Row(title: t.title ?? "", subtitle: cadence(t), trailing: "") {
-        slot leading {
-            ZStack { Image(t.repeat == "once" ? "bell" : "clock").frame(width: 15, height: 15).color(cInk2) }
-                .frame(width: 32, height: 32).background(cHover2).cornerRadius(9)
-        }
-    }.id("task-\(t.id)")
-    // The schedule's on/off state, as the web's switch shows it; it changes on the web (Manage).
-    ZStack(alignment: t.enabled == false ? .leading : .trailing) {
-        Circle().fill(.white).frame(width: 18, height: 18).margin(h: 2)
-    }.frame(width: 38, height: 22).background(t.enabled == false ? "#78788033|#78788052" : cSwitchOn).cornerRadius(11)
-        .accessibilityLabel(t.enabled == false ? l10n("Routines.Off") : l10n("Routines.On")).id("enabled-\(t.id)")
+    HStack(spacing: 12, alignment: .top) {
+        ZStack { Image(taskIcon(t)).frame(width: 15, height: 15).color(cInk2) }
+            .frame(width: 32, height: 32).background(cHover2).cornerRadius(9).margin(top: 2)
+        VStack(spacing: 2, alignment: .leading) {
+            HStack(spacing: 8) {
+                Text(t.title ?? "").font(size: 13.5, weight: .medium).color(cInk).lineLimit(1)
+                if (t.created_by ?? "") == "assistant" && t.repeat != "once" {
+                    Text(l10n("Routines.CreatedBy")).font(size: 11, weight: .medium).color(cAccentInk).lineLimit(1)
+                        .padding(h: 7, v: 2).background(cHover2).cornerRadius(10).id("created-\(t.id)")
+                }
+            }
+            Text(rule(t)).font(size: 12).color(cInk2).lineLimit(1)
+            if nextLine(t) != "" { Text(nextLine(t)).font(size: 11.5).color(cInk3).lineLimit(1) }
+            if gearLine(t) != "" {
+                HStack(spacing: 4) {
+                    Image("gearshape").frame(width: 11, height: 11).color(cInk3)
+                    Text(gearLine(t)).font(size: 11.5).color(cInk3).lineLimit(1)
+                }
+            }
+            if lastLine(t) != "" {
+                HStack(spacing: 4) {
+                    Image(lastFailed(t) ? "xmark" : "clock").frame(width: 11, height: 11).color(lastFailed(t) ? cRed : cInk3)
+                    Text(lastLine(t)).font(size: 11.5).color(lastFailed(t) ? cRed : cInk3).lineLimit(1)
+                }
+            }
+            if (t.last_session_id ?? "") != "" {
+                HStack(spacing: 4) {
+                    Image("bubble.left").frame(width: 11, height: 11).color(cInk2)
+                    Text(l10n("Routines.ChatAt", dayLabel(secs(t.last_run)) + " " + hm(secs(t.last_run)))).font(size: 11.5).color(cInk2).lineLimit(1)
+                }.padding(h: 8).frame(height: 24).background(cInset).cornerRadius(12).margin(top: 4)
+                    .onTap { app.open("/s/\(seg(t.machine_id))/\(seg(t.last_session_id))") }.id("chat-\(t.id)")
+            }
+        }.grow()
+        // The schedule's on/off state, as the web's switch shows it; it changes on the web (Manage).
+        ZStack(alignment: t.enabled == false ? .leading : .trailing) {
+            Circle().fill(.white).frame(width: 18, height: 18).margin(h: 2)
+        }.frame(width: 38, height: 22).background(t.enabled == false ? "#78788033|#78788052" : cSwitchOn).cornerRadius(11).margin(top: 6)
+            .accessibilityLabel(t.enabled == false ? l10n("Routines.Off") : l10n("Routines.On")).id("enabled-\(t.id)")
+    }.padding(h: 16, v: 12).fillWidth().id("task-\(t.id)")
 }
 
 Page(title: l10n("Nav.Routines")) {
-    slot actions { SecondaryButton(title: l10n("Routines.Manage")).onTap { app.openWeb("/routines") }.id("manage") }
+    slot actions {
+        HStack(spacing: 8) {
+            PrimaryButton(title: l10n("Routines.New"), symbol: "plus").onTap { app.openWeb("/routines") }.id("new-routine")
+            SecondaryButton(title: l10n("Routines.Manage")).onTap { app.openWeb("/routines") }.id("manage")
+        }
+    }
     if error != "" { ErrorBanner(text: l10n("Error.\(error)")).id("error") }
     if count(tasks) == 0 && error == "" {
         EmptyState(text: l10n("Routines.Empty")).id("empty")
