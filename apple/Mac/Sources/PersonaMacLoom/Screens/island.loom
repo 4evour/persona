@@ -1,37 +1,131 @@
-// The host sizes its panel to this layout (IslandSessions.panelHeight): a 32pt header, then up to 5 rows of 24pt, 2pt apart,
-// with 8pt below, and learns when to grow or shrink from the "expanded" event. The meta height is the open island with
-// five rows, so the screen tests can reach them.
+// The notch island (docs/desktop/desktop.md "Island at the MacBook notch"; the iPhone's Fleet Live Activity in
+// apple/PersonaWidgets/FleetLiveActivity.swift is the model for what it shows). Closed: a black pill hanging from the top
+// edge, its top corners curving out into the edge like the notch, the most urgent count on the left and the next on the
+// right (a MacBook's camera between them). Open: the three counts, up to five agents (needs you, working, unread), and
+// Allow / Deny under the first one whose permission a tap can settle.
+//
+// The host (IslandWindow) keeps its clear panel as big as what this draws: it sends "expand" and "measure", and this
+// answers with "size" (width, height). "toggle" is a tap on the pill, "open" a tap on a row.
 title "Island"
-meta width = 360
-meta height = 168
+meta width = 420
+meta height = 300
+import hub
 
 state left = ["category": "", "count": 0, "symbol": ""]
 state right = ["category": "", "count": 0, "symbol": ""]
+state counts = ["needs_you": 0, "working": 0, "unread": 0]
 state rows = []
 state expanded = false
+// the camera's width on a MacBook (0 without one), and the menu bar's height there (the pill's own without one)
+state notch = 0
+state top = 32
+state cards = []
+state busy = ""
 
-func tone(c) = c == "needs_you" ? "orange" : c == "working" ? "accent" : "green"
+// Status colors on the island's black (apple/Shared/StatusPalette.swift, dark): needs you blue, working amber, unread green.
+func tone(c) = c == "needs_you" ? "#0a84ff" : c == "working" ? "#ffb224" : c == "unread" ? "#30d158" : "#8e8e93"
+func symbol(c) = c == "needs_you" ? "exclamationmark.bubble.fill" : c == "working" ? "gearshape.fill" : "circle.fill"
+func symbolSize(c) = c == "unread" ? 8 : 13
+func stateWord(s) = s == "needs_you" ? l10n("State.NeedsYou") : s == "working" ? l10n("State.Working") : l10n("Sidebar.Unread")
+
+// Geometry (points). The open width matches the iPhone island's expanded width class; the pill is as narrow as two
+// counts allow, or spans the camera with a count on each side.
+let openWidth = 360
+let rowHeight = 36
+let actionHeight = 34
+func ear() = expanded ? 12 : 6
+func bottomRadius() = expanded ? 22 : 12
+func shown() = slice(rows, 0, 5)
+func compactWidth() = notch > 0 ? notch + 96 : 132
+func bodyWidth() = expanded ? openWidth : compactWidth()
+func bodyHeight() = expanded && count(shown()) > 0 ? top + 4 + count(shown()) * rowHeight + (actionable() != nil ? actionHeight : 0) + 12 : top
+func width() = bodyWidth() + 2 * ear()
+
+// The card a row's buttons settle (home.loom's rules): a permission asking for nothing more, not held by a supervisor.
+func supervisorHeld(c) = c.delegating == true && c.kind != "question"
+func quickPermission(c) = c.kind == "permission" && c.delegating != true && count(c.fields ?? []) == 0 && count(c.sender_options ?? []) == 0 && c.editable_text == nil && count(c.lint_report?.hard_blocks ?? []) == 0 && !contains(["secret_run", "secret_handoff", "command_input"], c.tool_name ?? "")
+func cardOf(r) = first(filter(cards, c => c.machine_id == r.machine_id && c.session_id == r.session_id))
+func actionable() = first(filter(shown(), r => r.state == "needs_you" && cardOf(r) != nil && quickPermission(cardOf(r))))
+func line(r) = cardOf(r) != nil ? (cardOf(r).summary ?? cardOf(r).tool_name ?? stateWord(r.state)) : trim(r.last_text ?? "") != "" ? trim(r.last_text) : stateWord(r.state)
+
+func seg(t) = replace(replace(replace(replace(str(t ?? ""), "%", "%25"), "/", "%2F"), "?", "%3F"), "#", "%23")
+
+on measure() {
+    emit("size", width(), bodyHeight())
+}
+
+on expand(on) {
+    expanded = on
+    emit("size", width(), bodyHeight())
+    if on {
+        try {
+            let r = await hub.get("/api/v1/interactions")
+            cards = filter(r.interactions ?? [], c => c.mirror_of == nil && !supervisorHeld(c))
+        } catch err {
+            cards = []
+        }
+        emit("size", width(), bodyHeight())
+    }
+}
+
+exclusive on resolve(id, allow) {
+    busy = id
+    try {
+        let r = await hub.post("/api/v1/interactions/\(seg(id))/resolve", ["allow": allow])
+        cards = filter(cards, c => c.id != id)
+    } catch err {
+    }
+    busy = ""
+    emit("size", width(), bodyHeight())
+}
+
+component Count(side, big = false) {
+    HStack(spacing: 3) {
+        Image(symbol(side.category)).color(tone(side.category)).frame(width: symbolSize(side.category), height: symbolSize(side.category))
+        Text("\(side.count)").font(size: big ? 15 : 14, weight: .semibold).color(.white)
+    }
+}
 
 VStack(spacing: 0) {
-    HStack(spacing: 6) {
-        if left.count > 0 {
-            Image(left.symbol).color(tone(left.category)).frame(width: 12, height: 12)
-            Text("\(left.count)").font(.caption).bold().color(.white).id("left")
-        }
-        Spacer()
-        if right.count > 0 {
-            Image(right.symbol).color(tone(right.category)).frame(width: 12, height: 12)
-            Text("\(right.count)").font(.caption).bold().color(.white).id("right")
-        }
-    }.padding(h: 14).frame(height: 32)
-    if expanded {
-        VStack(spacing: 2, alignment: .leading) {
-            for r in slice(rows, 0, 5) key "\(r.machine_id)/\(r.session_id)" {
-                HStack(spacing: 8) {
-                    Circle().fill(tone(r.state)).frame(width: 6, height: 6)
-                    Text(r.title ?? "").font(.caption).color(.white).lineLimit(1).grow()
-                }.padding(h: 14, v: 4).frame(height: 24).onTap { emit("open", r.machine_id, r.session_id) }.id("row-\(r.session_id)")
+    HStack(spacing: 0, alignment: .top) {
+        Path("M0 0 L10 0 L10 10 Q10 0 0 0 Z").fill(.black).frame(width: ear(), height: ear()).animation(spring: 0.42, bounce: 0.15).id("ear-left")
+        VStack(spacing: 0, alignment: .leading) {
+            HStack(spacing: 10) {
+                if expanded {
+                    Text("Persona").font(size: 13, weight: .semibold).color(.white)
+                    Spacer()
+                    for c in ["needs_you", "working", "unread"] key c {
+                        if counts[c] > 0 { Count(side: ["category": c, "count": counts[c]]).id("count-\(c)") }
+                    }
+                } else {
+                    if left.count > 0 { Count(side: left, big: true).id("left") }
+                    Spacer()
+                    if right.count > 0 { Count(side: right, big: true).id("right") }
+                }
+            }.padding(h: expanded ? 18 : 12).frame(height: top).onTap { emit("toggle") }.id("pill")
+            if expanded && count(shown()) > 0 {
+                VStack(spacing: 0, alignment: .leading) {
+                    for r in slice(rows, 0, 5) key "\(r.machine_id)/\(r.session_id)" {
+                        HStack(spacing: 8) {
+                            Circle().fill(tone(r.state)).frame(width: 7, height: 7)
+                            VStack(spacing: 1, alignment: .leading) {
+                                Text(r.title ?? r.session_id).font(size: 13, weight: .semibold).color(.white).lineLimit(1)
+                                Text(line(r)).font(size: 11).color("#a1a1a6").lineLimit(1)
+                            }.grow()
+                        }.padding(h: 18).frame(height: rowHeight).hoverColor("#1c1c1e").onTap { emit("open", r.machine_id, r.session_id) }.id("row-\(r.session_id)")
+                        if actionable() != nil && actionable().session_id == r.session_id && actionable().machine_id == r.machine_id {
+                            HStack(spacing: 8) {
+                                Spacer()
+                                Button(l10n("Card.Deny")) { emit("resolve", cardOf(r).id, false) }.font(size: 12, weight: .semibold).color(.white).background("#3a3a3c").cornerRadius(13).frame(height: 26).disabled(busy != "").id("deny-\(r.session_id)")
+                                Button(l10n("Card.Allow")) { emit("resolve", cardOf(r).id, true) }.font(size: 12, weight: .semibold).color(.white).background("#0a6ed1").cornerRadius(13).frame(height: 26).disabled(busy != "").id("allow-\(r.session_id)")
+                            }.padding(h: 18).frame(height: actionHeight)
+                        }
+                    }
+                }.padding(top: 4, bottom: 12).transition(.fade)
             }
-        }.padding(bottom: 8)
+        }.frame(width: bodyWidth(), height: bodyHeight()).background(.black).cornerRadius(bottomLeading: bottomRadius(), bottomTrailing: bottomRadius()).clip()
+            .animation(spring: 0.42, bounce: 0.15).id("island")
+        Path("M10 0 L0 0 L0 10 Q0 0 10 0 Z").fill(.black).frame(width: ear(), height: ear()).animation(spring: 0.42, bounce: 0.15).id("ear-right")
     }
-}.background(.black).cornerRadius(16).onHover { expanded = hovering; emit("expanded", hovering) }.fillWidth()
+    Spacer()
+}.fillWidth()

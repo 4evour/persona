@@ -22,8 +22,8 @@ public struct IslandModel: Equatable, Sendable {
 
     public static func make(needsYou: Int, working: Int, unread: Int) -> IslandModel {
         let sides = [
-            Side(category: "needs_you", count: needsYou, symbol: "exclamationmark.circle.fill"),
-            Side(category: "working", count: working, symbol: "circle.dotted"),
+            Side(category: "needs_you", count: needsYou, symbol: "exclamationmark.bubble.fill"),
+            Side(category: "working", count: working, symbol: "gearshape.fill"),
             Side(category: "unread", count: unread, symbol: "circle.fill"),
         ].filter { $0.count > 0 }
         return IslandModel(left: sides.first, right: sides.dropFirst().first, badge: needsYou)
@@ -60,4 +60,33 @@ public struct CountsBook: Sendable {
     }
 
     public var personaCards: Int { views.values.reduce(0) { $0 + ($1.counts.personaCards?.n ?? 0) } }
+}
+
+/// Whether the island is open and why (the notch apps' model: hover opens it for a look, a click pins it). Pure, so the
+/// rules are tested without a window; IslandWindow feeds it the pointer and the screen's taps.
+public struct IslandPresence: Equatable, Sendable {
+    public enum Reason: Equatable, Sendable { case hover, click }
+
+    public private(set) var openReason: Reason?
+
+    public init() {}
+
+    public var isOpen: Bool { openReason != nil }
+
+    /// The pointer rested on the island (after the host's short delay) or left it. Leaving closes only what hovering opened.
+    public mutating func hover(inside: Bool) {
+        if inside {
+            if openReason == nil { openReason = .hover }
+        } else if openReason == .hover {
+            openReason = nil
+        }
+    }
+
+    /// A tap on the pill: opens it, pins one hovering opened, closes one a click opened.
+    public mutating func tapPill() {
+        openReason = openReason == .click ? nil : .click
+    }
+
+    /// A click anywhere else, a session opened from a row, or nothing left to show.
+    public mutating func close() { openReason = nil }
 }

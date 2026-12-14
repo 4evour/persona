@@ -1,15 +1,15 @@
 {
-  "width": 360,
-  "height": 168,
-  "state": {
-    "left": {"category": "needs_you", "count": 2, "symbol": "exclamationmark.circle.fill"},
-    "right": {"category": "working", "count": 3, "symbol": "circle.dotted"},
-    "rows": [{"machine_id": "laptop", "session_id": "s-1", "title": "Fix the build", "state": "needs_you"}]
+  "width": 420,
+  "height": 300,
+  "libraries": {
+    "hub.get": {"value": {"interactions": [{"id": "p1", "kind": "permission", "machine_id": "laptop", "session_id": "s-1", "session_title": "Fix the build", "tool_name": "Bash", "summary": "npm test"}]}},
+    "hub.post": {"value": {}}
   },
+  "state": {"left": {"category": "working", "count": 1, "symbol": "gearshape.fill"}, "right": {"category": "unread", "count": 61, "symbol": "circle.fill"}, "counts": {"needs_you": 0, "working": 1, "unread": 61}, "rows": [{"machine_id": "laptop", "session_id": "s-1", "title": "Fix the build", "state": "needs_you"}, {"machine_id": "laptop", "session_id": "s-2", "title": "Write the release notes", "state": "working"}, {"machine_id": "laptop", "session_id": "s-3", "title": "Review the migration", "state": "unread", "last_text": "Migration looks safe; two indexes to add."}]},
   "scenarios": {
-    "closed": {"height": 32},
-    "unread-only": {"height": 32, "state": {"left": {"category": "unread", "count": 63, "symbol": "circle.fill"}, "right": {"category": "", "count": 0, "symbol": ""}, "rows": []}},
-    "expanded": {"height": 116, "state": {"expanded": true, "rows": [{"machine_id": "laptop", "session_id": "s-1", "title": "Fix the build", "state": "needs_you"}, {"machine_id": "laptop", "session_id": "s-2", "title": "Write the release notes", "state": "working"}, {"machine_id": "laptop", "session_id": "s-3", "title": "Review the migration", "state": "working"}]}},
-    "dark": {"theme": "dark", "height": 116, "state": {"expanded": true, "rows": [{"machine_id": "laptop", "session_id": "s-1", "title": "Fix the build", "state": "needs_you"}, {"machine_id": "laptop", "session_id": "s-2", "title": "Write the release notes", "state": "working"}, {"machine_id": "laptop", "session_id": "s-3", "title": "Review the migration", "state": "working"}]}}
+    "closed": {"height": 60},
+    "closed-notch": {"height": 60, "state": {"notch": 185, "top": 37}},
+    "open": {"state": {"expanded": true, "counts": {"needs_you": 1, "working": 1, "unread": 61}, "cards": [{"id": "p1", "kind": "permission", "machine_id": "laptop", "session_id": "s-1", "tool_name": "Bash", "summary": "npm test"}]}},
+    "dark": {"theme": "dark", "state": {"expanded": true, "counts": {"needs_you": 1, "working": 1, "unread": 61}}}
   }
 }

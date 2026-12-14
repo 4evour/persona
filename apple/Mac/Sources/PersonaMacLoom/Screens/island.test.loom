@@ -1,7 +1,30 @@
 test "the closed island shows the two most urgent counts" {
-    set(left: ["category": "needs_you", "count": 2, "symbol": "exclamationmark.circle.fill"], right: ["category": "working", "count": 3, "symbol": "circle.dotted"])
-    expect(element("left").text == "2")
-    expect(element("right").text == "3")
+    set(left: ["category": "needs_you", "count": 2, "symbol": "exclamationmark.bubble.fill"], right: ["category": "working", "count": 3, "symbol": "gearshape.fill"])
+    expect(element("left").exists && element("right").exists)
+    expect(!element("row-s-1").exists)
+}
+
+test "a tap on the pill asks the host to open or close it" {
+    tap("pill")
+    expectEvent("toggle")
+}
+
+test "the closed pill is narrow, and spans the camera on a MacBook" {
+    set(expanded: false, notch: 0, top: 32)
+    handle("measure")
+    expectEvent("size", args: [144, 32])
+    set(notch: 185, top: 37)
+    handle("measure")
+    expectEvent("size", args: [293, 37])
+}
+
+test "opening lists the agents and grows to fit them" {
+    set(rows: [["machine_id": "m", "session_id": "s-1", "title": "A", "state": "working"],
+               ["machine_id": "m", "session_id": "s-2", "title": "B", "state": "unread"]], top: 32, notch: 0)
+    handle("expand", args: [true])
+    expect(element("row-s-1").exists && element("row-s-2").exists)
+    // once at once, once more after the cards came
+    expectEvent("size", args: [384, 120], count: 2)
 }
 
 test "a row click asks the host to open its session" {
@@ -10,7 +33,21 @@ test "a row click asks the host to open its session" {
     expectEvent("open", args: ["laptop", "s-1"])
 }
 
-test "an open island lists a row for each waiting session, up to five" {
+test "a needs-you row whose permission a tap can settle offers Allow and Deny" {
+    set(expanded: true, rows: [["machine_id": "laptop", "session_id": "s-1", "title": "Fix the build", "state": "needs_you"]],
+        cards: [["id": "p1", "kind": "permission", "machine_id": "laptop", "session_id": "s-1", "tool_name": "Bash", "summary": "npm test"]])
+    expect(element("allow-s-1").exists && element("deny-s-1").exists)
+    tap("allow-s-1")
+    expect(!element("allow-s-1").exists)
+}
+
+test "a permission that asks for more is answered in the session" {
+    set(expanded: true, rows: [["machine_id": "laptop", "session_id": "s-1", "title": "Fix the build", "state": "needs_you"]],
+        cards: [["id": "p1", "kind": "permission", "machine_id": "laptop", "session_id": "s-1", "tool_name": "secret_run"]])
+    expect(!element("allow-s-1").exists)
+}
+
+test "an open island lists at most five agents" {
     set(expanded: true, rows: [
         ["machine_id": "m", "session_id": "s-1", "title": "A", "state": "needs_you"],
         ["machine_id": "m", "session_id": "s-2", "title": "B", "state": "working"],
@@ -20,9 +57,4 @@ test "an open island lists a row for each waiting session, up to five" {
         ["machine_id": "m", "session_id": "s-6", "title": "F", "state": "unread"]])
     expect(element("row-s-5").exists)
     expect(!element("row-s-6").exists)
-}
-
-test "an unread-only island is just the pill" {
-    set(left: ["category": "unread", "count": 63, "symbol": "circle.fill"], right: ["category": "", "count": 0, "symbol": ""], rows: [])
-    expect(element("left").text == "63")
 }

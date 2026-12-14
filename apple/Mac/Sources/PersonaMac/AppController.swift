@@ -452,6 +452,7 @@ final class AppController {
         NSApp.dockTile.badgeLabel = incompatibility == nil && model.badge > 0 ? "\(model.badge)" : nil
         refreshStatusMenu()
         island.update(model: incompatibility == nil ? model : .empty,
+                      counts: (needsYou, shown.working, shown.unread),
                       sessions: incompatibility == nil ? Array(shown.rows.prefix(IslandSessions.maxRows)) : [])
         window.needsYouChanged(needsYou)
         publishSidebarCounts()

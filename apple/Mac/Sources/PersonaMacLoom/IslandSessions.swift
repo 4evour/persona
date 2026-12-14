@@ -120,17 +120,4 @@ public enum IslandSessions {
         fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return (fractional.date(from: s) ?? plain.date(from: s))?.timeIntervalSince1970
     }
-
-    /// The panel's height for `rows` rows (island.loom lays out a 32pt header, rows of 24pt with 2pt between, 8pt below):
-    /// the slim pill while closed or with nothing to list, else the pill and its rows.
-    public static func panelHeight(rows: Int, expanded: Bool) -> Double {
-        let shown = min(rows, maxRows)
-        guard expanded, shown > 0 else { return headerHeight }
-        return headerHeight + Double(shown) * rowHeight + Double(shown - 1) * rowSpacing + bottomPadding
-    }
-
-    public static let headerHeight = 32.0
-    public static let rowHeight = 24.0
-    public static let rowSpacing = 2.0
-    public static let bottomPadding = 8.0
 }

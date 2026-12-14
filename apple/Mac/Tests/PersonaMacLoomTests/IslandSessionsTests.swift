@@ -12,17 +12,13 @@ final class IslandSessionsTests: XCTestCase {
         rows.compactMap { if case let .record(r) = $0 { return r["session_id"]?.asString } else { return nil } }
     }
 
-    func testUnreadOnlyListsRowsAndStaysSlimUntilHovered() throws {
+    func testUnreadOnlyListsRows() throws {
         let p = IslandSessions.project(try sessions(#"""
         [{"machine_id":"m","session_id":"a","state":"unread","state_since":"2026-12-13T10:00:00Z"},
          {"machine_id":"m","session_id":"b","state":"unread","state_since":"2026-12-13T11:00:00Z"}]
         """#))
         XCTAssertEqual([p.needsYou, p.working, p.unread], [0, 0, 2])
         XCTAssertEqual(ids(p.rows), ["b", "a"], "unread sessions are listed, the newest first")
-        XCTAssertEqual(IslandSessions.panelHeight(rows: p.rows.count, expanded: false), 32, "closed: a slim pill")
-        XCTAssertEqual(IslandSessions.panelHeight(rows: 0, expanded: true), 32, "nothing to list: still the pill")
-        XCTAssertEqual(IslandSessions.panelHeight(rows: 2, expanded: true), 32 + 2 * 24 + 2 + 8)
-        XCTAssertEqual(IslandSessions.panelHeight(rows: 9, expanded: true), 32 + 5 * 24 + 4 * 2 + 8, "at most five rows")
     }
 
     func testAssistantArchivedAndHiddenSessionsAreNotCounted() throws {
