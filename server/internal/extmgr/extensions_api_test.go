@@ -529,18 +529,36 @@ func TestExtensionsGetTheUserTimezone(t *testing.T) {
 	if code, out := call(t, mux, "POST", "/api/v1/plugins/-/install", h.cfg.Token, fmt.Sprintf(`{"preview_id": %q, "permissions_digest": %q}`, pv["preview_id"], pv["permissions_digest"])); code != 200 {
 		t.Fatalf("%d %v", code, out)
 	}
+	entry := h.extensions.reg.Get("example-notes")
+	node := *entry
+	manifest := *node.Manifest
+	manifest.Node = &extension.NodeRuntime{}
+	node.Manifest = &manifest
 	for _, zone := range []struct{ setting, want string }{
-		{"", time.Local.String()}, {"Invalid/Zone", time.Local.String()}, {"Asia/Shanghai", "Asia/Shanghai"},
+		{"", ""}, {"Invalid/Zone", ""}, {"Local", ""}, {"UTC", "UTC"}, {"Asia/Shanghai", "Asia/Shanghai"},
 	} {
-		tz := zone.setting
-		h.opts.Timezone = func() string { return tz } // the assistant's settings, in this process
-		s, err := h.extensions.spec(context.Background(), h.extensions.reg.Get("example-notes"), &hubExtension{id: "example-notes"})
+		h.opts.Timezone = func() string { return zone.setting }
+		s, err := h.extensions.spec(t.Context(), entry, &hubExtension{id: "example-notes"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		params, err := s.Init(context.Background())
+		params, err := s.Init(t.Context())
 		if err != nil || params.Hub.Timezone != zone.want {
-			t.Fatalf("%q: got zone %q, want %q: %v", tz, params.Hub.Timezone, zone.want, err)
+			t.Fatalf("%q: hub init zone = %q, want %q: %v", zone.setting, params.Hub.Timezone, zone.want, err)
+		}
+		raw, err := h.extensions.nodeInit(t.Context(), &node)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var nodeParams extension.InitializeParams
+		if err := json.Unmarshal(raw, &nodeParams); err != nil {
+			t.Fatal(err)
+		}
+		if nodeParams.Hub.Timezone != zone.want {
+			t.Fatalf("%q: node init zone = %q, want %q", zone.setting, nodeParams.Hub.Timezone, zone.want)
+		}
+		if zone.want == "" && h.userLocation() != time.Local {
+			t.Fatalf("%q: manager clock should fall back to its local zone", zone.setting)
 		}
 	}
 }

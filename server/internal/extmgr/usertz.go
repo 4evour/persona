@@ -9,15 +9,32 @@ import (
 // userLocation is the user's time zone, else this machine's: also without a manager (h nil), as in a view built by a
 // unit test, where the user's zone is not known either.
 func (h *Manager) userLocation() *time.Location {
-	if h == nil {
-		return time.Local
-	}
-	if tz := h.userTZName(); tz != "" {
-		if loc, err := time.LoadLocation(tz); err == nil {
-			return loc
-		}
+	if loc := h.configuredUserLocation(); loc != nil {
+		return loc
 	}
 	return time.Local
+}
+
+func (h *Manager) configuredUserLocation() *time.Location {
+	if h == nil {
+		return nil
+	}
+	tz := h.userTZName()
+	if tz == "" || tz == "Local" {
+		return nil
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		return nil
+	}
+	return loc
+}
+
+func (h *Manager) runtimeTimezone() string {
+	if loc := h.configuredUserLocation(); loc != nil {
+		return loc.String()
+	}
+	return ""
 }
 
 // userTZName is the user's zone by name, "" when not known.
@@ -29,7 +46,7 @@ func (h *Manager) userTZName() string {
 }
 
 func (h *Manager) runtimeInfo() extension.HubInfo {
-	info := extension.HubInfo{Timezone: h.userLocation().String()}
+	info := extension.HubInfo{Timezone: h.runtimeTimezone()}
 	if h == nil {
 		return info
 	}

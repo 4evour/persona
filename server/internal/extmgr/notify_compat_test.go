@@ -20,15 +20,18 @@ func TestLiveRuntimeInfo(test *testing.T) {
 	manager.opts.Timezone = func() string { return zone }
 	manager.opts.Lang = func() i18n.Lang { return lang }
 	spec := kbExtensionSpec(test, manager, "sample-clock", extension.Permissions{})
-	for _, name := range []string{"", "Invalid/Zone", "America/New_York"} {
-		zone = name
-		want := time.Local.String()
-		if name == "America/New_York" {
-			want = name
-		}
+	for _, tc := range []struct{ name, want string }{
+		{"", ""}, {"Invalid/Zone", ""}, {"Local", ""}, {"America/New_York", "America/New_York"},
+	} {
+		zone = tc.name
 		init, err := spec.Init(test.Context())
-		if err != nil || init.Hub.Timezone != want || init.Hub.Locale != "en" {
-			test.Fatalf("%q: zone=%q locale=%q err=%v", name, init.Hub.Timezone, init.Hub.Locale, err)
+		if err != nil || init.Hub.Timezone != tc.want || init.Hub.Locale != "en" {
+			test.Fatalf("%q: zone=%q locale=%q err=%v", zone, init.Hub.Timezone, init.Hub.Locale, err)
+		}
+		result, err := spec.Handle(test.Context(), "hub.context", nil)
+		info, ok := result.(extension.HubInfo)
+		if err != nil || !ok || info.Timezone != tc.want {
+			test.Fatalf("%q: hub.context zone=%q, want %q: %v", zone, info.Timezone, tc.want, err)
 		}
 	}
 	zone, lang = "Asia/Tokyo", i18n.Ja
