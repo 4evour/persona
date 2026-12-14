@@ -340,6 +340,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
         sidebar?.set("machinesHint", .string(counts.machinesHint))
         sidebar?.set("quotaName", .string(counts.quotaName))
         sidebar?.set("quotaLeft", .int(counts.quotaLeft))
+        sidebar?.set("quotaProvider", .string(counts.quotaProvider))
     }
 
     func sidebarOmissionsChanged(_ keys: [String]) {

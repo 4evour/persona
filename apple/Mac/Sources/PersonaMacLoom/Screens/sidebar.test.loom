@@ -102,3 +102,36 @@ test "the Persona and Agents titles carry the web's new chat and new agent butto
     tap("agents-new")
     expectEvent("openPath", args: ["/agents"], count: 1)
 }
+
+test "the usage row opens the subscription limits popover and closes it again" {
+    expect(!element("usage-popover").exists)
+    tap("footer")
+    advance(20)
+    expect(state("usageOpen"))
+    expect(element("usage-popover").exists)
+    expectCall("hub.get", args: ["/api/v1/usage/windows"], count: 1)
+    expect(element("usage-window-agy-1-5h").exists && element("usage-window-claude-1-7d").exists)
+    tap("footer")
+    advance(20)
+    expect(!state("usageOpen") && !element("usage-popover").exists)
+}
+
+test "a click outside or Escape closes the usage popover" {
+    tap("footer")
+    advance(20)
+    tap("usage-scrim")
+    expect(!state("usageOpen"))
+    tap("footer")
+    advance(20)
+    expect(element("usage-popover").exists)
+    key("escape")
+    expect(!state("usageOpen") && !element("usage-popover").exists)
+}
+
+test "the usage popover links to the Computers page with the quotas" {
+    tap("footer")
+    advance(20)
+    tap("usage-computers")
+    expectEvent("navigate", args: ["machines"], count: 1)
+    expect(!state("usageOpen"))
+}

@@ -7,8 +7,8 @@
     "inboxCount": 2,
     "todosCount": 6,
     "link": "live",
-    "quotaName": "Claude",
-    "quotaLeft": 14,
+    "quotaName": "Google AI Ultra",
+    "quotaLeft": 2,
     "now": 1796709600,
     "conversations": {
       "main": {
@@ -121,7 +121,8 @@
       ]
     },
     "hubName": "服务器",
-    "machinesHint": "2/3"
+    "machinesHint": "2/3",
+    "quotaProvider": "agy"
   },
   "scenarios": {
     "dark": {
@@ -143,6 +144,88 @@
         "needsYou": 0,
         "inboxCount": 0,
         "todosCount": 0
+      }
+    },
+    "quota-open": {
+      "actions": [
+        {
+          "tap": "footer"
+        },
+        {
+          "advance": 20
+        }
+      ]
+    },
+    "quota-open-dark": {
+      "theme": "dark",
+      "actions": [
+        {
+          "tap": "footer"
+        },
+        {
+          "advance": 20
+        }
+      ]
+    },
+    "claude": {
+      "state": {
+        "quotaName": "Claude",
+        "quotaLeft": 14,
+        "quotaProvider": "claude"
+      }
+    }
+  },
+  "libraries": {
+    "hub.get": {
+      "value": {
+        "accounts": [
+          {
+            "id": "agy-1",
+            "provider": "agy",
+            "name": "Google AI Ultra",
+            "windows": [
+              {
+                "label": "5h",
+                "window_minutes": 300,
+                "used_percent": 98
+              },
+              {
+                "label": "Weekly",
+                "window_minutes": 10080,
+                "used_percent": 63
+              }
+            ]
+          },
+          {
+            "id": "claude-1",
+            "provider": "claude",
+            "name": "Claude",
+            "windows": [
+              {
+                "label": "5h",
+                "window_minutes": 300,
+                "used_percent": 86
+              },
+              {
+                "label": "7d",
+                "window_minutes": 10080,
+                "used_percent": 41
+              }
+            ]
+          },
+          {
+            "id": "codex-1",
+            "provider": "codex",
+            "name": "Codex Pro",
+            "windows": [
+              {
+                "label": "7d",
+                "window_minutes": 10080,
+                "used_percent": 22
+              }
+            ]
+          }
+        ]
       }
     }
   }

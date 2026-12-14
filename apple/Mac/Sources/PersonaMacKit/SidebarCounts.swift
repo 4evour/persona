@@ -12,13 +12,16 @@ public struct SidebarCounts: Equatable, Sendable {
     /// The tightest subscription window's account name, and how much of it is left (0–100). -1 when the hub has none.
     public var quotaName = ""
     public var quotaLeft = -1
+    /// The provider of that account (`claude`, `codex`, `agy`…), for its brand mark. "" when the hub names none.
+    public var quotaProvider = ""
 
-    public init(inbox: Int = 0, todos: Int = 0, machinesHint: String = "", quotaName: String = "", quotaLeft: Int = -1) {
+    public init(inbox: Int = 0, todos: Int = 0, machinesHint: String = "", quotaName: String = "", quotaLeft: Int = -1, quotaProvider: String = "") {
         self.inbox = inbox
         self.todos = todos
         self.machinesHint = machinesHint
         self.quotaName = quotaName
         self.quotaLeft = quotaLeft
+        self.quotaProvider = quotaProvider
     }
 
     private struct Roster: Decodable {
@@ -56,7 +59,7 @@ public struct SidebarCounts: Equatable, Sendable {
     }
 
     /// The account with the least left of a `GET /api/v1/usage/windows` answer, or nil when it names none.
-    public static func quota(_ data: Data) -> (name: String, left: Int)? {
+    public static func quota(_ data: Data) -> (name: String, left: Int, provider: String)? {
         struct Body: Decodable {
             struct Account: Decodable {
                 struct Window: Decodable {
@@ -70,7 +73,7 @@ public struct SidebarCounts: Equatable, Sendable {
             let accounts: [Account]?
         }
         guard let accounts = (try? JSONDecoder().decode(Body.self, from: data))?.accounts else { return nil }
-        var best: (name: String, left: Int)?
+        var best: (name: String, left: Int, provider: String)?
         for account in accounts {
             let name = account.name?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
                 ?? account.provider?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
@@ -78,7 +81,9 @@ public struct SidebarCounts: Equatable, Sendable {
             for window in account.windows ?? [] {
                 guard let used = window.usedPercent else { continue }
                 let left = max(0, min(100, Int((100 - used).rounded())))
-                if best == nil || left < best!.left { best = (name, left) }
+                if best == nil || left < best!.left {
+                    best = (name, left, account.provider?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+                }
             }
         }
         return best

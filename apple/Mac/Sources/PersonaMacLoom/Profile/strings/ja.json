@@ -502,5 +502,11 @@
   "Chat.Translate": "Web で翻訳",
   "Chat.Pin": "Web でピン留め",
   "Chat.More": "Web でその他",
-  "Card.PlanDetails": "詳細"
+  "Card.PlanDetails": "詳細",
+  "Sidebar.UsageTitle": "サブスクリプションの利用上限",
+  "Sidebar.UsageRow": "{0}：残り {1}%",
+  "Sidebar.UsageLoading": "読み込み中…",
+  "Sidebar.UsageFailed": "利用上限を読み込めませんでした。",
+  "Sidebar.UsageEmpty": "表示できる利用上限はありません。",
+  "Sidebar.UsageComputers": "コンピュータと利用上限"
 }

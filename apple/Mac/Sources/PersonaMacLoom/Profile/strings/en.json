@@ -502,5 +502,11 @@
   "Chat.Translate": "Translate on the web",
   "Chat.Pin": "Pin on the web",
   "Chat.More": "More on the web",
-  "Card.PlanDetails": "Details"
+  "Card.PlanDetails": "Details",
+  "Sidebar.UsageTitle": "Subscription limits",
+  "Sidebar.UsageRow": "{0}: {1}% remaining",
+  "Sidebar.UsageLoading": "Loading…",
+  "Sidebar.UsageFailed": "The subscription limits could not be loaded.",
+  "Sidebar.UsageEmpty": "No subscription limits to show.",
+  "Sidebar.UsageComputers": "Computers and quotas"
 }

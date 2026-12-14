@@ -483,7 +483,8 @@ final class AppController {
         let quota = shown ? lastWindows.flatMap(SidebarCounts.quota) : nil
         window.sidebarCountsChanged(shown ? SidebarCounts(inbox: countsInbox, todos: counts.todosNeedsYou(manager: countsManager),
                                                           machinesHint: lastMachines.map { SidebarCounts.machinesHint($0, manager: countsManager) } ?? "",
-                                                          quotaName: quota?.name ?? "", quotaLeft: quota?.left ?? -1)
+                                                          quotaName: quota?.name ?? "", quotaLeft: quota?.left ?? -1,
+                                                          quotaProvider: quota?.provider ?? "")
                                           : SidebarCounts())
     }
 
