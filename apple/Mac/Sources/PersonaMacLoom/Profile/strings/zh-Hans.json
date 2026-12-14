@@ -502,5 +502,8 @@
   "Chat.Translate": "在网页上翻译",
   "Chat.Pin": "在网页上置顶",
   "Chat.More": "在网页上查看更多",
-  "Card.PlanDetails": "详情"
+  "Card.PlanDetails": "详情",
+  "Island.Collapse": "收起",
+  "Island.OpenPersona": "打开 Persona",
+  "Island.Hide": "隐藏灵动岛"
 }

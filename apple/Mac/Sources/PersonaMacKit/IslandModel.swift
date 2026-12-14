@@ -68,6 +68,9 @@ public struct IslandPresence: Equatable, Sendable {
     public enum Reason: Equatable, Sendable { case hover, click }
 
     public private(set) var openReason: Reason?
+    /// Set when the context menu closes: the pointer still resting on the island does not hover it open again until it
+    /// has left once.
+    public private(set) var hoverHeldOff = false
 
     public init() {}
 
@@ -75,11 +78,13 @@ public struct IslandPresence: Equatable, Sendable {
 
     /// The pointer rested on the island (after the host's short delay) or left it. Leaving closes only what hovering opened.
     public mutating func hover(inside: Bool) {
-        if inside {
-            if openReason == nil { openReason = .hover }
-        } else if openReason == .hover {
-            openReason = nil
+        guard inside else {
+            hoverHeldOff = false
+            if openReason == .hover { openReason = nil }
+            return
         }
+        if hoverHeldOff { return }
+        if openReason == nil { openReason = .hover }
     }
 
     /// A tap on the pill: opens it, pins one hovering opened, closes one a click opened.
@@ -89,4 +94,30 @@ public struct IslandPresence: Equatable, Sendable {
 
     /// A click anywhere else, a session opened from a row, or nothing left to show.
     public mutating func close() { openReason = nil }
+
+    /// The context menu (right-click or control-click) went away, dismissed or with an item chosen: an open island
+    /// collapses, and hovering does not reopen it while the pointer stays on it.
+    public mutating func contextMenuClosed(pointerInside: Bool) {
+        openReason = nil
+        hoverHeldOff = pointerInside
+    }
+
+    /// The items of the context menu, in order: Collapse only while the island is open.
+    public static func contextMenuItems(expanded: Bool) -> [IslandMenuItem] {
+        expanded ? [.collapse, .openPersona, .hideIsland] : [.openPersona, .hideIsland]
+    }
+}
+
+/// An item of the island's right-click menu.
+public enum IslandMenuItem: Equatable, Sendable {
+    case collapse, openPersona, hideIsland
+
+    /// The key of its title in the Loom profile's string tables.
+    public var titleKey: String {
+        switch self {
+        case .collapse: return "Island.Collapse"
+        case .openPersona: return "Island.OpenPersona"
+        case .hideIsland: return "Island.Hide"
+        }
+    }
 }

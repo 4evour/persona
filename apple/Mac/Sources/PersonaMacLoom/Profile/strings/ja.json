@@ -502,5 +502,8 @@
   "Chat.Translate": "Web で翻訳",
   "Chat.Pin": "Web でピン留め",
   "Chat.More": "Web でその他",
-  "Card.PlanDetails": "詳細"
+  "Card.PlanDetails": "詳細",
+  "Island.Collapse": "閉じる",
+  "Island.OpenPersona": "Persona を開く",
+  "Island.Hide": "アイランドを非表示"
 }

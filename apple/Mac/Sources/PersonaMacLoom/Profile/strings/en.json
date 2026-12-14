@@ -502,5 +502,8 @@
   "Chat.Translate": "Translate on the web",
   "Chat.Pin": "Pin on the web",
   "Chat.More": "More on the web",
-  "Card.PlanDetails": "Details"
+  "Card.PlanDetails": "Details",
+  "Island.Collapse": "Collapse",
+  "Island.OpenPersona": "Open Persona",
+  "Island.Hide": "Hide Island"
 }
