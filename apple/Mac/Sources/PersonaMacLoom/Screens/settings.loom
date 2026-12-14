@@ -3,7 +3,7 @@ meta width = 760
 meta height = 640
 import app
 
-state settings = ["launchAtLogin": false, "island": false, "notifications": true, "closeToMenuBar": true, "dictation": false,
+state settings = ["launchAtLogin": false, "island": false, "notifications": true, "closeToMenuBar": true, "webInApp": true, "dictation": false,
                   "dictationPaste": true, "dictationKey": "rightOption", "dictationLanguage": "auto", "conversationTree": false, "hub": "", "device": ""]
 state permissions = ["microphone": "", "speech": "", "accessibility": false]
 state placements = ["status": "loading", "visibility": "pinned", "hasOverride": false, "canRetry": false, "feedback": ""]
@@ -135,6 +135,7 @@ ZStack {
                 Card {
                     SwitchRow(title: l10n("Settings.LaunchAtLogin"), on: settings.launchAtLogin == true, name: "launchAtLogin")
                     SwitchRow(title: l10n("Settings.CloseToMenuBar"), subtitle: l10n("Settings.CloseToMenuBarNote"), on: settings.closeToMenuBar == true, name: "closeToMenuBar")
+                    SwitchRow(title: l10n("Settings.WebInApp"), subtitle: l10n("Settings.WebInAppNote"), on: settings.webInApp != false, name: "webInApp")
                     SwitchRow(title: l10n("Settings.Notifications"), on: settings.notifications == true, name: "notifications")
                     SwitchRow(title: l10n("Settings.Island"), subtitle: l10n("Settings.IslandNote"), on: settings.island == true, name: "island")
                 }

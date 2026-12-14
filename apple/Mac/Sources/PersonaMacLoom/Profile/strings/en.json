@@ -243,5 +243,11 @@
   "Todos.Empty": "No to-dos.",
   "Todos.New": "New to-do",
   "Todos.Open": "{0} open",
-  "Todos.ShowDone": "Show done"
+  "Todos.ShowDone": "Show done",
+  "Common.OK": "OK",
+  "Web.Back": "Back",
+  "Web.Forward": "Forward",
+  "Web.LoadFailed": "This page could not be loaded. Check your connection and the hub, or open it in your browser.",
+  "Settings.WebInApp": "Open web pages in the app",
+  "Settings.WebInAppNote": "Pages without a native screen open in a web view in this window. Off opens them in your browser. Saved on this device only."
 }

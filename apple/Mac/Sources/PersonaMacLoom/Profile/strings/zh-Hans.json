@@ -243,5 +243,11 @@
   "Todos.Empty": "没有待办。",
   "Todos.New": "新待办",
   "Todos.Open": "{0} 项未完成",
-  "Todos.ShowDone": "显示已完成"
+  "Todos.ShowDone": "显示已完成",
+  "Common.OK": "好",
+  "Web.Back": "后退",
+  "Web.Forward": "前进",
+  "Web.LoadFailed": "无法加载此页面。请检查网络和 Hub，或在浏览器中打开。",
+  "Settings.WebInApp": "在应用内打开网页",
+  "Settings.WebInAppNote": "没有原生界面的页面会在此窗口的网页视图中打开。关闭后改用浏览器打开。仅保存在此设备上。"
 }

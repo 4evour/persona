@@ -15,6 +15,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
     private var sidebar: HostedScreen?
     private var conversationSidebar: Value?
     private var current: HostedScreen?
+    private var web: WebPane?
     private var compatibilityGuideView: CompatibilityGuideView?
     private var activeCompatibilityGuide: HubCompatibilityGuide?
     private(set) var currentRoute: AppRoute = .persona
@@ -89,15 +90,16 @@ final class MainWindow: NSObject, NSWindowDelegate {
             if current == nil { showSetup() }
         } else if let issue = controller.incompatibility, currentRoute.name != "settings" {
             showCompatibilityGuide(controller.compatibilityGuide(for: issue), checking: controller.isCheckingCompatibility, force: true)
-        } else if current == nil {
+        } else if current == nil && web == nil {
             show(route: currentRoute)
         }
         Self.show(window)
     }
 
     func releaseHiddenScreen() {
-        guard current != nil || compatibilityGuideView != nil else { return }
+        guard current != nil || web != nil || compatibilityGuideView != nil else { return }
         controller.unwatchSession()
+        dropWeb()
         current = nil
         compatibilityGuideView = nil
         promptTarget = nil
@@ -112,6 +114,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
 
     func showSetup(link: String = "") {
         sidebarItem.isCollapsed = true
+        dropWeb()
         activeCompatibilityGuide = nil
         compatibilityGuideView = nil
         updateSidebarVisibility()
@@ -128,6 +131,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
         sidebarItem.isCollapsed = false
         updateSidebarVisibility()
         controller.unwatchSession()
+        dropWeb()
         current = nil
         promptTarget = nil
         let view = compatibilityGuideView ?? makeCompatibilityGuideView()
@@ -193,7 +197,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
             state["savedPromptLayout"] = controller.savedPromptEditorValue()
         }
         guard let screen = HostedScreen.make(route.name, controller: controller, state: state) else {
-            controller.openWeb(path: route.path)
+            controller.openWebPage(path: route.path)
             return
         }
         replace(with: screen)
@@ -210,8 +214,42 @@ final class MainWindow: NSObject, NSWindowDelegate {
         }
     }
 
+    /// Show a hub web page in the detail area, in place of the native screen. False when it cannot be shown here (no
+    /// pairing, a hub the app is too old for, an unusable path): the caller opens the browser instead.
+    func showWeb(route: AppRoute, path: String) -> Bool {
+        guard let account = controller.account, controller.incompatibility == nil else { return false }
+        let pane = web ?? WebPane(account: account, controller: controller)
+        guard pane.load(path: path) else {
+            if web == nil { pane.shutdown() }
+            return false
+        }
+        controller.unwatchSession()
+        current = nil
+        promptTarget = nil
+        compatibilityGuideView = nil
+        sidebarItem.isCollapsed = false
+        if pane.superview !== detail.view { embed(pane, in: detail.view) }
+        web = pane
+        currentRoute = route
+        sidebar?.set("current", .string(route.name))
+        sidebar?.set("currentChat", .string(""))
+        controller.updateConversationSidebar()
+        updateSidebarVisibility()
+        Self.show(window)
+        return true
+    }
+
+    /// The hub path the web pane shows now, nil when a native screen is showing.
+    var currentWebPath: String? { web?.currentPath ?? (web == nil ? nil : currentRoute.path) }
+
+    private func dropWeb() {
+        web?.shutdown()
+        web = nil
+    }
+
     private func replace(with screen: HostedScreen) {
         controller.unwatchSession() // the screen that watched a session is going; the new one watches its own
+        dropWeb()
         promptTarget = nil
         current = screen
         embed(screen.view, in: detail.view)
@@ -318,7 +356,9 @@ final class MainWindow: NSObject, NSWindowDelegate {
 
     func resetConversationSidebar() { sidebar?.set("openWork", .list([])) }
 
-    func reload() { current?.appear() }
+    func reload() {
+        if let web { web.reload() } else { current?.appear() }
+    }
 
     func focusSearch() { _ = current?.view.handle("search") }
 

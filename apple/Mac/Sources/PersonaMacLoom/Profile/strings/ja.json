@@ -243,5 +243,11 @@
   "Todos.Empty": "ToDo はありません。",
   "Todos.New": "新しい ToDo",
   "Todos.Open": "未完了 {0} 件",
-  "Todos.ShowDone": "完了済みを表示"
+  "Todos.ShowDone": "完了済みを表示",
+  "Common.OK": "OK",
+  "Web.Back": "戻る",
+  "Web.Forward": "進む",
+  "Web.LoadFailed": "このページを読み込めませんでした。接続とハブを確認するか、ブラウザで開いてください。",
+  "Settings.WebInApp": "Web ページをアプリ内で開く",
+  "Settings.WebInAppNote": "ネイティブ画面のないページをこのウインドウ内の Web ビューで開きます。オフにするとブラウザで開きます。このデバイスにのみ保存されます。"
 }

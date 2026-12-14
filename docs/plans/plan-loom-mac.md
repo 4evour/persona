@@ -7,8 +7,8 @@ one did. Code: `apple/Mac` (a standalone SwiftPM package). Parity table: `apple/
 
 ## Goals
 
-- Everything the web client does is reachable from the app on day one: the everyday screens are native, the rest open
-  the hub's own web page at the same route.
+- Everything the web client does is reachable from the app on day one: the everyday screens are native, the rest show
+  the hub's own web page at the same route in a web pane inside the main window (see "Web pane").
 - Mac-only features the browser can't offer: a menu bar item, notifications with Allow and Deny, open at login,
   `persona://` deep links, a notch island, keyboard shortcuts, a Dock badge, keep running with the window closed.
 - Following the web is a checklist, not a search: a new web route, module or socket feature fails a test until the
@@ -49,6 +49,30 @@ The profile folder is the one `loomc --profile` uses, so each screen's `*.test.l
 | 3 | Menu bar, notifications, login item, deep links, island, shortcuts, Dock badge | In this PR |
 | 4 | App bundle (`apple/Mac/scripts/make-app.sh`, ad hoc signed) in this PR; Developer ID signing and CI on a macOS runner (`swift test`, `loomc test`, `loomc shot`) | Bundle in this PR; CI needs a macOS runner |
 | 5 | More native screens in the order people use them (new chat, tool views, history, screen sharing) | Follow-ups |
+
+## Web pane
+
+A route with no native screen (`parity.json` status `web`) shows the hub's own page in a `WKWebView` in the main window's
+detail area, under the sidebar, instead of leaving for the default browser. Rules live in `WebEmbedPolicy`
+(PersonaMacKit, tested without a web view); `WebPane` (PersonaMac) is the AppKit side.
+
+- **Entry points**: `AppController.open(path:)` and the `MainWindow.show(route:)` fallback go through
+  `openWebPage`. The explicit "open on web" actions (`app.openWeb`, Settings › All settings, the compatibility guide, the
+  Open in Browser menu item) still use the default browser; the menu item opens the page the pane is on.
+- **Fallback**: with no pairing, a hub the app is too old for, an unusable path, or Settings › "Open web pages in the app"
+  off, the page opens in the default browser as before. A failed load shows a message with the toolbar's Open in Browser.
+- **Auth**: the page gets the device token the app already holds in the keychain. A user script at document start, for the
+  main frame of the hub's origin only, sets `localStorage["persona.token"]` in a non-persistent site data store, so
+  nothing is written to disk and the token never appears in a URL. The token id is not set: signing out in the pane only
+  forgets the token there and cannot revoke the Mac's own credential.
+- **TLS**: the hub's host and port are trusted only with the pairing's pin (`HubPin`, the same check as `HubClient`);
+  a mismatch fails the load. Other hosts get the system's default handling.
+- **Navigation**: the pane stays on the hub's origin. Another web origin, `mailto:` and `tel:` open in the system
+  default; frames inside the page may not leave the origin; `window.open` and `target=_blank` follow the same rules.
+  `persona://open…` links reach `AppController.handle(url:)`; `persona://pair` and every other scheme are dropped.
+- **Lifetime**: one pane at a time, released when a native screen replaces it, on sign-out and when the window is hidden.
+- **Not covered**: the page is the full web app, with its own navigation next to the app's sidebar (a chromeless web mode
+  would be a web-side follow-up), and a hub behind Cloudflare Access gets Access's own sign-in page in the pane.
 
 ## Dictation
 
