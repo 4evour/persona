@@ -2,13 +2,15 @@
 # Builds PersonaMac.app from this package: the executable, the Loom shader bundle (Loom_LoomUI.bundle, with its
 # compiled default.metallib) and the screen profile (PersonaMac_PersonaMacLoom.bundle) go into Contents, and the
 # app is signed ad hoc unless PERSONA_MAC_SIGN_IDENTITY names a certificate.
-#   PERSONA_MAC_APP_ID      bundle identifier (default com.example.persona.mac)
+#   PERSONA_MAC_APP_ID      bundle identifier (default com.example.persona.loom, a placeholder)
+#                                   For your own build set it to <your Persona app id>.loom; the repository only holds placeholders.
+# The app icon is Resources/PersonaLoom.icns (Persona's Mac icon with a Loom badge; apple/Mac/scripts/make-icon.py).
 #   PERSONA_MAC_CONFIG      debug or release (default release)
 #   PERSONA_MAC_OUT         output folder (default .build/app)
 set -eu
 cd "$(dirname "$0")/.."
 config="${PERSONA_MAC_CONFIG:-release}"
-app_id="${PERSONA_MAC_APP_ID:-com.example.persona.mac}"
+app_id="${PERSONA_MAC_APP_ID:-com.example.persona.loom}"
 out="${PERSONA_MAC_OUT:-.build/app}"
 swift build -c "$config" --product PersonaMac
 bin="$(swift build -c "$config" --show-bin-path)"
@@ -20,6 +22,8 @@ for bundle in Loom_LoomUI.bundle PersonaMac_PersonaMacLoom.bundle; do
     test -d "$bin/$bundle" || { echo "missing $bundle in $bin" >&2; exit 1; }
     cp -R "$bin/$bundle" "$app/Contents/Resources/$bundle"
 done
+test -f Resources/PersonaLoom.icns || { echo "missing Resources/PersonaLoom.icns" >&2; exit 1; }
+cp Resources/PersonaLoom.icns "$app/Contents/Resources/PersonaLoom.icns"
 test -f "$app/Contents/Resources/Loom_LoomUI.bundle/Contents/Resources/default.metallib" ||
     { echo "Loom_LoomUI.bundle has no default.metallib: install the Metal toolchain (xcodebuild -downloadComponent MetalToolchain)" >&2; exit 1; }
 version="$(git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//' || true)"
@@ -33,6 +37,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>CFBundleName</key><string>Persona</string>
     <key>CFBundleDisplayName</key><string>Persona</string>
     <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleIconFile</key><string>PersonaLoom</string>
     <key>CFBundleShortVersionString</key><string>${version:-0.0.0}</string>
     <key>CFBundleVersion</key><string>${version:-0.0.0}</string>
     <key>CFBundleDevelopmentRegion</key><string>en</string>
