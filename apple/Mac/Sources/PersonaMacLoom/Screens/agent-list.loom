@@ -49,7 +49,7 @@ component AgentGlyph(agent) {
     ZStack {
         if agent == "codex" { Image("circle.hexagongrid").frame(width: 24, height: 24).color(cInk) }
         else { Image("staroflife.fill").frame(width: 24, height: 24).color("#d97757|#e08a6c") }
-        Rectangle().fill("#4338ca|#6366f1").frame(width: 12, height: 12).cornerRadius(3).offset(x: 9, y: 9)
+        Rect().fill("#4338ca|#6366f1").frame(width: 12, height: 12).cornerRadius(3).offset(x: 9, y: 9)
     }.frame(width: 27, height: 27)
 }
 
