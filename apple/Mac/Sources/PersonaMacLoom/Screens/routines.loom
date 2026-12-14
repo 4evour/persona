@@ -108,7 +108,7 @@ component RoutineRow(t) {
                     .onTap { app.open("/s/\(seg(t.machine_id))/\(seg(t.last_session_id))") }.id("chat-\(t.id)")
             }
         }.grow()
-        // The schedule's on/off state, as the web's switch shows it; it changes on the web (Manage).
+        // The schedule's on/off state, as the web's switch shows it; it changes on the web (New / the row's page).
         ZStack(alignment: t.enabled == false ? .leading : .trailing) {
             Circle().fill(.white).frame(width: 18, height: 18).margin(h: 2)
         }.frame(width: 38, height: 22).background(t.enabled == false ? "#78788033|#78788052" : cSwitchOn).cornerRadius(11).margin(top: 6)
@@ -119,8 +119,8 @@ component RoutineRow(t) {
 Page(title: l10n("Nav.Routines")) {
     slot actions {
         HStack(spacing: 8) {
+            IconButton(symbol: "arrow.clockwise", label: l10n("Action.Refresh")).onTap { emit("appear") }.id("refresh")
             PrimaryButton(title: l10n("Routines.New"), symbol: "plus").onTap { app.openWeb("/routines") }.id("new-routine")
-            SecondaryButton(title: l10n("Routines.Manage")).onTap { app.openWeb("/routines") }.id("manage")
         }
     }
     if error != "" { ErrorBanner(text: l10n("Error.\(error)")).id("error") }
