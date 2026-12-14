@@ -51,6 +51,15 @@ state nowS = 0 from time.now(1000, selected.state == "working")
 // row only while the reader is at the bottom (or on the first load of a chat).
 state scrollBox = ["fromBottom": 0]
 state shownOnce = false
+// The chat's task tray (web ConversationTaskTray / AssistantTrayContents): the chips over the composer and the panel one
+// opens. The open tasks are the secretary group of the hub's direction tree (GET /api/v1/assistant/directions/tree:
+// the main conversation's tasks, each with the hub's state and its Agents'), the to-do list (GET /api/v1/todos) adds a
+// task's stage and PR and the handed-out tasks that finished in the last day (the web's Finished).
+state trayHome = ""
+state trayTasks = []
+state todoRows = []
+state tray = ""
+state showPlanned = false
 
 // The chat's transcript is the session's items (proto.Item), drawn as the web's chat draws them (Shared/chat.loom): the
 // user's words in bubbles, a turn's work folded into one row that opens to its steps, the final answer as Markdown.
@@ -67,7 +76,140 @@ func fieldsFilled(c) = count(filter(range(min(count(c.fields ?? []), 4)), i => c
 func fieldValues(c) = jsonParse("{" + join(map(slice(c.fields ?? [], 0, 4), (f, i) => "\(jsonEncode(f.key)):\(jsonEncode(fieldValue(i)))"), ",") + "}")
 
 func itemsPath() = "/api/v1/sessions/\(seg(selected.machine_id))/\(seg(selected.session_id))/items?turns=2&limit=80&lazy_images=1&fold_work=1"
+func trayHere() = trayHome != "" && trayHome == selected.session_id
+func needsTasks() = filter(trayTasks, t => t.state == "needs_you" || t.state == "review")
+func progressTasks() = filter(trayTasks, t => t.state == "working" || t.state == "stuck")
+func plannedTasks() = filter(trayTasks, t => t.state == "planned")
+func doneSecs(r) = (r.done_at ?? "") != "" ? secs(r.done_at) : 0
+func finishRef() = max(nowS, reduce(todoRows, 0, (m, r) => max(m, doneSecs(r))))
+func finishedTasks() = sortBy(filter(todoRows, r => doneSecs(r) > 0 && (r.origin != nil || count(r.agents ?? []) > 0) && doneSecs(r) > finishRef() - 86400), r => 0 - doneSecs(r))
+func todoOf(t) = first(where(todoRows, "id", t.id))
+func secretary(tree) = first(filter(tree.directions ?? [], d => d.secretary == true))
 func draftKey(chat) = "\(seg(chat.manager))/\(seg(chat.machine_id))/\(seg(chat.session_id))"
+
+// The sidebar's working ring (sidebar.loom StateDot), drawn still: a quarter arc.
+let activityRingPath = "M10 1 C15 1 19 5 19 10 C19 15 15 19 10 19 C5 19 1 15 1 10 C1 5 5 1 10 1 Z"
+
+// A tray chip (web dock chips): the mark of its kind, the name and, for Needs you and Finished, the count.
+component TrayChip(kind, title, n, open) {
+    HStack(spacing: 8) {
+        if kind == "needs" { Circle().fill(cNeeds()).frame(width: 7, height: 7) }
+        else if kind == "progress" { Path(activityRingPath).border(cOrange(), width: 1.8).stroke(start: 0, end: 0.3).lineCap("round").frame(width: 10, height: 10) }
+        else { Circle().fill(cDone()).frame(width: 7, height: 7) }
+        Text(title).font(size: 12.5, weight: .medium).color(kind == "finished" ? cInk2() : cInk())
+        if n > 0 { Text("\(n)").font(size: 12.5, weight: .semibold).color(kind == "needs" ? cNeeds() : cInk2()) }
+    }.padding(h: 12).frame(height: 32).background(open ? cCard() : cInset()).border(open ? cHair() : cInset(), 1).cornerRadius(16)
+        .onTap { emit("openTray", kind) }.accessibilityLabel(title).id("tray-\(kind)")
+}
+
+// The web's TodoStageBar: Plan, Develop, Review, Merge, Deploy, Verified; reached stages green with a check, the current
+// one ringed in the accent, the ones ahead hollow, joined by a line.
+func stageKeys() = ["plan", "develop", "review", "merge", "deploy", "verify"]
+func stageAt(stage) = indexOf(stageKeys(), stage ?? "")
+component StageStrip(stage) {
+    let at = stage == "done" ? 6 : stageAt(stage)
+    HStack(spacing: 0) {
+        for k in stageKeys() key k {
+            let i = stageAt(k)
+            VStack(spacing: 5) {
+                ZStack {
+                    HStack(spacing: 0) {
+                        Rectangle().fill(i == 0 ? color(light: "#000000", dark: "#000000", opacity: 0) : (i <= at ? color(light: "#1B7F3B", dark: "#4CD07D", opacity: 0.5) : cHair())).frame(height: 1).grow()
+                        Rectangle().fill(i == 5 ? color(light: "#000000", dark: "#000000", opacity: 0) : (i < at ? color(light: "#1B7F3B", dark: "#4CD07D", opacity: 0.5) : cHair())).frame(height: 1).grow()
+                    }.fillWidth()
+                    if i < at {
+                        ZStack {
+                            Circle().fill(cDoneBg()).frame(width: 14, height: 14)
+                            Image("checkmark").frame(width: 7, height: 7).color(cDone())
+                        }
+                    } else if i == at {
+                        ZStack {
+                            Circle().fill(cLink()).frame(width: 14, height: 14)
+                            Circle().fill(.white).frame(width: 5, height: 5)
+                        }
+                    } else {
+                        Circle().fill(cCard()).border(cHair(), width: 1).frame(width: 14, height: 14)
+                    }
+                }.frame(height: 14).fillWidth()
+                Text(l10n("Stage.\(k)")).font(size: 11, weight: i == at ? .semibold : .regular).color(i == at ? cInk() : cInk2()).lineLimit(1)
+            }.grow().id("stage-\(k)")
+        }
+    }.fillWidth().accessibilityLabel(l10n("Stage.Label")).id("stage-strip")
+}
+
+// A task row of the panel (web ProgressTaskRow / NeedsYouBody): its state mark, the title, its PR or stage under it, the
+// state on the right and a chevron; opening it is the task's page.
+func agentStates(t) = map(t.agents ?? [], a => a.state ?? "")
+func taskTone(t) = t.state == "needs_you" || t.state == "review" ? "needs" : contains(agentStates(t), "working") ? "working" : contains(agentStates(t), "unread") ? "unread" : t.state == "planned" ? "planned" : "idle"
+func taskLabel(t) = t.state == "review" ? l10n("Tray.ToVerify") : t.state == "needs_you" ? (contains(agentStates(t), "needs_you") ? l10n("Tray.Asked") : l10n("State.NeedsYou")) : taskTone(t) == "working" ? l10n("State.Working") : taskTone(t) == "unread" ? l10n("State.Unread") : t.state == "planned" ? l10n("Tray.NotStartedState") : l10n("State.Idle")
+func prLine(todo) = (todo?.pr_url ?? "") != "" ? l10n("Tray.PR", last(split(todo.pr_url, "/"))) : ""
+component TaskMark(tone) {
+    ZStack {
+        if tone == "working" { Path(activityRingPath).border(cOrange(), width: 1.8).stroke(start: 0, end: 0.3).lineCap("round").frame(width: 10, height: 10) }
+        else if tone == "planned" { Circle().border(cInk3(), width: 1.2).frame(width: 7, height: 7) }
+        else { Circle().fill(tone == "needs" ? cNeeds() : tone == "unread" || tone == "done" ? cDone() : cInk3()).frame(width: 7, height: 7) }
+    }
+}
+component TaskRow(id, title, line, label, tone, stage = "", wash = false) {
+    HStack(spacing: 10, alignment: .top) {
+        TaskMark(tone: tone).frame(width: 12, height: 20)
+        VStack(spacing: 4, alignment: .leading) {
+            Text(title).font(size: 14, weight: .semibold).color(cInk()).lineLimit(1)
+            if line != "" { Text(line).font(size: 12).color(cInk2()).lineLimit(1) }
+            if stage != "" { StageStrip(stage: stage).padding(top: 4) }
+        }.grow()
+        Text(label).font(size: 12).color(tone == "needs" ? cNeeds() : cInk2()).lineLimit(1).frame(height: 20)
+        Image("chevron.right").frame(width: 9, height: 9).color(cInk3()).frame(height: 20)
+    }.padding(h: 12, v: 11).fillWidth().background(wash ? cInset() : .clear).cornerRadius(10)
+        .onTap { app.openWeb("/todos/\(seg(id))") }.accessibilityLabel(title).id("task-\(id)")
+}
+
+// The open panel (web AssistantTrayContents): its name (with the count for Needs you), All tasks and close, then the rows;
+// Progress folds the tasks no Agent has started under "Not started · N", Finished lists the day's finished tasks.
+component TrayPanel(kind, tasks, planned, finished, todos, showPlanned) {
+    VStack(spacing: 0, alignment: .leading) {
+        HStack(spacing: 8) {
+            HStack(spacing: 4) {
+                Text(kind == "needs" ? l10n("State.NeedsYou") : kind == "progress" ? l10n("Tray.Progress") : l10n("Tray.Finished")).font(size: 14, weight: .semibold).color(cInk())
+                if kind == "needs" { Text("· \(count(tasks))").font(size: 14).color(cInk2()) }
+                Spacer()
+            }.grow()
+            HStack(spacing: 2) {
+                Text(l10n("Tray.AllTasks")).font(size: 12).color(cInk2())
+                Image("chevron.right").frame(width: 8, height: 8).color(cInk3())
+            }.onTap { app.open("/todos") }.id("tray-all")
+            IconButton(symbol: "xmark", label: l10n("Panel.Close")).onTap { emit("closeTray") }.id("tray-close")
+        }.padding(leading: 12, trailing: 6, top: 8, bottom: 4)
+        if kind == "finished" {
+            if count(finished) == 0 { Text(l10n("Tray.EmptyFinished")).font(size: 12).color(cInk2()).padding(h: 12, v: 10).id("tray-empty") }
+            for r, i in slice(finished, 0, 20) key r.id {
+                if i > 0 { Rectangle().fill(cHair()).frame(height: 1).padding(h: 12) }
+                TaskRow(id: r.id, title: r.title ?? "", line: prLine(r), label: l10n("Tray.Finished"), tone: "done")
+            }
+        } else {
+            if count(tasks) == 0 && (kind == "needs" || count(planned) == 0) {
+                Text(kind == "needs" ? l10n("Tray.EmptyNeeds") : l10n("Tray.EmptyProgress")).font(size: 12).color(cInk2()).padding(h: 12, v: 10).id("tray-empty")
+            }
+            for t, i in slice(tasks, 0, 20) key t.id {
+                if i > 0 && kind != "needs" { Rectangle().fill(cHair()).frame(height: 1).padding(h: 12) }
+                TaskRow(id: t.id, title: t.title ?? "", line: prLine(first(where(todos, "id", t.id))), label: taskLabel(t), tone: taskTone(t),
+                        stage: first(where(todos, "id", t.id))?.stage ?? "", wash: kind == "needs").padding(h: kind == "needs" ? 8 : 0, bottom: kind == "needs" ? 6 : 0)
+            }
+            if kind == "progress" && count(planned) > 0 {
+                Rectangle().fill(cHair()).frame(height: 1).padding(h: 12)
+                HStack(spacing: 6) {
+                    Image(showPlanned ? "chevron.down" : "chevron.right").frame(width: 8, height: 8).color(cInk3())
+                    Text(l10n("Tray.NotStarted", count(planned))).font(size: 12).color(cInk2())
+                }.padding(h: 12, v: 8).onTap { emit("togglePlanned") }.id("tray-planned")
+                if showPlanned {
+                    for t in slice(planned, 0, 20) key t.id {
+                        TaskRow(id: t.id, title: t.title ?? "", line: prLine(first(where(todos, "id", t.id))), label: taskLabel(t), tone: "planned")
+                    }
+                }
+            }
+        }
+    }.padding(bottom: 4).fillWidth().background(cCard()).border(cHair(), 1).cornerRadius(16)
+}
 
 on selectChat(chat) {
     let previous = draftKey(selected)
@@ -93,7 +235,9 @@ on selectChat(chat) {
 
 on appear() {
     try {
-        let r = await hub.get("/api/v1/sessions")
+        let all3 = await all(hub.get("/api/v1/sessions"), hub.get("/api/v1/assistant/directions/tree"), hub.get("/api/v1/todos"))
+        let r = all3[0]
+        emit("tasksLoaded", all3[1], all3[2])
         chats = filter(r.sessions ?? [], s => s.assistant == true && s.deleted != true)
         let wanted = params.sid ?? ""
         let machine = requestedChat?.machine_id ?? ""
@@ -127,7 +271,32 @@ on loadItems() {
     }
 }
 
+on tasksLoaded(tree, list) {
+    let home = secretary(tree)
+    trayHome = home?.id ?? ""
+    trayTasks = home?.tasks ?? []
+    todoRows = list.todos ?? []
+}
+
+// The tray re-reads its tasks when the hub says the to-dos or a session's state changed.
+on loadTasks() {
+    try {
+        let r = await all(hub.get("/api/v1/assistant/directions/tree"), hub.get("/api/v1/todos"))
+        emit("tasksLoaded", r[0], r[1])
+    } catch err {
+        error = str(err)
+    }
+}
+
+on openTray(kind) {
+    tray = tray == kind ? "" : kind
+    showPlanned = false
+}
+on closeTray() { tray = "" }
+on togglePlanned() { showPlanned = !showPlanned }
+
 on hubEvent(type, event) {
+    if type == "todos" || type == "directions" { emit("loadTasks") }
     if (type == "items" && event.machine_id == selected.machine_id && event.session_id == selected.session_id)
         || type == "interaction" || type == "interaction_resolved" { emit("loadItems") }
 }
@@ -314,23 +483,8 @@ exclusive on send() {
     }
 }
 
+// One column, as the web's main chat: the conversations are the sidebar's (Persona chats), not a list of this screen's.
 HStack(spacing: 0) {
-    VStack(spacing: 0, alignment: .leading) {
-        HStack {
-            Text(l10n("Nav.Persona")).font(.headline)
-            Spacer()
-            Button(l10n("Action.NewChat")) { app.open("/persona/new") }.id("new-chat")
-        }.padding(h: 12, v: 10)
-        ScrollView {
-            List(spacing: 0) {
-                for c in chats key draftKey(c) {
-                    Row(title: c.title ?? l10n("Persona.Untitled"), subtitle: c.state ?? "")
-                        .background(c.session_id == selected.session_id ? .accent : .clear, opacity: 0.12)
-                        .onTap { emit("selectChat", c) }.id("chat-\(c.session_id)")
-                }
-            }
-        }.grow().id("chats")
-    }.frame(width: 240).background(.surface)
     VStack(spacing: 0) {
         HStack(spacing: 8) {
             Text(selected.title ?? l10n("Persona.Untitled")).font(size: 13.5, weight: .medium).color(cInk()).lineLimit(1).grow()
@@ -366,6 +520,18 @@ HStack(spacing: 0) {
                     WebOnlyCard(card: c, pager: pagerText()).id("card-\(c.id)")
                 }
             }.padding(h: 37, bottom: 8).background(cCanvas())
+        }
+        if trayHere() && tray != "" {
+            TrayPanel(kind: tray, tasks: tray == "needs" ? needsTasks() : progressTasks(), planned: plannedTasks(), finished: finishedTasks(),
+                      todos: todoRows, showPlanned: showPlanned).padding(h: 12, bottom: 8).background(cCanvas()).id("tray-panel")
+        }
+        if trayHere() && (count(trayTasks) > 0 || count(finishedTasks()) > 0) {
+            HStack(spacing: 8) {
+                TrayChip(kind: "needs", title: l10n("State.NeedsYou"), n: count(needsTasks()), open: tray == "needs")
+                TrayChip(kind: "progress", title: l10n("Tray.Progress"), n: 0, open: tray == "progress")
+                TrayChip(kind: "finished", title: l10n("Tray.Finished"), n: count(finishedTasks()), open: tray == "finished")
+                Spacer()
+            }.padding(h: 12).background(cCanvas()).id("tray-chips")
         }
         SavedPromptStrip(choices: savedPromptChoices, draft: draft)
         Composer(placeholder: l10n("Persona.Composer"), draft: $draft, enabled: trim(draft) != "" && !sending && selected.session_id != "", attachLabel: l10n("Composer.AttachOnWeb")).padding(12)

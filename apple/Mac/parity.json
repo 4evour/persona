@@ -75,7 +75,7 @@
     "persona": {
       "status": "hybrid",
       "screen": "persona",
-      "note": "Assistant chats, their transcript (folded work rows, Markdown answers) and the open chat's card tray are native; attachments, voice, tool views, task panels and the hub feed open on the web."
+      "note": "The open assistant chat (the sidebar lists the chats), its transcript (folded work rows, Markdown answers), the card tray and the main chat's task tray (Needs you, Progress and Finished panels, the stage strip) are native; attachments, voice, tool views, a task's own page and the hub feed open on the web."
     },
     "persona-new": {
       "status": "native",
