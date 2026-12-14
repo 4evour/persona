@@ -21,3 +21,12 @@ test "up next lists enabled next runs and run history shows each run with its de
     tap("run-run1")
     expectCall("app.open", args: ["/s/server/s1"], count: 1)
 }
+
+test "the refresh button fetches the list again" {
+    handle("appear")
+    advance(40)
+    tap("refresh")
+    advance(40)
+    expect(element("task-r1").exists && !element("error").exists)
+    expect(element("refresh").exists && element("new-routine").exists && !element("manage").exists)
+}
