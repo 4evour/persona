@@ -2,12 +2,14 @@ package hub
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/assistant/webpublishadapt/integration"
 	"github.com/nwverse/persona/server/internal/knowledgeuihost"
 	"github.com/nwverse/persona/server/internal/mcptoolgolden"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
@@ -20,15 +22,14 @@ import (
 // file. docs/assistant/prompts.md: regenerate with UPDATE_GOLDEN=1, which also deletes the goldens of removed tools.
 // The connectors', Cua's and ego's are the manager's (extmgr's connector_tools goldens, its answer to
 // extensions.hub_call connector_tools); the hub lists them with its own and the assistant's, in the same order.
-// This is the list with built-in modules at their defaults. Core-only keeps its separate contract in the assistant's
-// module tests.
+// This is the list with built-in modules at their defaults, the history import's tools apart (below). Core-only keeps
+// its separate contract in the assistant's module tests.
 func TestGoldenMCPTools(t *testing.T) {
 	if !knowledgeuihost.InBuild(moduleswitch.Set{}) {
 		t.Skip("the complete MCP goldens need the built-in knowledge UI and Health modules")
 	}
 	checked := func(tools []proto.Tool) []proto.Tool {
-		assertNoEmptyToolEnums(t, tools)
-		assertToolSchemaTypes(t, tools)
+		mcptoolgolden.CheckSchemas(t, tools)
 		return tools
 	}
 	dir := mcptoolgolden.Dir
@@ -66,6 +67,19 @@ func TestGoldenMCPTools(t *testing.T) {
 	manager("assistant_with_imessage")
 	mcptoolgolden.CheckVariant(t, dir, "assistant_with_imessage", "assistant", assistantTools, checked(h.mcpTools(true)))
 	mcptoolgolden.CheckList(t, dir, "agent", checked(h.mcpTools(false)))
+	// The history import's tools are listed only while its standard extension's importer runs (#32048), which the fake
+	// host above never has: a real host runs it here (Postgres), and the tools keep their own list.
+	t.Run("knowledge-history", func(t *testing.T) {
+		names, history := knowledgeuihost.Tools(moduleswitch.Set{}), []proto.Tool(nil)
+		fakeExtOf(h).installations, _ = integration.StartPackage(t, integration.Database(t), integration.ShortTempDir(t), "", knowledgeuihost.ModuleID, nil)
+		eventually(t, 15*time.Second, "the knowledge history tools", func() bool {
+			h.refreshAssistantTools()
+			history = slices.DeleteFunc(h.mcpTools(true), func(tool proto.Tool) bool { return !slices.Contains(names, tool.Name) })
+			return len(history) == len(names)
+		})
+		mcptoolgolden.CheckSchemas(t, history)
+		mcptoolgolden.CheckList(t, dir, knowledgeuihost.ModuleID, history)
+	})
 }
 
 // The whole-list goldens the per-tool files replaced (#11252). A branch written before the split that merges main can
@@ -77,122 +91,5 @@ func TestNoWholeListMCPToolGoldens(t *testing.T) {
 	}
 	for _, f := range old {
 		t.Errorf("%s is a whole-list golden replaced by %s/<list>/<tool>.golden (#11252): delete it, then rerun UPDATE_GOLDEN=1 go test ./internal/hub -run TestGoldenMCPTools so the tool your branch changed is in its own file", f, mcptoolgolden.Dir)
-	}
-}
-
-func assertNoEmptyToolEnums(t *testing.T, tools []proto.Tool) {
-	t.Helper()
-	var walk func(node any, path string)
-	walk = func(node any, path string) {
-		obj, ok := node.(map[string]any)
-		if !ok {
-			return
-		}
-		if raw, has := obj["enum"]; has {
-			vals, ok := raw.([]any)
-			if !ok || len(vals) == 0 {
-				t.Errorf("%s.enum must be a non-empty array, got %#v", path, raw)
-			}
-			for _, v := range vals {
-				if s, ok := v.(string); ok && s == "" {
-					t.Errorf(`%s.enum contains an empty string ""`, path)
-				}
-			}
-		}
-		for k, v := range obj {
-			switch k {
-			case "enum":
-				continue
-			case "properties", "$defs", "definitions", "patternProperties":
-				if m, ok := v.(map[string]any); ok {
-					for ck, cv := range m {
-						walk(cv, path+"."+k+"."+ck)
-					}
-				}
-			default:
-				switch x := v.(type) {
-				case map[string]any:
-					walk(x, path+"."+k)
-				case []any:
-					for _, item := range x {
-						walk(item, path+"."+k+"[]")
-					}
-				}
-			}
-		}
-	}
-	for _, tl := range tools {
-		if len(tl.InputSchema) == 0 {
-			continue
-		}
-		var schema any
-		if err := json.Unmarshal(tl.InputSchema, &schema); err != nil {
-			t.Fatalf("%s: invalid input_schema: %v", tl.Name, err)
-		}
-		walk(schema, tl.Name)
-	}
-}
-
-// assertToolSchemaTypes checks the complete wire lists, including connector tools added to the embedded prompts.
-// A property or array item needs an explicit type; nested schemas with properties, items, enum or const need one too.
-// A reference is the explicit exception: its target is checked in $defs.
-func assertToolSchemaTypes(t *testing.T, tools []proto.Tool) {
-	t.Helper()
-	var walk func(node any, path string, requireType bool)
-	walk = func(node any, path string, requireType bool) {
-		obj, ok := node.(map[string]any)
-		if !ok {
-			return
-		}
-		_, hasType := obj["type"]
-		_, hasProperties := obj["properties"]
-		_, hasItems := obj["items"]
-		_, hasEnum := obj["enum"]
-		_, hasConst := obj["const"]
-		_, hasRef := obj["$ref"]
-		if !hasType && (requireType || hasProperties || hasItems || hasEnum || hasConst) &&
-			(!hasRef || hasProperties || hasItems || hasEnum || hasConst) {
-			t.Errorf("%s: type is not defined", path)
-		}
-		for k, v := range obj {
-			switch k {
-			case "enum", "const":
-				continue
-			case "properties", "$defs", "definitions", "patternProperties", "dependentSchemas":
-				if children, ok := v.(map[string]any); ok {
-					for ck, cv := range children {
-						walk(cv, path+"."+k+"."+ck, k == "properties")
-					}
-				}
-			case "items":
-				switch items := v.(type) {
-				case []any:
-					for i, item := range items {
-						walk(item, fmt.Sprintf("%s.items[%d]", path, i), true)
-					}
-				default:
-					walk(items, path+".items", true)
-				}
-			default:
-				switch x := v.(type) {
-				case map[string]any:
-					walk(x, path+"."+k, false)
-				case []any:
-					for i, item := range x {
-						walk(item, fmt.Sprintf("%s.%s[%d]", path, k, i), false)
-					}
-				}
-			}
-		}
-	}
-	for _, tl := range tools {
-		if len(tl.InputSchema) == 0 {
-			continue
-		}
-		var schema any
-		if err := json.Unmarshal(tl.InputSchema, &schema); err != nil {
-			t.Fatalf("%s: invalid input_schema: %v", tl.Name, err)
-		}
-		walk(schema, tl.Name, false)
 	}
 }

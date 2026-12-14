@@ -666,6 +666,5 @@ func TestWebPublishToolSchemaPortableForGemini(t *testing.T) {
 	if problems := toolschema.Problems(found.InputSchema); len(problems) > 0 {
 		t.Fatalf("web_publish schema has Gemini problems: %v", problems)
 	}
-	assertNoEmptyToolEnums(t, []proto.Tool{*found})
-	assertToolSchemaTypes(t, []proto.Tool{*found})
+	mcptoolgolden.CheckSchemas(t, []proto.Tool{*found})
 }

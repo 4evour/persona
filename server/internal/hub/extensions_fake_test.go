@@ -51,6 +51,8 @@ func (f *fakeExt) BuiltinInstallation(ctx context.Context, id string) (extmgr.In
 	return f.installations.BuiltinInstallation(ctx, id)
 }
 
+func (f *fakeExt) Available() bool { return f.installations != nil && f.installations.Available() } // knowledge.HistoryProvider
+
 var fakeExts sync.Map // *Hub → *fakeExt
 
 // fakeExtOf is h's fake (made the first time).
