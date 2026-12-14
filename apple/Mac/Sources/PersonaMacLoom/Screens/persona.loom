@@ -114,8 +114,8 @@ component StageStrip(stage) {
             VStack(spacing: 5) {
                 ZStack {
                     HStack(spacing: 0) {
-                        Rectangle().fill(i == 0 ? color(light: "#000000", dark: "#000000", opacity: 0) : (i <= at ? color(light: "#1B7F3B", dark: "#4CD07D", opacity: 0.5) : cHair())).frame(height: 1).grow()
-                        Rectangle().fill(i == 5 ? color(light: "#000000", dark: "#000000", opacity: 0) : (i < at ? color(light: "#1B7F3B", dark: "#4CD07D", opacity: 0.5) : cHair())).frame(height: 1).grow()
+                        Rect().fill(i == 0 ? color(light: "#000000", dark: "#000000", opacity: 0) : (i <= at ? color(light: "#1B7F3B", dark: "#4CD07D", opacity: 0.5) : cHair())).frame(height: 1).grow()
+                        Rect().fill(i == 5 ? color(light: "#000000", dark: "#000000", opacity: 0) : (i < at ? color(light: "#1B7F3B", dark: "#4CD07D", opacity: 0.5) : cHair())).frame(height: 1).grow()
                     }.fillWidth()
                     if i < at {
                         ZStack {
@@ -183,7 +183,7 @@ component TrayPanel(kind, tasks, planned, finished, todos, showPlanned) {
         if kind == "finished" {
             if count(finished) == 0 { Text(l10n("Tray.EmptyFinished")).font(size: 12).color(cInk2()).padding(h: 12, v: 10).id("tray-empty") }
             for r, i in slice(finished, 0, 20) key r.id {
-                if i > 0 { Rectangle().fill(cHair()).frame(height: 1).padding(h: 12) }
+                if i > 0 { Rect().fill(cHair()).frame(height: 1).padding(h: 12) }
                 TaskRow(id: r.id, title: r.title ?? "", line: prLine(r), label: l10n("Tray.Finished"), tone: "done")
             }
         } else {
@@ -191,12 +191,12 @@ component TrayPanel(kind, tasks, planned, finished, todos, showPlanned) {
                 Text(kind == "needs" ? l10n("Tray.EmptyNeeds") : l10n("Tray.EmptyProgress")).font(size: 12).color(cInk2()).padding(h: 12, v: 10).id("tray-empty")
             }
             for t, i in slice(tasks, 0, 20) key t.id {
-                if i > 0 && kind != "needs" { Rectangle().fill(cHair()).frame(height: 1).padding(h: 12) }
+                if i > 0 && kind != "needs" { Rect().fill(cHair()).frame(height: 1).padding(h: 12) }
                 TaskRow(id: t.id, title: t.title ?? "", line: prLine(first(where(todos, "id", t.id))), label: taskLabel(t), tone: taskTone(t),
                         stage: first(where(todos, "id", t.id))?.stage ?? "", wash: kind == "needs").padding(h: kind == "needs" ? 8 : 0, bottom: kind == "needs" ? 6 : 0)
             }
             if kind == "progress" && count(planned) > 0 {
-                Rectangle().fill(cHair()).frame(height: 1).padding(h: 12)
+                Rect().fill(cHair()).frame(height: 1).padding(h: 12)
                 HStack(spacing: 6) {
                     Image(showPlanned ? "chevron.down" : "chevron.right").frame(width: 8, height: 8).color(cInk3())
                     Text(l10n("Tray.NotStarted", count(planned))).font(size: 12).color(cInk2())
