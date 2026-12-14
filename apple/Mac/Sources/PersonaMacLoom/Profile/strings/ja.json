@@ -213,7 +213,6 @@
   "Routines.EveryHoursMinutes": "{0} 時間 {1} 分ごと",
   "Routines.EveryDay": "毎日",
   "Routines.EveryDays": "{0} 日ごと",
-  "Routines.Manage": "管理",
   "Routines.Once": "1 回",
   "Routines.Recurring": "定期タスク",
   "Routines.OneOff": "1 回だけのリマインダー",

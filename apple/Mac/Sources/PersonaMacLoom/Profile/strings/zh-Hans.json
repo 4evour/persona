@@ -213,7 +213,6 @@
   "Routines.EveryHoursMinutes": "每 {0} 小时 {1} 分钟",
   "Routines.EveryDay": "每天",
   "Routines.EveryDays": "每 {0} 天",
-  "Routines.Manage": "管理",
   "Routines.Once": "一次",
   "Routines.Recurring": "定时任务",
   "Routines.OneOff": "一次性提醒",
