@@ -11,7 +11,7 @@ test "opens a requested assistant conversation kept outside the machine list" {
     handle("appear")
     advance(50)
     expect(state("selected").session_id == "older")
-    expect(element("chat-older").exists)
+    expect(count(where(state("chats"), "session_id", "older")) == 1)
     expectCall("hub.watch", args: ["hub", "older"], count: 1)
     expectCall("hub.get", args: ["/api/v1/sessions/hub/older/items?turns=2&limit=80&lazy_images=1&fold_work=1"], count: 1)
 }
@@ -59,11 +59,11 @@ test "send is off with an empty draft" {
     expect(element("send").disabled)
 }
 
-test "watches the open chat, and the other chat when switching" {
+test "watches the open chat, and the other chat when the sidebar switches to it" {
     handle("appear")
     advance(50)
     expectCall("hub.watch", args: ["hub", "main-1"], count: 1)
-    tap("chat-main-2")
+    handle("selectChat", args: [["machine_id": "hub", "session_id": "main-2", "title": "Trip planning", "assistant": true, "state": "idle"]])
     advance(50)
     expect(state("selected").session_id == "main-2")
     expectCall("hub.watch", args: ["hub", "main-2"], count: 1)
@@ -84,7 +84,7 @@ test "saved prompt places only fill the active conversation's draft" {
     tap("saved-prompt-more")
     expect(state("draft") == "Review the plan.")
     expectCall("hub.post", count: 0)
-    tap("chat-main-2")
+    handle("selectChat", args: [["machine_id": "hub", "session_id": "main-2", "title": "Trip planning", "assistant": true, "state": "idle"]])
     advance(50)
     expect(state("draft") == "")
     expect(!element("saved-prompt-pinned").exists)
@@ -92,7 +92,7 @@ test "saved prompt places only fill the active conversation's draft" {
     expect(state("draft") == "")
     expectCall("app.savedPromptDraft", count: 1)
     expectCall("hub.post", count: 0)
-    tap("chat-main-1")
+    handle("selectChat", args: [["machine_id": "hub", "session_id": "main-1", "title": "Persona", "assistant": true, "state": "idle"]])
     expect(state("draft") == "Review the plan.")
 }
 
@@ -102,4 +102,57 @@ test "the chat's header and composer card are the web's: a slim title row and a 
     expect(element("web").exists && element("composer").exists && element("attach").exists)
     tap("attach")
     expectCall("app.openWeb", args: ["/persona/main-1"], count: 1)
+}
+
+test "the chats are the sidebar's: no list of conversations beside the chat" {
+    handle("appear")
+    advance(50)
+    expect(!element("chats").exists && !element("new-chat").exists)
+    expect(!element("chat-main-1").exists && !element("chat-main-2").exists)
+    expect(element("feed").exists && element("composer").exists)
+}
+
+test "the main chat's task tray: Needs you, Progress and Finished chips over the composer" {
+    handle("appear")
+    advance(50)
+    expectCall("hub.get", args: ["/api/v1/assistant/directions/tree"], count: 1)
+    expectCall("hub.get", args: ["/api/v1/todos"], count: 1)
+    expect(element("tray-chips").exists && element("tray-needs").exists && element("tray-progress").exists && element("tray-finished").exists)
+    expect(!element("tray-panel").exists)
+    tap("tray-progress")
+    expect(element("tray-panel").exists)
+    expect(element("task-t-orders").exists && element("task-t-blog").exists && element("task-t-review").exists)
+    expect(!element("task-t-weather").exists && !element("task-t-nas").exists)
+    tap("tray-planned")
+    expect(element("task-t-nas").exists)
+    tap("tray-needs")
+    expect(element("task-t-weather").exists && !element("task-t-orders").exists)
+    tap("tray-finished")
+    expect(element("task-t-done").exists && !element("task-t-old").exists)
+    tap("tray-close")
+    expect(!element("tray-panel").exists)
+}
+
+test "a task with a stage draws the web's phase strip, and a row opens the task" {
+    handle("appear")
+    advance(50)
+    tap("tray-needs")
+    expect(element("stage-strip").exists && element("stage-plan").exists && element("stage-verify").exists)
+    tap("task-t-weather")
+    expectCall("app.openWeb", args: ["/todos/t-weather"], count: 1)
+    tap("tray-all")
+    expectCall("app.open", args: ["/todos"], count: 1)
+}
+
+test "the tray is the main conversation's, and re-reads its tasks when the to-dos change" {
+    handle("appear")
+    advance(50)
+    expect(element("tray-chips").exists)
+    handle("selectChat", args: [["machine_id": "hub", "session_id": "main-2", "title": "Trip planning", "assistant": true, "state": "idle"]])
+    advance(50)
+    expect(!element("tray-chips").exists)
+    handle("hubEvent", args: ["todos", ["type": "todos"]])
+    advance(50)
+    expectCall("hub.get", args: ["/api/v1/assistant/directions/tree"], count: 2)
+    expectCall("hub.get", args: ["/api/v1/todos"], count: 2)
 }
