@@ -211,7 +211,6 @@
   "Routines.EveryMinutes": "Every {0} min",
   "Routines.EveryHours": "Every {0} h",
   "Routines.EveryHoursMinutes": "Every {0} h {1} min",
-  "Routines.EveryDay": "Daily",
   "Routines.EveryDays": "Every {0} days",
   "Routines.Once": "Once",
   "Routines.Recurring": "Scheduled tasks",
