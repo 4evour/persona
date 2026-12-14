@@ -40,10 +40,8 @@ test "permission cards that need input get no one-tap Allow / Deny" {
     expect(element("open-ci1").exists && !element("allow-ci1").exists && !element("deny-ci1").exists)
     expect(element("open-et1").exists && !element("allow-et1").exists && !element("deny-et1").exists)
     expect(element("open-vl1").exists && !element("allow-vl1").exists && !element("deny-vl1").exists)
-    // the soft-lint card is the last row of the lazy list: scroll it into the realised rows, then back to the first card
-    scroll(100000, id: "cards")
+    // the soft-lint card is the last row: it still gets its one-tap answers
     expect(element("allow-vls1").exists && element("deny-vls1").exists)
-    scroll(-100000, id: "cards")
     expect(element("allow-p1").exists)
     tap("allow-p1")
     advance(20)
@@ -58,4 +56,42 @@ test "cards a supervisor holds are left out of the list and its count; a delegat
     expect(count(where(state("cards"), "id", "dg1")) == 0 && count(where(state("cards"), "id", "dpl1")) == 0)
     expect(element("card-dq1").exists && element("option-dq1-0").exists)
     expect(count(state("cards")) == 12)
+}
+
+test "the overview lays out the web's sections: the sentence, needs you, since yesterday, follow-ups, today and the side column" {
+    scenario("overview")
+    expect(element("greeting").exists && element("headline").exists)
+    expect(element("needs-you").exists && element("yesterday").exists && element("follow").exists && element("today").exists)
+    expect(element("computers").exists && element("tokens").exists && element("knowledge").exists && element("persona").exists)
+}
+
+test "follow-ups are the open to-dos that want a look, not the done ones" {
+    scenario("overview")
+    expect(element("follow-todo_photos").exists && element("follow-todo_review").exists && element("follow-todo_orders").exists)
+    expect(element("follow-todo_weather").exists && element("follow-todo_nas").exists)
+    expect(!element("follow-todo_done_1").exists && !element("follow-todo_done_auto").exists)
+    scroll(600)
+    tap("follow-todo_photos")
+    expectCall("app.open", args: ["/todos/todo_photos"], count: 1)
+}
+
+test "the main chat's Today card is asked for once and its meetings land in today's list with the now line" {
+    scenario("overview")
+    expectCall("hub.post", args: ["/api/v1/assistant/conversations/b2e4d6f8-0000-4000-8000-000000000001/today", [:]], count: 1)
+    expect(element("now-line").exists)
+}
+
+test "the side column shows every computer, the CPU and token charts and the quotas" {
+    scenario("overview")
+    expect(element("machine-server").exists && element("machine-macbook").exists && element("machine-studio").exists && element("machine-nas").exists)
+    expect(element("cpu-chart").exists && element("token-chart").exists && element("tokens-yesterday").exists)
+    expect(element("kb-footer").exists)
+}
+
+test "with nothing waiting the all-calm line shows only inside needs you" {
+    scenario("empty")
+    handle("appear")
+    advance(20)
+    expect(element("needs-you").exists && element("empty").exists)
+    expect(count(state("cards")) == 0)
 }

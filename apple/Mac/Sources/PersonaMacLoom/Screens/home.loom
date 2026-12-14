@@ -1,8 +1,14 @@
-title "Needs you"
-meta width = 760
-meta height = 600
+title "Overview"
+meta width = 906
+meta height = 652
 import hub
 import app
+import time
+
+// Overview, the morning glance (web/src/views/Home.tsx, docs/web/web.md "Overview"): one sentence of what got done since
+// yesterday and what today holds; on the left Needs you (the pending cards, answered here, and the owner's to-do
+// decisions), since yesterday, what to follow up and today by the clock; on the right the computers, the tokens, the
+// knowledge base and Persona's own running. Everything is read from what the hub already sends (web/src/lib/morning.ts).
 
 // An id as one path segment, or as one query value: reserved characters escaped so it cannot split the path or the
 // query (docs/protocol/deep-links.md: an id holding "/" is one escaped segment). Other characters the host escapes.
@@ -13,7 +19,63 @@ state cards = []
 state error = ""
 state busy = ""
 state expandedBody = ""
+state todos = []
+state sessions = []
+state tasks = []
+state tasksLoaded = false
+state today = [:]
+state brief = [:]
+state machines = []
+state metrics = []
+state cpuDays = []
+state days = []
+state daysLoaded = false
+state accounts = []
+state dayParts = [:]
+state partsBy = "machines"
+state kbStats = [:]
+state kbRecent = []
+state kbLoaded = false
+state extensions = []
+state hubUpdate = [:]
+state now = 0 from time.now(60000)
+// The Mac's time zone (an IANA name, set by the window), so times read as on the web: 24-hour, the local day.
+state timeZone = ""
+state todayAsked = ""
 
+// Web colours Overview uses beyond the prelude's (web/src/styles.css): the attention amber, the needs-you blue and
+// the chart engine's named hues.
+let cAttention = "#855500|#f2bb6b"
+let cNeeds = "#007aff|#0a84ff"
+let cNeedsInk = "#0057a2|#63adff"
+let cTeal = "#0f8a9c|#3fb8c8"
+let cChartGreen = "#189a4d|#3dbb72"
+let cAmber = "#b07800|#e0a83a"
+let cIndigo = "#5856d6|#7d7aff"
+let cPurple = "#6250d6|#9085e9"
+let cPink = "#e87ba4|#d55181"
+let cMint = "#1baf7a|#34c38f"
+
+// ── time (as routines.loom) ─────────────────────────────
+// Hub times as Unix seconds: dateParse takes at most three fractional digits, the hub may send six.
+func secs(t) = t == nil || str(t) == "" ? 0 : (dateParse(substring(str(t), 0, 19) + (endsWith(str(t), "Z") ? "Z" : contains(substring(str(t), 19), "+") || contains(substring(str(t), 19), "-") ? substring(str(t), count(str(t)) - 6) : "Z"))?.seconds ?? 0)
+func local(ts) = dateFormat(["seconds": ts], timeZone == "" ? nil : timeZone) ?? ""
+func hm(ts) = substring(local(ts), 11, 16)
+func ymd(ts) = substring(local(ts), 0, 10)
+func dayStart(ts) = ((dateDayRange(["seconds": ts], timeZone == "" ? nil : timeZone) ?? [])[0] ?? ["seconds": ts]).seconds
+func daysBetween(ts) = round((dayStart(ts) - dayStart(now)) / 86400)
+func weekday(d) = (parseInt(substring(d, 0, 4)) - (parseInt(substring(d, 5, 7)) < 3 ? 1 : 0)) + floor((parseInt(substring(d, 0, 4)) - (parseInt(substring(d, 5, 7)) < 3 ? 1 : 0)) / 4) - floor((parseInt(substring(d, 0, 4)) - (parseInt(substring(d, 5, 7)) < 3 ? 1 : 0)) / 100) + floor((parseInt(substring(d, 0, 4)) - (parseInt(substring(d, 5, 7)) < 3 ? 1 : 0)) / 400) + [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4][parseInt(substring(d, 5, 7)) - 1] + parseInt(substring(d, 8, 10))
+func isoDay(d) = weekday(d) % 7 == 0 ? 7 : weekday(d) % 7
+func shortDay(ts) = l10n("Routines.Weekday", split(l10n("Routines.DayNames"), ",")[isoDay(ymd(ts)) - 1])
+// lib/routines.ts dayLabel and untilLabel
+func dayLabel(ts) = daysBetween(ts) == 0 ? l10n("Routines.Today") : daysBetween(ts) == 1 ? l10n("Routines.Tomorrow") : daysBetween(ts) == -1 ? l10n("Routines.Yesterday") : abs(daysBetween(ts)) < 7 ? shortDay(ts) : formatDate(ts, "medium")
+func until(ts) = ts - now < 60 ? (ts - now < -60 ? l10n("Routines.PastDue") : l10n("Routines.RightAway")) : ts - now < 3600 ? l10n("Routines.InMinutes", floor((ts - now) / 60)) : ts - now < 86400 ? l10n("Routines.InHours", floor((ts - now) / 3600)) : l10n("Routines.InDays", max(1, daysBetween(ts)))
+func ago(ts) = now - ts < 45 ? l10n("Overview.AgoNow") : now - ts < 3570 ? l10n("Overview.AgoMinutes", round((now - ts) / 60)) : now - ts < 84600 ? l10n("Overview.AgoHours", round((now - ts) / 3600)) : l10n("Overview.AgoDays", round((now - ts) / 86400))
+func hourNow() = parseInt(substring(local(now), 11, 13)) ?? 12
+func greeting() = hourNow() < 5 ? l10n("Overview.GreetingLate") : hourNow() < 11 ? l10n("Overview.GreetingMorning") : hourNow() < 13 ? l10n("Overview.GreetingNoon") : hourNow() < 18 ? l10n("Overview.GreetingAfternoon") : l10n("Overview.GreetingEvening")
+func dateLine() = l10n("Overview.Date", parseInt(substring(local(now), 5, 7)), parseInt(substring(local(now), 8, 10)), split(l10n("Overview.WeekdayNames"), ",")[isoDay(ymd(now)) - 1], split(l10n("Overview.MonthNames"), ",")[parseInt(substring(local(now), 5, 7)) - 1])
+
+// ── Needs you (home.loom's cards, web lib/supervisor-held.ts, lib/quick-answers.ts) ──
 func kindTitle(kind) = kind == "permission" ? l10n("Card.Permission") : kind == "plan" ? l10n("Card.Plan") : kind == "question" ? l10n("Card.Question") : l10n("Card.Other")
 func firstQuestion(card) = first(card.questions ?? [])
 func questionBody(q) = q.body ?? ""
@@ -22,13 +84,13 @@ func canExpandBody(body) = count(body) > 120 || count(split(body, "\n")) > 3
 func visibleBody(body, expanded) = expanded || !canExpandBody(body) ? body : join(slice(split(substring(body, 0, 120), "\n"), 0, 3), "\n") + "…"
 // Loom draws inline Markdown. Keep unsupported fences and spoiler markers visible as literal text.
 func usesInlineMarkdown(q) = trim(q.body_format ?? "") == "markdown" && !contains(questionBody(q), "```") && !contains(questionBody(q), "~~~") && !contains(questionBody(q), "||")
+// A card a task's supervisor holds is not the user's until it is passed up: the web leaves it out of Needs you, its
+// count and notifications (web/src/lib/supervisor-held.ts). A delegating question is the assistant's own look, not this.
+func supervisorHeld(c) = c.delegating == true && c.kind != "question"
 // A bare Allow / Deny settles only a permission card that asks for nothing more, as the web's quick answers
 // (web/src/lib/quick-answers.ts needsFieldValues, lib/supervisor-held.ts) and CardAnswers.quickPermission: no field
 // values, no sender choice, no editable outbound text, no voice-lint hard blocks, not a password run, secret hand-off
 // or command line, and not held by a task's supervisor. Those are answered in the session.
-// A card a task's supervisor holds is not the user's until it is passed up: the web leaves it out of Needs you, its
-// count and notifications (web/src/lib/supervisor-held.ts). A delegating question is the assistant's own look, not this.
-func supervisorHeld(c) = c.delegating == true && c.kind != "question"
 func quickPermission(c) = c.kind == "permission" && c.delegating != true && count(c.fields ?? []) == 0 && count(c.sender_options ?? []) == 0 && c.editable_text == nil && count(c.lint_report?.hard_blocks ?? []) == 0 && !contains(["secret_run", "secret_handoff", "command_input"], c.tool_name ?? "")
 // One tap answers only what the web's quick answers do (web/src/lib/quick-answers.ts): a card with one single-choice
 // question. Plans, several questions, ticks and forms are answered in the session.
@@ -37,6 +99,132 @@ func canChoose(card, question, label) = quickQuestion(card) && firstQuestion(car
 // The resolution's answers are keyed by the question's own text (proto.Resolution.Answers); Loom record literals
 // take literal keys, so the record is built from JSON.
 func answers(question, label) = jsonParse("{\(jsonEncode(question)):\(jsonEncode(label))}")
+func cardDetail(c) = c.kind == "permission" ? join(filter([c.tool_name ?? "", c.summary ?? ""], x => trim(x) != ""), " · ") : c.kind == "plan" ? trim(replace(first(split(c.plan ?? "", "\n")) ?? "", "#", "")) : firstQuestion(c)?.question ?? c.summary ?? ""
+
+// The owner's open to-do decisions (web lib/home-needs-you.ts homeNeedsYouDecisions): the hub's needs_you section, or
+// for a hub without views a supervision review or an open ask that waits on the owner; the longest waiting first.
+func openTodo(t) = (t.done_at ?? "") == "" && (t.cancelled_at ?? "") == "" && t.done_by != "cancelled"
+func openAsk(t) = t.ask != nil && (t.ask.verdict ?? "") != "" && (t.ask.asked_at ?? "") != "" ? t.ask : nil
+func dismissed(t) = (t.decision_review?.dismissal_id ?? "") != ""
+func isDecision(t) = openTodo(t) && !dismissed(t) && (t.view != nil ? t.view.section == "needs_you" && t.view.reason != "agent_asks" : (t.supervision?.state == "needs_user" || openAsk(t)?.outcome == "decide" || openAsk(t)?.outcome == "cannot"))
+func decisionSince(t) = secs(openAsk(t)?.asked_at ?? last(t.supervision?.reviews ?? [])?.at ?? t.updated_at ?? t.created_at)
+func decisions() = sortBy(filter(todos, t => isDecision(t)), t => decisionSince(t))
+// a decision that waited 14 days or more, whose ask expired or whose recipient is gone is shown but not counted
+func stale(t) = contains(["expired", "recipient_invalid"], lower(t.lifecycle_state ?? "")) || (secs(t.expires_at) > 0 && secs(t.expires_at) <= now) || (decisionSince(t) > 0 && now - decisionSince(t) >= 1209600)
+func currentDecisions() = filter(decisions(), t => !stale(t))
+func decisionDetail(t) = trim(openAsk(t)?.question ?? openAsk(t)?.verdict ?? last(t.supervision?.reviews ?? [])?.reason ?? "")
+func needsCount() = count(cards) + count(currentDecisions())
+
+// ── to-dos: status (web lib/todos.ts todoStatus, from the linked agents' sessions) and Follow ups (lib/morning.ts) ──
+func sessionOf(a) = first(filter(sessions, s => s.session_id == a.session_id && s.machine_id == a.machine_id))
+func activeAgents(t) = filter(t.agents ?? [], a => (a.released_at ?? "") == "" && (a.start_error ?? "") == "")
+func agentStates(t) = map(activeAgents(t), a => sessionOf(a)?.state ?? "offline")
+func cardFor(t) = count(filter(cards, c => count(filter(activeAgents(t), a => a.session_id == c.session_id)) > 0)) > 0
+func todoStatus(t) = (t.start_error ?? "") != "" ? "failed" : !openTodo(t) ? "done" : t.view?.section == "needs_you" ? "needs_you" : count(activeAgents(t)) == 0 ? (t.view?.section == "working" ? "working" : t.responsible?.name != nil ? "follow_up" : "not_started") : cardFor(t) || contains(agentStates(t), "needs_you") ? "needs_you" : contains(agentStates(t), "unread") ? "unread" : contains(agentStates(t), "working") ? "working" : "follow_up"
+func statusWord(s) = s == "needs_you" ? l10n("Overview.NeedsYou") : s == "working" ? l10n("Overview.StatusWorking") : s == "unread" ? l10n("Overview.StatusUnread") : s == "not_started" ? l10n("Overview.StatusNotStarted") : s == "failed" ? l10n("Overview.StatusFailed") : s == "waiting" ? l10n("Overview.StatusWaiting") : l10n("Overview.StatusFollowUp")
+// due: a day (due_date, local midnight) or a moment (due_at); overdue, today, soon (three days), later
+func dueAt(t) = (t.due_at ?? "") != "" ? secs(t.due_at) : (t.due_date ?? "") != "" ? dueDateSecs(t.due_date) : 0
+func dueDateSecs(d) = dayStart(secs(substring(str(d), 0, 10) + "T12:00:00Z"))
+func dueOf(t) = dueAt(t) <= 0 ? "" : daysBetween(dueAt(t)) < 0 ? "overdue" : daysBetween(dueAt(t)) == 0 ? "today" : daysBetween(dueAt(t)) <= 3 ? "soon" : "later"
+func followBase() = map(filter(todos, t => openTodo(t)), t => ["todo": t, "status": todoStatus(t), "due": dueOf(t), "at": dueAt(t)])
+func overdueRows() = sortBy(filter(followBase(), r => r.due == "overdue" && daysBetween(r.at) >= -7), r => 0 - r.at)
+func staleOverdue() = filter(followBase(), r => r.due == "overdue" && daysBetween(r.at) < -7)
+func dueRank(d) = d == "today" ? 0 : d == "soon" ? 1 : d == "later" ? 2 : 3
+func restRows() = sortBy(sortBy(filter(followBase(), r => r.due == "today" || r.due == "soon" || (r.due != "overdue" && (r.status == "follow_up" || r.status == "waiting"))), r => r.at), r => dueRank(r.due))
+func follow() = slice(slice(overdueRows(), 0, 3) + restRows(), 0, 6)
+func moreOverdue() = max(0, count(overdueRows()) - 3) + count(staleOverdue())
+func dueWord(r) = r.due == "overdue" ? l10n("Overview.DueOverdue") : r.due == "today" ? l10n("Overview.DueToday") : r.due == "soon" ? shortDay(r.at) : ""
+func dueTone(r) = r.due == "overdue" ? cRed : r.due == "today" ? cAttention : cInk2
+func pressing(r) = r.due == "today" || r.due == "overdue"
+
+// ── since yesterday: the newest brief of the last day, else the main chat's Today card (lib/morning.ts recapRows) ──
+func hasBrief() = brief.done != nil || brief.failed != nil
+func recap() = sortBy(map(hasBrief() ? (brief.done ?? []) : (today.done ?? []), x => ["key": "done:\(x.id)", "ok": true, "title": x.title ?? "", "at": secs(x.at), "id": x.id, "why": ""]) + map(hasBrief() ? (brief.failed ?? []) : (today.failed ?? []), x => ["key": "failed:\(x.kind):\(x.id):\(x.at)", "ok": false, "title": x.title ?? "", "at": secs(x.at), "id": x.id, "kind": x.kind, "why": trim(x.why ?? "")]), r => 0 - r.at)
+func doneCount() = count(filter(recap(), r => r.ok))
+func failedCount() = count(recap()) - doneCount()
+
+// ── today by the clock (lib/morning.ts agendaRows) ──
+func runPhase(phase, status) = phase != nil && phase != "" ? phase : status == "failed" || status == "skipped" ? status : status == "ok" ? "legacy" : "unconfirmed"
+func runWord(phase, status) = runPhase(phase, status) == "accepted" ? l10n("Overview.RunAccepted") : runPhase(phase, status) == "running" ? l10n("Overview.RunRunning") : runPhase(phase, status) == "succeeded" ? l10n("Overview.RunSucceeded") : runPhase(phase, status) == "failed" ? l10n("Overview.RunFailed") : runPhase(phase, status) == "skipped" ? l10n("Overview.RunSkipped") : runPhase(phase, status) == "legacy" ? l10n("Overview.RunRan") : l10n("Overview.RunUnconfirmed")
+func lastMoment(t) = secs(t.last_phase_at) > 0 ? secs(t.last_phase_at) : secs(t.last_run)
+func agenda() = sortBy(map(filter(today.meetings ?? [], m => secs(m.start) > 0 && ymd(secs(m.start)) == ymd(now)), m => ["key": "meeting:\(m.start):\(m.title)", "kind": "meeting", "title": m.title ?? "", "at": secs(m.start), "end": secs(m.end), "note": ""])
+    + map(filter(todos, t => openTodo(t) && dueOf(t) == "today"), t => ["key": "todo:\(t.id)", "kind": "todo", "title": t.title ?? "", "at": (t.due_at ?? "") != "" ? secs(t.due_at) : -1, "id": t.id, "note": ""])
+    + map(filter(tasks, t => t.repeat != "interval" && lastMoment(t) > 0 && ymd(lastMoment(t)) == ymd(now)), t => ["key": "ran:\(t.id)", "kind": "routine", "title": t.title ?? "", "at": lastMoment(t), "note": runWord(t.last_phase, t.last_status ?? ""), "failed": runPhase(t.last_phase, t.last_status ?? "") == "failed"])
+    + map(filter(tasks, t => t.repeat != "interval" && t.enabled != false && secs(t.next_run) > now && ymd(secs(t.next_run)) == ymd(now)), t => ["key": "next:\(t.id)", "kind": "routine", "title": t.title ?? "", "at": secs(t.next_run), "note": ""]), r => r.at)
+func meetingCount() = count(filter(agenda(), r => r.kind == "meeting"))
+// the page's sentence: each part's number in its colour (the template's {0} split around a marker)
+func headPart(key, n, tone) = [["text": first(split(l10n(key, "¦"), "¦")) ?? ""], ["text": "\(n)", "color": tone], ["text": last(split(l10n(key, "¦"), "¦")) ?? ""]]
+func headParts() = filter([doneCount() > 0 ? headPart("Overview.HeadDone", doneCount(), cGreen) : [], meetingCount() > 0 ? headPart("Overview.HeadMeetings", meetingCount(), cAccent) : [], count(follow()) > 0 ? headPart("Overview.HeadFollow", count(follow()), cAttention) : []], p => count(p) > 0)
+func headline() = count(headParts()) == 0 ? [["text": l10n("Overview.HeadQuiet")]] : reduce(headParts(), [], (acc, p, i) => acc + (i > 0 ? [["text": l10n("Overview.HeadSeparator")]] : []) + p)
+func nowAt() = findIndex(agenda(), r => r.at > now)
+func agendaIcon(k) = k == "meeting" ? "video" : k == "todo" ? "checkmark.square" : "clock"
+
+// ── computers (MorningSystem Computers, charts/fleet-cpu.ts) ──
+func metricOf(id) = first(filter(metrics, x => x.machine_id == id))
+func pct(u, t) = u != nil && t != nil && t > 0 ? round(u / t * 100) : -1
+func loadTone(v) = v >= 90 ? cRed : v >= 75 ? cOrange : cInk
+func online() = filter(machines, m => m.online == true)
+func offlineText(m) = contains(lower(m.error ?? ""), "timeout") || contains(lower(m.error ?? ""), "timed out") ? l10n("Overview.Timeout") : (m.error ?? "") != "" && count(m.error ?? "") <= 24 ? m.error : l10n("Overview.Offline")
+func cpuOf(id) = first(filter(cpuDays, d => d.id == id))?.points ?? []
+// 48 slots of 30 minutes: each the mean of its share of the samples (fleet-cpu.ts resampleFleetCpu)
+func slotOf(pts, i) = slice(pts, floor(i * count(pts) / 48), max(floor(i * count(pts) / 48) + 1, floor((i + 1) * count(pts) / 48)))
+func resample(pts) = map(range(48), i => ["cpu": round(sum(slotOf(pts, i), p => min(100, max(0, p.cpu ?? 0))) / max(1, count(slotOf(pts, i)))), "t": sum(slotOf(pts, i), p => p.t ?? 0) / max(1, count(slotOf(pts, i)))])
+func fleet() = map(slice(filter(online(), m => count(cpuOf(m.id)) >= 2), 0, 10), (m, i) => ["id": m.id, "name": m.name ?? m.id, "color": [cAccent, cTeal, cChartGreen, cAmber, cOrange, cRed, cIndigo, cPurple, cPink, cInk3][i], "slots": resample(cpuOf(m.id))])
+let cpuW = 228
+let cpuH = 142
+func cpuX(i) = i / 47 * cpuW
+func cpuY(v) = 6 + (100 - v) / 100 * cpuH
+func cpuPath(slots) = "M" + join(map(slots, (s, i) => "\(fixed(cpuX(i), 1)) \(fixed(cpuY(s.cpu), 1))"), " L") + " M\(cpuW) 154"
+func cpuLabel(i) = first(fleet())?.slots[i]?.t > 0 ? hm(first(fleet()).slots[i].t) : ""
+// a row's day of CPU as a filled line, 150 by 28 drawn in its frame (MorningSystem DayLine)
+func dayPts(id) = map(cpuOf(id), p => min(100, max(0, p.cpu ?? 0)))
+func dayLine(id, w) = count(dayPts(id)) < 2 ? "" : "M" + join(map(dayPts(id), (v, i) => "\(fixed(i * w / (count(dayPts(id)) - 1), 1)) \(fixed(28 - v * 28 / 100, 1))"), " L")
+func dayArea(id, w) = dayLine(id, w) == "" ? "" : "M0 28 L" + substring(dayLine(id, w), 1) + " L\(w) 28 Z"
+
+// ── tokens (MorningSystem Tokens, charts/token-week.ts) ──
+func dayTotal(d) = (d.in ?? 0) + (d.out ?? 0) + (d.cache_write ?? 0) + (d.cache_read ?? 0)
+func dayRow(date) = first(filter(days, d => d.date == date))
+func weekDates() = map(range(7), i => ymd(now - (7 - i) * 86400))
+func week() = map(weekDates(), date => ["date": date, "label": replace(substring(date, 5), "-", "/"), "row": dayRow(date) ?? [:], "total": dayTotal(dayRow(date) ?? [:])])
+func yesterdayTotal() = last(week())?.total ?? 0
+func weekAverage() = sum(slice(week(), 0, 6), d => d.total) / 6
+func weekChange() = weekAverage() > 0 ? round((yesterdayTotal() - weekAverage()) / weekAverage() * 100) : 0
+func tok(n) = n < 1000 ? "\(round(n))" : n < 999500 ? fmt3(n / 1000) + "K" : n < 999500000 ? fmt3(n / 1000000) + "M" : n < 999500000000 ? fmt3(n / 1000000000) + "B" : fmt3(n / 1000000000000) + "T"
+func fmt3(x) = formatNumber(x, x >= 100 ? 0 : x >= 10 ? 1 : 2)
+func axisTok(n) = n < 1000 ? "\(round(n))" : n < 1000000 ? "\(round(n / 1000))K" : n < 1000000000 ? "\(round(n / 1000000))M" : "\(round(n / 1000000000))B"
+func niceStep(m) = m <= 0 ? 1 : (m / 3 <= pow(10, floor(log10(m / 3))) ? 1 : m / 3 <= 2 * pow(10, floor(log10(m / 3))) ? 2 : m / 3 <= 5 * pow(10, floor(log10(m / 3))) ? 5 : 10) * pow(10, floor(log10(m / 3)))
+func log10(x) = x <= 1 ? 0 : count(str(floor(x))) - 1
+let barH = 142
+let barPitch = 33.3
+func tokenTop() = max(1, ceil(max(1, reduce(week(), 0, (a, d) => max(a, d.total))) / niceStep(reduce(week(), 0, (a, d) => max(a, d.total)))) * niceStep(reduce(week(), 0, (a, d) => max(a, d.total))))
+func barPart(v) = v / tokenTop() * barH
+func kinds() = [["key": "in", "name": l10n("Overview.KindIn"), "color": cAccent], ["key": "out", "name": l10n("Overview.KindOut"), "color": cMint], ["key": "cache_write", "name": l10n("Overview.KindCacheWrite"), "color": cPurple], ["key": "cache_read", "name": l10n("Overview.KindCacheRead"), "color": cPink]]
+func partOf(d, key) = key == "in" ? (d.row.in ?? 0) : key == "out" ? (d.row.out ?? 0) : key == "cache_write" ? (d.row.cache_write ?? 0) : (d.row.cache_read ?? 0)
+func below(d, key) = key == "in" ? 0 : key == "out" ? (d.row.in ?? 0) : key == "cache_write" ? (d.row.in ?? 0) + (d.row.out ?? 0) : (d.row.in ?? 0) + (d.row.out ?? 0) + (d.row.cache_write ?? 0)
+func parts() = slice(partsBy == "models" ? (dayParts.models ?? []) : (dayParts.machines ?? []), 0, 3)
+func partsTotal() = dayTotal(dayParts.total ?? [:])
+// quotas (lib/usage-windows.ts liveAccounts, tightestRemaining, remainingTone): green from 20 left, orange from 5, red below
+func liveWindows(a) = filter(a.windows ?? [], w => secs(w.resets_at) <= 0 || secs(w.resets_at) > now)
+func liveAccounts() = slice(filter(accounts, a => (secs(a.sampled_at) <= 0 || now - secs(a.sampled_at) <= 259200) && count(liveWindows(a)) > 0), 0, 3)
+func leftOf(w) = max(0, min(100, 100 - (w.used_percent ?? 0)))
+func tightest(a) = reduce(liveWindows(a), 100, (m, w) => min(m, leftOf(w)))
+func quotaTone(v) = v < 5 ? cRed : v < 20 ? cOrange : cInk2
+func quotaFill(v) = v < 5 ? cRed : v < 20 ? cOrange : cInk3
+func resetsAt(a) = first(sort(filter(map(liveWindows(a), w => secs(w.resets_at)), x => x > 0)))
+
+// ── knowledge ──
+func kbIcon(k) = k == "projects" ? "square.stack.3d.up" : k == "topics" ? "lightbulb" : k == "chats" ? "bubble.left" : k == "people" ? "person" : k == "docs" ? "book" : k == "meetings" ? "video" : k == "events" ? "calendar" : "book"
+func bytes(b) = b < 1024 ? "\(b) B" : b < 1048576 ? "\(fixed(b / 1024, b < 10240 ? 1 : 0)) KB" : b < 1073741824 ? "\(fixed(b / 1048576, b < 10485760 ? 1 : 0)) MB" : "\(fixed(b / 1073741824, b < 10737418240 ? 1 : 0)) GB"
+func kbFooter() = join(filter([kbStats.entries?.total != nil ? l10n("Overview.KbTotal", kbStats.entries.total) : "", kbStats.disk?.bytes != nil ? bytes(kbStats.disk.bytes) : "", secs(kbStats.search_index?.updated_at) > 0 ? l10n("Overview.KbIndexed", ago(secs(kbStats.search_index.updated_at))) : ""], x => x != ""), " · ")
+
+// ── Persona running (MorningSystem PersonaRunning) ──
+func lastFailed(t) = runPhase(t.last_phase, t.last_status ?? "") == "failed"
+func shownRoutines() = slice(sortBy(sortBy(filter(tasks, t => t.enabled != false || t.facts != nil), t => 0 - lastMoment(t)), t => t.facts != nil ? 0 : 1), 0, 5)
+func lastText(t) = lastMoment(t) <= 0 ? "" : l10n("Overview.Last", dayLabel(lastMoment(t)) + " " + hm(lastMoment(t)), runWord(t.last_phase, t.last_status ?? ""))
+func nextTextOf(t) = t.enabled == false ? l10n("Overview.Off") : secs(t.next_run) <= 0 ? "" : l10n("Overview.Next", dayLabel(secs(t.next_run)) + " " + hm(secs(t.next_run)), until(secs(t.next_run)))
+func routineIcon(t) = lastFailed(t) ? "xmark" : t.last_phase == "succeeded" ? "checkmark" : "clock"
+func problemExtensions() = filter(extensions, e => e.enabled != false && ((e.problem ?? "") != "" || e.status == "error" || e.health == "error"))
+func fineExtensions() = count(filter(extensions, e => e.enabled != false)) - count(problemExtensions())
 
 on appear() {
     try {
@@ -46,10 +234,133 @@ on appear() {
     } catch err {
         error = str(err)
     }
+    try {
+        let t = await hub.get("/api/v1/todos")
+        todos = t.todos ?? []
+    } catch err { todos = [] }
+    try {
+        let s = await hub.get("/api/v1/sessions")
+        sessions = s.sessions ?? []
+    } catch err { sessions = [] }
+    try {
+        let rt = await hub.get("/api/v1/assistant/tasks")
+        tasks = rt.tasks ?? []
+    } catch err { tasks = [] }
+    tasksLoaded = true
+    // the briefing routines (facts) write their brief into their own chat; the newest of the last day is since yesterday
+    var newest = [:]
+    var newestAt = 0
+    for conversation in slice(unique(filter(map(sortBy(filter(tasks, t => t.facts != nil), t => 0 - lastMoment(t)), t => t.session_id ?? t.run_session_id ?? ""), c => c != "")), 0, 2) {
+        try {
+            let f = await hub.get("/api/v1/assistant/conversations/\(seg(conversation))/feed?tail=60&plans=ref")
+            for it in filter(f.items ?? [], x => x.kind == "brief" && x.body != nil && now - secs(x.at) <= 86400) {
+                if secs(it.at) > newestAt {
+                    newest = it.body
+                    newestAt = secs(it.at)
+                }
+            }
+        } catch err { }
+    }
+    brief = newest
+    // the main chat's Today card (meetings, done and failed), made on the first ask of the day as the web does
+    try {
+        let a = await hub.get("/api/v1/assistant")
+        if (a.main ?? "") != "" && todayAsked != ymd(now) {
+            todayAsked = ymd(now)
+            let card = await hub.post("/api/v1/assistant/conversations/\(seg(a.main))/today", [:])
+            today = card.item?.body?.date == ymd(now) ? card.item.body : [:]
+        }
+    } catch err { todayAsked = "" }
+    try {
+        let ms = await hub.get("/api/v1/machines")
+        machines = ms.machines ?? []
+    } catch err { machines = [] }
+    try {
+        let mt = await hub.get("/api/v1/metrics")
+        metrics = mt.machines ?? []
+    } catch err { metrics = [] }
+    var fleetDays = []
+    for m in slice(filter(machines, m => m.online == true), 0, 10) {
+        try {
+            let d = await hub.get("/api/v1/machines/\(seg(m.id))/metrics?range=24h")
+            fleetDays = fleetDays + [["id": m.id, "points": filter(d.metrics?.points ?? [], p => p.gap != true && p.cpu != nil)]]
+        } catch err { }
+    }
+    cpuDays = fleetDays
+    try {
+        let u = await hub.get("/api/v1/usage/days?days=8")
+        days = u.usage?.days ?? u.days ?? []
+    } catch err { days = [] }
+    daysLoaded = true
+    try {
+        let w = await hub.get("/api/v1/usage/windows")
+        accounts = w.accounts ?? []
+    } catch err { accounts = [] }
+    try {
+        let p = await hub.get("/api/v1/usage/day")
+        dayParts = p.usage ?? [:]
+    } catch err { dayParts = [:] }
+    try {
+        let ks = await hub.get("/api/v1/kb/stats")
+        kbStats = ks
+    } catch err { kbStats = [:] }
+    var recent = []
+    for kind in ["projects", "topics", "chats", "people", "docs", "meetings", "events"] {
+        try {
+            let l = await hub.get("/api/v1/kb/\(kind)")
+            recent = recent + map(filter(l.items ?? [], e => secs(e.updated) > 0 && secs(e.updated) >= now - 86400), e => mergeRecord(e, ["kind": e.kind ?? kind]))
+        } catch err { }
+    }
+    kbRecent = sortBy(recent, e => 0 - secs(e.updated))
+    kbLoaded = true
+    try {
+        let x = await hub.get("/api/v1/extensions")
+        extensions = x.extensions ?? x.items ?? []
+    } catch err { extensions = [] }
+    try {
+        let hu = await hub.get("/api/v1/hub/update")
+        hubUpdate = hu
+    } catch err { hubUpdate = [:] }
+}
+
+on reloadCards() {
+    try {
+        let r = await hub.get("/api/v1/interactions")
+        cards = filter(r.interactions ?? [], c => c.mirror_of == nil && !supervisorHeld(c))
+        error = ""
+    } catch err {
+        error = str(err)
+    }
+}
+
+on reloadTodos() {
+    try {
+        let t = await hub.get("/api/v1/todos")
+        todos = t.todos ?? []
+    } catch err { }
+}
+
+on reloadMachines() {
+    try {
+        let ms = await hub.get("/api/v1/machines")
+        machines = ms.machines ?? []
+        let mt = await hub.get("/api/v1/metrics")
+        metrics = mt.machines ?? []
+    } catch err { }
+}
+
+on reloadTasks() {
+    try {
+        let rt = await hub.get("/api/v1/assistant/tasks")
+        tasks = rt.tasks ?? []
+    } catch err { }
 }
 
 on hubEvent(type, event) {
-    if type == "interaction" || type == "interaction_resolved" || type == "interactions" { emit("appear") }
+    if type == "interaction" || type == "interaction_resolved" || type == "interactions" { emit("reloadCards") }
+    if type == "todos" || type == "todo" || type == "todo_changed" { emit("reloadTodos") }
+    if type == "machines" || type == "machine" { emit("reloadMachines") }
+    if type == "assistant_schedule" { emit("reloadTasks") }
 }
 
 exclusive on resolve(id, allow) {
@@ -95,81 +406,436 @@ on questionBodyLink(url) {
     }
 }
 
-Page(title: l10n("Nav.NeedsYou"), subtitle: count(cards) > 0 ? l10n("Home.Waiting", count(cards)) : "") {
-    slot actions { Button(l10n("Action.Refresh")) { emit("appear") }.id("refresh") }
-    if error != "" { ErrorBanner(text: l10n("Error.\(error)")).id("error") }
-    if count(cards) == 0 && error == "" {
-        EmptyState(text: l10n("Home.Empty")).id("empty")
-    } else {
-        ScrollView {
-            List(spacing: 8) {
-                for c in cards key c.id {
-                    Card {
-                        VStack(spacing: 8, alignment: .leading) {
-                            HStack(spacing: 8) {
-                                Pill(text: kindTitle(c.kind), tone: c.kind == "permission" ? "orange" : "accent")
-                                Text(c.session_title ?? c.task_title ?? "").font(.headline).lineLimit(1).grow()
-                                Button(l10n("Common.Open")) {
-                                    if hasQuestionBody(c) {
-                                        app.openWeb("/requests/\(seg(c.id))")
-                                    } else {
-                                        app.open("/s/\(seg(c.machine_id))/\(seg(c.session_id))")
-                                    }
-                                }.id("open-\(c.id)")
+// A section's head (overview/MorningParts.tsx Rule): its title, a count in the section's colour, a rule running to
+// the right and a link at the end.
+component Rule(title, countText = "", tone = cInk3, link = "", target = "") {
+    HStack(spacing: 10) {
+        Text(title).font(size: 12.5, weight: .semibold).color(cInk2).lineLimit(1)
+        if countText != "" { Text(countText).font(size: 12.5, weight: .semibold).color(tone).monospaced("digits").lineLimit(1) }
+        Rect().fill(cLine).frame(height: 1).grow()
+        if link != "" {
+            HStack(spacing: 4) {
+                Text(link).font(size: 12.5).color(cInk3).lineLimit(1)
+                Image("arrow.right").frame(width: 10, height: 10).color(cInk3)
+            }.onTap { app.open(target) }.accessibilityLabel(link)
+        }
+    }.frame(height: 19).fillWidth().margin(bottom: 12)
+}
+
+// What a section says when it has nothing: one quiet line where its rows would be.
+component Quiet(text) {
+    Text(text).font(size: 13).color(cInk3).frame(height: 28).fillWidth()
+}
+
+component TinyButton(title, primary = false) {
+    Button { Text(title).font(size: 12, weight: .medium).color(primary ? cPage : cInk).lineLimit(1) }
+        .padding(h: 10).frame(height: 26).background(primary ? cInk : cSurface).border(primary ? cInk : cLine, 1).cornerRadius(8).accessibilityLabel(title)
+}
+
+component NeedsRow(title, pill, detail = "", pillText = "") {
+    VStack(spacing: 0, alignment: .leading) {
+        HStack(spacing: 10, alignment: .top) {
+            ZStack { Circle().fill(cNeeds).frame(width: 7, height: 7) }.frame(width: 16, height: 18)
+            VStack(spacing: 2, alignment: .leading) {
+                HStack(spacing: 6) {
+                    Text(title).font(size: 13, weight: .medium).color(cInk).lineLimit(1)
+                    if pill != "" {
+                        Text(pill).font(size: 11, weight: .medium).color(cInk2).lineLimit(1).padding(h: 6).frame(height: 18).border(cLine, 1).cornerRadius(9)
+                    }
+                }
+                if detail != "" { Text(detail).font(size: 12).color(cInk2).lineLimit(1) }
+            }.grow()
+            Text(pillText != "" ? pillText : l10n("Overview.NeedsYou")).font(size: 11, weight: .medium).color(cNeedsInk).lineLimit(1).padding(h: 6).frame(height: 20).background(cField).cornerRadius(10)
+        }.padding(h: 12, top: 10, bottom: 6).fillWidth()
+        content
+    }.background(cSurface).cornerRadius(14).shadow(radius: 2, color: "#000000", y: 1, opacity: 0.06).fillWidth()
+}
+
+// where now is in today's list: the time in red, a dot and a red line
+component NowLine() {
+    HStack(spacing: 8) {
+        Text(hm(now)).font(size: 11.5, weight: .semibold).monospaced().color(cRed).lineLimit(1).frame(width: 48)
+        Circle().fill(cRed).frame(width: 6, height: 6)
+        Rect().fill(cRed).frame(height: 1).grow()
+    }.frame(height: 21).fillWidth().accessibilityLabel(l10n("Overview.Now")).id("now-line")
+}
+
+component OverviewFrame() {
+    VStack(spacing: 0, alignment: .leading) {
+        VStack(spacing: 0, alignment: .leading) { content }
+            .background(cPage).cornerRadius(14).border(cLine, 1).clip().fillWidth().fillHeight()
+    }.padding(top: 6, trailing: 6, bottom: 6).background(cCanvas).fillWidth().fillHeight()
+}
+
+OverviewFrame {
+    ZStack(alignment: .topLeading) {
+        // the page's light takes the colour of what matters most this morning: something to see to, else all calm
+        ZStack {
+            Rect().gradient(colors: [color(failedCount() > 0 || count(currentDecisions()) > 0 || count(filter(follow(), r => pressing(r))) > 0 ? cAttention : cGreen, opacity: 0.12), color(cPage, opacity: 0)], stops: [0, 1], type: "radial").frame(width: 1440, height: 518)
+        }.frame(width: 1, height: 1).offset(x: -648, y: -323).hitThrough()
+        VStack(spacing: 0, alignment: .leading) {
+            HStack(spacing: 8) {
+                Spacer()
+                HStack(spacing: 6) {
+                    Image("bell").frame(width: 14, height: 14).color(cInk2)
+                    Text(l10n("Overview.Notifications")).font(size: 12, weight: .medium).color(cInk2).lineLimit(1)
+                }.padding(h: 10).frame(height: 32).background(cField).cornerRadius(8).hoverColor(cHover)
+                    .onTap { app.open("/inbox?view=history") }.accessibilityLabel(l10n("Overview.Notifications")).id("notifications")
+                IconButton(symbol: "arrow.clockwise", label: l10n("Action.Refresh")).onTap { emit("appear") }.id("refresh")
+            }.padding(h: 16).frame(height: 56).fillWidth().margin(top: 1)
+            ScrollView {
+                VStack(spacing: 0, alignment: .leading) {
+                    // the page's sentence: what got done since yesterday, today's meetings and what to follow up
+                    Text(greeting() + " · " + dateLine()).font(size: 13).color(cInk3).lineLimit(1).frame(height: 20).id("greeting")
+                    Text(spans: headline()).font(size: 24, weight: .semibold).color(cInk).lineLimit(2).margin(top: 8).id("headline")
+                    if failedCount() > 0 || needsCount() > 0 {
+                        HStack(spacing: 20) {
+                            if failedCount() > 0 {
+                                HStack(spacing: 6) {
+                                    Image("xmark").frame(width: 11, height: 11).color(cRed)
+                                    Text(l10n("Overview.Failed", failedCount())).font(size: 13).color(cInk2).lineLimit(1)
+                                }.id("failed")
                             }
-                            if c.kind == "permission" {
-                                Text(c.tool_name ?? "").font(.callout).color(.secondary)
-                                Text(c.summary ?? "").selectable().lineLimit(6)
-                                if quickPermission(c) {
-                                    HStack(spacing: 8) {
-                                        Button(l10n("Card.Allow")) { emit("resolve", c.id, true) }.disabled(busy == c.id).id("allow-\(c.id)")
-                                        Button(l10n("Card.Deny")) { emit("resolve", c.id, false) }.disabled(busy == c.id).id("deny-\(c.id)")
-                                        Spacer()
-                                    }
+                            if needsCount() > 0 {
+                                HStack(spacing: 6) {
+                                    Circle().fill(cNeeds).frame(width: 6, height: 6)
+                                    Text(l10n("Overview.Needs", needsCount())).font(size: 13).color(cInk2).lineLimit(1)
+                                    Image("arrow.right").frame(width: 10, height: 10).color(cInk2)
+                                }.onTap { app.open("/") }.id("needs")
+                            }
+                        }.frame(height: 20).margin(top: 13)
+                    }
+                    HStack(spacing: 0, alignment: .top) {
+                        VStack(spacing: 40, alignment: .leading) {
+                            // Needs you: the pending cards, answered here, then the owner's to-do decisions
+                            VStack(spacing: 0, alignment: .leading) {
+                                Rule(title: l10n("Overview.NeedsYou"), countText: needsCount() > 0 ? "\(needsCount())" : "", tone: cNeedsInk, link: l10n("Overview.FollowAll"), target: "/todos").id("needs-rule")
+                                if error != "" { ErrorBanner(text: l10n("Error.\(error)")).id("error") }
+                                if count(cards) == 0 && count(decisions()) == 0 && error == "" {
+                                    Quiet(text: l10n("Home.Empty")).id("empty")
                                 }
-                            } else if hasQuestionBody(c) {
-                                for q, i in slice(c.questions, 0, 12) key i {
-                                    VStack(spacing: 4, alignment: .leading) {
-                                        Text(q.question).font(.headline).selectable()
-                                        if trim(questionBody(q)) != "" {
-                                            if canExpandBody(questionBody(q)) {
-                                                Button(l10n(expandedBody == "\(c.id):\(i)" ? "Home.ShowLess" : "Home.ShowFull")) {
-                                                    emit("toggleBody", "\(c.id):\(i)")
-                                                }.background(.clear).color(.accent).id("body-toggle-\(c.id)-\(i)")
-                                            }
-                                            if usesInlineMarkdown(q) {
-                                                Text(visibleBody(questionBody(q), expandedBody == "\(c.id):\(i)")).font(.body).markdown(.rich)
-                                                    .lineLimit(expandedBody == "\(c.id):\(i)" || !canExpandBody(questionBody(q)) ? 0 : 5)
-                                                    .accessibilityRole(canExpandBody(questionBody(q)) && expandedBody != "\(c.id):\(i)" ? "none" : "")
-                                                    .onLink {
-                                                        if !canExpandBody(questionBody(q)) || expandedBody == "\(c.id):\(i)" {
-                                                            emit("questionBodyLink", url)
+                                VStack(spacing: 6, alignment: .leading) {
+                                    for c in slice(cards, 0, 40) key c.id {
+                                        NeedsRow(title: c.session_title ?? c.task_title ?? "", pill: kindTitle(c.kind), detail: hasQuestionBody(c) || quickQuestion(c) ? "" : cardDetail(c)) {
+                                            VStack(spacing: 6, alignment: .leading) {
+                                                if hasQuestionBody(c) {
+                                                    for q, i in slice(c.questions, 0, 12) key i {
+                                                        VStack(spacing: 4, alignment: .leading) {
+                                                            Text(q.question).font(size: 13, weight: .medium).color(cInk).selectable()
+                                                            if trim(questionBody(q)) != "" {
+                                                                if canExpandBody(questionBody(q)) {
+                                                                    Button(l10n(expandedBody == "\(c.id):\(i)" ? "Home.ShowLess" : "Home.ShowFull")) {
+                                                                        emit("toggleBody", "\(c.id):\(i)")
+                                                                    }.background(.clear).color(.accent).id("body-toggle-\(c.id)-\(i)")
+                                                                }
+                                                                if usesInlineMarkdown(q) {
+                                                                    Text(visibleBody(questionBody(q), expandedBody == "\(c.id):\(i)")).font(size: 12.5).color(cInk2).markdown(.rich)
+                                                                        .lineLimit(expandedBody == "\(c.id):\(i)" || !canExpandBody(questionBody(q)) ? 0 : 5)
+                                                                        .accessibilityRole(canExpandBody(questionBody(q)) && expandedBody != "\(c.id):\(i)" ? "none" : "")
+                                                                        .onLink {
+                                                                            if !canExpandBody(questionBody(q)) || expandedBody == "\(c.id):\(i)" {
+                                                                                emit("questionBodyLink", url)
+                                                                            }
+                                                                        }.id("body-\(c.id)-\(i)")
+                                                                } else {
+                                                                    Text(visibleBody(questionBody(q), expandedBody == "\(c.id):\(i)")).font(size: 12.5).color(cInk2).selectable()
+                                                                        .lineLimit(expandedBody == "\(c.id):\(i)" || !canExpandBody(questionBody(q)) ? 0 : 5)
+                                                                        .id("body-\(c.id)-\(i)")
+                                                                }
+                                                            }
                                                         }
-                                                    }.id("body-\(c.id)-\(i)")
-                                            } else {
-                                                Text(visibleBody(questionBody(q), expandedBody == "\(c.id):\(i)")).font(.body).selectable()
-                                                    .lineLimit(expandedBody == "\(c.id):\(i)" || !canExpandBody(questionBody(q)) ? 0 : 5)
-                                                    .id("body-\(c.id)-\(i)")
+                                                    }
+                                                } else if quickQuestion(c) {
+                                                    Text(firstQuestion(c).question ?? "").font(size: 12.5).color(cInk2).selectable().lineLimit(3)
+                                                }
+                                                Wrap(spacing: 6) {
+                                                    if quickPermission(c) {
+                                                        TinyButton(title: l10n("Card.Allow"), primary: true).onTap { emit("resolve", c.id, true) }.disabled(busy == c.id).id("allow-\(c.id)")
+                                                        TinyButton(title: l10n("Card.Deny")).onTap { emit("resolve", c.id, false) }.disabled(busy == c.id).id("deny-\(c.id)")
+                                                    }
+                                                    if quickQuestion(c) {
+                                                        for o, i in slice(firstQuestion(c).options ?? [], 0, 12) key i {
+                                                            TinyButton(title: o.label ?? str(o)).onTap {
+                                                                emit("choose", c.id, c.created_at ?? "", firstQuestion(c).question ?? "", o.label ?? str(o))
+                                                            }.disabled(busy == c.id).id("option-\(c.id)-\(i)")
+                                                        }
+                                                    }
+                                                    QuietButton(title: l10n("Common.Open")).frame(height: 26).onTap {
+                                                        if hasQuestionBody(c) {
+                                                            app.openWeb("/requests/\(seg(c.id))")
+                                                        } else {
+                                                            app.open("/s/\(seg(c.machine_id))/\(seg(c.session_id))")
+                                                        }
+                                                    }.id("open-\(c.id)")
+                                                }
+                                            }.padding(leading: 38, trailing: 12, bottom: 10).fillWidth()
+                                        }.id("card-\(c.id)")
+                                    }
+                                    for t in slice(decisions(), 0, 20) key t.id {
+                                        NeedsRow(title: t.title ?? "", pill: t.effective_direction_name ?? "", detail: decisionDetail(t), pillText: l10n("Overview.DecisionPill")) {
+                                            HStack(spacing: 6) {
+                                                TinyButton(title: l10n("Overview.Review")).onTap { app.open("/todos/\(seg(t.id))") }.id("review-\(t.id)")
+                                            }.padding(leading: 38, trailing: 12, bottom: 10).fillWidth()
+                                        }.opacity(stale(t) ? 0.7 : 1).id("decision-\(t.id)")
+                                    }
+                                }.fillWidth().id("cards")
+                            }.fillWidth().id("needs-you")
+                            // since yesterday: a time, a tick or a cross on a thread, the title and why one failed
+                            VStack(spacing: 0, alignment: .leading) {
+                                Rule(title: l10n("Overview.Yesterday"), link: hasBrief() ? l10n("Overview.FromBrief") : "", target: "/routines")
+                                if count(recap()) == 0 {
+                                    Quiet(text: l10n("Overview.YesterdayEmpty"))
+                                }
+                                for r, i in slice(recap(), 0, 12) key r.key {
+                                    HStack(spacing: 8, alignment: .top) {
+                                        Text(r.at > 0 ? hm(r.at) : "").font(size: 12).monospaced().color(cInk3).frame(width: 48, height: 22)
+                                        VStack(spacing: 0) {
+                                            Image(r.ok ? "checkmark" : "xmark").frame(width: 11, height: 11).color(r.ok ? cGreen : cRed).margin(top: 5)
+                                            if i < min(12, count(recap())) - 1 { Rect().fill(cLine).frame(width: 1).grow().margin(top: 4) }
+                                        }.frame(width: 20).fillHeight()
+                                        VStack(spacing: 2, alignment: .leading) {
+                                            Text(r.title).font(size: 14.5, weight: .semibold).color(r.ok ? cInk : cRed).lineLimit(1).frame(height: 22)
+                                            if r.why != "" { Text(r.why).font(size: 13).color(cInk2).lineLimit(1) }
+                                        }.padding(bottom: i < min(12, count(recap())) - 1 ? 16 : 0).grow()
+                                    }.fillWidth().onTap { if r.ok { app.open("/todos/\(seg(r.id))") } else { app.open(r.kind == "routine" ? "/routines" : "/todos") } }.id("recap-\(r.key)")
+                                }
+                            }.fillWidth().id("yesterday")
+                            // what to follow up: the to-do, where it stands, when it is due
+                            VStack(spacing: 0, alignment: .leading) {
+                                Rule(title: l10n("Overview.Follow"), countText: count(follow()) > 0 ? "\(count(follow()))" : "", tone: cAttention, link: l10n("Overview.FollowAll"), target: "/todos")
+                                if count(follow()) == 0 { Quiet(text: l10n("Overview.FollowEmpty")) }
+                                for r in slice(follow(), 0, 6) key r.todo.id {
+                                    HStack(spacing: 12) {
+                                        Rect().fill(pressing(r) ? cAttention : color(cAttention, opacity: 0)).cornerRadius(1).frame(width: 2, height: 41)
+                                        VStack(spacing: 0, alignment: .leading) {
+                                            Text(r.todo.title ?? "").font(size: 14.5, weight: .medium).color(cInk).lineLimit(1).frame(height: 21.75)
+                                            Text(statusWord(r.status)).font(size: 12.5).color(cInk3).lineLimit(1).frame(height: 18.75)
+                                        }.grow()
+                                        if dueWord(r) != "" { Text(dueWord(r)).font(size: 12, weight: .semibold).color(dueTone(r)).lineLimit(1) }
+                                    }.padding(v: 10).fillWidth().border(cLine, top: 1).onTap { app.open("/todos/\(seg(r.todo.id))") }.id("follow-\(r.todo.id)")
+                                }
+                                if moreOverdue() > 0 {
+                                    HStack(spacing: 4) {
+                                        Text(l10n("Overview.MoreOverdue", moreOverdue())).font(size: 12.5).color(cInk2)
+                                        Image("chevron.right").frame(width: 9, height: 9).color(cInk3)
+                                    }.padding(v: 10).fillWidth().border(cLine, top: 1).onTap { app.open("/todos") }.id("more-overdue")
+                                }
+                            }.fillWidth().id("follow")
+                            // today by the clock: all-day to-dos first, a line where now is; what is past is grey
+                            VStack(spacing: 0, alignment: .leading) {
+                                Rule(title: l10n("Overview.Today"))
+                                if count(agenda()) == 0 { Quiet(text: l10n("Overview.TodayEmpty")) }
+                                for r, i in slice(agenda(), 0, 30) key r.key {
+                                    if i == nowAt() { NowLine() }
+                                    HStack(spacing: 8) {
+                                        Text(r.at > 0 ? hm(r.at) : l10n("Overview.AllDay")).font(size: 12).monospaced().color(cInk3).lineLimit(1).frame(width: 48)
+                                        ZStack { Image(agendaIcon(r.kind)).frame(width: 13, height: 13).color(r.kind == "meeting" ? cAccent : cInk3) }.frame(width: 20, height: 20)
+                                        Text(r.title).font(size: 14.5, weight: .medium).color(r.at > 0 && r.at <= now ? cInk3 : cInk).lineLimit(1).grow()
+                                        if r.note != "" || (r.kind == "meeting" && r.end > 0) {
+                                            Text(r.note != "" ? r.note : l10n("Overview.MeetingUntil", hm(r.end))).font(size: 12).color(r.failed == true ? cRed : cInk3).lineLimit(1)
+                                        }
+                                    }.frame(height: 33.75).fillWidth().onTap { if r.kind == "todo" { app.open("/todos/\(seg(r.id))") } else if r.kind == "routine" { app.open("/routines") } }.id("agenda-\(r.key)")
+                                }
+                                if count(agenda()) > 0 && nowAt() < 0 { NowLine() }
+                            }.fillWidth().id("today")
+                        }.grow()
+                        VStack(spacing: 40, alignment: .leading) {
+                            if count(machines) > 0 {
+                                VStack(spacing: 0, alignment: .leading) {
+                                    Rule(title: l10n("Overview.Computers"), countText: "\(count(online()))/\(count(machines))", link: l10n("Overview.Monitor"), target: "/machines")
+                                    if count(fleet()) > 0 {
+                                        HStack(spacing: 6) {
+                                            Text(l10n("Overview.CpuDay")).font(size: 12.5, weight: .medium).color(cInk2).lineLimit(1)
+                                            Text("· %").font(size: 11.5).color(cInk3)
+                                        }.frame(height: 19).margin(top: 10)
+                                        Wrap(spacing: 12) {
+                                            for s in slice(fleet(), 0, 10) key s.id {
+                                                HStack(spacing: 5) {
+                                                    Rect().fill(s.color).cornerRadius(1).frame(width: 12, height: 2)
+                                                    Text(s.name).font(size: 11).color(cInk2).lineLimit(1)
+                                                }.frame(height: 17)
                                             }
+                                        }.margin(top: 4)
+                                        ZStack(alignment: .topLeading) {
+                                            for g in [0, 25, 50, 75, 100] key "grid-\(g)" {
+                                                Rect().fill(g == 0 ? cLineStrong : cLine).frame(width: cpuW, height: 1).margin(top: cpuY(g))
+                                                Text("\(g)").font(size: 10.5).color(cInk3).lineLimit(1).margin(top: cpuY(g) - 7, leading: cpuW + 12)
+                                            }
+                                            for s in slice(fleet(), 0, 10) key "line-\(s.id)" {
+                                                Path(cpuPath(s.slots)).border(s.color, width: 2).lineJoin("round").lineCap("round").frame(width: cpuW, height: 154)
+                                                Circle().fill(s.color).border(cSurface, width: 1.5).frame(width: 7, height: 7).margin(top: cpuY(last(s.slots).cpu) - 3.5, leading: cpuW - 3.5)
+                                            }
+                                            for i in [0, 12, 24, 36, 47] key "x-\(i)" {
+                                                Text(cpuLabel(i)).font(size: 10.5).color(cInk3).lineLimit(1).frame(width: 34).textAlign(.center).margin(top: 151, leading: max(0, min(cpuW - 34, cpuX(i) - 17)))
+                                            }
+                                        }.frame(width: 262, height: 166).margin(top: 6, bottom: 18).id("cpu-chart")
+                                    }
+                                    for m in slice(machines, 0, 20) key m.id {
+                                        HStack(spacing: 12) {
+                                            Circle().fill(m.online == true ? cGreen : cLineStrong).frame(width: 8, height: 8)
+                                            if m.online == true {
+                                                VStack(spacing: 0, alignment: .leading) {
+                                                    Text(m.name ?? m.id).font(size: 14.5, weight: .medium).color(cInk).lineLimit(1).frame(height: 22)
+                                                    Text(l10n("Overview.CpuDay")).font(size: 11.5).color(cInk3).lineLimit(1)
+                                                }.frame(width: 96)
+                                                ZStack(alignment: .topLeading) {
+                                                    if dayLine(m.id, 42) != "" {
+                                                        Path(dayArea(m.id, 42)).fill(color((metricOf(m.id)?.latest?.cpu ?? 0) >= 90 ? cRed : cAccent, opacity: 0.12)).frame(width: 42, height: 28)
+                                                        Path(dayLine(m.id, 42)).border((metricOf(m.id)?.latest?.cpu ?? 0) >= 90 ? cRed : cAccent, width: 1.5).lineJoin("round").frame(width: 42, height: 28)
+                                                    }
+                                                }.frame(height: 28).grow()
+                                                VStack(spacing: 0, alignment: .leading) {
+                                                    for v in [["l": l10n("Overview.Cpu"), "v": metricOf(m.id)?.latest?.cpu != nil ? round(metricOf(m.id).latest.cpu) : -1], ["l": l10n("Overview.Memory"), "v": pct(metricOf(m.id)?.latest?.mem_used, metricOf(m.id)?.latest?.mem_total)], ["l": l10n("Overview.Disk"), "v": pct(metricOf(m.id)?.latest?.disk_used, metricOf(m.id)?.latest?.disk_total)]] key v.l {
+                                                        HStack(spacing: 8) {
+                                                            Text(v.l).font(size: 11.5).color(cInk3).lineLimit(1)
+                                                            Spacer()
+                                                            Text(v.v < 0 ? "–" : "\(v.v)%").font(size: 11.5, weight: .semibold).monospaced().color(v.v < 0 ? cInk3 : loadTone(v.v)).lineLimit(1)
+                                                        }.frame(height: 17.4)
+                                                    }
+                                                }.frame(width: 80)
+                                            } else {
+                                                Text(m.name ?? m.id).font(size: 14.5, weight: .medium).color(cInk3).lineLimit(1).grow()
+                                                Text(offlineText(m)).font(size: 12.5).color(cInk3).lineLimit(1)
+                                            }
+                                        }.padding(v: 10).fillWidth().border(cLine, top: 1).hoverColor(cHover).onTap { app.open("/machines/\(seg(m.id))") }.id("machine-\(m.id)")
+                                    }
+                                }.fillWidth().id("computers")
+                            }
+                            // tokens: yesterday against the six days before, the seven-day stacked chart, then each account's room left
+                            VStack(spacing: 0, alignment: .leading) {
+                                Rule(title: l10n("Overview.Tokens"), link: l10n("Overview.Usage"), target: "/machines")
+                                if daysLoaded {
+                                    HStack(spacing: 10, alignment: .firstBaseline) {
+                                        Text(l10n("Overview.TokensYesterday", tok(yesterdayTotal()))).font(size: 20, weight: .semibold).color(cInk).lineLimit(1)
+                                        if abs(weekChange()) >= 5 {
+                                            Text(l10n(weekChange() > 0 ? "Overview.VsWeekUp" : "Overview.VsWeekDown", abs(weekChange()))).font(size: 12.5).color(weekChange() > 0 ? cOrange : cInk3).lineLimit(1)
+                                        }
+                                    }.frame(height: 28).id("tokens-yesterday")
+                                    if reduce(week(), 0, (a, d) => max(a, d.total)) > 0 {
+                                    Text(l10n("Overview.TokenUnit")).font(size: 11.5).color(cInk3).frame(height: 17).margin(top: 22)
+                                    Wrap(spacing: 12) {
+                                        for k in slice(kinds(), 0, 4) key k.key {
+                                            HStack(spacing: 5) {
+                                                Rect().fill(k.color).cornerRadius(2).frame(width: 8, height: 8)
+                                                Text(k.name).font(size: 11).color(cInk2).lineLimit(1)
+                                            }.frame(height: 17)
+                                        }
+                                    }.margin(top: 4)
+                                    ZStack(alignment: .topLeading) {
+                                        for g in slice(range(4), 0, 4) key "tg-\(g)" {
+                                            Rect().fill(g == 0 ? cLineStrong : cLine).frame(width: 7 * barPitch, height: 1).margin(top: 6 + barH - g * barH / 3)
+                                            Text(axisTok(g * tokenTop() / 3)).font(size: 10.5).color(cInk3).lineLimit(1).margin(top: barH - g * barH / 3 - 1, leading: 7 * barPitch + 7)
+                                        }
+                                        for d, i in slice(week(), 0, 7) key d.date {
+                                            for k in slice(kinds(), 0, 4) key "\(d.date)-\(k.key)" {
+                                                if partOf(d, k.key) > 0 {
+                                                    Rect().fill(k.color).frame(width: 20, height: max(1, barPart(partOf(d, k.key)))).margin(top: 6 + barH - barPart(below(d, k.key)) - max(1, barPart(partOf(d, k.key))), leading: i * barPitch + (barPitch - 20) / 2)
+                                                }
+                                            }
+                                            if i % 2 == 0 {
+                                                Text(d.label).font(size: 10.5).color(cInk3).lineLimit(1).frame(width: 34).textAlign(.center).margin(top: 151, leading: i * barPitch + barPitch / 2 - 17)
+                                            }
+                                        }
+                                    }.frame(width: 262, height: 166).margin(top: 6).id("token-chart")
+                                    }
+                                    if count(parts()) > 0 && partsTotal() > 0 {
+                                        HStack(spacing: 12) {
+                                            Text(l10n("Overview.ByComputer")).font(size: 12, weight: .medium).color(partsBy == "machines" ? cInk : cInk3).onTap { partsBy = "machines" }.id("by-computer")
+                                            Text(l10n("Overview.ByModel")).font(size: 12, weight: .medium).color(partsBy == "models" ? cInk : cInk3).onTap { partsBy = "models" }.id("by-model")
+                                        }.frame(height: 18).margin(top: 22, bottom: 6)
+                                        for p in slice(parts(), 0, 3) key p.key {
+                                            HStack(spacing: 10) {
+                                                Text(p.name ?? p.key).font(size: 12.5).color(cInk2).lineLimit(1).frame(width: 96)
+                                                ZStack(alignment: .leading) {
+                                                    Rect().fill(cField).cornerRadius(2).frame(height: 4).fillWidth()
+                                                    Rect().fill(cAccent).cornerRadius(2).frame(width: max(2, dayTotal(p.tokens ?? [:]) / partsTotal() * 90), height: 4)
+                                                }.frame(width: 90, height: 4)
+                                                Text(tok(dayTotal(p.tokens ?? [:]))).font(size: 12.5).monospaced().color(cInk2).lineLimit(1).textAlign(.trailing).grow()
+                                            }.frame(height: 27)
                                         }
                                     }
                                 }
-                            } else if quickQuestion(c) {
-                                Text(firstQuestion(c).question ?? "").selectable()
-                                VStack(spacing: 6, alignment: .leading) {
-                                    for o, i in slice(firstQuestion(c).options ?? [], 0, 12) key i {
-                                        Button(o.label ?? str(o)) {
-                                            emit("choose", c.id, c.created_at ?? "", firstQuestion(c).question ?? "", o.label ?? str(o))
-                                        }.disabled(busy == c.id).id("option-\(c.id)-\(i)")
+                                for a in slice(liveAccounts(), 0, 3) key a.id {
+                                    HStack(spacing: 8) {
+                                        Text(a.name ?? a.provider ?? "").font(size: 12.5).color(cInk2).lineLimit(1).frame(width: 62)
+                                        ZStack(alignment: .leading) {
+                                            Rect().fill(cField).cornerRadius(2).frame(height: 4).fillWidth()
+                                            Rect().fill(quotaFill(tightest(a))).cornerRadius(2).frame(width: max(1, (100 - tightest(a)) / 100 * 43), height: 4)
+                                        }.frame(width: 43, height: 4)
+                                        Text(l10n("Overview.Left", round(tightest(a)))).font(size: 12.5, weight: .semibold).monospaced().color(quotaTone(tightest(a))).lineLimit(1).frame(width: 45)
+                                        if resetsAt(a) != nil { Text(l10n("Overview.Resets", shortDay(resetsAt(a)) + hm(resetsAt(a)))).font(size: 12).color(cInk3).lineLimit(1).grow() }
+                                    }.frame(height: 19).fillWidth().margin(top: 10).id("quota-\(a.id)")
+                                }
+                            }.fillWidth().id("tokens")
+                            // knowledge: how many entries changed in the last day and the newest three
+                            VStack(spacing: 0, alignment: .leading) {
+                                Rule(title: l10n("Overview.Knowledge"), link: l10n("Overview.Open"), target: "/kb")
+                                if kbLoaded {
+                                    if count(kbRecent) == 0 {
+                                        Quiet(text: l10n("Overview.KbQuiet"))
+                                    } else {
+                                        Text(l10n("Overview.KbChanged", count(kbRecent))).font(size: 13).color(cInk2).lineLimit(1).frame(height: 20).margin(bottom: 4)
+                                        for e in slice(kbRecent, 0, 3) key "\(e.kind)/\(e.id)" {
+                                            HStack(spacing: 10) {
+                                                Image(kbIcon(e.kind)).frame(width: 14, height: 14).color(cInk3)
+                                                Text(e.name ?? e.id ?? "").font(size: 13).color(cInk).lineLimit(1).grow()
+                                                Text(hm(secs(e.updated))).font(size: 11.5).color(cInk3).lineLimit(1)
+                                            }.frame(height: 32).fillWidth().onTap { app.open("/kb/\(seg(e.kind))/\(seg(e.id))") }.id("kb-\(e.kind)-\(e.id)")
+                                        }
                                     }
                                 }
-                            } else {
-                                Text(c.plan ?? firstQuestion(c)?.question ?? c.summary ?? "").selectable().lineLimit(10)
-                            }
-                        }.padding(14)
-                    }.id("card-\(c.id)")
-                }
-            }.padding(v: 8)
-        }.grow().id("cards")
-    }
+                                if kbFooter() != "" { Text(kbFooter()).font(size: 12).color(cInk3).lineLimit(1).frame(height: 18).margin(top: 8).id("kb-footer") }
+                            }.fillWidth().id("knowledge")
+                            // Persona's own running: each routine's last run or its next, then extensions and the hub
+                            VStack(spacing: 0, alignment: .leading) {
+                                Rule(title: l10n("Overview.Persona"), link: l10n("Overview.Routines"), target: "/routines")
+                                if tasksLoaded && count(shownRoutines()) == 0 { Quiet(text: l10n("Overview.RoutinesEmpty")) }
+                                for t in slice(shownRoutines(), 0, 5) key t.id {
+                                    HStack(spacing: 10) {
+                                        ZStack {
+                                            if t.enabled == false {
+                                                Circle().border(cLineStrong, width: 1).frame(width: 8, height: 8)
+                                            } else {
+                                                Image(routineIcon(t)).frame(width: 12, height: 12).color(lastFailed(t) ? cRed : t.last_phase == "succeeded" ? cGreen : cInk3)
+                                            }
+                                        }.frame(width: 14, height: 14)
+                                        Text(t.title ?? "").font(size: 13).color(t.enabled == false ? cInk3 : cInk).lineLimit(1).grow()
+                                        Text(lastText(t) != "" ? lastText(t) : nextTextOf(t)).font(size: 12).color(lastFailed(t) ? cRed : cInk3).lineLimit(1)
+                                    }.frame(height: 32).fillWidth().onTap { app.open("/routines") }.id("routine-\(t.id)")
+                                }
+                                if count(extensions) > 0 || hubUpdate.latest?.newer == true || hubUpdate.process?.started_at != nil {
+                                    Wrap(spacing: 16) {
+                                        if fineExtensions() > 0 {
+                                            HStack(spacing: 6) {
+                                                Circle().fill(cGreen).frame(width: 6, height: 6)
+                                                Text(l10n("Overview.ExtensionsOk", fineExtensions())).font(size: 12.5).color(cInk2).lineLimit(1)
+                                            }
+                                        }
+                                        for e in slice(problemExtensions(), 0, 6) key e.id {
+                                            HStack(spacing: 6) {
+                                                Circle().fill(cRed).frame(width: 6, height: 6)
+                                                Text(l10n("Overview.ExtensionProblem", e.name ?? e.id)).font(size: 12.5).color(cRed).lineLimit(1)
+                                            }.onTap { app.open("/settings") }
+                                        }
+                                        if hubUpdate.process?.started_at != nil {
+                                            HStack(spacing: 6) {
+                                                Circle().fill((hubUpdate.process.errors ?? 0) > 0 ? cOrange : cGreen).frame(width: 6, height: 6)
+                                                Text(join(filter([l10n("Overview.HubStarted", ago(secs(hubUpdate.process.started_at))), (hubUpdate.process.errors ?? 0) > 0 ? l10n("Overview.HubErrors", hubUpdate.process.errors, hubUpdate.process.errors_hours ?? 24) : ""], x => x != ""), " · ")).font(size: 12.5).color((hubUpdate.process.errors ?? 0) > 0 ? cOrange : cInk2).lineLimit(1)
+                                            }
+                                        }
+                                        if hubUpdate.latest?.newer == true {
+                                            HStack(spacing: 6) {
+                                                Circle().fill(cAccent).frame(width: 6, height: 6)
+                                                Text(l10n("Overview.HubUpdate")).font(size: 12.5).color(cInk2).lineLimit(1)
+                                            }.onTap { app.open("/settings") }
+                                        }
+                                    }.padding(top: 10).margin(top: 8).fillWidth().border(cLine, top: 1).id("persona-footer")
+                                }
+                            }.fillWidth().id("persona")
+                        }.padding(leading: 40).frame(width: 302).border(cLine, leading: 1).margin(leading: 40)
+                    }.margin(top: 40)
+                }.padding(leading: 41, trailing: 41, top: 8, bottom: 64).frame(maxWidth: 1152).fillWidth()
+            }.grow().id("page")
+        }.fillWidth().fillHeight()
+    }.fillWidth().fillHeight()
 }

@@ -36,7 +36,7 @@
     "home": {
       "status": "hybrid",
       "screen": "home",
-      "note": "Needs-you cards (permission, plan, question) are native; screen and elicitation cards open on the web."
+      "note": "Overview is native: sentence, needs you (to-dos and the pending cards with quick answers), since yesterday, follow-ups, today, computers, tokens, knowledge and Persona running. Extension overview cards, the digest and attention cards, the push-grading and to-do charts, decision quick-pick and screen or elicitation cards open on the web."
     },
     "inbox": {
       "status": "hybrid",
