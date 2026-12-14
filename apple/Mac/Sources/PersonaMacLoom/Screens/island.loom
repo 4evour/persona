@@ -1,6 +1,9 @@
+// The host sizes its panel to this layout (IslandSessions.panelHeight): a 32pt header, then up to 5 rows of 24pt, 2pt apart,
+// with 8pt below, and learns when to grow or shrink from the "expanded" event. The meta height is the open island with
+// five rows, so the screen tests can reach them.
 title "Island"
 meta width = 360
-meta height = 40
+meta height = 168
 
 state left = ["category": "", "count": 0, "symbol": ""]
 state right = ["category": "", "count": 0, "symbol": ""]
@@ -27,8 +30,8 @@ VStack(spacing: 0) {
                 HStack(spacing: 8) {
                     Circle().fill(tone(r.state)).frame(width: 6, height: 6)
                     Text(r.title ?? "").font(.caption).color(.white).lineLimit(1).grow()
-                }.padding(h: 14, v: 4).onTap { emit("open", r.machine_id, r.session_id) }.id("row-\(r.session_id)")
+                }.padding(h: 14, v: 4).frame(height: 24).onTap { emit("open", r.machine_id, r.session_id) }.id("row-\(r.session_id)")
             }
         }.padding(bottom: 8)
     }
-}.background(.black).cornerRadius(16).onHover { expanded = hovering }.fillWidth()
+}.background(.black).cornerRadius(16).onHover { expanded = hovering; emit("expanded", hovering) }.fillWidth()

@@ -442,23 +442,17 @@ final class AppController {
         updateConversationSidebar()
     }
 
-    private func state(of session: Value) -> String {
-        guard case let .record(r) = session else { return "" }
-        return r["state"]?.asString ?? ""
-    }
-
     private func countsChanged() {
-        let live = sessions.filter { if case let .record(r) = $0 { return r["deleted"]?.isTruthy != true } else { return false } }
-        let needsYou = max(counts.needsYou, live.filter { state(of: $0) == "needs_you" }.count)
-        let model = IslandModel.make(needsYou: needsYou,
-                                     working: live.filter { state(of: $0) == "working" }.count,
-                                     unread: live.filter { state(of: $0) == "unread" }.count)
+        // The web island's agents (IslandSessions): no assistant chats, no folded children, activityOf states.
+        let shown = IslandSessions.project(sessions, limit: 8)
+        let needsYou = max(counts.needsYou, shown.needsYou)
+        let model = IslandModel.make(needsYou: needsYou, working: shown.working, unread: shown.unread)
         lastIslandModel = model
-        lastLiveSessions = live
+        lastLiveSessions = shown.rows
         NSApp.dockTile.badgeLabel = incompatibility == nil && model.badge > 0 ? "\(model.badge)" : nil
         refreshStatusMenu()
         island.update(model: incompatibility == nil ? model : .empty,
-                      sessions: incompatibility == nil ? live.filter { state(of: $0) == "needs_you" || state(of: $0) == "working" } : [])
+                      sessions: incompatibility == nil ? Array(shown.rows.prefix(IslandSessions.maxRows)) : [])
         window.needsYouChanged(needsYou)
         publishSidebarCounts()
     }

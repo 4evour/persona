@@ -9,3 +9,20 @@ test "a row click asks the host to open its session" {
     tap("row-s-1")
     expectEvent("open", args: ["laptop", "s-1"])
 }
+
+test "an open island lists a row for each waiting session, up to five" {
+    set(expanded: true, rows: [
+        ["machine_id": "m", "session_id": "s-1", "title": "A", "state": "needs_you"],
+        ["machine_id": "m", "session_id": "s-2", "title": "B", "state": "working"],
+        ["machine_id": "m", "session_id": "s-3", "title": "C", "state": "unread"],
+        ["machine_id": "m", "session_id": "s-4", "title": "D", "state": "unread"],
+        ["machine_id": "m", "session_id": "s-5", "title": "E", "state": "unread"],
+        ["machine_id": "m", "session_id": "s-6", "title": "F", "state": "unread"]])
+    expect(element("row-s-5").exists)
+    expect(!element("row-s-6").exists)
+}
+
+test "an unread-only island is just the pill" {
+    set(left: ["category": "unread", "count": 63, "symbol": "circle.fill"], right: ["category": "", "count": 0, "symbol": ""], rows: [])
+    expect(element("left").text == "63")
+}

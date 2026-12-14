@@ -1,13 +1,15 @@
 {
   "width": 360,
-  "height": 200,
+  "height": 168,
   "state": {
     "left": {"category": "needs_you", "count": 2, "symbol": "exclamationmark.circle.fill"},
     "right": {"category": "working", "count": 3, "symbol": "circle.dotted"},
     "rows": [{"machine_id": "laptop", "session_id": "s-1", "title": "Fix the build", "state": "needs_you"}]
   },
   "scenarios": {
-    "expanded": {"state": {"expanded": true}},
-    "dark": {"theme": "dark", "state": {"expanded": true}}
+    "closed": {"height": 32},
+    "unread-only": {"height": 32, "state": {"left": {"category": "unread", "count": 63, "symbol": "circle.fill"}, "right": {"category": "", "count": 0, "symbol": ""}, "rows": []}},
+    "expanded": {"height": 116, "state": {"expanded": true, "rows": [{"machine_id": "laptop", "session_id": "s-1", "title": "Fix the build", "state": "needs_you"}, {"machine_id": "laptop", "session_id": "s-2", "title": "Write the release notes", "state": "working"}, {"machine_id": "laptop", "session_id": "s-3", "title": "Review the migration", "state": "working"}]}},
+    "dark": {"theme": "dark", "height": 116, "state": {"expanded": true, "rows": [{"machine_id": "laptop", "session_id": "s-1", "title": "Fix the build", "state": "needs_you"}, {"machine_id": "laptop", "session_id": "s-2", "title": "Write the release notes", "state": "working"}, {"machine_id": "laptop", "session_id": "s-3", "title": "Review the migration", "state": "working"}]}}
   }
 }
