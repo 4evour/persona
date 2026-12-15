@@ -29,6 +29,9 @@ type sweep struct {
 	views map[calKey][]meetingwire.Occurrence
 	// blocked: the hold's provider cannot tell where it is: nothing is handed over.
 	blocked bool
+	// lookups and series are the reads the views left to make (a once meeting missing from its view, a series with
+	// none in it): made after the hand-overs, so those that are due come first in the sweep's budget.
+	lookups, series []meetingwire.MeetingBookingID
 }
 
 // Sweep brings the bookings up to date with the providers and their calendars and hands over those whose time came;
@@ -48,6 +51,7 @@ func (s *Service) Sweep(ctx context.Context) time.Time {
 	sw.reconcile()
 	sw.checkHold()
 	sw.handOvers()
+	sw.followUps()
 	s.stopNow(ctx)
 	sw.tell()
 	return sw.wake()
@@ -454,6 +458,7 @@ func (sw *sweep) reconcile() {
 	s := sw.s
 	now := s.clock()
 	var lookups, series []meetingwire.MeetingBookingID
+	defer func() { sw.lookups, sw.series = lookups, series }()
 	for k, view := range sw.views {
 		byEvent := map[meetingwire.MeetingEventID]meetingwire.Occurrence{}
 		for _, o := range view {
@@ -493,10 +498,14 @@ func (sw *sweep) reconcile() {
 			return nil
 		})
 	}
-	for _, id := range lookups {
+}
+
+// followUps makes the reads the views left to make, with what is left of the sweep's budget.
+func (sw *sweep) followUps() {
+	for _, id := range sw.lookups {
 		sw.lookup(id)
 	}
-	for _, id := range series {
+	for _, id := range sw.series {
 		sw.readSeries(id)
 	}
 }
