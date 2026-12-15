@@ -1,5 +1,7 @@
 {
   "row_header": "会話行に表示する項目",
+  "organize": "チャットを整理",
+  "last_hours": "過去 {hours} 時間",
   "todo_tag": "行 To-Do タグ",
   "directions_max_visible": "方向の表示数",
   "directions_order": "方向の並び順",

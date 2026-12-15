@@ -644,6 +644,8 @@
   "item_sidebar_new_chat_desc": "Start a new conversation.",
   "item_sidebar_row_display": "List Display",
   "item_sidebar_row_display_desc": "Control details shown on conversation rows.",
+  "item_sidebar_organize": "Organize chats",
+  "item_sidebar_organize_desc": "Group recent chats by topic from the Persona chats menu.",
   "item_sidebar_search": "Global Search",
   "item_sidebar_search_desc": "Find conversations, tasks, and files quickly.",
   "item_sidebar_spaces": "Spaces Section",

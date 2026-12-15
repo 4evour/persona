@@ -11,6 +11,9 @@ export const GROUP_COLORS: readonly ConversationGroupColor[] = ["gray", "blue", 
 /** The most groups the hub keeps (convtags.GroupsMax). */
 export const GROUPS_MAX = 20;
 
+/** The manager serves Organize chats (#32854): its proposal and its one-write apply. */
+export const ORGANIZE_FEATURE = "conversation_organize";
+
 export interface ConversationTagGroup<T extends Pick<Session, "tags"> = Session> {
   tag: string;
   color: ConversationGroupColor;

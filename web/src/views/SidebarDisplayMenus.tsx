@@ -22,7 +22,8 @@ import {
 import { publicPlacementsSnapshot } from "../lib/ui-placements-client";
 import { Menu, toast, type MenuItem } from "../ui/atoms";
 import { SIDEBAR_ROW_META_DESCRIPTORS as rows, saveDisplayEdits, useDisplayLayout, visibilityEdit } from "./display-placement-edits";
-import { projectSidebarConversations, SIDEBAR_CONVERSATIONS_REGION } from "./sidebar-placements";
+import { NAV_CONVERSATION_ORGANIZE, projectSidebarConversations, SIDEBAR_CONVERSATIONS_REGION } from "./sidebar-placements";
+import { ORGANIZE_HOURS, type OrganizeHours } from "../lib/conversation-organize";
 
 const directionsOrderLabel = (value: DirectionsOrder) => t(`ui-look.directions_order_${value}`);
 const timeSortLabel = (value: SidebarTimeSortMode) => t(`ui-look.sidebar_time_sort_${value}`);
@@ -30,9 +31,12 @@ const timeSortLabel = (value: SidebarTimeSortMode) => t(`ui-look.sidebar_time_so
 export function SidebarRowDisplayMenu({
   anchor,
   onClose,
+  onOrganize,
 }: {
   anchor: HTMLElement;
   onClose: () => void;
+  /** Organize chats (#32854), only while its placement is turned on and the manager serves it. */
+  onOrganize?: (hours: OrganizeHours) => void;
 }) {
   const layout = useDisplayLayout();
   const prefs = useSidebarRowDisplay(layout && projectSidebarConversations(layout.base, layout.formFactor).rowDisplay);
@@ -87,7 +91,13 @@ export function SidebarRowDisplayMenu({
     && maxDirections === DIRECTIONS_MAX_VISIBLE_DEFAULT
     && directionsOrder === DIRECTIONS_ORDER_DEFAULT
     && isDefaultTimeSort(timeSort);
+  // ui-placement-ok: projected through core/navigation.conversation-organize (hidden until the user turns it on)
+  const organize: MenuItem[] = onOrganize ? [{
+    key: NAV_CONVERSATION_ORGANIZE, label: t("sidebar-display.organize"), icon: "sparkles", onSelect: () => {},
+    children: ORGANIZE_HOURS.map((hours) => ({ key: `organize-${hours}`, label: t("sidebar-display.last_hours", { hours }), onSelect: () => onOrganize(hours) })),
+  }, { key: "row-header", label: t("sidebar-display.row_header"), heading: true, divider: true, onSelect: () => {} }] : [];
   const items: MenuItem[] = [
+    ...organize,
     ...rows.map(({ key, labelKey, icon, placementId }) => ({
       key, label: t(labelKey), icon, checkbox: true, checked: prefs[key], keepOpen: true,
       onSelect: () => layout ? void saveDisplayEdits(layout, [edit(placementId, !prefs[key])]) : toggleSidebarRowDisplayOption(key),
@@ -144,5 +154,5 @@ export function SidebarRowDisplayMenu({
       onSelect: reset,
     },
   ];
-  return <Menu anchor={anchor} onClose={onClose} align="right" width={256} header={t("sidebar-display.row_header")} items={items} />;
+  return <Menu anchor={anchor} onClose={onClose} align="right" width={256} header={onOrganize ? undefined : t("sidebar-display.row_header")} items={items} />;
 }

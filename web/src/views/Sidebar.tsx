@@ -47,7 +47,7 @@ import { agentKey, isSpacePinned, pinnedSessions } from "../lib/pins";
 import { firstAndCurrent } from "../lib/persona-nav";
 import { isAside } from "../lib/conversation-origins";
 import { availableConversation } from "../lib/conversation-deleted";
-import { useGroupPreview } from "../lib/conversation-groups";
+import { ORGANIZE_FEATURE, useGroupPreview } from "../lib/conversation-groups";
 import { groupProfileCurrent } from "../lib/conversation-groups-scope";
 import { isBackgroundSupervisor } from "../lib/background-supervisor";
 import { type AlwaysKind, useRecentCount } from "../lib/sidebar-recent";
@@ -206,6 +206,7 @@ const LinkTodoDialog = memo(lazyDialog(() => import("./LinkTodoDialog").then((m)
 const MoveToDirectionDialog = memo(lazyDialog(() => import("./MoveToDirectionDialog").then((m) => m.MoveToDirectionDialog)));
 // All Persona chats as a panel beside the sidebar, from its own chunk on the first open
 const AllChatsPopover = lazyDialog(() => import("./assistant/AllChatsPopover").then((m) => m.AllChatsPopover));
+const OrganizePanel = lazyDialog(() => import("./assistant/OrganizePanel").then((m) => m.OrganizePanel));
 const PinnedQuickChip = lazy(() => import("./agents/PinnedQuickChip"));
 /** The pinned Agents a press away, on the Agents title row from the first pin on (its menu: agents/PinnedQuickChip.tsx,
  *  loaded off the first screen). */
@@ -439,6 +440,9 @@ function SidebarDefault({ route, onSearch, onNewAgent, onNavigate, workspaceActi
     [pinnedChats, assistantMachine],
   );
   const groups = useSidebarGroups(assistant, groupList, groupableChats);
+  // Organize chats (#32854): in the ⌄ menu once the user turned its placement on, on a manager that serves it
+  const [organize, setOrganize] = useState<6 | 12 | 24 | null>(null);
+  const organizeOn = useStore((s) => s.features.includes(ORGANIZE_FEATURE)) && convPlacement.showOrganize && canGroup;
   const arrangeDown = (e: React.PointerEvent<HTMLElement>) => holdArrangeDown(e, () => ownChats, canGroup ? groups.prepareDrop : undefined);
   const hasPinnedTags = pinnedTagGroups.length > 0;
   if (alwaysOpen && !plan.foldAt) setAlwaysOpen(false);
@@ -798,7 +802,7 @@ function SidebarDefault({ route, onSearch, onNewAgent, onNavigate, workspaceActi
                 {personaFolded && <UnreadTally n={unreadDrawn} />}
                 {convPlacement.actions.map((id) =>
                   id === NAV_CONVERSATION_DISPLAY ? (
-                    <SidebarRowDisplayButton key={id} placementId={id} />
+                    <SidebarRowDisplayButton key={id} placementId={id} onOrganize={organizeOn ? setOrganize : undefined} />
                   ) : (
                     <SectionAdd key={id} placementId={id} icon="compose" label={t("sidebar.new_chat")} to={{ name: "persona-new" }} go={go} active={activeKey === "j:new"} />
                   ),
@@ -931,6 +935,7 @@ function SidebarDefault({ route, onSearch, onNewAgent, onNavigate, workspaceActi
 
         {/* kept mounted once opened (lazyDialog), so closing plays its way out instead of vanishing */}
         <AllChatsPopover open={allChats !== null} onClose={closeAllChats} anchor={allChats} chats={listedChats} background={assistant?.background_supervisor} taskChats={taskChats} activeKey={activeKey} routeOf={chatRoute} />
+        <OrganizePanel open={organize !== null} onClose={() => setOrganize(null)} hours={organize ?? 12} onHours={setOrganize} capture={groups.capsule.capture} />
 
         <PersonalAgents reg={reg} hover={hover} activeKey={activeKey} go={go} />
 

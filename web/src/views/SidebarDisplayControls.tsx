@@ -18,9 +18,12 @@ const TRIGGER_BASE =
 export const SidebarRowDisplayButton = memo(function SidebarRowDisplayButton({
   className,
   placementId,
+  onOrganize,
 }: {
   className?: string;
   placementId?: string;
+  /** Organize chats in the menu (#32854): passed only while its placement is on and the manager serves it. */
+  onOrganize?: (hours: 6 | 12 | 24) => void;
 }) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const open = anchor !== null;
@@ -55,7 +58,7 @@ export const SidebarRowDisplayButton = memo(function SidebarRowDisplayButton({
       </button>
       {anchor && (
         <Suspense fallback={null}>
-          <LazyRowDisplayMenu anchor={anchor} onClose={() => setAnchor(null)} />
+          <LazyRowDisplayMenu anchor={anchor} onClose={() => setAnchor(null)} onOrganize={onOrganize} />
         </Suspense>
       )}
     </>

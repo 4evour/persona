@@ -122,3 +122,36 @@ export function renameGroup(action: GroupWriteContext, from: string, to: string)
       && !profile.conversations.some(c => c.tags?.includes(from)),
   });
 }
+
+export interface GroupPlanMove {
+  conversation_id: string;
+  group: string;
+}
+
+/** Organize chats (#32854): the list and many chats' groups in one write. Its toast's Undo writes back the list and
+ *  each moved chat's group from before, through the same route. */
+export async function applyGroupPlan(action: GroupWriteContext, next: readonly ConversationGroup[], moves: readonly GroupPlanMove[], done: string) {
+  const confirmed = await writePlan(action, next, moves);
+  const undo = confirmed && captureGroupWrite(confirmed, next, action.scope);
+  if (!undo) return confirmed;
+  const before = moves.map(({ conversation_id }) => {
+    const tags = action.profile.conversations.find(c => c.session_id === conversation_id)?.tags ?? [];
+    return { conversation_id, group: action.expected.find(g => tags.includes(g.tag))?.tag ?? "" };
+  });
+  toast(done, "info", { label: t("conversation-groups.undo"), run: () => { void writePlan(undo, action.expected, before); } });
+  return confirmed;
+}
+
+function writePlan(action: GroupWriteContext, next: readonly ConversationGroup[], moves: readonly GroupPlanMove[]) {
+  const groups = next.map(({ tag, color }) => ({ tag, color }));
+  // The manager takes off the tags of every group the old or the new list names (convtags applyGroups).
+  const named = [...groups, ...action.expected.filter(g => !groups.some(n => n.tag === g.tag))];
+  const rows = moves.flatMap(({ conversation_id: id, group }) => {
+    const chat = action.profile.conversations.find(c => c.session_id === id);
+    return chat ? [{ id, tags: movedTags(chat.tags, named, group) }] : [];
+  });
+  return write(action, {
+    path: "/assistant/conversation-groups/apply", method: "POST",
+    body: { conversation_groups: groups, moves }, groups, savesList: true, rows,
+  });
+}

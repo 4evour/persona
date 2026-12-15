@@ -641,6 +641,8 @@
   "item_sidebar_new_chat_desc": "发起一段新的对话。",
   "item_sidebar_row_display": "列表显示选项",
   "item_sidebar_row_display_desc": "控制对话列表上展示的摘要信息。",
+  "item_sidebar_organize": "整理对话",
+  "item_sidebar_organize_desc": "在 Persona 对话的菜单里，把最近的对话按话题分组。",
   "item_sidebar_search": "全局搜索",
   "item_sidebar_search_desc": "快速检索对话、任务与文件。",
   "item_sidebar_spaces": "空间区块",

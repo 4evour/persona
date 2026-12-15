@@ -44,6 +44,8 @@ export const NAV_THEME = "core/navigation.theme" satisfies WebUIPlacementEntryID
 export const NAV_FULLSCREEN = "core/navigation.fullscreen" satisfies WebUIPlacementEntryID;
 
 export const NAV_CONVERSATION_DISPLAY = "core/navigation.conversation-display" satisfies WebUIPlacementEntryID;
+/** Organize chats in the Persona chats ⌄ menu (#32854): a new optional action, hidden until the user turns it on. */
+export const NAV_CONVERSATION_ORGANIZE = "core/navigation.conversation-organize" satisfies WebUIPlacementEntryID;
 export const NAV_CONVERSATION_CREATE = "core/navigation.conversation-create" satisfies WebUIPlacementEntryID;
 export const NAV_CONVERSATION_STATUS_COUNTS = "core/navigation.conversation-status-counts" satisfies WebUIPlacementEntryID;
 export const NAV_CONVERSATION_HOVER_CARD = "core/navigation.conversation-hover-card" satisfies WebUIPlacementEntryID;
@@ -102,6 +104,7 @@ export const sidebarConversationsPlacementBinding = {
     [NAV_CONVERSATION_ROW_ORIGIN]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [NAV_CONVERSATION_ROW_TIMESTAMP]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [NAV_CONVERSATION_ROW_SECONDARY_HINTS]: { defaultVisibility: "pinned" as UIPlacementVisibility },
+    [NAV_CONVERSATION_ORGANIZE]: { defaultVisibility: "hidden" as UIPlacementVisibility },
   },
 } as const;
 
@@ -300,6 +303,8 @@ export interface ProjectedSidebarConversations {
   showRecentSection: boolean;
   showDirectionTodos: boolean;
   showDirectionDetails: boolean;
+  /** Organize chats in the ⌄ menu: only when the layout lists it and does not hide it (never on an older hub). */
+  showOrganize: boolean;
   rowDisplay: SidebarRowDisplayPrefs;
   /** Effective Recent conversations count (`MAX_SAFE_INTEGER` when placement limit is `0`). */
   recentLimit: number;
@@ -323,6 +328,7 @@ export const DEFAULT_SIDEBAR_CONVERSATIONS: ProjectedSidebarConversations = {
   showRecentSection: true,
   showDirectionTodos: true,
   showDirectionDetails: true,
+  showOrganize: false,
   rowDisplay: DEFAULT_ROW_DISPLAY,
   recentLimit: RECENT_DEFAULT,
   indent: DEFAULT_SIDEBAR_CONVERSATION_INDENT,
@@ -372,6 +378,7 @@ export function projectSidebarConversations(
     showRecentSection: on(NAV_CONVERSATION_RECENT_SECTION),
     showDirectionTodos: on(NAV_CONVERSATION_DIRECTION_TODOS),
     showDirectionDetails: on(NAV_CONVERSATION_DIRECTION_DETAILS),
+    showOrganize: visById.has(NAV_CONVERSATION_ORGANIZE) && on(NAV_CONVERSATION_ORGANIZE),
     rowDisplay: {
       todoTag: on(NAV_CONVERSATION_ROW_TODO_TAG),
       machineBadge: on(NAV_CONVERSATION_ROW_MACHINE),

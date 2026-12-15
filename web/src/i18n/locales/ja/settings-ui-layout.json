@@ -641,6 +641,8 @@
   "item_sidebar_new_chat_desc": "新しい会話を開始。",
   "item_sidebar_row_display": "一覧表示設定",
   "item_sidebar_row_display_desc": "会話行に表示する情報を調整。",
+  "item_sidebar_organize": "チャットを整理",
+  "item_sidebar_organize_desc": "Personaのチャットのメニューから、最近のチャットを話題ごとにまとめます。",
   "item_sidebar_search": "全体検索",
   "item_sidebar_search_desc": "会話・タスク・ファイルを素早く検索。",
   "item_sidebar_spaces": "スペース領域",

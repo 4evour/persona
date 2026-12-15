@@ -301,6 +301,13 @@ export const WORKBENCH_REGIONS: readonly WorkbenchRegionDef[] = [
         defaultVisibility: "pinned",
       },
       {
+        id: "core/navigation.conversation-organize",
+        titleKey: "settings-ui-layout.item_sidebar_organize",
+        descKey: "settings-ui-layout.item_sidebar_organize_desc",
+        icon: "sparkles",
+        defaultVisibility: "hidden",
+      },
+      {
         id: "core/navigation.conversation-create",
         titleKey: "settings-ui-layout.item_sidebar_new_chat",
         descKey: "settings-ui-layout.item_sidebar_new_chat_desc",
