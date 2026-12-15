@@ -80,6 +80,8 @@ def receipt(plan_path, run_id, artifact_id, digest):
     """Keep the large per-file digest list in the plan. Seal its exact bytes in the check."""
     raw = plan_path.read_bytes()
     plan = json.loads(raw)
+    # Normalize the upload digest once to match the GitHub artifacts API.
+    digest = digest.removeprefix("sha256:")
     if not plan["artifacts"] or not re.fullmatch(r"[0-9a-f]{64}", digest):
         raise CheckError("a successful check requires an uploaded verified artifact")
     result = {key: plan[key] for key in ("repository", "pr", "source_commit", "merge_commit", "commit",

@@ -761,9 +761,10 @@ else:
             head, merge, target = (c * 40 for c in "abc")
             repo = "example/project"
             output = root / "output"
+            digest = "sha256:" + hashlib.sha256(b"verified artifact archive").hexdigest()
             env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], GH_TOKEN="fixture",
                        GITHUB_ACTOR="chyroc", GITHUB_RUN_ID="91", REPOSITORY=repo, PR_NUMBER="17",
-                       GITHUB_OUTPUT=str(output), CHECK_RUN_ID="19", ARTIFACT_ID="73", DIGEST="e"*64)
+                       GITHUB_OUTPUT=str(output), CHECK_RUN_ID="19", ARTIFACT_ID="73", DIGEST=digest)
             env.pop("TITLE", None)
             def execute(script, **values):
                 return subprocess.run(["bash", "-euo", "pipefail", "-c", script], cwd=root, text=True,
@@ -786,11 +787,18 @@ else:
             plan_file = directory / "plan.json"
             plan_file.write_text(json.dumps(plan, indent=2) + "\n")
             report = report.replace("${{ github.repository }}", repo)
-            self.assertNotEqual(execute(report, ARTIFACT_ID="", DIGEST="").returncode, 0)
+            for invalid in ("", "sha256:" + digest, digest.replace("sha256:", "sha512:"),
+                            digest.replace("sha256:", "SHA256:"), "sha256:" + "F" * 64,
+                            digest[:-1], digest + "0", digest + "\n"):
+                with self.subTest(digest=invalid):
+                    self.assertNotEqual(execute(report, DIGEST=invalid).returncode, 0)
+                    self.assertFalse((root / "check.json").exists())
+            self.assertNotEqual(execute(report, ARTIFACT_ID="").returncode, 0)
             self.assertFalse((root / "check.json").exists())
             result = execute(report)
             self.assertEqual(result.returncode, 0, result.stderr)
             check = json.loads((root / "check.json").read_text())
+            self.assertEqual(json.loads(check["output"]["summary"])["digest"], digest)
             check.update(name="All available release-PR checks passed", head_sha=merge, app={"slug": "github-actions"},
                          external_id=f"release-pr/17/{merge}")
             actor = dict(login="chyroc")
@@ -798,7 +806,7 @@ else:
                        head_repository=dict(full_name=repo), status="completed", conclusion="success",
                        path=".github/workflows/release-pr.yml", actor=actor, triggering_actor=actor)
             artifact = dict(id=73, name=f"release-pr-verified-17-{merge}", expired=False,
-                            workflow_run=dict(id=91), digest="sha256:" + "e"*64)
+                            workflow_run=dict(id=91), digest=digest)
             api = {
                 "pr": dict(number=17, headRefOid=head, mergeCommit=dict(oid=merge), author=actor, mergedBy=actor,
                            baseRefName="main", state="MERGED", isDraft=False, headRepository=dict(nameWithOwner=repo),

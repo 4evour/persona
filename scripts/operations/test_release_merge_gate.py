@@ -85,6 +85,13 @@ class ReleaseMergeGateTests(unittest.TestCase):
                 gate.main(["gate", "7", COMMIT, self.title, *args], env={"GITHUB_REPOSITORY": self.repo},
                           runner=self.successful)
 
+    def test_matching_noncanonical_digests_cannot_authorize_a_merge(self):
+        # Even if both sources agree, only the canonical GitHub digest is valid.
+        for digest in ("d"*64, "sha256:sha256:" + "d"*64, "sha512:" + "d"*64, "sha256:" + "D"*64):
+            with self.subTest(digest=digest), patch.dict(self.proof, digest=digest), \
+                    patch.dict(self.artifact, digest=digest), self.assertRaisesRegex(gate.ReleaseMergeError, "digest"):
+                gate.require_verified(self.repo, 7, COMMIT, self.title, runner=self.successful)
+
     def test_post_merge_manual_and_automatic_use_only_successful_main_run(self):
         def verify(run_id):
             return gate.verified_run(self.repo, 7, COMMIT, MERGE, self.title, "main", merged=True,
