@@ -2808,10 +2808,10 @@ packages of their own (#22545); meanwhile the root package only shrinks.
   registry) with their interfaces. Its `Host` embeds nothing: it names the `platform.Base` methods it uses (`Store`,
   `Logf`), the route, the owner's machine, the hub, the reading extension's context and one filter per listing,
   `ExtensionHidesEntry`, so the extension trust's rules and `infoUse` stay in `extension_trust.go` and `usage.go`; no
-  root type is in it. The card decisions and the `entries` tool (`entries_sources.go`) stay in the root and call the
-  component. The root's ledger tests run it through a whole `Service` and answer the proof's node ping through the
-  hook `SetNodeDialForTest`; the routes' answers and refusals, the paging past hidden entries, the proof, the wrong
-  mark and its notice, the grant and the deliveries are the component's own tests, on a fake `Host`.
+  root type is in it. The card decisions and the `entries` tool are `assistant/entrysources` (below), which lists the
+  ledger through this component. The root's ledger tests run it through a whole `Service` and answer the proof's node
+  ping through the hook `SetNodeDialForTest`; the routes' answers and refusals, the paging past hidden entries, the
+  proof, the wrong mark and its notice, the grant and the deliveries are the component's own tests, on a fake `Host`.
 - **The kb tools** are `assistant/kbtools` (#7891): `kb_search`, `kb_list`, `kb_get` and `kb_update`, the tools on
   the assistant's own knowledge base, with their arguments, their rules and what the model reads of them.
   `tools_apps.go`'s kb part moved with the codemod (`server/scripts/assistant_extract/kbtools.map` has the replay
@@ -2826,6 +2826,44 @@ packages of their own (#22545); meanwhile the root package only shrinks.
   `hooks.go`; the lists, the searches, the recordings at an item, the reads under a meeting room's scope and by a
   conversation that writes to other people, a project's review state, the write check, the links a removal locks,
   the unmerge and the project tree's answers are the component's own tests, on a fake `Host`.
+- **The memory ledger's sources** are `assistant/entrysources` (#7891, `docs/assistant/health.md` "Memory by scene"):
+  the owner's answers to a question card, written into the ledger as decisions scoped to the card's to-do, project and
+  direction and kept fourteen days from the card's own time, with the answer's behavior event; and the `entries` tool,
+  `decisions_query` (the ledger's decisions as a recall takes them, with the memory extension's entries beside the
+  page) and `decision_record` (a model's decision and the user quotes it cites, which enter as inferred).
+  `entries_sources.go` moved whole with the codemod (`server/scripts/assistant_extract/entrysources.map` has the
+  replay command and the hand edits). It holds no state: the root makes it at each call through `s.entrySources()`,
+  and the `Service` gains no field. Its root side is in `entries.go`, beside the ledger's API, so the root gains no
+  file: the forwarders `ledgerCardDecisions` and `toolEntries` under the names `todo_decisions.go` and `tools.go`
+  call, the tag prefixes `leader_memory.go` reads (`entryTagTodoPrefix` and `entryTagDirectionPrefix`, now the
+  component's), and the `Host` adapter. Its `Host` embeds nothing: it names the `platform.Base` methods it uses
+  (`Store`, `Logf`, `Session`), the owner's machine, the guests, the outward readers, one read of a card's to-do
+  (`CardTodoScope`: the to-do the card names or the one active in its conversation, with its project, supervisor and
+  direction), the leaders and their bound projects, the ledger's list (`entries`' `List`) and the memory recall, whose
+  answers are proto entries, so the to-do book, `assembled` and `recalledMemory` stay in the root; no root type is in
+  it. The root's tests of the card decisions and the tool run them through a whole `Service` and read a card's scope
+  and a decision's lifetime through two hooks; the card decisions' filters, scope, tags and expiry, the tool's
+  refusals, recall and memory section, and a recorded decision with its quotes and their spaces are the component's
+  own tests, on a fake `Host`.
+- **The automatic compaction's run** is `assistant/autocompact` (#7891, #14686, `docs/assistant/assistant.md`
+  "Post-turn idle automatic compaction for the main conversation and direction leads"), a sibling of
+  `assistant/maincompact`, whose policy, transcript-load evaluation and per-session book it runs for the main
+  conversation and the direction leads: the notes of input and turn ends, the session lists it watches, the schedule
+  after a turn settles, the compaction before a preemptible relay, the attempt, the idle check (the session row,
+  queued relays, a meeting turn, a pending question or fleet interaction) and the node calls. It moved with the codemod
+  (`server/scripts/assistant_extract/autocompact.map` has the replay command, which runs after the commit that gave
+  the run a file of its own, and the hand edits). It holds no state of its own: the book is the `Service`'s
+  `mainAutoCompact` field, so the root makes the component at each call over it through `s.autoCompact()` and the
+  `Service` gains no field. The root keeps `main_auto_compact.go` for its side: the accessor, the `Host` adapter, the
+  setting parsers (which the settings call), `compactRole` and the conversations `mainAutoCompactSessions` tracks on
+  a machine (their `cfg.Leaders` reads are frozen in `supervision_sites.txt`), the relay check over a `relayMsg`, and
+  one-line forwarders that keep `service.go` and `start.go` unchanged. Its `Host` embeds nothing: it names the
+  `platform.Base` methods it uses (`Call`, `Logf`), the settings at one read (the policy, and the root's `compactRole`
+  for a conversation, asked only when needed), the decorated session row, whether background work runs, the relay
+  queue, a meeting turn, the pending questions and fleet interactions, the settle delay and the supervision that
+  waited. The root's compaction tests run it through a whole `Service`; the role gates, the schedule, each thing that
+  holds a conversation back, the compaction before a relay, the session lists and the node calls are the component's
+  own tests, on a fake `Host`.
 
 - **The ratchet**: `TestAssistantRootOnlyShrinks` (`server/internal/archguard/assistant_root_test.go`) counts the root
   package from its source, every file whatever its build constraints, against
