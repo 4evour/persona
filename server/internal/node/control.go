@@ -233,8 +233,8 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 			return nil, err
 		}
 	}
-	if backend := backendLaunchFrom(ctx); backend != nil && codex && !codexModeIsReadOnly(mode) {
-		for _, repo := range backend.executor.journal.Repositories {
+	if backend := backendLaunchFrom(ctx); backend != nil && codex && !codexModeIsReadOnly(mode) && (mode == proto.ModeBypass || codexTakesAddedRoots(argv, n.codexHome(), cwd, n.home)) {
+		for _, repo := range backend.executor.journal.Repositories { // a read-only sandbox would end Codex at startup
 			argv = append(argv, "--add-dir", repo.CommonDir)
 		}
 	}

@@ -2133,6 +2133,19 @@ watch to send its empty boundary, and cancels pending throttled text first. A na
 middle-truncated copy of the reply, so text reconciliation alone cannot retire the Hub's full cached copy.
 Cover unwatch before completion, a pending batch, and a later watcher in the SDK and AGY lifecycle tests.
 
+## `--add-dir` ends a Codex whose sandbox is read-only (2026-12-15, #32721, codex-cli 0.177.4)
+
+- In a read-only sandbox the TUI exits 1 at startup, "Error adding directories: Ignoring --add-dir (…) because the
+  effective permissions do not allow additional writable roots", before any trust question. Read-only is not only
+  `-s read-only` or a config's `sandbox_mode`: with no mode set, Codex starts read-only in a folder its config does
+  not trust, which is every folder nobody has opened in Codex yet.
+- Trust is `[projects."<path>"] trust_level = "trusted"` in the user's `config.toml`, keyed by the physical path
+  (`/private/tmp/…`, not `/tmp/…`). A trusted repository root covers its subfolders and its linked worktrees; a trusted
+  parent folder covers nothing below it.
+- Add writable roots only where the effective sandbox takes them (`node/codexsandbox`). To measure, run the CLI in a
+  pseudo-terminal with a throwaway `CODEX_HOME`; each home starts its own app-server daemon that outlives the run, so
+  stop those by PID afterwards.
+
 ## A `-c` moves a Codex into the pane's environment (2026-11-12, #4860, codex-cli 0.167.1)
 
 - From 0.163, `codex` with any `-c` override other than a feature switch runs its own app-server in the pane instead

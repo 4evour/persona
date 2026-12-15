@@ -1,6 +1,7 @@
 package node
 
 import (
+	"cmp"
 	"context"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/codexsandbox"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/shellcmd"
 )
@@ -59,7 +61,7 @@ func guardCodexWritableSymlinks(ctx context.Context, argv, env []string, cwd, ho
 		effective = resolved
 	}
 	roots[0] = effective
-	configs := codexGuardConfigPaths(env, effective, home)
+	configs := codexsandbox.ConfigPaths(codexHomeIn(env, home), effective)
 	reason := codexSandboxModeReason(argv, env, home, configs...)
 	if reason == nil || reason.Key != "node-doctor.sandbox_codex_own" || reason.Args["mode"] != "workspace-write" {
 		return nil
@@ -126,27 +128,27 @@ func (n *Node) checkCodexWritableSymlinks(ctx context.Context, launch host.Launc
 	return guardCodexWritableSymlinks(ctx, argv, env, cwd, n.home)
 }
 
-// Apply ordinary config layers from the user home to the closest project directory.
-func codexGuardConfigPaths(env []string, cwd, home string) []string {
-	codexHome := proto.ExpandHome(envValue(env, "CODEX_HOME"), home)
-	if codexHome == "" {
-		codexHome = filepath.Join(home, ".codex")
+// codexHomeIn is the Codex home of a process with env: its CODEX_HOME, or ~/.codex.
+func codexHomeIn(env []string, home string) string {
+	return cmp.Or(proto.ExpandHome(envValue(env, "CODEX_HOME"), home), filepath.Join(home, ".codex"))
+}
+
+// codexTakesAddedRoots reports whether the codex argv runs, started in cwd with codexHome, takes another writable root
+// (--add-dir): Codex 0.177 ends at startup when one meets a read-only sandbox, whether asked for (-s, -c, a config's or
+// a profile's sandbox_mode) or Codex's own in a folder its config does not trust (codexsandbox.TakesAddedRoots, #32721).
+// Another program (a managed launcher, a script), a remote app-server or a configuration this cannot read keeps them.
+func codexTakesAddedRoots(argv []string, codexHome, cwd, home string) bool {
+	if len(argv) == 0 || filepath.Base(argv[0]) != "codex" || codexOnRemote(argv) {
+		return true
 	}
-	paths := []string{filepath.Join(codexHome, "config.toml")}
-	var project []string
-	for dir := cwd; dir != ""; dir = filepath.Dir(dir) {
-		file := filepath.Join(dir, ".codex", "config.toml")
-		if file != paths[0] {
-			project = append(project, file)
-		}
-		if dir == filepath.Dir(dir) {
-			break
-		}
+	paths := codexsandbox.ConfigPaths(codexHome, realPath(cwd))
+	reason := codexSandboxModeReason(argv, []string{"CODEX_HOME=" + codexHome}, home, paths...)
+	if reason == nil || reason.Key != "node-doctor.sandbox_codex_own" && reason.Key != "node-doctor.sandbox_codex_own_default" {
+		return true // full access, or a configuration this cannot read
 	}
-	for i := len(project) - 1; i >= 0; i-- {
-		paths = append(paths, project[i])
-	}
-	return paths
+	mode, _ := reason.Args["mode"].(string)
+	config, _ := os.ReadFile(paths[0]) // codexHome's, which names the folders Codex trusts
+	return codexsandbox.TakesAddedRoots(mode, config, realPath(cwd), physicalGitPlace(cwd).root)
 }
 
 func codexConfigWritableRoots(body string) []string {

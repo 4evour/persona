@@ -348,10 +348,7 @@ func codexInnerReason(argv, env []string, cwd, home string) *sandbox.StatusReaso
 // Resolve the local mode separately from the outer-sandbox compatibility decision:
 // the shared daemon also enforces workspace-write and needs the same preflight.
 func codexSandboxModeReason(argv, env []string, home string, configPaths ...string) *sandbox.StatusReason {
-	codexHome := proto.ExpandHome(envValue(env, "CODEX_HOME"), home)
-	if codexHome == "" {
-		codexHome = filepath.Join(home, ".codex")
-	}
+	codexHome := codexHomeIn(env, home)
 	mode, profile, override := "", "", ""
 	for i := 1; i < len(argv); i++ {
 		a := argv[i]
