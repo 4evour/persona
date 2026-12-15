@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -39,19 +40,11 @@ func TestDialCodexClosesRefusedHandshakes(t *testing.T) {
 				t.Fatalf("dial %d: status %d err %v, want %d and an error", i, status, err, code)
 			}
 		}
-		deadline := time.Now().Add(5 * time.Second)
-		for {
+		waitFor(t, fmt.Sprintf("status %d: all %d connections closed", code, n), func() bool {
 			mu.Lock()
-			left := len(open)
-			mu.Unlock()
-			if left == 0 {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("status %d: %d of %d connections still open", code, left, n)
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
+			defer mu.Unlock()
+			return len(open) == 0
+		})
 		srv.Close()
 	}
 }

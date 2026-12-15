@@ -37,29 +37,27 @@ func TestCodexRemoteCloseDuringRegistryWaitClosesSocket(t *testing.T) {
 	c := &codexRemote{n: n, spec: proto.CodexServer{ID: "close-race", Endpoint: "ws" + strings.TrimPrefix(srv.URL, "http")},
 		ctx: ctx, cancel: cancel, done: make(chan struct{}), threads: map[string]remoteThread{}, asks: map[string]*remoteAsk{}, finished: map[string]bool{}}
 	r.mu.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			r.mu.Unlock()
+		}
+	}()
 	ended := make(chan struct{})
 	go func() { c.run(); close(ended) }()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
+	waitFor(t, "run to wait on the registry", func() bool {
 		buf := make([]byte, 1<<20)
 		st := string(buf[:runtime.Stack(buf, true)])
-		waiting := false
 		for _, g := range strings.Split(st, "\n\n") {
 			if strings.Contains(g, "(*codexRemote).run") && strings.Contains(g, "sync.(*Mutex).Lock") {
-				waiting = true
+				return true
 			}
 		}
-		if waiting {
-			break
-		}
-		if time.Now().After(deadline) {
-			r.mu.Unlock()
-			t.Fatal("run did not reach the registry wait")
-		}
-		time.Sleep(time.Millisecond)
-	}
+		return false
+	})
 	c.close()
 	r.mu.Unlock()
+	locked = false
 	select {
 	case <-gone:
 	case <-time.After(5 * time.Second):

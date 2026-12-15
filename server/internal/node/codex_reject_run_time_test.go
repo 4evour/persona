@@ -66,8 +66,9 @@ func TestCodexRejectRunDatesRefusalBeforeLock(t *testing.T) {
 		}
 		runtime.Gosched()
 	}
-	boundary := time.Now().Add(50 * time.Millisecond)
-	time.Sleep(100 * time.Millisecond)
+	// The dial returned before this point, and run stays at the lock until the clock has passed it.
+	boundary := time.Now()
+	waitFor(t, "the clock to pass the boundary", func() bool { return time.Now().After(boundary) })
 	r.mu.Unlock()
 	locked = false
 	select {
