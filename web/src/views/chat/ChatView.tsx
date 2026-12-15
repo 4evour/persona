@@ -95,7 +95,7 @@ import { AGENT_COMMANDS, Composer, StopButton, type Outgoing } from "./Composer"
 import { CollapsibleComposer } from "./CollapsibleComposer";
 import { CollapsedComposerModel } from "./CollapsedComposerModel";
 import { agentCommands, canClearTerminalSession, canRequestTerminalClear, openPickerCommand } from "../../lib/composer-commands";
-import { CONTEXT_TOO_LONG_CODE, IMAGE_LIMIT_CODE, MEDIA_BUDGET_CODE, compactResendKind, inlineMediaBudgetError } from "../../lib/api-errors";
+import { CONTEXT_STALLED_CODE, MEDIA_BUDGET_CODE, compactResendKind, inlineMediaBudgetError } from "../../lib/api-errors";
 import { COMPACT_FEATURE, compactBody, compactPath } from "../../lib/compaction";
 import { ASSISTANT_SEGMENTS_FEATURE, startFreshSegmentRecovery } from "../../lib/conversation-switch";
 import { canResendFailedTurn, compactResendSupport, failedTurnHasCompletedWork, failedTurnToResend, isCompactResendError, resolveFailedTurnPayload, type OutgoingPayload } from "../../lib/compact-resend";
@@ -118,6 +118,7 @@ import {
   CONVERSATION_ASK_ON_SIDE,
   CONVERSATION_BACKGROUND_ACTIVITY,
   CONVERSATION_CHAT_WIDTH,
+  CONVERSATION_DIRECTION_HANDOFF,
   CONVERSATION_CLEAR,
   CONVERSATION_COMPACT,
   CONVERSATION_COPY_SESSION_ID,
@@ -227,6 +228,7 @@ import { ViewLayer } from "../session/ViewLayer";
 import { conversationTitle } from "../assistant/conversations";
 import { useDirectionName } from "../../lib/direction-names";
 import { canFileSessionToDirection } from "../../lib/direction-sessions-gate";
+import { canHandoffDirection } from "../../lib/direction-handoff-gate";
 import { CHAT_PLACE_BOTTOM_GAP, chatPlaceIn, dropChatPlace, firstLineInView, handoffFrom, openTask, type HandoffFrom } from "../../lib/handoff";
 import { mainChatReturnPosition } from "../../lib/main-chat-return";
 import { externalOpening, openerOf } from "../../lib/conversation-origins";
@@ -276,6 +278,7 @@ const ChatSearch = lazyDialog(() => import("./ChatSearch").then((m) => m.ChatSea
 const DecisionSourceDialog = lazyDialog(() => import("./DecisionSourceDialog").then((m) => m.DecisionSourceDialog));
 const LinkTodoDialog = lazyDialog(() => import("../LinkTodoDialog").then((m) => m.LinkTodoDialog));
 const MoveToDirectionDialog = lazyDialog(() => import("../MoveToDirectionDialog").then((m) => m.MoveToDirectionDialog));
+const DirectionHandoffDialog = lazyDialog(() => import("../assistant/DirectionHandoffDialog").then((m) => m.DirectionHandoffDialog));
 const SharingDialog = lazyOverlay(() => import("../../sharing/SharingDialog").then((m) => m.default));
 const ReviewShareDialog = lazyOverlay(() => import("../../sharing/ReviewShareDialog").then((m) => m.default));
 const TerminalPanel = lazy(() => loadTerminal().then((m) => ({ default: m.TerminalPanel })));
@@ -3725,7 +3728,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const canRetry =
     lastLine?.kind === "apiError" && state !== "working" && !outgoing && sessionCan(session, "send") &&
     session?.turn_error_code !== FALLBACK_UNAVAILABLE && session?.turn_error_code !== "compaction_sealed" &&
-    session?.turn_error_code !== MEDIA_BUDGET_CODE && session?.turn_error_code !== IMAGE_LIMIT_CODE && session?.turn_error_code !== CONTEXT_TOO_LONG_CODE &&
+    compactResendKind(undefined, session?.turn_error_code) === null &&
     session?.turn_error_kind !== "unrecoverable" && !gate.blocked;
   // An exhausted recovery chain (#7824): the last error card names the cause and reset time, and Retry stays offered
   // even for a safeguards-class error the parser calls non-transient. The marker is session-level, so only the last
@@ -4394,7 +4397,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     [isBannerCompactResend, bannerError, lines],
   );
   const canOfferCompactResend = Boolean(
-    isBannerCompactResend && compactResend.supported && (bannerCompactKind === MEDIA_BUDGET_CODE || canResendFailedTurn(failedTurnCandidate)),
+    isBannerCompactResend && compactResend.supported && (compactResend.mode === "assistant-fresh-segment" || canResendFailedTurn(failedTurnCandidate)),
   );
   const compactAndResend = useCallback(async () => {
     if (!bannerError || !session || !compactResend.supported || !compactResend.mode || compactResendCtl.current) return;
@@ -4413,7 +4416,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       // Capture/recover full original payload (raw text + contexts/files + image bytes) BEFORE compaction/rotation starts.
       // When the failed turn already completed tool calls, do NOT resend the prompt so completed actions are never repeated.
       let resendPayload: OutgoingPayload | null = null;
-      if (!hasCompletedWork && canResendFailedTurn(candidate)) {
+      // A timeout leaves delivery unknown even if no tool output was exported.
+      if (bannerCompactKind !== CONTEXT_STALLED_CODE && !hasCompletedWork && canResendFailedTurn(candidate)) {
         const resolved = await resolveFailedTurnPayload(candidate, mid, sid, undefined, ctl.signal);
         if (ctl.signal.aborted) return;
         if (!resolved.ok) {
@@ -4503,7 +4507,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- backToComposer reads stable refs and fine media state
-  }, [bannerError, session, compactResend.supported, compactResend.mode, hubSupportsAssistantSegments, tailKey, mid, sid, draftKey, deliver]);
+  }, [bannerError, bannerCompactKind, session, compactResend.supported, compactResend.mode, hubSupportsAssistantSegments, tailKey, mid, sid, draftKey, deliver]);
 
   const locateTarget = useMemo<SidebarLocateTarget | undefined>(() => {
     if (chrome) return undefined;
@@ -5495,7 +5499,10 @@ export const Header = memo(function Header({
   };
   const [linkTodoOpen, setLinkTodoOpen] = useState(false);
   const [moveDirectionOpen, setMoveDirectionOpen] = useState(false);
+  const [directionHandoffOpen, setDirectionHandoffOpen] = useState(false);
   const [sharingOpen, setSharingOpen] = useState(false);
+  const assistantInfo = useStore((s) => s.assistant);
+  const readOnlySession = useStore((s) => s.readOnlySession);
   const allowed = session ? sessionMenuActions(session) : [];
   // Live link loads with the click (lib/attach-live.ts), off the first screen
   const attach = () => session && import("../../lib/attach-live").then((m) => m.attachLive(session));
@@ -5897,6 +5904,13 @@ export const Header = memo(function Header({
       onSelect: () => { void BackgroundActivity.preload().then(onActivity, onActivity); },
     });
   }
+  if (session && assistant && !archived && canHandoffDirection(session, { assistant: assistantInfo, main, leader: direction, builtIn, readOnly: readOnlySession })) {
+    offeredHeaderActions.push({
+      id: CONVERSATION_DIRECTION_HANDOFF,
+      disabled: session.status === "working" || session.compaction?.state === "running",
+      onSelect: () => setDirectionHandoffOpen(true),
+    });
+  }
   const widthControl = chatWidthControl.useModule(!compactHeaderWidth && Boolean(projectedPlacements?.regular.entries.some(
     (entry) => entry.id === CONVERSATION_CHAT_WIDTH && entry.visibility !== "hidden",
   )));
@@ -6266,6 +6280,7 @@ export const Header = memo(function Header({
       {session && <SideChatDialog open={dialog === "side"} onClose={() => setDialog(null)} session={session} />}
       <LinkTodoDialog open={linkTodoOpen} session={session} onClose={() => setLinkTodoOpen(false)} />
       <MoveToDirectionDialog open={moveDirectionOpen} session={session} onClose={() => setMoveDirectionOpen(false)} />
+      <DirectionHandoffDialog open={directionHandoffOpen} session={session} onClose={() => setDirectionHandoffOpen(false)} />
       {/* the link is titled as this header names the chat, not with a placeholder ("New chat", a folder's name) */}
       {session && sharingOpen && <SharingDialog key={`${session.machine_id}/${session.session_id}/${session.manager ?? ""}`} session={session} targetKind={assistant || main ? "assistant" : "agent"}
         title={main || direction || primaryTab || (assistant ? conversationTitle(session) !== t("assistant-conversations.untitled") : session.title?.trim()) ? title : undefined} onClose={() => setSharingOpen(false)} />}

@@ -76,7 +76,7 @@ async function undoArchive(s: Session, title: string, deps: ConversationMenuDeps
 export function conversationArchiveItem(s: Session, deps: ConversationMenuDeps = conversationMenuDeps): MenuItem {
   const title = sessionTitle(s);
   return (
-    // ui-placement-ok: rendered through projected sidebar-conversation-menu and chat-header placements
+    // rendered through projected sidebar-conversation-menu and chat-header placements
     {
     key: "archive",
     label: t("conversation-menu.archive"),
@@ -134,7 +134,7 @@ export function assistantContextItems(
   return [
     ...(o.canCompact
       ? [
-          // ui-placement-ok: projected through core/navigation.conversation-compact in sidebar menu
+          // projected through core/navigation.conversation-compact in sidebar menu
           {
           key: "compact",
           label: compacting ? t("assistant-assistantchat.compacting") : t("assistant-assistantchat.compact"),
@@ -151,7 +151,7 @@ export function assistantContextItems(
       : []),
     ...(o.canClearMain
       ? [
-          // ui-placement-ok: projected through core/navigation.conversation-clear in sidebar menu
+          // projected through core/navigation.conversation-clear in sidebar menu
           {
           key: "clear",
           label: t("assistant-assistantchat.clear"),
@@ -162,7 +162,7 @@ export function assistantContextItems(
       : []),
     ...(o.canNewMain && o.onNewMain
       ? [
-          // ui-placement-ok: projected through core/navigation.conversation-new-main in sidebar menu
+          // projected through core/navigation.conversation-new-main in sidebar menu
           {
           key: "newmain",
           label: t("assistant-assistantchat.new_main_ellipsis"),

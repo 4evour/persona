@@ -45,7 +45,7 @@ func TestPublicRecommendationInitializesWebCatalog(t *testing.T) {
 			core/conversation.compact=more core/conversation.clear=more core/conversation.new-main=more core/conversation.pin=more
 			core/conversation.mute=more core/conversation.git=more core/conversation.review-changes=more
 			core/conversation.copy-session-id=more core/conversation.delete=more
-			core/conversation.move-direction=more core/conversation.background-activity=more`},
+			core/conversation.move-direction=more core/conversation.background-activity=more core/conversation.direction-handoff=hidden`},
 		{"core/conversation.chrome", `
 			core/conversation.nav-rail=pinned core/conversation.relation-bar=pinned core/conversation.topics-bar=pinned
 			core/conversation.pinned-anchor-bar=pinned core/conversation.goal-bar=pinned
@@ -137,7 +137,7 @@ func TestPublicRecommendationInitializesWebCatalog(t *testing.T) {
 		"core/composer.status-bar", "core/conversation.chrome", "core/conversation.task-tray", "core/usage.popover",
 	}
 	webItems := []assistantwire.UIPlacementID{
-		"core/conversation.move-direction", "core/conversation.background-activity", "core/composer.permission-mode", "core/composer.follow-up-mode",
+		"core/conversation.move-direction", "core/conversation.background-activity", "core/conversation.direction-handoff", "core/composer.permission-mode", "core/composer.follow-up-mode",
 		"core/message.turn-sources",
 	}
 	for _, bucket := range state.Recommendation.Baseline {
@@ -275,7 +275,10 @@ func TestPublicRecommendationPreservesNativeFooterComposerAndTabDefaults(t *test
 		{"harmony", []assistantwire.UIPlacementScope{"harmony:compact", "harmony:regular"}, `
 			core/message.copy=more core/message.fork=more core/message.quote=more core/message.translate=pinned core/message.turn-usage=pinned
 			core/message.forward=more core/message.star=more core/message.edit=more core/message.select-text=more core/message.use-as-context=more
-			core/message.rewind-conversation=more core/message.rewind-code=more`, composer},
+			core/message.rewind-conversation=more core/message.rewind-code=more
+            core/message.ask-on-side=hidden core/message.send-to-main=hidden`, composer + `
+            core/composer.reference-knowledge=hidden core/composer.reference-todo=hidden core/composer.reference-inbox=hidden
+            core/composer.ask-on-side=hidden core/composer.mention=hidden`},
 		{"ios", []assistantwire.UIPlacementScope{"ios:compact", "ios:regular"}, `
 			core/message.copy=more core/message.fork=more core/message.quote=more core/message.translate=pinned core/message.turn-usage=pinned
 			core/message.forward=more core/message.share-image=more core/message.star=more core/message.edit=more core/message.select-text=more

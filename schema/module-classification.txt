@@ -562,6 +562,8 @@ go server/internal/connector/proc core
 go server/internal/connector/serve core
 go server/internal/connectorwire core
 go server/internal/conversationlog core
+go server/internal/conversationlog/logread core
+go server/internal/conversationlog/logwire core
 go server/internal/cronrule core
 go server/internal/db core
 go server/internal/db/dbtest core
@@ -598,10 +600,13 @@ go server/internal/extension/sourcevalidate core
 go server/internal/extension/uistream core
 go server/internal/extmgr core
 go server/internal/extmgr/aggregatecursor core
+go server/internal/extmgr/eventbus core
 go server/internal/extmgr/hostmodule core
 go server/internal/extmgr/jobrunner core
 go server/internal/extmgr/mailhost core
+go server/internal/extmgr/nodecallback core
 go server/internal/extmgr/storage core
+go server/internal/extmgr/xcall core
 go server/internal/extwire core
 go server/internal/githubwire core
 go server/internal/imessagewire core

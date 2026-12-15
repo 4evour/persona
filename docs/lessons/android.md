@@ -273,6 +273,13 @@ written for a device may assume `/`:
   `C:\Users\<first last>`: graphics tests fail with "Unable to load Robolectric native runtime library", caused by a
   `NoSuchFileException` for the android-all jar under `…\<first>%20<last>\.m2\…`. Give the test JVM the same repository by
   its 8.3 short path, for example `JAVA_TOOL_OPTIONS=-Dmaven.repo.local=<short path of %USERPROFILE%\.m2\repository>`.
+- **A Glass page costs about a second per draw** (#32514): its floating bars use Haze's Liquid glass, a `RuntimeShader`
+  that Robolectric's native graphics renders on the CPU. On a Windows host one capture of the export preview window took
+  0.8–1.5 s (Frosted about 0.15 s, Solid 0.03 s, Brief 0.01 s); Linux CI runs the same tests 3–6 times faster, so it is
+  not Windows-only, only larger there. A `waitUntil` that captures on every poll multiplies it: `ChatExportUiAndShotsTest`
+  drew the window on each of the 3–12 polls an export takes, and its Glass previews took 10–16 s against a 15 s wait.
+  Capture only when something new needs drawing: Robolectric draws nothing by itself, so the export's staging layout
+  still needs one capture to record its layers, and one records all of them.
 
 ## Reusing an onboarding checklist for ordinary settings (#5233)
 
@@ -1234,6 +1241,13 @@ buttons' `getUnclippedBoundsInRoot()`, in every style and with a one-button stat
 (`softWrap = false`), cut or not. Draw each language at each text size (`LocalDensity` with the font scale, not the configuration). To
 draw `main` for a side-by-side, run a shots test that does not name the new token in a worktree of `main`: the same file draws both
 sides, and `android_shots_diff.py` shows a phone's pictures identical and the difference on a wide one only inside the bar.
+
+## Preserve menu visibility on the first reorder (#28869)
+
+Adopting a binding with no previous visibility copies the recommendation into the saved layout. For
+an existing Android menu tool whose new binding recommends hidden, a reorder can therefore remove
+the tool or a visible neighbor. Include the native visibility in the same edit for newly adopted,
+visible peers only. Test both window sizes and a menu with an unranked navigation action between tools.
 
 ## PICO Space Pro: engine classes are on the headset, optional hardware stays optional, and API 37 builds (#21529)
 
