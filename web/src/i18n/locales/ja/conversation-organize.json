@@ -24,6 +24,7 @@
   "too_few_text_other": "過去 {hours} 時間で、グループに入っていないチャットは {count} 件です。",
   "nothing_title": "グループに分けられません",
   "nothing_text": "どのチャットも話題が違います。",
+  "widen": "過去 24 時間で整理",
   "failed_title": "整理できませんでした",
   "retry": "再試行",
   "no_model_title": "「仕分け」のモデルがまだありません",

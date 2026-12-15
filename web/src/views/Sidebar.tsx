@@ -935,7 +935,7 @@ function SidebarDefault({ route, onSearch, onNewAgent, onNavigate, workspaceActi
 
         {/* kept mounted once opened (lazyDialog), so closing plays its way out instead of vanishing */}
         <AllChatsPopover open={allChats !== null} onClose={closeAllChats} anchor={allChats} chats={listedChats} background={assistant?.background_supervisor} taskChats={taskChats} activeKey={activeKey} routeOf={chatRoute} />
-        <OrganizePanel open={organize !== null} onClose={() => setOrganize(null)} hours={organize ?? 12} capture={groups.capsule.capture} />
+        <OrganizePanel open={organize !== null} onClose={() => setOrganize(null)} hours={organize ?? 12} onHours={setOrganize} capture={groups.capsule.capture} />
 
         <PersonalAgents reg={reg} hover={hover} activeKey={activeKey} go={go} />
 

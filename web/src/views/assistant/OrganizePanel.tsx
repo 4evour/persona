@@ -47,10 +47,12 @@ function drafts(p: OrganizeProposal, have: number): { list: Draft[]; full: boole
   return { list, full };
 }
 
-export function OrganizePanel({ open, onClose, hours, capture }: {
+export function OrganizePanel({ open, onClose, hours, onHours, capture }: {
   open: boolean;
   onClose: () => void;
   hours: OrganizeHours;
+  /** Look at another window instead (the empty state's "last 24 hours"). */
+  onHours: (hours: OrganizeHours) => void;
   /** The group write the panel's proposal and its save belong to (the sidebar's current list and manager). */
   capture: () => GroupWriteContext | undefined;
 }) {
@@ -59,11 +61,13 @@ export function OrganizePanel({ open, onClose, hours, capture }: {
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
   const [moving, setMoving] = useState<{ id: string; anchor: HTMLElement } | null>(null);
-  const [action] = useState(capture);
+  // the snapshot the proposal was asked against: its chats' titles and the list it adds to
+  const [action, setAction] = useState<GroupWriteContext | undefined>();
 
   useEffect(() => {
     if (!open) return;
     const start = capture();
+    setAction(start);
     setPhase({ kind: "loading" });
     setList([]);
     if (!start) {
@@ -86,7 +90,7 @@ export function OrganizePanel({ open, onClose, hours, capture }: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, hours, attempt]);
 
-  const chat = (id: string) => (action ?? capture())?.profile.conversations.find((c) => c.session_id === id);
+  const chat = (id: string) => action?.profile.conversations.find((c) => c.session_id === id);
   const taken = (d: Draft) => {
     const name = d.tag.trim();
     if (!name) return t("conversation-organize.group_name");
@@ -114,6 +118,7 @@ export function OrganizePanel({ open, onClose, hours, capture }: {
   };
   const update = (key: string, change: (d: Draft) => Draft) => setList((l) => l.map((d) => (d.key === key ? change(d) : d)));
   const retry = () => setAttempt((n) => n + 1);
+  const widen = () => onHours(24);
   const openSettings = () => { onClose(); navigate(settingsHref("models", "inbox.triage", false)); };
   const moveTo = (id: string, key: string | null) =>
     setList((l) => l.map((d) => ({ ...d, chats: d.key === key ? [...d.chats.filter((c) => c !== id), id] : d.chats.filter((c) => c !== id) })));
@@ -168,7 +173,9 @@ export function OrganizePanel({ open, onClose, hours, capture }: {
         {phase.kind === "ready" && list.length === 0 && (
           <Result icon="chat" tone="text-ink-3"
             title={t(phase.considered < ORGANIZE_MIN_CHATS ? "conversation-organize.too_few_title" : "conversation-organize.nothing_title")}
-            text={phase.considered < ORGANIZE_MIN_CHATS ? t("conversation-organize.too_few_text", { count: phase.considered, hours }) : t("conversation-organize.nothing_text")} />
+            text={phase.considered < ORGANIZE_MIN_CHATS ? t("conversation-organize.too_few_text", { count: phase.considered, hours }) : t("conversation-organize.nothing_text")}>
+            {hours < 24 && <Button tone="secondary" onClick={widen}>{t("conversation-organize.widen")}</Button>}
+          </Result>
         )}
         {phase.kind === "ready" && phase.full && (
           <p className="flex items-start gap-2 rounded-row bg-orange-tint px-2.5 py-2 text-label text-ink">
@@ -192,7 +199,7 @@ export function OrganizePanel({ open, onClose, hours, capture }: {
                 {d.existing && <span className="shrink-0 rounded-chip bg-field px-1.5 text-submeta text-ink-3">{t("conversation-organize.existing")}</span>}
                 <span className="shrink-0 text-submeta text-ink-3 tabular-nums">{t("conversation-organize.count", { count: d.chats.length })}</span>
                 <span className="flex-1" />
-                <GroupToggle off={d.off} onToggle={() => update(d.key, (x) => ({ ...x, off: !x.off }))} />
+                <DismissGroup off={d.off} onToggle={() => update(d.key, (x) => ({ ...x, off: !x.off }))} />
               </div>
               {problem && <p role="alert" className="px-1 pb-1 text-submeta text-red">{problem}</p>}
               <div className="flex flex-col gap-0.5">
@@ -218,7 +225,7 @@ export function OrganizePanel({ open, onClose, hours, capture }: {
 }
 
 /** Leaves a proposed group out of the save (dismiss) or puts it back (restore); nothing is saved either way. */
-function GroupToggle({ off, onToggle }: { off: boolean; onToggle: () => void }) {
+function DismissGroup({ off, onToggle }: { off: boolean; onToggle: () => void }) {
   const dismiss = onToggle, restore = onToggle;
   return off
     ? <IconButton icon="undo" size={24} label={t("conversation-organize.restore_group")} onClick={restore} />

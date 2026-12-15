@@ -24,6 +24,7 @@
   "too_few_text_other": "In the last {hours} hours, {count} chats are not in a group.",
   "nothing_title": "Nothing to group",
   "nothing_text": "These chats are each about something different.",
+  "widen": "Look at the last 24 hours",
   "failed_title": "Couldn't organize",
   "retry": "Try again",
   "no_model_title": "No model for Sorting yet",

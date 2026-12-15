@@ -91,7 +91,7 @@ export function SidebarRowDisplayMenu({
     && maxDirections === DIRECTIONS_MAX_VISIBLE_DEFAULT
     && directionsOrder === DIRECTIONS_ORDER_DEFAULT
     && isDefaultTimeSort(timeSort);
-  // ui-placement-ok: projected through core/navigation.conversation-organize (hidden until the user turns it on)
+  // Organize chats: projected through core/navigation.conversation-organize, hidden until the user turns it on
   const organize: MenuItem[] = onOrganize ? [{
     key: NAV_CONVERSATION_ORGANIZE, label: t("sidebar-display.organize"), icon: "sparkles", onSelect: () => {},
     children: ORGANIZE_HOURS.map((hours) => ({ key: `organize-${hours}`, label: t("sidebar-display.last_hours", { hours }), onSelect: () => onOrganize(hours) })),

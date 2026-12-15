@@ -24,6 +24,7 @@
   "too_few_text_other": "最近 {hours} 小时里，没分组的对话只有 {count} 个。",
   "nothing_title": "分不出组",
   "nothing_text": "这些对话说的都是不同的事。",
+  "widen": "改成最近 24 小时",
   "failed_title": "没能整理",
   "retry": "重试",
   "no_model_title": "还没有「信息筛选」用的模型",
