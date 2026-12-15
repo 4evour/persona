@@ -1,5 +1,8 @@
 """A release PR can merge only after its exact proposed merge result passes every required platform check."""
+import base64
+import hashlib
 import json
+import tempfile
 from pathlib import Path
 import subprocess
 import sys
@@ -19,7 +22,7 @@ class ReleaseMergeGateTests(unittest.TestCase):
             "state": "open",
             "draft": False,
             "base": {"ref": "main"},
-            "head": {"sha": COMMIT, "repo": {"full_name": "nwverse/persona"}},
+            "head": {"ref": "release/next", "sha": COMMIT, "repo": {"full_name": "nwverse/persona"}},
             "user": {"login": "chyroc"},
             "title": "release: v0.9.2-beta.2",
             "mergeable": True,
@@ -27,22 +30,75 @@ class ReleaseMergeGateTests(unittest.TestCase):
             "merge_commit_sha": MERGE,
         }
 
-    def successful(self, command, **kwargs):
-        if command[:2] == ["gh", "api"] and "/pulls/" in command[2]:
-            return json.dumps(self.pr())
-        if "check-runs" in command[2]:
-            return json.dumps({"check_runs": [{"name": "All available release-PR checks passed", "head_sha": MERGE,
-                                               "status": "completed", "conclusion": "success"}]})
-        return json.dumps({"artifacts": [{"name": "release-pr-verified-7-" + MERGE, "expired": False}]})
+    def setUp(self):
+        self.repo = "nwverse/persona"
+        self.title = self.pr()["title"]
+        self.target = "c" * 40
+        self.descriptor = dict(version="0.9.2-beta.2", channel="beta", bridge="none", commit=self.target)
+        self.plan = dict(self.descriptor, repository=self.repo, pr=7, source_commit=COMMIT, merge_commit=MERGE,
+                         build=202612151000, policy_sha256=hashlib.sha256(b"policy").hexdigest(),
+                         artifacts=[{"name": "latest.json", "sha256": "a"*64}])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "plan.json"
+            path.write_text(json.dumps(self.plan))
+            self.proof = gate.checks.receipt(path, 121, 901, "d"*64)
+        self.artifact = {"name": "release-pr-verified-7-" + MERGE, "expired": False, "id": 901,
+                         "workflow_run": {"id": 121}, "digest": "sha256:" + "d"*64}
+        self.workflow = dict(id=121, path=".github/workflows/release-pr.yml", repository={"full_name": self.repo},
+                             head_repository={"full_name": self.repo}, event="pull_request", head_sha=COMMIT,
+                             head_branch="release/next", status="in_progress", conclusion=None)
 
-    def test_non_release_pr_keeps_the_existing_merge_path(self):
-        with patch.object(gate.subprocess, "check_output") as run:
-            gate.require_verified("nwverse/persona", 7, COMMIT, "fix: a bug", run)
-            run.assert_not_called()
+    def check(self):
+        return {"name": gate.checks.CHECK_NAME, "head_sha": MERGE, "status": "completed",
+                "conclusion": "success", "external_id": gate.checks.external_id(7, MERGE),
+                "app": {"slug": "github-actions"}, "output": {"summary": json.dumps(self.proof)}}
+
+    def successful(self, command, **kwargs):
+        endpoint = command[2]
+        if "/pulls/" in endpoint:
+            return json.dumps(self.pr())
+        if "check-runs" in endpoint:
+            return json.dumps({"check_runs": [self.check()]})
+        if "/actions/runs/" in endpoint:
+            return json.dumps(self.workflow)
+        if "/contents/" in endpoint:
+            data = json.dumps(self.descriptor).encode() if "release-prs" in endpoint else b"policy"
+            return json.dumps({"content": base64.b64encode(data).decode()})
+        return json.dumps({"artifacts": [self.artifact]})
 
     def test_exact_successful_merge_result_and_artifact_are_required(self):
-        with patch.object(gate.subprocess, "check_output", side_effect=self.successful):
-            gate.require_verified("nwverse/persona", 7, COMMIT, "release: v0.9.2-beta.2")
+        for args in ([], [MERGE, "121"]):
+            gate.main(["gate", "7", COMMIT, self.title, *args],
+                      env={"GITHUB_REPOSITORY": self.repo}, runner=self.successful)
+        for field in ("source_commit", "merge_commit", "commit", "version", "channel", "bridge", "policy_sha256"):
+            with self.subTest(field=field), patch.dict(self.proof, {field: "f"*40}), self.assertRaises(gate.ReleaseMergeError):
+                gate.require_verified(self.repo, 7, COMMIT, self.title, runner=self.successful)
+        for target, change in ((self.artifact, {"expired": True}), (self.artifact, {"workflow_run": {"id": 122}}),
+                               (self.artifact, {"digest": "sha256:" + "0"*64}), (self.artifact, {"id": 902}),
+                               (self.workflow, {"head_repository": {"full_name": "fork/project"}}),
+                               (self.workflow, {"path": "other"}), (self.workflow, {"head_sha": MERGE}),
+                               (self.workflow, {"head_branch": "another"})):
+            with self.subTest(change=change), patch.dict(target, change), self.assertRaises(gate.ReleaseMergeError):
+                gate.require_verified(self.repo, 7, COMMIT, self.title, runner=self.successful)
+        for args in ([COMMIT, "121"], [MERGE, "122"]):
+            with self.assertRaises(gate.ReleaseMergeError):
+                gate.main(["gate", "7", COMMIT, self.title, *args], env={"GITHUB_REPOSITORY": self.repo},
+                          runner=self.successful)
+
+    def test_post_merge_manual_and_automatic_use_only_successful_main_run(self):
+        def verify(run_id):
+            return gate.verified_run(self.repo, 7, COMMIT, MERGE, self.title, "main", merged=True,
+                                     run_id=run_id, runner=self.successful)
+        with self.assertRaises(gate.ReleaseMergeError):
+            verify(121)
+        self.workflow.update(event="push", head_branch="main", head_sha=MERGE, status="completed",
+                             actor={"login": "chyroc"}, triggering_actor={"login": "chyroc"}, conclusion="success")
+        self.assertEqual(verify(0), verify(121))
+        with self.assertRaises(gate.ReleaseMergeError):
+            verify(120)
+        for change in (dict(conclusion="failure"), dict(actor={"login": "other"}), dict(head_sha=self.target)):
+            with patch.dict(self.workflow, change), self.assertRaises(gate.ReleaseMergeError):
+                verify(0)
 
     def test_failed_missing_or_stale_verification_blocks_merge(self):
         for change in ("failed", "pending", "missing", "expired", "fork", "actor", "head"):
@@ -72,20 +128,12 @@ class ReleaseMergeGateTests(unittest.TestCase):
 
         def paged(command, **kwargs):
             commands.append(command)
-            if command[:2] == ["gh", "api"] and "/pulls/" in command[2]:
-                return json.dumps(self.pr())
+            page = self.successful(command)
             if "check-runs" in command[2]:
-                return (
-                    json.dumps({"check_runs": [{"name": "Other check", "head_sha": MERGE,
-                                                "status": "completed", "conclusion": "success"}]})
-                    + json.dumps({"check_runs": [{"name": "All available release-PR checks passed", "head_sha": MERGE,
-                                                  "status": "completed", "conclusion": "success"}]})
-                )
-            return (
-                json.dumps({"total_count": 101, "artifacts": [{"name": "other-artifact", "expired": False}]})
-                + "\n"
-                + json.dumps({"total_count": 101, "artifacts": [{"name": "release-pr-verified-7-" + MERGE, "expired": False}]})
-            )
+                return json.dumps({"check_runs": [{"name": "Other check"}]}) + page
+            if "actions/artifacts" in command[2]:
+                return json.dumps({"artifacts": [{"name": "other-artifact"}]}) + "\n" + page
+            return page
 
         gate.require_verified("nwverse/persona", 7, COMMIT, "release: v0.9.2-beta.2", runner=paged)
         check_cmd = next(cmd for cmd in commands if "check-runs" in cmd[2])
@@ -204,8 +252,7 @@ class ReleaseMergeGateTests(unittest.TestCase):
             gate.require_verified("nwverse/persona", 7, COMMIT, "release: v0.9.2-beta.2", runner=null_merge_commit)
 
     def test_malformed_or_corrupt_check_runs_and_artifacts_fail_closed(self):
-        valid_check = {"name": "All available release-PR checks passed", "head_sha": MERGE,
-                       "status": "completed", "conclusion": "success"}
+        valid_check = self.check()
         valid_artifact = {"name": "release-pr-verified-7-" + MERGE, "expired": False}
 
         for payload in (

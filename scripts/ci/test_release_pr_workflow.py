@@ -237,7 +237,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("mergeCommit", text)
         self.assertIn("github.actor == 'chyroc'", text)
         self.assertIn("github.triggering_actor == 'chyroc'", text)
-        self.assertIn("verify-merged-pr", text)
+        self.assertIn("authorize --pr-json", text)
         self.assertIn("github.event.workflow_run.head_branch == 'main'", text)
         self.assertEqual(self.publish["jobs"]["authorize"]["environment"], "persona-release")
         self.assertEqual(self.publish["jobs"]["cli-web"]["environment"], "persona-release")
@@ -250,8 +250,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
     def test_immutable_tag_and_download_verification_precede_beta_pointer(self):
         text = PUBLISH.read_text()
-        self.assertIn("refs/tags/$TAG^{}", text)
-        self.assertIn("refusing to move or replace it", text)
+        self.assertIn("tag --plan release/plan.json", text)
         self.assertIn("Independently download every uploaded artifact", text)
         self.assertLess(text.index("independent_download_verified"), text.index("beta_channel_release.py"))
         self.assertIn("check_windows_artifacts", text)
@@ -390,27 +389,49 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn('merged_by != "chyroc"', (ROOT / 'scripts/operations/release_pr.py').read_text())
         self.assertIn("github.event.workflow_run.conclusion == 'success'", PUBLISH.read_text())
         self.assertIn("github.event.workflow_run.head_branch == 'main'", PUBLISH.read_text())
-        self.assertIn("verify-merged-pr", PUBLISH.read_text())
+        self.assertIn("authorize --pr-json", PUBLISH.read_text())
         self.assertIn("Create the immutable tag only after the merged source passed every platform check", PUBLISH.read_text())
         tag = next(step for step in self.publish["jobs"]["authorize"]["steps"]
                    if step.get("name") == "Create the immutable tag only after the merged source passed every platform check")
         self.assertEqual(tag["env"]["GH_TOKEN"], "${{ secrets.RELEASE_PR_TOKEN }}")
         self.assertIn("missing RELEASE_PR_TOKEN", tag["run"])
-        marker = next(step for step in self.publish["jobs"]["authorize"]["steps"]
-                      if step.get("name") == "Mark the Release as owned by this verified release PR")
-        self.assertEqual(marker["env"]["GH_TOKEN"], "${{ secrets.RELEASE_PR_TOKEN }}")
+        self.assertIn('mkdir -p release', merge["steps"][1]["run"])
+        self.assertIn('release_merge_gate.py "$PR_NUMBER" "$HEAD" "$title" "$MERGE_COMMIT" "$GITHUB_RUN_ID"',
+                      merge["steps"][1]["run"])
+
+    def test_verified_upload_precedes_success_and_cross_run_downloads_have_a_checked_source(self):
+        steps = self.pr["jobs"]["verify"]["steps"]
+        upload = next(step for step in steps if step.get("id") == "upload")
+        self.assertIn("outputs.merge_commit", upload["with"]["name"])
+        success = next(step for step in steps if "--conclusion success" in step.get("run", ""))
+        self.assertLess(steps.index(upload), steps.index(success))
+        self.assertEqual(success["if"], "success()")
+        self.assertIn("steps.upload.outputs.artifact-id", success["env"]["ARTIFACT_ID"])
+        self.assertNotIn("actions", self.publish["jobs"]["source"]["permissions"])
+        for job in ("authorize", "darwin-sign", "cli-web"):
+            item = self.publish["jobs"][job]
+            self.assertEqual(item["permissions"]["actions"], "read")
+            downloads = [step["with"] for step in item["steps"] if step.get("uses") == "actions/download-artifact@v4"]
+            verified = [d for d in downloads if d["name"].startswith("release-pr-verified-")]
+            self.assertEqual(len(verified), 1)
+            self.assertIn("outputs.merge_commit", verified[0]["name"])
+            self.assertIn("outputs.run_id", verified[0]["run-id"])
+            self.assertEqual(verified[0]["github-token"], "${{ github.token }}")
+            for d in downloads:
+                if d["name"].startswith("release-pr-signed-"):
+                    self.assertNotIn("run-id", d)
 
     def test_review_regressions_checkout_sources_and_upload_order(self):
         pr = PR.read_text()
         publish = PUBLISH.read_text()
         self.assertIn('ref: ${{ needs.plan.outputs.commit }}\n          fetch-depth: 0', pr)
-        self.assertIn('ref: ${{ github.event.workflow_run.head_sha || github.sha }}', publish)
-        self.assertLess(publish.index('actions/checkout@v4'), publish.index('verify-merged-pr'))
-        self.assertLess(pr.index('actions/checkout@v4', pr.index('name: All available release-PR checks passed')), pr.index('verify-artifacts --plan', pr.index('name: All available release-PR checks passed')))
+        self.assertIn('ref: ${{ github.sha }}', publish)
+        self.assertLess(publish.index('actions/checkout@v4'), publish.index('authorize --pr-json'))
+        self.assertLess(pr.index('actions/checkout@v4', pr.index('name: Collect verified platform artifacts')), pr.index('verify-artifacts --plan', pr.index('name: Collect verified platform artifacts')))
         self.assertIn('GITHUB_WORKSPACE', pr)
         self.assertIn('ci_release_config.py public', pr)
         self.assertIn('releases/latest/download', (ROOT / 'scripts/operations/ci_release_config.py').read_text())
-        self.assertIn('targetCommitish', publish)
+        self.assertNotIn('targetCommitish', publish)
         self.assertLess(publish.index('for name in VERSION SHA256SUMS android.json latest.json'), publish.index('Independently download every uploaded artifact'))
         self.assertLess(publish.index('latest.json|SHA256SUMS|VERSION|android.json|appcast.xml|appcast-beta.xml'), publish.index('for name in appcast.xml appcast-beta.xml'))
         self.assertLess(publish.index('for name in appcast.xml appcast-beta.xml'), publish.index('Independently download every uploaded artifact'))
@@ -606,8 +627,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
         publish_text = PUBLISH.read_text()
         self.assertEqual(self.publish["jobs"]["authorize"]["outputs"]["merge_commit"], "${{ steps.source.outputs.merge_commit }}")
-        self.assertIn("resolve-target --dir .github/release-prs", publish_text)
-        self.assertIn('verify-merged-pr --pr-json release/merged-pr.json --commit "$MERGE_COMMIT"', publish_text)
+        self.assertIn("authorize --pr-json", publish_text)
+        self.assertNotIn('os.environ["TITLE"]', publish_text)
         self.assertIn('git merge-base --is-ancestor "$MERGE_COMMIT" FETCH_HEAD', publish_text)
         self.assertIn('git merge-base --is-ancestor "$COMMIT" "$MERGE_COMMIT"', publish_text)
         self.assertIn('verify-artifacts --plan release/plan.json --commit "$COMMIT" --merge-commit "$MERGE_COMMIT"', publish_text)

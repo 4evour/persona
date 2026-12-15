@@ -2,12 +2,17 @@
 """Require the release PR's exact verified merge result before a manual merge."""
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
 from urllib.parse import urlencode
+
+import release_merge_check as checks
+import release_pr
 
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 PR_NUMBER = re.compile(r"[1-9][0-9]*\Z")
@@ -74,7 +79,70 @@ def resolve_repository(env=None, runner=None):
     return repository
 
 
-def require_verified(repository, number, head, title, runner=None):
+def verified_run(repository, number, head, merge, title, branch, *, merged=False, run_id=0, runner=None):
+    """The same check owns the receipt before merge and after a fresh main build."""
+    runner = runner or subprocess.check_output
+    def api(endpoint, *options):
+        return runner(["gh", "api", f"repos/{repository}/{endpoint}", *options], text=True)
+
+    def items(endpoint, key):
+        for page in _load_json_pages(api(endpoint, "--paginate")):
+            values = page[key]
+            if not isinstance(values, list) or not all(isinstance(item, dict) for item in values):
+                raise TypeError("invalid " + key)
+            yield from values
+
+    matches = [check for check in items(f"commits/{merge}/check-runs?per_page=100", "check_runs")
+               if check.get("name") == checks.CHECK_NAME and check.get("head_sha") == merge]
+    if len(matches) != 1:
+        raise ReleaseMergeError("expected a unique verification check for this merge")
+    check = matches[0]
+    if (check.get("external_id") != checks.external_id(number, merge) or check["app"]["slug"] != "github-actions"
+            or check["status"] != "completed" or check["conclusion"] != "success"):
+        raise ReleaseMergeError("the exact release verification check did not pass")
+    proof = json.loads(check["output"]["summary"])
+    name = f"release-pr-verified-{number}-{merge}"
+    query = urlencode({"name": name, "per_page": 100})
+    artifacts = [item for item in items("actions/artifacts?" + query, "artifacts")
+                 if item["name"] == name and item["expired"] is False and item["id"] == proof["artifact_id"]]
+    if len(artifacts) != 1:
+        raise ReleaseMergeError("the exact verified release plan artifact is missing or expired")
+    artifact = artifacts[0]
+    source = proof["run_id"]
+    if (type(source) is not int or source <= 0 or (run_id and run_id != source)
+            or artifact["workflow_run"]["id"] != source or artifact["digest"] != proof["digest"]
+            or not re.fullmatch("sha256:[a-f0-9]{64}", proof["digest"])):
+        raise ReleaseMergeError("wrong release run or artifact digest")
+    run = json.loads(api(f"actions/runs/{source}"))
+    expected = ("push", "main", merge) if merged else ("pull_request", branch, head)
+    finished = run["status"] == "completed" and run["conclusion"] == "success"
+    if (run["id"] != source or run["path"] != ".github/workflows/release-pr.yml"
+            or run["repository"]["full_name"] != repository or run["head_repository"]["full_name"] != repository
+            or (run["event"], run["head_branch"], run["head_sha"]) != expected
+            or (merged and (run["actor"]["login"] != "chyroc" or run["triggering_actor"]["login"] != "chyroc"))
+            or not (finished or (not merged and run["status"] == "in_progress"))):
+        raise ReleaseMergeError("untrusted release workflow run")
+    beta = "-beta." in title
+    version = release_pr.release_title(title, beta)
+    channel = "beta" if beta else "release"
+    descriptor = json.loads(base64.b64decode(json.loads(api(
+        f"contents/.github/release-prs/{version}.json?ref={merge}"))["content"]))
+    target = descriptor["commit"]
+    if (descriptor["version"] != version or descriptor["channel"] != channel or not SHA.fullmatch(target)
+            or descriptor["bridge"] not in ("none", "self", "required")
+            or proof["repository"] != repository or proof["pr"] != int(number)
+            or (proof["source_commit"], proof["merge_commit"], proof["commit"]) != (head, merge, target)
+            or (proof["version"], proof["channel"], proof["bridge"]) != (version, channel, descriptor["bridge"])
+            or type(proof["build"]) is not int or not re.fullmatch("[0-9]{12}", str(proof["build"]))
+            or not re.fullmatch("[a-f0-9]{64}", proof["plan_sha256"])):
+        raise ReleaseMergeError("release receipt differs from PR identity")
+    raw = base64.b64decode(json.loads(api(f"contents/{release_pr.POLICY_PATH}?ref={target}"))["content"])
+    if proof["policy_sha256"] != hashlib.sha256(raw).hexdigest():
+        raise ReleaseMergeError("release policy differs from the pinned commit")
+    return proof
+
+
+def require_verified(repository, number, head, title, runner=None, expected_merge="", run_id=0):
     runner = runner or subprocess.check_output
     if not isinstance(title, str):
         raise ReleaseMergeError("release PR title is required")
@@ -103,36 +171,13 @@ def require_verified(repository, number, head, title, runner=None):
         merge_commit = data.get("merge_commit_sha")
         if not isinstance(merge_commit, str) or not SHA.fullmatch(merge_commit):
             raise ReleaseMergeError("release PR has no proposed merge result yet; resolve conflicts first")
-        check_pages = _load_json_pages(
-            runner(["gh", "api", f"repos/{repository}/commits/{merge_commit}/check-runs?per_page=100", "--paginate"], text=True)
-        )
-        check_runs = []
-        for page in check_pages:
-            runs = page["check_runs"]
-            if not isinstance(runs, list) or not all(isinstance(check, dict) for check in runs):
-                raise TypeError("check_runs must be a list of objects")
-            check_runs.extend(runs)
-        matching = [check for check in check_runs
-                    if check.get("name") == "All available release-PR checks passed"
-                    and check.get("head_sha") == merge_commit]
-        if not matching or any(check.get("status") != "completed" or check.get("conclusion") != "success" for check in matching):
-            raise ReleaseMergeError("all required release-PR checks must pass at the exact merge result")
-        artifact_name = f"release-pr-verified-{number}-{merge_commit}"
-        artifact_query = urlencode({"name": artifact_name, "per_page": 100})
-        artifact_pages = _load_json_pages(
-            runner(["gh", "api", f"repos/{repository}/actions/artifacts?{artifact_query}", "--paginate"], text=True)
-        )
-        artifacts = []
-        for page in artifact_pages:
-            items = page["artifacts"]
-            if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
-                raise TypeError("artifacts must be a list of objects")
-            artifacts.extend(items)
-        found = [item for item in artifacts
-                 if item.get("name") == artifact_name and item.get("expired") is False]
-        if not found:
-            raise ReleaseMergeError("the exact verified release plan artifact is missing or expired")
-    except (KeyError, TypeError, AttributeError, json.JSONDecodeError, subprocess.SubprocessError, OSError) as error:
+        if data["title"] != title or (expected_merge and merge_commit != expected_merge):
+            raise ReleaseMergeError("release PR title or proposed merge result changed")
+        return verified_run(repository, number, head, merge_commit, title, head_info["ref"],
+                            runner=runner, run_id=run_id)
+    except ReleaseMergeError:
+        raise
+    except (KeyError, TypeError, AttributeError, ValueError, subprocess.SubprocessError, OSError) as error:
         raise ReleaseMergeError("could not verify the release PR's exact merge result") from error
 
 
@@ -149,7 +194,8 @@ def main(argv=None, env=None, runner=None):
         return
     _validate_pr_number(number)
     repository = resolve_repository(env=env, runner=runner)
-    require_verified(repository, number, head, title, runner=runner)
+    require_verified(repository, number, head, title, runner=runner,
+                     expected_merge=argv[4] if len(argv) > 4 else "", run_id=int(argv[5]) if len(argv) > 5 else 0)
 
 
 if __name__ == "__main__":

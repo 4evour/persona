@@ -326,6 +326,92 @@ def verify_merged_pr(pr, repository, channel, commit, actor):
     return version
 
 
+def authorize_publication(repository, pr, run_id):
+    """Resolve the run from the check at the actual main merge, including manual retries."""
+    from release_merge_gate import verified_run
+    merge = pr["mergeCommit"]["oid"]
+    validate_identity(repository, merge)
+    channel = "beta" if "-beta." in pr["title"] else "release"
+    version = verify_merged_pr(pr, repository, channel, merge, os.environ["GITHUB_ACTOR"])
+    proof = verified_run(repository, pr["number"], pr["headRefOid"], merge, pr["title"], "main",
+                         merged=True, run_id=run_id)
+    return {"version": version, "channel": channel, "merge_commit": merge, "commit": proof["commit"],
+            "run_id": proof["run_id"], "plan_sha256": proof["plan_sha256"]}
+
+
+def verify_plan_digest(path, expected):
+    if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+        raise ReleaseError("downloaded plan differs from the verified run")
+    plan = json.loads(path.read_text())
+    if plan["channel"] == "release":
+        previous = plan["previous_stable"]
+        if (previous["policy"] != "previous-policy.json" or
+                hashlib.sha256((path.parent / previous["policy"]).read_bytes()).hexdigest() != previous["sha256"]):
+            raise ReleaseError("previous stable policy differs from the verified plan")
+
+
+def ensure_tag(plan, gh="gh"):
+    repository, tag, commit = plan["repository"], plan["tag"], plan["commit"]
+    existing = tag_commit(repository, tag)
+    if existing and existing != commit:
+        raise ReleaseError("tag identifies another source; refusing to move or replace it")
+    check_baseline(plan, gh)
+    if not existing:
+        # The administrator token creates a tag push, which starts release.yml.
+        api = [gh, "api", "--method", "POST", f"repos/{repository}/git/"]
+        obj = json.loads(subprocess.check_output(
+            [*api[:-1], api[-1] + "tags", "-f", "tag=" + tag, "-f", "message=Persona " + tag,
+             "-f", "object=" + commit, "-f", "type=commit"], text=True, timeout=60))
+        subprocess.run([*api[:-1], api[-1] + "refs", "-f", "ref=refs/tags/" + tag, "-f", "sha=" + obj["sha"]],
+                       check=True, timeout=60)
+    if tag_commit(repository, tag) != commit:
+        raise ReleaseError("remote tag does not resolve to the verified target")
+
+
+def release_body(body, notes, pr):
+    """Validate ownership even when no signing credentials are installed."""
+    marker = f"release-pr: {pr}"
+    body = (body or "").replace("\r\n", "\n").rstrip()
+    if "release-pr:" in notes.lower():
+        raise ReleaseError("ownership must not appear in manifest notes")
+    if "release-pr:" in body.lower():
+        if not pr or body.lower().count("release-pr:") != 1 or body.splitlines()[-1] != marker:
+            raise ReleaseError("conflicting or malformed release PR ownership")
+        body = body[:-len(marker)].rstrip()
+    if not pr:
+        return body
+    notes = notes.rstrip()
+    if notes and body != notes and not body.startswith(notes + "\n\n"):
+        if body and notes.endswith("\n\n" + body):
+            body = notes
+        else:
+            body = "\n\n".join(filter(None, (notes, body)))
+    return "\n\n".join(filter(None, (body, marker)))
+
+
+def read_body(repository, tag, gh="gh"):
+    return json.loads(subprocess.check_output(
+        [gh, "release", "view", tag, "--repo", repository, "--json", "body"], text=True, timeout=60))["body"] or ""
+
+
+def finalize_body(plan, directory, gh="gh"):
+    repository, tag = plan["repository"], plan["tag"]
+    manifest = (directory / "downloads/latest.json").read_bytes()
+    remote = subprocess.check_output([gh, "release", "download", tag, "--repo", repository,
+                                      "--pattern", "latest.json", "--output", "-"], timeout=120)
+    if remote != manifest or tag_commit(repository, tag) != plan["commit"]:
+        raise ReleaseError("release tag or immutable manifest changed")
+    body = read_body(repository, tag, gh)
+    expected = release_body(body, json.loads(manifest).get("notes", ""), plan["pr"])
+    path = directory / "body.md"
+    path.write_text(expected)
+    if body != expected:
+        subprocess.run([gh, "release", "edit", tag, "--repo", repository, "--notes-file", str(path)],
+                       check=True, timeout=60)
+    if read_body(repository, tag, gh).replace("\r\n", "\n").rstrip() != expected:
+        raise ReleaseError("published release notes differ from the verified body")
+
+
 def sha256_stream(stream):
     digest = hashlib.sha256()
     for chunk in iter(lambda: stream.read(1024 * 1024), b""):
@@ -617,8 +703,14 @@ def rebind_signed_darwin(plan_path, directory, repository, channel, commit, merg
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repository", required=True)
-    parser.add_argument("--channel", choices=("release", "beta"), required=True)
+    parser.add_argument("--channel", choices=("release", "beta"))
     sub = parser.add_subparsers(dest="command", required=True)
+    for command in ("tag", "finalize-body"):
+        action = sub.add_parser(command)
+        action.add_argument("--plan", type=Path, required=True)
+    authorize = sub.add_parser("authorize")
+    authorize.add_argument("--pr-json", type=Path, required=True)
+    authorize.add_argument("--run-id", type=int, required=True)
     verify = sub.add_parser("verify-pr")
     verify.add_argument("--pr-json", type=Path, required=True)
     verify.add_argument("--merged", action="store_true")
@@ -652,6 +744,7 @@ def main(argv=None):
     verify_artifacts_parser = sub.add_parser("verify-artifacts")
     verify_artifacts_parser.add_argument("--plan", type=Path, required=True)
     verify_artifacts_parser.add_argument("--commit", required=True)
+    verify_artifacts_parser.add_argument("--plan-sha256")
     verify_artifacts_parser.add_argument("--merge-commit", default="")
     verify_artifacts_parser.add_argument("--add", type=Path, nargs="*", default=[])
     resolve = sub.add_parser("resolve-target")
@@ -674,7 +767,21 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not REPOSITORY.fullmatch(args.repository):
         raise ReleaseError("repository must be owner/name")
-    if args.command == "verify-pr":
+    if args.command == "authorize":
+        for key, value in authorize_publication(args.repository, json.loads(args.pr_json.read_text()), args.run_id).items():
+            print(f"{key}={value}")
+        return
+    if not args.channel:
+        parser.error("--channel is required")
+    if args.command in ("tag", "finalize-body"):
+        data = json.loads(args.plan.read_text())
+        if data["repository"] != args.repository or data["channel"] != args.channel:
+            raise ReleaseError("unexpected release repository or channel")
+        if args.command == "tag":
+            ensure_tag(data)
+        else:
+            finalize_body(data, args.plan.parent)
+    elif args.command == "verify-pr":
         print(verify_pr(json.loads(args.pr_json.read_text()), args.repository, args.channel == "beta", args.merged, args.commit))
     elif args.command == "next-version":
         print(next_version(args.repository, args.channel == "beta", args.version, stable_tag=args.stable_tag, reserved=args.reserved))
@@ -710,6 +817,8 @@ def main(argv=None):
         data = bind_cli_web(args.plan, args.downloads)
         print('Bound %d verified CLI/Web artifacts' % len(data['artifacts']))
     elif args.command == "verify-artifacts":
+        if args.plan_sha256:
+            verify_plan_digest(args.plan, args.plan_sha256)
         data = verify_artifacts(args.plan, args.repository, args.channel, args.commit, args.add, args.merge_commit)
         print('Verified %d artifacts for %s' % (len(data['artifacts']), data['tag']))
     elif args.command == "resolve-target":
