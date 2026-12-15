@@ -280,8 +280,7 @@ class DesktopReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual(self.jobs["desktop-win"]["if"], "needs.desktop-gate.outputs.win == 'true'")
         metadata = next(step for step in self.jobs["publish"]["steps"] if step.get("uses") == "docker/metadata-action@v5")
         self.assertEqual(metadata["with"]["flavor"], "latest=false")
-        self.assertIn("type=raw,value=latest,enable=${{ github.ref_type == 'tag' && !contains(github.ref_name, '-') }}",
-                      metadata["with"]["tags"])
+        self.assertNotIn("type=raw,value=latest", metadata["with"]["tags"])
         create = next(step for step in self.jobs["publish"]["steps"] if step.get("name") == "Create GitHub Release")
         self.assertIn('if [[ "$RELEASE_TAG" == *-* ]]; then', create["run"])
         self.assertIn("args+=(--prerelease)", create["run"])
@@ -356,7 +355,8 @@ class DesktopReleaseWorkflowTests(unittest.TestCase):
         cli_sign = self.jobs["darwin-cli-sign"]
         owner = next(step for step in cli_sign["steps"] if step.get("id") == "owner")
         self.assertEqual(owner["env"]["PUBLISH_RELEASE_PR"], "${{ needs.publish.outputs.release_pr }}")
-        self.assertLess(owner["run"].index("PUBLISH_RELEASE_PR"), owner["run"].index("gh release view"))
+        self.assertIn("release_body(read_body", create["run"])
+        self.assertNotIn("gh release view", owner["run"])
         cleanup = next(step for step in cli_sign["steps"] if "Clean up temporary signing keychain" == step.get("name"))
         self.assertEqual(cleanup["if"], "always()")
 

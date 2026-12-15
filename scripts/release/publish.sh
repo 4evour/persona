@@ -237,6 +237,9 @@ fi
 
 # The build number orders releases (UTC YYYYMMDDHHMM): hubs install only a larger one. A release-PR workflow pins it
 # in its immutable plan so a retry verifies exactly the same downloads; ordinary builds keep the current UTC minute.
+if [ -z "${NO_DEPLOY:-}" ] || [ -n "${PERSONA_RELEASE_TAG:-}" ]; then
+  : "${PERSONA_RELEASE_PLAN:?a public release needs its verified version plan}"
+fi
 BUILD="${PERSONA_RELEASE_BUILD:-$(date -u +%Y%m%d%H%M)}"
 [[ "$BUILD" =~ ^[0-9]{12}$ ]] || { echo "PERSONA_RELEASE_BUILD must be UTC YYYYMMDDHHMM" >&2; exit 2; }
 # The nearest vX.Y.Z tag, a lightweight one too, as deploy.sh names its builds (#7201).
@@ -411,18 +414,22 @@ for bin in "$OUT/bin"/personad-* "$OUT/bin"/persona-link-* "$OUT/bin"/persona-no
   [ -f "$bin" ] || continue # no helper built here
   gzip -n -9 -c "$bin" > "$bin.gz"
 done
+notes=""
+if [ -n "${PERSONA_RELEASE_PLAN:-}" ]; then
+  notes="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("changelog",""))' "$PERSONA_RELEASE_PLAN")"
+fi
 if [ "$RETRY_SAME_BUILD" = 1 ]; then
-  "$host_bin" release verify --dir "$OUT/bin" --manifest "$OUT/served.json"
+  "$host_bin" release verify ${PERSONA_RELEASE_PLAN:+--plan "$PERSONA_RELEASE_PLAN"} --dir "$OUT/bin" --manifest "$OUT/served.json"
 fi
 # Only current product names are public downloads; command compatibility stays inside installed services.
 (cd "$OUT/bin" && shasum -a 256 *.gz > SHA256SUMS && printf '%s\n' "$VERSION" > VERSION)
 
 # The manifest hubs update from: version, build number, commit and every download's sha256 (not signed, the user's
 # call: it guards against a broken download over HTTPS, docs/operations/hub-update.md "Security").
-"$host_bin" release manifest --dir "$OUT/bin" --version "$VERSION" --build "$BUILD" --commit "$COMMIT" --channel "${RELEASE_CHANNEL:-release}" --out "$OUT/bin/latest.json"
+"$host_bin" release manifest ${PERSONA_RELEASE_PLAN:+--plan "$PERSONA_RELEASE_PLAN"} --notes "$notes" --dir "$OUT/bin" --version "$VERSION" --build "$BUILD" --commit "$COMMIT" --channel "${RELEASE_CHANNEL:-release}" --out "$OUT/bin/latest.json"
 # The latest.json about to go up, read back against the downloads it lists: sizes and sha256s, this machine's binaries
 # run (version -v), the others' build number. A manifest of another build than its binaries (v0.2.1, #4522) stops here.
-"$host_bin" release verify --dir "$OUT/bin" --manifest "$OUT/bin/latest.json"
+"$host_bin" release verify ${PERSONA_RELEASE_PLAN:+--plan "$PERSONA_RELEASE_PLAN"} --dir "$OUT/bin" --manifest "$OUT/bin/latest.json"
 
 # The core edition's downloads, checked like the full ones and laid out as they are served ($CORE/dl), and both
 # editions checked against each other: no full program built with the tag, neither personad taking the other's manifest.

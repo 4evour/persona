@@ -442,7 +442,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
     def test_old_darwin_job_cannot_overwrite_release_pr_artifacts(self):
         text = (ROOT / '.github/workflows/release.yml').read_text()
-        self.assertIn('release-pr: [0-9]+', text)
+        self.assertIn('release_body(read_body', text)
         self.assertIn("steps.owner.outputs.release_pr == 'false'", text)
         self.assertIn('release-publish owns its exact artifacts', text)
         self.assertIn('for name in VERSION SHA256SUMS android.json latest.json', PUBLISH.read_text())

@@ -698,6 +698,7 @@ jobs:
           from pathlib import Path
           plan=json.loads(Path('release/plan.json').read_text())
           original=dict(plan, artifacts=[])
+          del original['notes']
           assert hashlib.sha256((json.dumps(original,indent=2)+'\n').encode()).hexdigest()==os.environ['PLAN_SHA']
           plan['stores']=json.loads(Path('release/store-verified.json').read_text())
           store=plan['stores']['iphone_watch']

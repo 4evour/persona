@@ -45,7 +45,7 @@ class ReleaseAuthorizationTests(unittest.TestCase):
         self.assertEqual(self.jobs["smoke"]["needs"], "authorize")
         self.assertEqual(self.jobs["publish"]["needs"], ["authorize", "smoke"])
         self.assertEqual(self.workflow["permissions"]["contents"], "read")
-        self.assertEqual(self.jobs["publish"]["permissions"], {"contents": "write", "packages": "write"})
+        self.assertEqual(self.jobs["publish"]["permissions"], {"contents": "write", "packages": "write", "pull-requests": "read"})
         for job_name in ("smoke", "publish"):
             for step in self.jobs[job_name]["steps"]:
                 with self.subTest(job=job_name, step=step.get("name", step.get("uses"))):

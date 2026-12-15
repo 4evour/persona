@@ -256,6 +256,9 @@ def publication_plan(path, repository, descriptor, build, pr, merge, head, gh="g
     validate_identity(repository, head)
     plan = write_plan(path, repository, channel, version, commit, pr, merge, build, head)
     plan["bridge"] = role
+    plan["changelog"] = descriptor.get("notes", "")
+    if not isinstance(plan["changelog"], str):
+        raise ReleaseError("release notes must be text")
     plan["policy_sha256"] = hashlib.sha256(snapshot(repository, commit, gh)).hexdigest()
     if channel == "release":
         tag, previous, raw = stable_baseline(repository, gh)
@@ -263,6 +266,23 @@ def publication_plan(path, repository, descriptor, build, pr, merge, head, gh="g
         (path.parent / plan["previous_stable"]["policy"]).write_bytes(raw)
     path.write_text(json.dumps(plan, indent=2) + "\n")
     return plan
+
+
+def standalone_plan(path, repository, tag, commit, build, root, gh="gh"):
+    """A standalone tag has no merge descriptor. Its version file supplies the explicit role."""
+    channel = "beta" if BETA.fullmatch(tag) else "release"
+    if not (BETA.fullmatch(tag) or STABLE.fullmatch(tag)) or tag_commit(repository, tag) != commit:
+        raise ReleaseError("standalone plan requires an exact immutable version tag")
+    descriptor = root / ".github/release-prs" / (tag[1:] + ".json")
+    if descriptor.is_file():
+        data = json.loads(descriptor.read_text())
+        if (data["version"], data["channel"], data.get("commit", commit)) != (tag[1:], channel, commit):
+            raise ReleaseError("standalone release descriptor conflicts with the tag")
+    elif channel == "beta":
+        data = {"version": tag[1:], "channel": channel, "bridge": "none"}
+    else:
+        raise ReleaseError("standalone stable tag lacks an explicit release descriptor")
+    return publication_plan(path, repository, dict(data, commit=commit), build, 0, commit, commit, gh)
 
 
 def write_plan(path, repository, channel, version, commit, pr_number, merge_commit, build=None, source_commit=""):
@@ -472,6 +492,7 @@ def bind_cli_web(plan_path, directory):
                 if item.get("name") not in names:
                     raise ReleaseError("the release manifest names a node/helper absent from the verified artifacts")
                 check_manifest_bytes(directory, item)
+    plan["notes"] = manifest.get("notes", "")
     plan["artifacts"] = artifacts
     Path(plan_path).write_text(json.dumps(plan, indent=2) + "\n")
     return plan
@@ -660,6 +681,8 @@ def rebind_signed_darwin(plan_path, directory, repository, channel, commit, merg
             or manifest.get("build") != plan.get("build") or manifest.get("channel", "release") != plan.get("channel")):
         raise ReleaseError("the signed manifest is not the release PR's exact version, source, build and channel")
 
+    if manifest.get("notes", "") != plan.get("notes", ""):
+        raise ReleaseError("Darwin signing changed the verified release notes")
     listed_names = set()
     for group in ("files", "links"):
         for item in manifest.get(group, {}).values():
