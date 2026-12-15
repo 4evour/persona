@@ -481,7 +481,6 @@
   "meetings_cancel_failed": "Couldn’t cancel. Try again.",
   "meetings_skip_failed": "Couldn’t skip it. Try again.",
   "meetings_skipped_toast": "Skipped. Persona joins the next one.",
-  "meetings_show_more": "Show more",
   "meetings_shown_until": "Showing meetings until {date}",
   "meetings_grant_title": "Let Persona see your {provider} calendar",
   "meetings_grant_detail": "Then your meetings show here to join or book.",
@@ -525,5 +524,6 @@
   "meetings_dismiss": "Dismiss",
   "meetings_cancel": "Cancel",
   "meetings_provider_feishu": "Feishu",
-  "meetings_manage": "Manage"
+  "meetings_manage": "Manage",
+  "meetings_show_next": "Show the next {days} days"
 }

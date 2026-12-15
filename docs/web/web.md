@@ -4371,8 +4371,8 @@ the work; the page says so, and the first meeting on a computer asks once, `pers
   action: **Join now** while it goes on (`POST …/join` with its `event_id`), **Book** before it (`POST …/bookings`; a
   repeating one asks **Only this meeting** or **Every meeting in the series**, which follows moved and cancelled meetings
   until the series ends), and on a booked one **Manage**, a menu with **Skip this one** and **Cancel series** (asked
-  again) or **Cancel booking**. A toast says when Persona joins, or that it overlaps another booking. **Show more** reads
-  the next 14 days from where the shown ones end (`from=<until>`, up to 8 pages), a meeting on both pages once. A
+  again) or **Cancel booking**. A toast says when Persona joins, or that it overlaps another booking. **Show the next 14
+  days** reads them from where the shown ones end (`from=<until>`, up to 8 pages), a meeting on both pages once. A
   provider whose calendar may not be read offers **Allow** (`POST …/calendar-grant`), then its page as a link to tap
   (**Open Feishu**), waits while `grant_pending` (read every 5 seconds for up to 10 minutes, and the page never asks for
   another), and one that can't be read says to paste a link. It also says loading, none in the next 14 days, and

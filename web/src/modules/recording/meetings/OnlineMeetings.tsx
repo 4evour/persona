@@ -244,7 +244,7 @@ function Days({ s }: { s: MeetingsState }) {
             testId="meetings-more"
             onClick={() => void readMore().catch(() => toast(t("recording.meetings_load_failed"), "error"))}
           >
-            {t("recording.meetings_show_more")}
+            {t("recording.meetings_show_next", { days: PAGE_DAYS })}
           </Button>
         </div>
       )}

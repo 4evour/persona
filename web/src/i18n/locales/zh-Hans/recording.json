@@ -472,7 +472,6 @@
   "meetings_cancel_failed": "没能取消，请重试。",
   "meetings_skip_failed": "没能跳过，请重试。",
   "meetings_skipped_toast": "已跳过。Persona 会加入下一场。",
-  "meetings_show_more": "显示更多",
   "meetings_shown_until": "已显示到 {date} 的会议",
   "meetings_grant_title": "允许 Persona 查看你的{provider}日历",
   "meetings_grant_detail": "之后你的会议会列在这里，可以加入或预约。",
@@ -516,5 +515,6 @@
   "meetings_dismiss": "关闭",
   "meetings_cancel": "取消",
   "meetings_provider_feishu": "飞书",
-  "meetings_manage": "管理"
+  "meetings_manage": "管理",
+  "meetings_show_next": "显示之后 {days} 天"
 }

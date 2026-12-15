@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../../i18n";
 import { ApiError } from "../../../lib/api";
 import { getState } from "../../../lib/store";
-import type { MeetingBooking, MeetingJoin, MeetingOccurrence, MeetingsUpcoming } from "../../../lib/meetings-wire";
+import type { MeetingBooking, MeetingOccurrence, MeetingsUpcoming } from "../../../lib/meetings-wire";
 
 type Route = (body: Record<string, unknown> | undefined, query: URLSearchParams) => unknown;
 type Call = { method: string; path: string; query: URLSearchParams; body?: Record<string, unknown> };
@@ -63,7 +63,7 @@ const onDay = (days: number, hour: number, minute = 0) => {
   return d.toISOString();
 };
 const refusal = (status: number, code: string, error = `refused: ${code}`) => new ApiError(status, error, { error, code });
-const ev = (over: Partial<MeetingOccurrence> & { event_id: string }): MeetingOccurrence => ({
+const ev = (over: Omit<Partial<MeetingOccurrence>, "event_id"> & { event_id: string }): MeetingOccurrence => ({
   provider: "feishu" as never, title: "Meeting", start: at(60), end: at(90), ...over, event_id: over.event_id as never,
 });
 const LIVE = ev({ event_id: "ev_live", title: "Weekly sync", start: at(-10), end: at(50), in_progress: true, organizer_name: "Alex Doe" });
@@ -248,7 +248,7 @@ describe("upcoming meetings", () => {
     expect(row("ev_standup_1").querySelector('[data-testid="meeting-row-overlap"]')).toBeNull();
   });
 
-  it("reads the next 14 days from where the shown ones end on Show more, a meeting on both pages once", async () => {
+  it("reads the next 14 days from where the shown ones end, a meeting on both pages once", async () => {
     const next = ev({ event_id: "ev_far", title: "Quarterly planning", start: onDay(20, 9), end: onDay(20, 10) });
     answer("GET /meetings/upcoming", (_b: unknown, query: URLSearchParams) =>
       query.get("from") ? { providers: UPCOMING.providers, events: [REVIEW, next], until: at(28 * DAY) } : UPCOMING);
@@ -346,7 +346,7 @@ describe("the join card", () => {
     expect(calls("POST", "/meetings/join")[0].body).toEqual({ provider: "feishu", event_id: "ev_live" });
     expect(q('[data-testid="meeting-join"]')?.getAttribute("data-phase")).toBe("joining");
     expect(q('[data-testid="meeting-join"] [role="status"]')?.textContent).toBe(t("recording.meetings_joining"));
-    await release({ provider: "feishu", join_id: "j1", state: "waiting", message: "Waiting for the host.", give_up_at: at(60) } satisfies Partial<MeetingJoin>);
+    await release({ provider: "feishu", join_id: "j1", state: "waiting", message: "Waiting for the host.", give_up_at: at(60) });
     expect(q('[data-testid="meeting-join"]')?.getAttribute("data-phase")).toBe("waiting");
     expect(q('[data-testid="meeting-join"] [role="status"]')?.textContent).toBe("Waiting for the host.");
     expect(JSON.parse(localStorage.getItem("persona.meetings.join")!).join_id).toBe("j1");
