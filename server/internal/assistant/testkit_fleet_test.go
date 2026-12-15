@@ -2189,9 +2189,10 @@ type unpinEnv struct {
 	s                                 *Service
 	f                                 *fakeHub
 	database                          Store
-	planned, transferred, failed      Todo // lead1's open tasks
-	cancelled, other, mainOwn, worker Todo // not lead1's open tasks
-	leadNotices                       int  // what lead1 was sent before its direction ended
+	planned, transferred, failed      Todo   // lead1's open tasks
+	cancelled, other, mainOwn, worker Todo   // not lead1's open tasks
+	leadNotices, mainNotices          int    // what lead1 and main were sent before the direction ended
+	to                                string // whose lead1's open tasks become: main's (conv1), or lead1 keeps them (#32807)
 }
 
 const (
@@ -2227,7 +2228,7 @@ func newUnpinEnv(t *testing.T) *unpinEnv {
 	f.agents = 999999 // agent_transfer needs eight characters of a session id
 	f.judge = `{"verdict":"done","reason":"PR merged"}`
 	f.known["lead1"], f.known["lead2"] = true, true
-	e := &unpinEnv{t: t, s: s, f: f, database: database}
+	e := &unpinEnv{t: t, s: s, f: f, database: database, to: "conv1"}
 	e.conversations(proto.StatusIdle)
 	// A lead holds its Agents' cards only when card supervision reaches past the main conversation's tasks: main_only,
 	// the default since #22356, sends them straight to the owner, and there is then no held card to hand to main.
@@ -2256,13 +2257,10 @@ func newUnpinEnv(t *testing.T) *unpinEnv {
 		t.Fatal(err)
 	}
 	failed, err := s.createTodo(ctx, "A start that failed", "", "lead1", "")
+	if err == nil {
+		err = errors.Join(s.superviseTodo(ctx, failed.ID, "lead1", []string{"PR merged to main"}, 0, "plan"), s.failTodo(ctx, failed.ID, "the shell waits for an answer"))
+	}
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.superviseTodo(ctx, failed.ID, "lead1", []string{"PR merged to main"}, 0, "plan"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.failTodo(ctx, failed.ID, "the shell waits for an answer"); err != nil {
 		t.Fatal(err)
 	}
 	leader := e.planned.Agents[0]
@@ -2302,7 +2300,7 @@ func newUnpinEnv(t *testing.T) *unpinEnv {
 	if !e.failed.failedStart() || !e.cancelled.closedForGood() {
 		t.Fatal("the failed start and the cancelled task are not what they should be")
 	}
-	e.leadNotices = len(f.noticesTo("lead1"))
+	e.leadNotices, e.mainNotices = len(f.noticesTo("lead1")), len(f.noticesTo("conv1"))
 	return e
 }
 
@@ -2313,18 +2311,18 @@ func (e *unpinEnv) conversations(lead1Status string) {
 		proto.Session{SessionID: "lead2", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
 }
 
-// handedBack checks, on s (the manager or the same one restarted), that lead1's open tasks are main's explicit
-// assignments that route to main, and that everything else kept its supervisor.
+// handedBack checks, on s (the manager or the same one restarted), that lead1's open tasks are e.to's (main's explicit
+// assignments, or lead1's as they were) and route there, and that everything else kept its supervisor.
 func (e *unpinEnv) handedBack(s *Service) {
 	e.t.Helper()
 	cfg := s.settings(e.t.Context())
 	for _, task := range []Todo{e.planned, e.transferred, e.failed} {
 		v := todoNow(s, task.ID).Supervision
-		if v == nil || v.Supervisor != "conv1" || v.SupervisorSource != "explicit" {
-			e.t.Errorf("%q was not handed to main: %+v", task.Title, v)
+		if v == nil || v.Supervisor != e.to || v.SupervisorSource != map[bool]string{true: "explicit", false: task.Supervision.SupervisorSource}[e.to == "conv1"] {
+			e.t.Errorf("%q is not %s's: %+v", task.Title, e.to, v)
 		}
 		for _, kind := range []string{sigReport, sigIdle, sigReview, sigFailed, sigStarted, sigAllStopped} {
-			if got := s.digestTo(e.t.Context(), cfg, superviseSignal{Todo: task.ID, Kind: kind}); got != "conv1" {
+			if got := s.digestTo(e.t.Context(), cfg, superviseSignal{Todo: task.ID, Kind: kind}); got != e.to {
 				e.t.Errorf("%q's %s goes to %s", task.Title, kind, got)
 			}
 		}
@@ -2338,28 +2336,29 @@ func (e *unpinEnv) handedBack(s *Service) {
 	if got := s.digestTo(e.t.Context(), cfg, superviseSignal{Todo: e.other.ID, Kind: sigIdle}); got != "lead2" {
 		e.t.Errorf("the other lead's task goes to %s", got)
 	}
-	if s.queuedFor("lead1") != 0 {
+	if e.to == "conv1" && s.queuedFor("lead1") != 0 {
 		e.t.Error("lead1's queue kept the moved task's report")
 	}
 }
 
-// delivered checks that the card and the queued report reached main once each, and lead1 nothing more.
+// delivered checks that the card and the queued report reached e.to once each, and the other one nothing more.
 func (e *unpinEnv) delivered() {
 	e.t.Helper()
-	waitFor(e.t, "main's card and report", func() bool {
-		all := strings.Join(e.f.noticesTo("conv1"), "\n")
+	waitFor(e.t, e.to+"'s card and report", func() bool {
+		all := strings.Join(e.f.noticesTo(e.to), "\n")
 		return strings.Contains(all, "interaction_id="+unpinCard) && strings.Contains(all, unpinReport)
 	})
 	settleService(e.t, e.s)
-	if _, ok := e.s.routedTo(unpinCard, "conv1", false); !ok {
-		e.t.Error("the card kept its route to lead1")
+	if _, ok := e.s.routedTo(unpinCard, e.to, false); !ok {
+		e.t.Error("the card is not routed to " + e.to)
 	}
-	all := strings.Join(e.f.noticesTo("conv1"), "\n")
+	all := strings.Join(e.f.noticesTo(e.to), "\n")
 	if strings.Count(all, "interaction_id="+unpinCard) != 1 || strings.Count(all, unpinReport) != 1 {
-		e.t.Errorf("main was told the card or the report more than once: %s", all)
+		e.t.Errorf("%s was told the card or the report more than once: %s", e.to, all)
 	}
-	if n := len(e.f.noticesTo("lead1")); n != e.leadNotices {
-		e.t.Errorf("lead1 was sent %d more messages after its direction ended: %q", n-e.leadNotices, e.f.noticesTo("lead1")[e.leadNotices:])
+	other, before := map[string]string{"conv1": "lead1", "lead1": "conv1"}[e.to], map[string]int{"conv1": e.leadNotices, "lead1": e.mainNotices}[e.to]
+	if n := len(e.f.noticesTo(other)); n != before {
+		e.t.Errorf("%s was sent %d more messages after the direction ended: %q", other, n-before, e.f.noticesTo(other)[before:])
 	}
 	for _, p := range e.f.pushed() {
 		if p.Interaction != nil && p.Interaction.ID == unpinCard {

@@ -215,8 +215,8 @@ func Target(id, primary, owner string, machines []string, logical []db.LogicalCo
 }
 
 type Command struct {
-	id                     string
-	pin, convert, internal bool
+	id                           string
+	pin, convert, internal, keep bool // keep: a conversion leaves the open tasks with the chat (#32807)
 }
 
 func Cleanup(id string) Command { return Command{id: id, internal: true} }
@@ -269,12 +269,12 @@ func (cmd Command) Apply(ctx context.Context, write settings.ProfileEdit, pins *
 	return receipt, nil
 }
 
-func (cmd Command) Finish(receipt assistantwire.ConversationPinReceipt, end func(string), publish func()) {
+func (cmd Command) Finish(receipt assistantwire.ConversationPinReceipt, end func(string, bool), publish func()) {
 	if !receipt.Changed {
 		return
 	}
 	if cmd.convert {
-		end(cmd.id)
+		end(cmd.id, cmd.keep)
 	} else if !cmd.internal {
 		publish()
 	}

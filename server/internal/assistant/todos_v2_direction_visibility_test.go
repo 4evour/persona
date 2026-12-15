@@ -731,7 +731,7 @@ func TestEndedDirectionClearsLabelOnlyOpenTodos(t *testing.T) {
 	}
 	led := onBoxTask(t, s, "leadw001", "lead0001", false, "Checks pass")
 	setSettings(t, s, func(v *Settings) { v.Leaders = []string{"lead0002"} })
-	if moved := s.handBackDirectionTasks(ctx, "lead0001"); moved != 1 {
+	if moved := s.handBackDirectionTasks(ctx, "lead0001", false); moved != 1 {
 		t.Fatalf("handed back %d supervised tasks, want 1", moved)
 	}
 	if got := todoNow(s, open.ID); got.DirectionID != "" || got.Supervision != nil {

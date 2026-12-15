@@ -378,7 +378,7 @@ func wantDispatched(t *testing.T, s *Service, id, want, label string) {
 
 func mustEndDir(t *testing.T, s *Service, id string) {
 	t.Helper()
-	if ended, err := s.endDirection(context.Background(), id); err != nil || !ended {
+	if ended, err := s.endDirection(context.Background(), id, false); err != nil || !ended {
 		t.Fatalf("end %s: %v %v", id, ended, err)
 	}
 }

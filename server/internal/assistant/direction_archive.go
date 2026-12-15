@@ -96,7 +96,7 @@ func (s *Service) repairDirectionLeaders(ctx context.Context) error {
 		return err
 	}
 	for _, id := range inactive {
-		s.finishEndedDirection(context.WithoutCancel(ctx), id)
+		s.finishEndedDirection(context.WithoutCancel(ctx), id, false)
 	}
 	s.settingsChanged(ctx)
 	return nil

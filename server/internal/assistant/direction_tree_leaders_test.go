@@ -40,7 +40,7 @@ func TestDirectionTreeTellsTheClientsWhenTheLeadersChange(t *testing.T) {
 	}
 
 	// ended by the owner's 取消常驻
-	if _, err := e.s.endDirection(ctx, "conv_lead_a"); err != nil {
+	if _, err := e.s.endDirection(ctx, "conv_lead_a", false); err != nil {
 		t.Fatal(err)
 	}
 	e.clock.advance(directionTreeSettle)

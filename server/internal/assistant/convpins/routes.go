@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"strings"
 
@@ -16,7 +18,7 @@ import (
 
 func Capabilities(req *http.Request, conditional bool) assistantwire.ConversationPinCapabilities {
 	supported := conditional && requestrole.Full(req) && req.Header.Get(assistantwire.ExtensionHeader) == "" && req.Header.Get(assistantwire.ConversationPinsHeader) == "1"
-	return assistantwire.ConversationPinCapabilities{ConversationPinsSupported: supported, ConversationPinsOrthogonal: supported}
+	return assistantwire.ConversationPinCapabilities{ConversationPinsSupported: supported, ConversationPinsOrthogonal: supported, DirectionEndOpenTasks: true}
 }
 
 var ErrArchiveMain = i18n.Err("assistant-conversations.archive_main")
@@ -66,11 +68,20 @@ func Register(handle func(string, http.HandlerFunc), manager string, valid func(
 				apierr.Write(writer, http.StatusNotFound, ErrMissing)
 				return
 			}
+			open := assistantwire.DirectionOpenTasksMain
+			if cmd.convert {
+				var err error
+				if open, err = OpenTasks(writer, req); err != nil {
+					apierr.Write(writer, http.StatusBadRequest, err)
+					return
+				}
+				cmd.keep = open == assistantwire.DirectionOpenTasksKeep
+			}
 			receipt, err := edit(req.Context(), cmd)
 			if err != nil {
 				writeError(writer, err)
 			} else if cmd.convert {
-				apierr.WriteJSON(writer, assistantwire.EndAndPinReceipt{ConversationPinReceipt: receipt, Ended: true})
+				apierr.WriteJSON(writer, assistantwire.EndAndPinReceipt{ConversationPinReceipt: receipt, Ended: true, OpenTasks: open})
 			} else {
 				apierr.WriteJSON(writer, receipt)
 			}
@@ -99,8 +110,9 @@ func writeError(writer http.ResponseWriter, err error) {
 	}
 }
 
+// Directions serves make, start and end. end's bool is the owner's choice to keep the open tasks in the chat (OpenTasks).
 func Directions[Leader any](handle func(string, http.HandlerFunc), makeDirection func(context.Context, string, string, string, string) (*Leader, error),
-	end func(context.Context, string) (bool, error), offer func(context.Context, string) (string, string, string, bool, error)) {
+	end func(context.Context, string, bool) (bool, error), offer func(context.Context, string) (string, string, string, bool, error)) {
 	for _, action := range []string{"make", "start", "end"} {
 		handle("POST /api/v1/assistant/directions/{id}/"+action, func(writer http.ResponseWriter, req *http.Request) {
 			if !requestrole.Full(req) {
@@ -109,14 +121,17 @@ func Directions[Leader any](handle func(string, http.HandlerFunc), makeDirection
 			}
 			ctx, id := req.Context(), req.PathValue("id")
 			if action == "end" {
-				ended, err := end(ctx, id)
+				open, err := OpenTasks(writer, req)
+				if err != nil {
+					apierr.Write(writer, http.StatusBadRequest, err)
+					return
+				}
+				ended, err := end(ctx, id, open == assistantwire.DirectionOpenTasksKeep)
 				if err != nil {
 					writeError(writer, err)
 					return
 				}
-				apierr.WriteJSON(writer, struct {
-					Ended bool `json:"ended"`
-				}{ended})
+				apierr.WriteJSON(writer, assistantwire.DirectionEndReceipt{Ended: ended, OpenTasks: open})
 				return
 			}
 			var input struct {
@@ -159,4 +174,23 @@ func Directions[Leader any](handle func(string, http.HandlerFunc), makeDirection
 			}
 		})
 	}
+}
+
+// OpenTasks reads who follows up an ending direction's open tasks from the optional DirectionEndRequest body (#32807).
+// No body and no choice are the main conversation, as before the choice existed, so older clients keep handing them back.
+func OpenTasks(writer http.ResponseWriter, req *http.Request) (assistantwire.DirectionOpenTasks, error) {
+	var in assistantwire.DirectionEndRequest
+	if req.Body != nil && req.ContentLength != 0 {
+		err := json.NewDecoder(http.MaxBytesReader(writer, req.Body, 1<<16)).Decode(&in)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return "", err
+		}
+	}
+	switch in.OpenTasks {
+	case "", assistantwire.DirectionOpenTasksMain:
+		return assistantwire.DirectionOpenTasksMain, nil
+	case assistantwire.DirectionOpenTasksKeep:
+		return in.OpenTasks, nil
+	}
+	return "", fmt.Errorf("open_tasks must be %q or %q", assistantwire.DirectionOpenTasksKeep, assistantwire.DirectionOpenTasksMain)
 }

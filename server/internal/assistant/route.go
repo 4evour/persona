@@ -258,11 +258,11 @@ func (s *Service) makeDirection(ctx context.Context, id, project, newProject, ti
 	return &view, nil
 }
 
-// endDirection takes leader id out of assistant.leaders: its record is ended
-// (directionsSync), its open tasks go to the main conversation's supervision as a transfer moves them
-// (handBackDirectionTasks), nothing is closed or deleted. Making it a direction again does not take them back. One that is no
+// endDirection takes leader id out of assistant.leaders: its record is ended (directionsSync), its open tasks go to the
+// main conversation's supervision as a transfer moves them (handBackDirectionTasks), or stay its own when the owner keeps
+// them there (#32807); nothing is closed or deleted. Making it a direction again does not take them back. One that is no
 // leader is a no-op.
-func (s *Service) endDirection(ctx context.Context, id string) (bool, error) {
+func (s *Service) endDirection(ctx context.Context, id string, keep bool) (bool, error) {
 	var ended bool
 	if _, err := s.updateSettingsSaveChecked(ctx, func(v *Settings) error {
 		ended = convpins.End(&v.Leaders, id)
@@ -271,18 +271,18 @@ func (s *Service) endDirection(ctx context.Context, id string) (bool, error) {
 		return false, err
 	}
 	if ended {
-		s.afterDirectionEnd(context.WithoutCancel(ctx), id)
+		s.afterDirectionEnd(context.WithoutCancel(ctx), id, keep)
 	}
 	return ended, nil
 }
 
-func (s *Service) afterDirectionEnd(ctx context.Context, id string) {
-	s.finishEndedDirection(ctx, id)
+func (s *Service) afterDirectionEnd(ctx context.Context, id string, keep bool) {
+	s.finishEndedDirection(ctx, id, keep)
 	s.settingsChanged(ctx)
 	s.directionsSoon()
 }
 
-func (s *Service) finishEndedDirection(ctx context.Context, id string) {
+func (s *Service) finishEndedDirection(ctx context.Context, id string, keep bool) {
 	if s.isLeader(ctx, id) {
 		return
 	}
@@ -303,7 +303,7 @@ func (s *Service) finishEndedDirection(ctx context.Context, id string) {
 	}
 	b.mu.Unlock()
 	s.preserveDirectionTitleLockedCopy(ctx, s.settings(ctx), id, cp)
-	s.handBackDirectionTasks(ctx, id)
+	s.handBackDirectionTasks(ctx, id, keep)
 }
 
 func (s *Service) preserveDirectionTitle(ctx context.Context, id string) {
@@ -349,8 +349,8 @@ func (s *Service) preserveDirectionTitleLockedCopy(ctx context.Context, cfg Sett
 	s.titleSet(machine, id, shown, by)
 }
 
-// handBackDirectionTasks returns the number of open tasks transferred to main when a direction ends.
-// Ending the direction or approving its removal from assistant.leaders authorizes the transfer.
+// handBackDirectionTasks returns the number of open tasks transferred to main when a direction ends. Ending it or
+// approving its removal from assistant.leaders authorizes the transfer; keep (#32807) moves none, as an ordinary chat's.
 // Each task moves as it would through agent_transfer (transferTaskLocked). Its new assignment survives restarts,
 // its supervisor-held cards and queued signals follow it, and owner-escalated cards keep their state.
 // Making the same chat a direction again leaves those tasks with main.
@@ -369,7 +369,7 @@ func (s *Service) preserveDirectionTitleLockedCopy(ctx context.Context, cfg Sett
 // that cannot be moved (its ledger or the card checkpoint not writable) is logged and keeps its supervisor, and the
 // direction stays ended. Restoring the direction would leave the other tasks with main despite the restored role.
 // The owner can still move the remaining task with Move to.
-func (s *Service) handBackDirectionTasks(ctx context.Context, id string) int {
+func (s *Service) handBackDirectionTasks(ctx context.Context, id string, keep bool) int {
 	cfg := s.settings(ctx)
 	main := cfg.Main
 	if id == "" || main == "" || id == main || slices.Contains(cfg.Leaders, id) {
@@ -385,7 +385,7 @@ func (s *Service) handBackDirectionTasks(ctx context.Context, id string) int {
 		return 0
 	}
 	open := s.todosWhere(ctx, "*", func(t *Todo) bool {
-		return !t.closedForGood() && t.Supervision != nil && t.Supervision.Supervisor == id
+		return !keep && !t.closedForGood() && t.Supervision != nil && t.Supervision.Supervisor == id
 	})
 	moved := 0
 	for _, t := range open {
@@ -527,7 +527,7 @@ func (s *Service) editPin(ctx context.Context, command convpins.Command) (receip
 	}, profileEditOptions{changed: &receipt.Changed})
 	if err == nil {
 		ctx = context.WithoutCancel(ctx)
-		command.Finish(receipt, func(id string) { s.afterDirectionEnd(ctx, id) }, func() { s.publishSnapshot(ctx, false) })
+		command.Finish(receipt, func(id string, keep bool) { s.afterDirectionEnd(ctx, id, keep) }, func() { s.publishSnapshot(ctx, false) })
 	}
 	return receipt, err
 }

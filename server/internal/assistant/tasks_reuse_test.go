@@ -275,9 +275,7 @@ func TestTaskPlanTodoIDTakesAFailedStart(t *testing.T) {
 	if _, n := e.s.snapshotOpenTodos(ctx, ""); n != open {
 		t.Fatalf("open count %d after the failed start, was %d", n, open)
 	}
-	e.f.mu.Lock()
-	e.f.failStart = nil
-	e.f.mu.Unlock()
+	e.f.setFailStart(nil)
 	if _, err := e.s.toolTaskPlan(ctx, "m1", reuseArgs(true, todo.ID)); err != nil {
 		t.Fatalf("a failed start refused: %v", err)
 	}

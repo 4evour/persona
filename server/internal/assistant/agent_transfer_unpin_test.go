@@ -11,20 +11,24 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// Both ways of ending a direction hand open tasks back to Main (#11394, #13346).
+// Both ways of ending a direction hand open tasks back to Main (#11394, #13346) unless the owner keeps them (#32807).
 
 func TestEndDirectionHandsOpenTasksToMain(t *testing.T) {
-	e := newUnpinEnv(t)
-	e.conversations(proto.StatusIdle) // main and lead1 can take messages: nothing waits for a turn
-	if w := serve(e.s, "POST", "/api/v1/assistant/directions/lead1/end", ""); w.Code != 200 || !strings.Contains(w.Body.String(), `"ended":true`) {
-		t.Fatalf("end direction: %d %s", w.Code, w.Body)
+	for body, to := range map[string]string{"": "conv1", `{"open_tasks":"keep"}`: "lead1"} { // no choice: older clients
+		t.Run(to, func(t *testing.T) {
+			e := newUnpinEnv(t)
+			e.conversations(proto.StatusIdle) // main and lead1 can take messages: nothing waits for a turn
+			if w := serve(e.s, "POST", "/api/v1/assistant/directions/lead1/end", body); w.Code != 200 || !strings.Contains(w.Body.String(), `"ended":true`) {
+				t.Fatalf("end direction: %d %s", w.Code, w.Body)
+			}
+			if e.to = to; e.s.isLeader(t.Context(), "lead1") {
+				t.Fatal("lead1 is still a lead")
+			}
+			e.handedBack(e.s)
+			e.delivered()
+			e.restartAndRepin()
+		})
 	}
-	if e.s.isLeader(t.Context(), "lead1") {
-		t.Fatal("lead1 is still a lead")
-	}
-	e.handedBack(e.s)
-	e.delivered()
-	e.restartAndRepin()
 }
 
 func TestApprovedLeadersChangeHandsTheRemovedDirectionsOpenTasksToMain(t *testing.T) {
@@ -41,8 +45,7 @@ func TestApprovedLeadersChangeHandsTheRemovedDirectionsOpenTasksToMain(t *testin
 	if !ok {
 		t.Fatal("no approval card")
 	}
-	allow := true
-	answer, _ := json.Marshal(proto.Resolution{Allow: &allow})
+	answer, _ := json.Marshal(proto.Resolution{Allow: new(true)})
 	if _, err := e.s.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: answer}); err != nil {
 		t.Fatal(err)
 	}

@@ -417,7 +417,7 @@ func TestOutsideDirectionProgressValidationAndEnded(t *testing.T) {
 	if w := outsideRequest(t, e, roleExtension, http.MethodPost, "/api/v1/assistant/directions/dir_missing/progress", `{"doing":"x"}`); w.Code != http.StatusNotFound {
 		t.Fatalf("unknown progress: %d %s", w.Code, w.Body)
 	}
-	if _, err := e.s.endDirection(context.Background(), created.ID); err != nil {
+	if _, err := e.s.endDirection(context.Background(), created.ID, false); err != nil {
 		t.Fatal(err)
 	}
 	e.s.directionsSync(context.Background())

@@ -1117,12 +1117,12 @@ func (tb *treeBuild) tree(names, conversations map[string]string) directionTree 
 }
 
 func (tb *treeBuild) taskKeepsConversation(t Todo, origin string) bool {
-	// Ending a direction hands its existing work back to main. A new task from the same chat can still live there.
+	// Work an ended direction handed back to main stays there; what its chat kept (#32807) and its new tasks live there.
 	for _, id := range [...]string{origin, t.Origin, tb.effectiveDirs[t.ID]} {
 		if id == "" || id == tb.main || slices.Contains(tb.leads, id) {
 			continue
 		}
-		if d := tb.s.directionOf(id); d != nil && (d.EndedAt == nil || !t.CreatedAt.After(*d.EndedAt)) {
+		if d := tb.s.directionOf(id); d != nil && (d.EndedAt == nil || !t.CreatedAt.After(*d.EndedAt)) && supervisorOf(t) != id {
 			return false
 		}
 	}

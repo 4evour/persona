@@ -198,7 +198,7 @@ func (s *Service) setArchived(ctx context.Context, machine, id string, on bool, 
 		}
 	}
 	if ended {
-		s.finishEndedDirection(context.WithoutCancel(ctx), id)
+		s.finishEndedDirection(context.WithoutCancel(ctx), id, false)
 		s.settingsChanged(ctx)
 	}
 	if changed || pinChanged {

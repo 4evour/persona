@@ -61,7 +61,7 @@ func (p workspaceConfigPort) EndDirection(ctx context.Context, id modapi.Workspa
 	if _, err := p.Direction(ctx, id); err != nil {
 		return false, err
 	}
-	return p.s.endDirection(ctx, string(id))
+	return p.s.endDirection(ctx, string(id), false)
 }
 
 func workspaceDirection(view leaderView) modapi.WorkspaceDirection {
