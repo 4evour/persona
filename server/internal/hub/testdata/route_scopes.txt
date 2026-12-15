@@ -865,6 +865,7 @@ leaders.write        POST /api/v1/assistant/directions/{id}/progress
 -                    POST /api/v1/assistant/origins/backfill
 -                    POST /api/v1/assistant/outbound-messages
 -                    POST /api/v1/assistant/outbound/adapt-tone
+machines.read        POST /api/v1/assistant/placement/recommend
 tasks.schedule       POST /api/v1/assistant/placement/{todo_id}/assign
 tasks.schedule       POST /api/v1/assistant/placement/{todo_id}/defer
 -                    POST /api/v1/assistant/places
@@ -1087,6 +1088,7 @@ agents.control       POST /api/v1/interactions/{id}/resolve
 -                    POST /api/v1/machines/{mid}/processes/{pid}/kill
 -                    POST /api/v1/machines/{mid}/reconnect
 -                    POST /api/v1/machines/{mid}/services/action
+-                    POST /api/v1/machines/{mid}/sessions/{sid}/send
 -                    POST /api/v1/machines/{mid}/spaces/close
 -                    POST /api/v1/machines/{mid}/spaces/{wid}/rename
 -                    POST /api/v1/machines/{mid}/storage/cleanup

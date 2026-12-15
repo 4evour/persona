@@ -55,6 +55,57 @@ class WebHostTests(unittest.TestCase):
         for name in expected:
             self.assertIn(name, "\n".join(failures))
 
+    def test_unregistered_core_surfaces_and_action_changes(self):
+        path = CHAT + "Composer.tsx"
+        for before, after in [
+            ("", (ROOT / (CHAT + "FollowUpModeToggle.tsx")).read_text()),
+            ("", "const view = <FeatureToggle />"),
+            ("", "const view = <a href='/new' />"),
+            ("", "const view = <SyncBadge />"),
+            ("", "const view = <MenuItem onSelect={extra} />"),
+            ("", "const view = <input type='checkbox' onChange={setMode} />"),
+            ("", "const actions = [{id:'open', run}]"),
+            ("", "if (ready) rows.push({key:'inspect', onSelect: open})"),
+            ("", "const tools = [Launch, Export]"),
+            ("", "const tools = [makeAction('new')]"),
+            ("", "const filters = ['all', 'unread']"),
+            ("", "const view = <select><option value='assigned'>Mine</option></select>"),
+            ("const v = compact && <Button onClick={run} />", "const v = (compact || wide) && <Button onClick={run} />"),
+            ("const v = <Menu items={visible} />", "const v = <Menu items={raw} />"),
+            ("const actions = [{id:'x', hosts:['web']}]", "const actions = [{id:'x', hosts:['web','watchos']}]"),
+            ("const v = <Button id='x' onClick={run} />", "const v = <Button id='x' onClick={launch} />"),
+            ("const v = <Button slot='more' />", "const v = <Button slot='toolbar' />"),
+            ("const v = <Menu items={actions.filter(visible)} />", "const v = <Menu items={actions} />"),
+            ("return ordered", "return ordered.concat(extra)"),
+            ("return ordered", "return [...ordered, ...extra]"),
+            ("const actions = [{id: 'mode', visible: compact}]", "const actions = [{id: 'mode', visible: true}]"),
+        ]:
+            with self.subTest(after=after[:90]):
+                self.assertTrue(self.page_diff({path: before}, {path: after}))
+
+    def page_diff(self, before, after):
+        catalog = slots.local()
+        owners = guard.discovery.Ownership((ROOT / guard.discovery.CLASSIFICATION).read_text())
+        old, filters = guard.page_entries(before, self.parse, owners, catalog)
+        new, kept = guard.page_entries(after, self.parse, owners, catalog)
+        return guard.violations(old, new) or filters - kept
+
+    def test_atomic_cosmetics_and_extracted_component_preserve_reachability(self):
+        path = CHAT + "Panel.tsx"
+        for action in ("confirm", "onCancel", "dismiss", "toggleExpanded", "copyText", "goBack", "retry",
+                       "onSend", "stopGeneration", "onApprove", "pairDevice", "recover", "openSettings"):
+            with self.subTest(action=action):
+                self.assertFalse(self.page_diff({}, {path: f"const v = <button onClick={{{action}}} />"}))
+        self.assertFalse(self.page_diff({}, {path: """const v = <><input value={name} onChange={edit} />
+            <button onClick={() => navigator.clipboard.writeText(text)} /></>"""}))
+        self.assertFalse(self.page_diff({}, {path: 'const v = <button onClick={() => copyText("constant")} />'}))
+        self.assertTrue(self.page_diff({}, {path: 'const v = <button onClick={() => { launch(); clipboard.writeText(text) }} />'}))
+        before = {path: 'const v = <IconButton icon="a" onClick={run} />'}
+        after = {path: 'import {ExtraButton} from "./Extra"; const v = <ExtraButton />',
+                 CHAT + "Extra.tsx": 'export const ExtraButton = () => <IconButton className="new" aria-label="Run" icon="b" onClick={run} />'}
+        self.assertFalse(self.page_diff(before, after))
+        self.assertTrue(self.page_diff(before, {**after, path: after[path].replace("<ExtraButton />", "<><ExtraButton /><ExtraButton /></>")}))
+
     def test_replay_lazy_sibling_on_real_header_even_without_a_button(self):
         source = (ROOT / HOST).read_text(encoding="utf-8")
         self.assertEqual(source.count(ANCHOR), 1)
@@ -67,8 +118,8 @@ class WebHostTests(unittest.TestCase):
 
     def test_real_public_header_and_final_menu(self):
         source = (ROOT / HOST).read_text(encoding="utf-8")
-        for marker in ('headerSlot(Boolean(topCenter), "start")}>', '<EyebrowStack eyebrow={chrome?.eyebrow}>',
-                       ANCHOR, '{chrome?.openPage}', '</header>'):
+        for marker in ('headerSlot(Boolean(topCenter), "start")}>', '<EyebrowStack eyebrow={paneEyebrow}>',
+                       ANCHOR, '{fixed.controls.has("panel-open-page") && chrome?.openPage}', '</header>'):
             with self.subTest(marker=marker):
                 self.assertEqual(source.count(marker), 1)
                 self.check({HOST: source}, {HOST: source.replace(marker, '<button id="extra" />' + marker)
@@ -81,6 +132,30 @@ class WebHostTests(unittest.TestCase):
                      source.replace('const showMore =', 'items.push(' + row + '); const showMore =')):
             self.check({HOST: source}, {HOST: edit}, 'new-row')
 
+    def test_web_chat_builders_reject_new_actions_and_ignore_copy_edits(self):
+        for path, marker in [
+            ("web/src/views/assistant/AssistantChat.tsx", "const items: MenuItem[] = ["),
+            ("web/src/views/agent-menu-layout.ts", "const places = ["),
+            ("web/src/views/agent-menu-layout.ts", "const top = ["),
+            (CHAT + "SessionReviewMenuItem.tsx", "const items: ReviewItem[] = ["),
+            (CHAT + "TimelineHighlightsMenuItem.tsx", "const items: HighlightsItem[] = ["),
+            (CHAT + "ComposerPanel.tsx", 'const actions: Extract<Entry, { kind: "action" }>[] = ['),
+        ]:
+            with self.subTest(path=path, marker=marker):
+                source = (ROOT / path).read_text(encoding="utf-8")
+                self.assertEqual(source.count(marker), 1)
+                added = source.replace(marker, marker + '{ key: "future-tool", label: "Old", onSelect: go },')
+                self.check({HOST: header(), path: source}, {path: added}, "future-tool")
+                self.check({HOST: header(), path: added}, {path: added.replace('label: "Old"', 'label: "New"')})
+
+    def test_real_composer_toolbar_rejects_an_extra_control(self):
+        path = CHAT + "Composer.tsx"
+        source = (ROOT / path).read_text(encoding="utf-8")
+        marker = "{composerPlacements.leadingPermission && leading}"
+        self.assertEqual(source.count(marker), 1)
+        added = source.replace(marker, marker + '<button id="future-tool" />')
+        self.check({HOST: header(), path: source}, {path: added}, "future-tool")
+
     def test_real_header_copy_identifiers_and_local_controls(self):
         source = (ROOT / HOST).read_text(encoding="utf-8")
         changed = source.replace('testId="chat-mark-read"', 'testId="renamed"')
@@ -90,8 +165,10 @@ class WebHostTests(unittest.TestCase):
         changed = changed.replace('</header>', '<EditDialog><button /></EditDialog><form><button /></form></header>')
         changed = changed.replace('<header ref={headerRef}', '<button /><header ref={headerRef}')
         self.check({HOST: source}, {HOST: changed})
+        # The header graph ignores page siblings. The second layer checks them.
+        self.assertTrue(self.page_diff({HOST: source}, {HOST: changed}))
         stable = '<Button id="fixed" testId="old" onClick={run}>Copy</Button>'
-        self.check({HOST: header(stable)}, {HOST: header('<Button id="fixed" testId="new" onClick={save}>Save</Button>')})
+        self.check({HOST: header(stable)}, {HOST: header('<Button id="fixed" testId="new" onClick={save}>Save</Button>')}, "save")
 
     def test_shell_header_suppliers_and_message_action_builders(self):
         path = "web/src/views/AgentsPage.tsx"
@@ -118,6 +195,7 @@ class WebHostTests(unittest.TestCase):
         guard.snapshot(read, self.parse)
         self.assertEqual(loaded - set(WEB["builders"]["callers"]) - {HOST, BINDING, guard.parity.WEB},
                          WEB["bindings"]["renderers"].keys() | set(WEB["bindings"]["children"]) |
+                         WEB["builders"]["arrays"].keys() |
                          (WEB["container"]["shellHeaders"].keys() - set(WEB["builders"]["callers"])))
 
     def test_fragments_conditions_and_duplicate_mounts(self):
@@ -127,7 +205,7 @@ class WebHostTests(unittest.TestCase):
         </React.Fragment>''')}, "FooToggle", "Other")
         self.check(before, {HOST: header('<Replacement />')}, "Replacement")
         self.check({HOST: header('<IconButton icon="first" />')},
-                   {HOST: header('<IconButton icon="second" />')}, "second")
+                   {HOST: header('<IconButton icon="second" />')})
         self.check({HOST: header('<MenuItem key="copy" />')},
                    {HOST: header('<MenuItem key="move" />')}, "move")
 
@@ -226,7 +304,7 @@ class WebHostTests(unittest.TestCase):
         self.check(before, {caller: source.replace('const rows = [', 'const rows = [openInWindow(page),')}, 'openInWindow')
         self.check(before, {caller: source.replace('<OpenPageButton />', '<NewButton />')}, 'NewButton')
         self.check(before, {caller: source.replace('<Existing />', '<><Existing /><Suspense><Extra /></Suspense></>')}, 'Extra')
-        self.check(before, {caller: source.replace('<Other />', '<button />').replace('onSelect: open', 'onSelect: () => save()')})
+        self.check(before, {caller: source.replace('<Other />', '<button />').replace('onSelect: open', 'onSelect: () => save()')}, 'save')
         self.check({HOST: header()}, {caller: '''import {ChatView} from "./chat/ChatView";
             export function Screen() { return <ChatView embedded headerActions={<Hidden />} />; }'''})
         self.check({HOST: header()}, {caller: '''import {ChatView} from "./chat/ChatView";
@@ -237,7 +315,7 @@ class WebHostTests(unittest.TestCase):
         before = {HOST: header(), path: '''import {ChatView} from "../chat/ChatView";
             function AgentPanel() { return <ChatView panel={{openPage: <OpenAgentPage />}} />; }
             function OpenAgentPage() { return <IconButton icon="chat" />; }'''}
-        self.check(before, {path: before[path].replace('icon="chat"', 'icon="edit"')}, 'edit')
+        self.check(before, {path: before[path].replace('icon="chat"', 'icon="edit"')})
 
     def test_existing_health_and_space_control_bodies_are_reachable(self):
         for path, name in [('web/src/modules/health/Health.tsx', 'HealthChatActions'),
@@ -277,7 +355,7 @@ class WebHostTests(unittest.TestCase):
             overflowMenuItems.push({key: "overflow-row", onSelect: run});''')}, "EXTRA", "raw", "overflow-row")
         self.check(before, {HOST: header('', actions.replace('...own', '...own, ...(ok ? [{key:"extra", onSelect: go}] : [])'))}, "extra")
         self.check(before, {HOST: header('', actions.replace('label: "Old", onSelect: run',
-                                                             'label: "Edit", onSelect: () => log()'))})
+                                                             'label: "Edit", onSelect: () => { log(); run(); }'))})
 
     def test_registered_projection_is_not_credit_for_a_raw_mount_or_duplicate(self):
         imports = '''import {CONVERSATION_CHAT_WIDTH as WIDTH, resolveConversationHeaderPlacements}

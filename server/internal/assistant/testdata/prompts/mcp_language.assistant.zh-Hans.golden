@@ -15,7 +15,7 @@
   },
   {
     "name": "ask_user",
-    "description": "Ask multiple-choice questions. internal scope leaves execution choices to the supervisor; unanswered asks grant no authority. Owner decisions need why_owner or owner_action; personal_unlock is an in-app action. Never ask for credentials. Non-action owner decisions need prior_decision, new_context and recommend per question. wait=true (default) holds; new input withdraws and queued input may release after two minutes; wait=false returns now. Never default outward, spending, personal or irreversible actions. Task acceptance/visual checks use task_review(needs_user)+visual_evidence; output-inspection asks are refused.",
+    "description": "Multiple choice. The supervisor decides internal execution. Silence grants nothing. Owner decisions need why_owner or owner_action; personal_unlock is an in-app action. Never ask for credentials. Non-action owner decisions need prior_decision, new_context and recommend per question. wait=true (default) holds; new input withdraws and queued input may release after two minutes; wait=false returns now. Never default outward, spending, personal or irreversible actions. Task acceptance/visual checks use task_review(needs_user)+visual_evidence; output-inspection asks are refused.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -30,8 +30,7 @@
           "enum": [
             "internal",
             "owner"
-          ],
-          "description": "internal or owner"
+          ]
         },
         "why_owner": {
           "type": "string",
@@ -41,8 +40,7 @@
             "only_owner_knows",
             "visible_to_others",
             "irreversible"
-          ],
-          "description": "Why the owner decides."
+          ]
         },
         "owner_action": {
           "type": "string",
@@ -52,20 +50,18 @@
             "second_factor",
             "experience_check",
             "spending"
-          ],
-          "description": "Personal owner action; no credentials."
+          ]
         },
         "prior_decision": {
           "type": "string",
-          "description": "earlier owner position and date, or \"none\"."
+          "description": "owner decision and date or \"none\""
         },
         "new_context": {
           "type": "string",
-          "description": "what changed or why that decision does not cover this."
+          "description": "what changed or was not covered"
         },
         "wait": {
-          "type": "boolean",
-          "description": "False returns immediately."
+          "type": "boolean"
         },
         "deadline": {
           "type": "string",
@@ -142,7 +138,7 @@
                     },
                     "grants_execute": {
                       "type": "boolean",
-                      "description": "Set true only when the owner explicitly chooses to let a read-only task continue writably. It records an execute grant for the strict continuation gate; spending, personal unlocks, outward writes and irreversible choices still require the dedicated Start/approval flow."
+                      "description": "Only for explicit owner consent to continue a read-only task with writes. Spending, personal unlocks, outward writes and irreversible actions still need separate approval."
                     }
                   }
                 }
@@ -2486,26 +2482,25 @@
         },
         "grant_scope": {
           "type": "boolean",
-          "description": "仅限引导模式。分阶段方案首次切换扩展开关时，请求用户允许此对话在 24 小时内再切换同一开关最多 8 次。后续调用请省略。"
+          "description": "Guided staged plans only. On the first extension toggle, request up to 8 more switches of this key in this chat within 24h. Omit later."
         },
         "scope": {
           "type": "string",
           "enum": [
             "device"
           ],
-          "description": "浏览器或桌面应用的本地设置。"
+          "description": "Browser or desktop app"
         },
         "target": {
-          "type": "string",
-          "description": "从设备设置列表中选定的目标 ID。"
+          "type": "string"
         },
         "category": {
           "type": "string",
-          "description": "仅用于 list：使用列表中显示的分类名。省略时搜索所有分类。"
+          "description": "list only. Default all."
         },
         "query": {
           "type": "string",
-          "description": "仅用于 list：按设置的键、名称或说明搜索。结果过多时可增加关键词。"
+          "description": "list only. Narrow by key, name or description."
         },
         "value": {
           "type": [
@@ -3071,7 +3066,7 @@
   },
   {
     "name": "conversations_switch",
-    "description": "Preview switches. `fresh_segment` needs idle (else `busy`); busy chats wait. Returns batch/restore IDs. Handoff switches run asynchronously: `switching`/`queued` (`settled: false`) is not done—poll `batch_id` until `outcome: \"switched\"` (`settled: true`, `phase: \"accepted\"`); report `refused` (`phase: \"rejected\"`) with `reason`.",
+    "description": "Preview switches. `fresh_segment` queues behind a turn. Pending decisions block it. If queued here, end this turn. Poll `batch_id` later for `outcome: \"switched\"` (`settled: true`, `phase: \"accepted\"`); report `refused` (`phase: \"rejected\"`) with `reason`.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -3416,7 +3411,7 @@
         },
         "preview_parents": {
           "type": "boolean",
-          "description": "Read-only parent candidates + evidence"
+          "description": "Parent candidates + evidence"
         },
         "tasks": {
           "type": "array",
@@ -3453,14 +3448,15 @@
               },
               "skip_project_memory": {
                 "type": "boolean",
-                "description": "default false; true: no project/direction memory in prompt"
+                "description": "default false; no project/direction memory in prompt"
               },
               "pool": {
                 "type": "string",
                 "description": "id/alias"
               },
               "machine": {
-                "type": "string"
+                "type": "string",
+                "description": "omit for auto placement"
               },
               "machine_policy": {
                 "type": "string",
@@ -3468,7 +3464,7 @@
                   "fixed",
                   "flexible"
                 ],
-                "description": "default fixed"
+                "description": "fixed (default) or flexible (overflow)"
               },
               "placement_constraints": {
                 "type": "object",
@@ -3738,7 +3734,7 @@
               },
               "user_requested": {
                 "type": "boolean",
-                "description": "only if user's last message asked"
+                "description": "if user's last message asked"
               },
               "owner_step": {
                 "type": "string",
@@ -3750,7 +3746,7 @@
               },
               "why": {
                 "type": "string",
-                "description": "Chinese reason: machine/dir/model."
+                "description": "Chinese reason: dir/model."
               },
               "done_when": {
                 "type": "array",
@@ -3762,7 +3758,7 @@
               },
               "goal": {
                 "type": "string",
-                "description": "Chinese outcome; read-only tasks."
+                "description": "Chinese outcome; readonly."
               },
               "out_of_bounds": {
                 "type": "array",
@@ -3770,7 +3766,7 @@
                 "items": {
                   "type": "string"
                 },
-                "description": "Forbidden actions/areas (Chinese)."
+                "description": "Forbidden bounds (Chinese)."
               },
               "due": {
                 "type": "string",
@@ -3778,11 +3774,11 @@
               },
               "continues": {
                 "type": "string",
-                "description": "same delivery; original todo id + continues_why"
+                "description": "original todo id + continues_why"
               },
               "scope_revision": {
                 "type": "string",
-                "description": "exact task_scope revision"
+                "description": "task_scope revision"
               },
               "continues_why": {
                 "type": "string",
@@ -3832,7 +3828,7 @@
               },
               "audience": {
                 "type": "string",
-                "description": "autonomous: caller; human: owner review",
+                "description": "autonomous: caller; human: owner",
                 "enum": [
                   "human",
                   "autonomous"

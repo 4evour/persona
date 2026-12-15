@@ -182,6 +182,7 @@ go server/internal/assistant/cardburst/integration core
 go server/internal/assistant/cardpolicy core
 go server/internal/assistant/cardreceipt core
 go server/internal/assistant/channelimages core
+go server/internal/assistant/channelpace core
 go server/internal/assistant/channelroute core
 go server/internal/chatsearch core
 go server/internal/assistant/checkup core
@@ -337,6 +338,7 @@ go server/internal/assistant/northstar core
 go server/internal/assistant/notifygate core
 go server/internal/assistant/notifylog core
 go server/internal/assistant/onboardpreset core
+go server/internal/assistant/onboarding core
 go server/internal/assistant/outboundonce core
 go server/internal/assistant/outboundreceipt core
 go server/internal/assistant/overviewdigest core
@@ -589,6 +591,7 @@ go server/internal/extension/egress core
 go server/internal/extension/host core
 go server/internal/extension/hostmodule core
 go server/internal/extension/hubrelay core
+go server/internal/extension/negotiation core
 go server/internal/extension/sandbox core
 go server/internal/extension/serve core
 go server/internal/extension/sourcevalidate core
@@ -596,6 +599,7 @@ go server/internal/extension/uistream core
 go server/internal/extmgr core
 go server/internal/extmgr/aggregatecursor core
 go server/internal/extmgr/hostmodule core
+go server/internal/extmgr/jobrunner core
 go server/internal/extmgr/mailhost core
 go server/internal/extmgr/storage core
 go server/internal/extwire core
@@ -684,6 +688,7 @@ go server/internal/node/nodekit core
 go server/internal/node/orcahost core
 go server/internal/node/orcahost/orcaisotest core
 go server/internal/node/peerrelaytest core
+go server/internal/node/planstarttest core
 go server/internal/node/readonlyguard core
 go server/internal/node/runtimeextras core
 go server/internal/node/screenport core
@@ -746,6 +751,8 @@ go server/internal/scriptcli core
 go server/internal/secretkey core
 go server/internal/selfprofile core
 go server/internal/sessionhistory core
+go server/internal/sessionhistory/historyread core
+go server/internal/sessionhistory/historywire core
 go server/internal/sessionhost core
 go server/internal/sessionhost/handover core
 go server/internal/sessionlist core
@@ -788,6 +795,7 @@ go server/internal/update core
 go server/internal/update/updatetest core
 go server/internal/updatelayers core
 go server/internal/upgrade core
+go server/internal/usagemeter core
 go server/internal/usagesource core
 go server/internal/visiblewrite core
 go server/internal/voicelint core

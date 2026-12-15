@@ -581,7 +581,17 @@ func TestDistBudget(t *testing.T) {
 	// and #32543 only the runtime-sdk directory part, and `byDirectory`/`pack` writes each directory as its own
 	// gzip stream, so the two measured deltas add exactly (478,966 + 137 + 86 = 479,189 B); the fixed-length
 	// 16-char part hashes leave index.json the same size. This is the exact combined ceiling, not a headroom raise.
-	const budget = 479_189
+	// Antigravity ACP failure diagnostics and bounded session recovery add 1,863 B on top of 479,189 B.
+	// The generated archives measure 481,052 B with the pinned toolchain.
+	// Extending `integrations/antigravity/{src,lib}/media-guard.js` to budget mixed inline media (QuickTime/MP4/WebM/
+	// audio/PDF alongside images), classifying `mediaresolve: request inline media budget exceeded` as non-transient
+	// `media_budget_exceeded` in `integrations/antigravity/{src,lib}/errors.js` and `lib/map.js`, and retaining
+	// completed live tool steps on failed turns in `integrations/antigravity/lib/runtime.js` (#32515) add 982 B
+	// packed over origin/main (481,052 B on ba6f25deb5 -> 482,034 B, exact measured size).
+	// A person's Stop acknowledged before the turn ends: the Antigravity runtime's two-phase interrupt, its cancelled
+	// settle fence, the zero-drain cancel path in prompt-session, and the runtime-sdk forwarding state "cancelling"
+	// add 62 B packed (482,034 B -> 482,096 B, measured with Go 1.27.4 rather than weakening the gate).
+	const budget = 482_096
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

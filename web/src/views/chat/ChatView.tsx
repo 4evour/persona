@@ -95,9 +95,10 @@ import { AGENT_COMMANDS, Composer, StopButton, type Outgoing } from "./Composer"
 import { CollapsibleComposer } from "./CollapsibleComposer";
 import { CollapsedComposerModel } from "./CollapsedComposerModel";
 import { agentCommands, canClearTerminalSession, canRequestTerminalClear, openPickerCommand } from "../../lib/composer-commands";
-import { CONTEXT_TOO_LONG_CODE, IMAGE_LIMIT_CODE } from "../../lib/api-errors";
+import { CONTEXT_TOO_LONG_CODE, IMAGE_LIMIT_CODE, MEDIA_BUDGET_CODE, compactResendKind, inlineMediaBudgetError } from "../../lib/api-errors";
 import { COMPACT_FEATURE, compactBody, compactPath } from "../../lib/compaction";
-import { canResendFailedTurn, compactResendSupport, failedTurnToResend, isCompactResendError, resolveFailedTurnPayload, type OutgoingPayload } from "../../lib/compact-resend";
+import { ASSISTANT_SEGMENTS_FEATURE, startFreshSegmentRecovery } from "../../lib/conversation-switch";
+import { canResendFailedTurn, compactResendSupport, failedTurnHasCompletedWork, failedTurnToResend, isCompactResendError, resolveFailedTurnPayload, type OutgoingPayload } from "../../lib/compact-resend";
 import { CLEAR_MAIN_FEATURE, clearMainContext, isClearCommand, mainCommands } from "../../lib/main-clear";
 import { splitTurnAsks } from "../../lib/turn-asks";
 import { focusedCardKey, focusedFirst } from "../../lib/card-focus";
@@ -111,7 +112,7 @@ const ChatEmptyState = lazyPage(() => import("./ChatEmptyState").then((m) => m.C
 // they load with a chat's first card, drawn the moment their chunk is in.
 const PendingCards = lazyPage(() => import("./Interactions").then((m) => m.PendingCards));
 import { FoldRow } from "./FoldRow";
-import { ChatHeaderActions } from "./ChatHeaderActions";
+import { ChatHeaderActions, ChatHeaderContribution, type HeaderContribution } from "./ChatHeaderActions";
 import {
   CONVERSATION_ARCHIVE,
   CONVERSATION_ASK_ON_SIDE,
@@ -138,12 +139,14 @@ import {
   CONVERSATION_SHARE,
   CONVERSATION_TASKS,
   CONVERSATION_TERMINAL,
+  bundledFixedHeader,
   chatWidthControl,
   projectConversationHeaderPlacements,
   resolveConversationHeaderPlacements,
   type ChatHeaderOfferedAction,
   type ChatHeaderPlacement,
 } from "./conversation-header-placements";
+import { isPanelMenuItem } from "./fixed-chat-placements";
 import { projectConversationChrome } from "./conversation-chrome-placements";
 import { ComposerLayout, ComposerStatus } from "./composer-layout/host";
 import { resolveComposerLayout } from "./composer-layout/resolve";
@@ -458,8 +461,9 @@ const pendingSent = (p: Pending): Sent => ({ id: p.id, text: p.msg.text, images:
 
 /** How many times a message held back for an ultracode change goes again before it is taken as not sent. */
 const ULTRACODE_SEND_TRIES = 4;
-/** How long after the hub took a stop the button stays blocked if the agent keeps working: it may have ignored it. */
-const STOP_SETTLE_MS = 15_000;
+/** How long after the hub took a stop the button stays blocked if the agent keeps working and sends no status: it may
+ *  have ignored it. A settled answer ends the block at once and a status change ends it sooner. */
+const STOP_SETTLE_MS = 5_000;
 /** Brief settle window after a working turn goes idle so a final assistant reply arriving shortly after the status push does not flash "No response returned". */
 const EMPTY_TURN_SETTLE_MS = 1000;
 /** Per chat: the messages whose turn this page saw open (`open`) or already showed as "No response returned"
@@ -612,7 +616,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   refreshError?: string;
   onRefresh?: () => void;
   /** The page's own buttons at the header's end, before the permission mode and ⋯ (Health's New and its past conversations, #4329). */
-  headerActions?: React.ReactNode;
+  headerActions?: HeaderContribution;
   /** A message to open the chat at (`?at=`, a search hit's, #6283): landed on once it is in, paging back for it. */
   landAt?: string;
   /** Locates a drill-down's source as more of this transcript is read. */
@@ -2650,11 +2654,13 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     const cancelledQueuedIds = pendingRef.current.filter((p) => p.queueAccepted).map((p) => p.id);
     for (const qid of cancelledQueuedIds) queuedRemoving(qid, true);
     try {
-      await interruptAgent(mid, sid);
+      const ack = await interruptAgent(mid, sid);
       if (cancelledQueuedIds.length) queuedRemoved(cancelledQueuedIds);
       toast(t("chat-chatview.interrupted"));
       if (waited) setStoppedInput({ chat: `${mid}/${sid}`, id: waited });
-      stopTimer.current = window.setTimeout(stopDone, STOP_SETTLE_MS);
+      // The hub confirmed the turn ended: unlock now, even before its status push draws the idle row.
+      if (ack?.settled === true) stopDone();
+      else stopTimer.current = window.setTimeout(stopDone, STOP_SETTLE_MS);
     } catch (e) {
       for (const qid of cancelledQueuedIds) queuedRemoving(qid, false);
       toast(t("chat-chatview.interrupt_failed", { error: errorText(e) }), "error");
@@ -2706,7 +2712,11 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     activityAt: session?.activity_at,
   }), [foregroundWorking, canStopForeground, offlineLine, interrupt, session?.activity_summary, session?.activity_at]);
 
-  // The turn can also settle on its own while a stop is in flight.
+  // The turn can also settle on its own while a stop is in flight: a status that already reads idle or unread ends
+  // the wait even before the row's foreground state catches up.
+  useEffect(() => {
+    if (stopping && (state === "idle" || state === "unread")) stopDone();
+  }, [state, stopping, stopDone]);
   useEffect(() => {
     if (!foregroundWorking && !canStopBackgroundRound) stopDone();
   }, [foregroundWorking, canStopBackgroundRound, stopDone]);
@@ -3715,7 +3725,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const canRetry =
     lastLine?.kind === "apiError" && state !== "working" && !outgoing && sessionCan(session, "send") &&
     session?.turn_error_code !== FALLBACK_UNAVAILABLE && session?.turn_error_code !== "compaction_sealed" &&
-    session?.turn_error_code !== IMAGE_LIMIT_CODE && session?.turn_error_code !== CONTEXT_TOO_LONG_CODE &&
+    session?.turn_error_code !== MEDIA_BUDGET_CODE && session?.turn_error_code !== IMAGE_LIMIT_CODE && session?.turn_error_code !== CONTEXT_TOO_LONG_CODE &&
     session?.turn_error_kind !== "unrecoverable" && !gate.blocked;
   // An exhausted recovery chain (#7824): the last error card names the cause and reset time, and Retry stays offered
   // even for a safeguards-class error the parser calls non-transient. The marker is session-level, so only the last
@@ -4357,9 +4367,13 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     onCompact: isAssistant || agentCompactBlocked ? undefined : compactSession, showSource: !readOnlyContinue,
   } : null;
   const hubSupportsAssistantCompact = useStore((s) => hubHas(s.features, COMPACT_FEATURE));
+  const hubSupportsAssistantSegments = useStore((s) => hubHas(s.features, ASSISTANT_SEGMENTS_FEATURE));
+  const bannerCompactKind = bannerError ? compactResendKind(bannerError.info.code, session?.turn_error_code) : null;
   const compactResend = compactResendSupport(session, {
     assistant,
     hubSupportsAssistantCompact,
+    hubSupportsAssistantSegments,
+    errorKind: bannerCompactKind,
     blocked: Boolean(gate.blocked),
     offline: Boolean(offlineLine),
     composerDisabled,
@@ -4380,7 +4394,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     [isBannerCompactResend, bannerError, lines],
   );
   const canOfferCompactResend = Boolean(
-    isBannerCompactResend && compactResend.supported && canResendFailedTurn(failedTurnCandidate),
+    isBannerCompactResend && compactResend.supported && (bannerCompactKind === MEDIA_BUDGET_CODE || canResendFailedTurn(failedTurnCandidate)),
   );
   const compactAndResend = useCallback(async () => {
     if (!bannerError || !session || !compactResend.supported || !compactResend.mode || compactResendCtl.current) return;
@@ -4388,59 +4402,97 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       internalCompactIds: internalCompactIds.current,
       captured: deliveredPayloads.current,
     });
-    if (!canResendFailedTurn(candidate)) return;
+    const isFreshSegmentMode = compactResend.mode === "assistant-fresh-segment";
+    const hasCompletedWork = failedTurnHasCompletedWork(linesNow.current, bannerError.id, session);
+    if (!isFreshSegmentMode && !canResendFailedTurn(candidate)) return;
     const key = tailKey;
     const ctl = new AbortController();
     compactResendCtl.current = ctl;
     setCompactingToResend(true);
     try {
-      // Capture/recover full original payload (raw text + contexts/files + image bytes) BEFORE compaction starts.
-      const resolved = await resolveFailedTurnPayload(candidate, mid, sid, undefined, ctl.signal);
-      if (ctl.signal.aborted) return;
-      if (!resolved.ok) {
-        toast(t("chat-lines.compact_resend_unrecoverable"), "error");
-        return;
+      // Capture/recover full original payload (raw text + contexts/files + image bytes) BEFORE compaction/rotation starts.
+      // When the failed turn already completed tool calls, do NOT resend the prompt so completed actions are never repeated.
+      let resendPayload: OutgoingPayload | null = null;
+      if (!hasCompletedWork && canResendFailedTurn(candidate)) {
+        const resolved = await resolveFailedTurnPayload(candidate, mid, sid, undefined, ctl.signal);
+        if (ctl.signal.aborted) return;
+        if (!resolved.ok) {
+          if (!isFreshSegmentMode) {
+            toast(t("chat-lines.compact_resend_unrecoverable"), "error");
+            return;
+          }
+        } else {
+          resendPayload = resolved.payload;
+        }
       }
-      const { waitForAssistantCompaction, snapshotTerminalCompaction, watchTerminalCompaction } = await import("../../lib/wait-for-compaction");
-      if (ctl.signal.aborted) return;
-      if (compactResend.mode === "assistant") {
-        const before = getSession(mid, sid)?.compaction;
-        await api(compactPath(sid), { method: "POST", json: compactBody(mid) });
-        window.dispatchEvent(new CustomEvent("persona:compact-requested", { detail: { mid, sid } }));
-        const outcome = await waitForAssistantCompaction(mid, sid, before, ctl.signal);
-        if (ctl.signal.aborted || outcome !== "done") return;
-      } else {
-        const compactId = uuid();
-        internalCompactIds.current.add(compactId);
-        const snapshot = snapshotTerminalCompaction(items.current, compactId);
-        const watcher = watchTerminalCompaction(
-          mid,
-          sid,
-          snapshot,
-          () => items.current,
-          (fn) => {
-            itemsListeners.current.add(fn);
-            return () => itemsListeners.current.delete(fn);
-          },
-          ctl.signal,
-        );
-        const sent = await deliver({ text: "/compact", images: [] }, compactId);
-        if (!sent || ctl.signal.aborted) {
-          watcher.cancel();
+      if (isFreshSegmentMode) {
+        await startFreshSegmentRecovery(session, ctl.signal);
+        if (ctl.signal.aborted) return;
+        if (hasCompletedWork || !resendPayload) {
+          if (key) setErrorRetried(key);
+          backToComposer();
+          toast(t("chat-lines.clean_context_ready"), "ok");
           return;
         }
-        watcher.markDelivered();
-        const outcome = await watcher.promise;
-        if (ctl.signal.aborted || outcome !== "done") return;
+      } else {
+        const { waitForAssistantCompaction, snapshotTerminalCompaction, watchTerminalCompaction } = await import("../../lib/wait-for-compaction");
+        if (ctl.signal.aborted) return;
+        if (compactResend.mode === "assistant") {
+          const before = getSession(mid, sid)?.compaction;
+          await api(compactPath(sid), { method: "POST", json: compactBody(mid) });
+          window.dispatchEvent(new CustomEvent("persona:compact-requested", { detail: { mid, sid } }));
+          const outcome = await waitForAssistantCompaction(mid, sid, before, ctl.signal);
+          if (ctl.signal.aborted) return;
+          if (outcome !== "done") {
+            const cur = getSession(mid, sid);
+            const compactHitMediaBudget =
+              inlineMediaBudgetError(cur?.compaction?.error) ||
+              inlineMediaBudgetError(cur?.turn_error) ||
+              cur?.turn_error_code === MEDIA_BUDGET_CODE;
+            if (!compactHitMediaBudget || !hubSupportsAssistantSegments) return;
+            await startFreshSegmentRecovery(cur ?? session, ctl.signal);
+            if (ctl.signal.aborted) return;
+            if (hasCompletedWork || !resendPayload) {
+              if (key) setErrorRetried(key);
+              backToComposer();
+              toast(t("chat-lines.clean_context_ready"), "ok");
+              return;
+            }
+          }
+        } else {
+          const compactId = uuid();
+          internalCompactIds.current.add(compactId);
+          const snapshot = snapshotTerminalCompaction(items.current, compactId);
+          const watcher = watchTerminalCompaction(
+            mid,
+            sid,
+            snapshot,
+            () => items.current,
+            (fn) => {
+              itemsListeners.current.add(fn);
+              return () => itemsListeners.current.delete(fn);
+            },
+            ctl.signal,
+          );
+          const sent = await deliver({ text: "/compact", images: [] }, compactId);
+          if (!sent || ctl.signal.aborted) {
+            watcher.cancel();
+            return;
+          }
+          watcher.markDelivered();
+          const outcome = await watcher.promise;
+          if (ctl.signal.aborted || outcome !== "done") return;
+        }
       }
+      if (!resendPayload) return;
       // Local composer picker commands (/model, /permissions) open their picker without marking errorRetried or posting.
-      if (openPickerCommand(draftKey, resolved.payload.text, resolved.payload.images.length)) {
+      if (openPickerCommand(draftKey, resendPayload.text, resendPayload.images.length)) {
         backToComposer();
         return;
       }
       if (key) setErrorRetried(key);
       backToComposer();
-      const went = await sendMessageNow.current(resolved.payload);
+      const went = await sendMessageNow.current(resendPayload);
       if (!went && key) setErrorRetried((k) => (k === key ? undefined : k));
     } catch (error) {
       if (!ctl.signal.aborted) toast(t("assistant-assistantchat.compact_start_failed", { error: errorText(error) }), "error");
@@ -4451,7 +4503,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- backToComposer reads stable refs and fine media state
-  }, [bannerError, session, compactResend.supported, compactResend.mode, tailKey, mid, sid, draftKey, deliver]);
+  }, [bannerError, session, compactResend.supported, compactResend.mode, hubSupportsAssistantSegments, tailKey, mid, sid, draftKey, deliver]);
 
   const locateTarget = useMemo<SidebarLocateTarget | undefined>(() => {
     if (chrome) return undefined;
@@ -5357,7 +5409,7 @@ export const Header = memo(function Header({
   /** The terminal waits on a dialog while the conversation is shown (lib/session-view.ts terminalWaits, #7343). */
   termDot?: boolean;
   /** The page's own buttons, at the end of the right side (ChatView `headerActions`). */
-  actions?: React.ReactNode;
+  actions?: HeaderContribution;
   placement?: ChatHeaderPlacement;
   /** A lead with workers (#5180): its Team panel's button, whether the panel is open, and whether a worker needs you. */
   team?: { open: boolean; needs: boolean; onToggle: () => void };
@@ -5408,6 +5460,11 @@ export const Header = memo(function Header({
     projectConversationHeaderPlacements(publicPlacements.layout, publicPlacements.recommendation, publicPlacements.effective), [publicPlacements]);
   // A rail and a phone drawer have no assistant head beside the page. Older hubs have a product head instead.
   const headBesidePage = !narrow && sidebarShown(layout) && !sidebarRail(layout) && identity !== null;
+  const compactHeaderWidth = logicalWidth > 0 && logicalWidth < 640;
+  const projected = projectedPlacements?.[compactHeaderWidth ? "compact" : "regular"];
+  const fixed = projected?.fixed ?? bundledFixedHeader;
+  const paneEyebrow = fixed.controls.has("panel-lead") && chrome?.eyebrow;
+  const pageActions = !chrome && actions?.type === ChatHeaderContribution && fixed.controls.has(actions.props.source) && actions;
   const menu = useMenu();
   // the ⋯ menu's Rename…, Rename space… and Delete… open dialogs from a chunk of their own: on its way once it opens (#10382)
   useEffect(() => {
@@ -5443,7 +5500,7 @@ export const Header = memo(function Header({
   // Live link loads with the click (lib/attach-live.ts), off the first screen
   const attach = () => session && import("../../lib/attach-live").then((m) => m.attachLive(session));
   const manualRead = useManualRead();
-  const unread = Boolean(session && manualRead && activityOf(session) === "unread");
+  const unread = fixed.menu.has("mark-read") && Boolean(session && manualRead && activityOf(session) === "unread");
   const readNow = () => session && markRead(session.machine_id, session.session_id);
   // Resume in terminal (#5521): a stopped Agent comes back in a terminal on its computer. The same action as its stopped
   // line's Resume: the terminal shown as that line's Terminal shows it, then the Resume both share.
@@ -5452,7 +5509,7 @@ export const Header = memo(function Header({
     if (session && onTerminal) void resumeInTerminal(session.machine_id, session.session_id, onTerminal);
   };
   // a task's or an Agent's side panel leaves the space's other agents out of ⋯
-  const others = chrome ? [] : siblings.filter((s) => s.session_id !== session?.session_id);
+  const others = chrome || !fixed.menu.has("space-agents") ? [] : siblings.filter((s) => s.session_id !== session?.session_id);
   // the session's files and Git open in the side panel (docs/web/web.md "Side panel"); the assistant has none. Its terminal is
   // the page's other view, switched in place (view / onView)
   const ownPanel = session && panelBelongsToAgent(panel, session.machine_id, session.session_id);
@@ -5462,7 +5519,7 @@ export const Header = memo(function Header({
   const screenMid = session ? executionMachineId(session) : "";
   const screenOffered = useStore((s) => {
     const m = screenMid ? s.machines.find((x) => x.id === screenMid) : undefined;
-    return Boolean(m && showsScreen(m) && standaloneOn(SCREEN_PAGE, s));
+    return Boolean(fixed.controls.has("screen") && m && showsScreen(m) && standaloneOn(SCREEN_PAGE, s));
   });
   const screenOpen = panel?.kind === "screen" && panel.mid === screenMid;
   const openScreen = () => { if (screenMid) togglePanel({ kind: "screen", mid: screenMid }); };
@@ -5472,7 +5529,7 @@ export const Header = memo(function Header({
   const bgSupervisor = useStore((s) => s.assistant?.background_supervisor);
   const mainId = useStore((s) => s.assistant?.main);
   const assistantPick = useMemo(() => ({ background_supervisor: bgSupervisor, main: mainId }), [bgSupervisor, mainId]);
-  const showSpatialWindow = Boolean(isAgentMenu && session && isSpatialUi());
+  const showSpatialWindow = fixed.controls.has("open-spatial") && Boolean(isAgentMenu && session && isSpatialUi());
   const panelVisible = ownPanel && (!layout.maximized || narrow);
   const terminalVisible = showTerminal && view === "term";
   const backToChat = () => {
@@ -5552,9 +5609,7 @@ export const Header = memo(function Header({
   const assistantCompactItem = assistantItems.find((item) => item.key === "compact");
   const assistantClearItem = assistantItems.find((item) => item.key === "clear");
   const assistantNewMainItem = assistantItems.find((item) => item.key === "newmain");
-  const otherAssistantItems = assistantItems.filter(
-    (item) => item.key !== "kb" && item.key !== "archive" && item.key !== "compact" && item.key !== "clear" && item.key !== "newmain",
-  );
+
   const feishu = externalLink(session);
   const linkedTodo = session?.todo ?? session?.completed_todo;
   const resolvedLocateTarget = !chrome
@@ -5567,9 +5622,8 @@ export const Header = memo(function Header({
     (e: unknown) => toast(errorText(e), "error"),
   );
   const locateLabel = t("chat-chatview.locate_in_sidebar");
-  const compactHeaderWidth = logicalWidth > 0 && logicalWidth < 640;
   const gitProjectedPinned = Boolean(
-    projectedPlacements?.[compactHeaderWidth ? "compact" : "regular"].entries.some(
+    projected?.entries.some(
       (entry) => entry.id === CONVERSATION_GIT && entry.visibility === "pinned",
     ),
   );
@@ -5856,7 +5910,7 @@ export const Header = memo(function Header({
     projectedPlacements,
   );
   const toolbarHasTerminal = toolbar.some((action) => action.key === CONVERSATION_TERMINAL);
-  const terminalVariant = projectedPlacements?.[compactHeaderWidth ? "compact" : "regular"].entries.find(
+  const terminalVariant = projected?.entries.find(
     (entry) => entry.id === CONVERSATION_TERMINAL,
   )?.variant;
   const overflowMenuItems: MenuItem[] = overflow.flatMap((action) => {
@@ -5879,10 +5933,8 @@ export const Header = memo(function Header({
   const menuLayout = agentMenuLayout.useModule(Boolean(session && menu.anchor));
   const archiveMenuItems = session && menuLayout
     ? menuLayout.chatArchiveItems(session, features, archived, () => setDialog("delete"))
-        .filter((item) =>
-          (item.key !== "archive" || overflowIds.has(CONVERSATION_ARCHIVE)) &&
-          (item.key !== "delete" || overflowIds.has(CONVERSATION_DELETE)),
-        )
+        .filter(({ key }) => key === "archive" ? overflowIds.has(CONVERSATION_ARCHIVE)
+          : key === "delete" ? overflowIds.has(CONVERSATION_DELETE) : fixed.menu.has(key))
     : [];
   const own: MenuItem[] = session
     ? [
@@ -5897,7 +5949,7 @@ export const Header = memo(function Header({
         ...(others.length > 0 ? [spaceAgentsItem(others, () => tabs.openAt(menu.anchor))] : []),
         // not twice: an agent's ⋯ has its Mark as seen above, which is the same action
         ...(unread && !(isAgentMenu && canMarkAgentSeen(session, muted)) ? [{ key: "mark-read", label: t("mark-read.action"), icon: "check" as const, onSelect: readNow }] : []),
-        ...otherAssistantItems,
+        ...assistantItems.filter((item) => fixed.menu.has(item.key)),
         ...(onManageReviews ? [{ key: "review-shares", label: t("review-sharing.manage_action"), icon: "external" as const, onSelect: onManageReviews }] : []),
         ...(linkedTodo
           ? [
@@ -5966,10 +6018,15 @@ export const Header = memo(function Header({
         ...(!assistant && session.space_id && !homeSession(session) && (!session.source_kind || orcaChatRenamesSpace(session)) ? [{ key: "space", label: t("chat-chatview.rename_space"), icon: "folder" as const, onSelect: () => setDialog("space") }] : []),
         ...(session.cwd ? [{ key: "cwd", label: t("chat-chatview.copy_folder"), icon: "folder" as const, onSelect: () => copyText(session.cwd) }] : []),
         ...(allowed.includes("resume") ? [{ key: "resume", label: t("chat-chatview.copy_resume_command"), icon: "terminal" as const, onSelect: () => copyText(resumeCommand(session)) }] : []),
-        ...archiveMenuItems,
       ]
     : overflowMenuItems;
-  const panelItems = chrome?.items ?? [];
+  // Preserve source order. Only the resolver can supply movable rows, even when another caller reuses their keys.
+  const menuItems = [
+    ...own.filter((item) => item.key === "stop" || item.key === "back-to-chat" ||
+      fixed.menu.has(item.key) || overflowMenuItems.includes(item)),
+    ...archiveMenuItems,
+  ];
+  const panelItems = (chrome?.items ?? []).filter((item) => isPanelMenuItem(item) && fixed.menu.has(item.key));
   // The menu opens once its archive actions and layout arrive. Persona follows the phone's order and sections.
   const laidOut = isAgentMenu || Boolean(assistant && session);
   // a task panel's Agent lists every item in the same sections, the panel's commands among them (the user, 2026-12-11)
@@ -5988,19 +6045,19 @@ export const Header = memo(function Header({
     [priorMainSessions, session?.manager],
   );
   const sessionItems = !menuLayout
-    ? own
+    ? menuItems
     : isAgentMenu
-      ? menuLayout.groupAgentMenu(own)
+      ? menuLayout.groupAgentMenu(menuItems)
       : laidOut
         ? menuLayout.groupAssistantMenu(
-            own,
+            menuItems,
             mainContextMenuOn
               ? { mainContextMenu: true, priorMains: priorMainItems, priorMainsLoading }
               : undefined,
           )
-        : own;
+        : menuItems;
   const items = menuLayout && taskAgentMenu
-    ? menuLayout.listAgentMenu(own, panelItems)
+    ? menuLayout.listAgentMenu(menuItems, panelItems)
     : panelItems.length && sessionItems.length
       ? [...panelItems, { ...sessionItems[0], divider: true }, ...sessionItems.slice(1)]
       : [...panelItems, ...sessionItems];
@@ -6010,11 +6067,16 @@ export const Header = memo(function Header({
   const showMore = items.length > 0 && (!assistantTitleMenu || Boolean(topCenter));
   const moreHiddenOnWide = assistantTitleMenu && Boolean(topCenter);
   const showTakeoverButton = Boolean(
-    !assistant && !hideTakeoverButtons && session &&
+    fixed.controls.has("takeover-button") && !assistant && !hideTakeoverButtons && session &&
       (session.agent === "codex" || session.source_kind === "codex_history" || session.source_kind === "codex_app_server"),
   );
+  const showTeam = team && fixed.controls.has("team");
+  const showSides = sides && fixed.menu.has("sides");
+  // The view switch is independent of the phone's Terminal menu row.
+  const showSwitch = !toolbarHasTerminal && (terminalVisible || fixed.controls.has("terminal-switch"));
   const hasToolbar = Boolean(
-    unread || toolbar.length > 0 || team || sides || screenOffered || showTerminal || openPanelTerminal || (!chrome && actions) || showTakeoverButton || showSpatialWindow,
+    unread || toolbar.length > 0 || showTeam || showSides || (screenOffered && !workspace) ||
+    (showSwitch && ((showTerminal && !workspaceAgent) || openPanelTerminal)) || pageActions || showTakeoverButton || showSpatialWindow,
   );
   const menuAlign = assistantTitleMenu && !(topCenter && mediaMatches(NARROW)) ? "left" : "right";
   const assistantMachine = useStore((s) => (assistant ? s.assistant?.machine_id : undefined));
@@ -6025,12 +6087,12 @@ export const Header = memo(function Header({
 
   return (
     <>
-      {menu.anchor && session && !assistant && hubHas(features, SESSION_REVIEW_FEATURE) && (
+      {menu.anchor && session && !assistant && (fixed.menu.has("session-review") || fixed.menu.has("session-review-with")) && hubHas(features, SESSION_REVIEW_FEATURE) && (
         <Suspense fallback={null}>
           <SessionReviewMenuItem onItem={setSessionReviewItems} session={session} busy={starting} ix={interactions} />
         </Suspense>
       )}
-      {menu.anchor && onImportantTurns && (
+      {menu.anchor && onImportantTurns && fixed.menu.has("important-turns") && (
         <Suspense fallback={null}>
           <TimelineHighlightsMenuItem onItem={setImportantItems} onOpen={onImportantTurns} />
         </Suspense>
@@ -6039,10 +6101,10 @@ export const Header = memo(function Header({
       <div className={headerSlot(Boolean(topCenter), "start")}>
         {onToggleSidebar && <ChatSidebarButton session={session} counted={!topCenter} onClick={onToggleSidebar} />}
         {chrome && panelHeader.backButton}
-        {chrome?.lead}
+        {fixed.controls.has("panel-lead") && chrome?.lead}
       </div>
-      <EyebrowStack eyebrow={chrome?.eyebrow}>
-      <div data-chat-title-row className={cx("flex min-w-0", !chrome?.eyebrow && "flex-1", "items-center gap-0.5", Boolean(topCenter) && "max-lg:hidden")}>
+      <EyebrowStack eyebrow={paneEyebrow}>
+      <div data-chat-title-row className={cx("flex min-w-0", !paneEyebrow && "flex-1", "items-center gap-0.5", Boolean(topCenter) && "max-lg:hidden")}>
         {pinned && !assistant && <span role="img" aria-label={t("chat-chatview.pinned")} title={t("chat-chatview.pinned")} className="mr-1 flex shrink-0 text-ink-3"><Icon name="pin" size={13} /></span>}
         {session?.loop && !assistant && <LoopMark session={session} now={now} onOpen={() => openBackgroundPanel(session.machine_id, session.session_id)} />}
         {session && !assistant && <AgentDeviceMark session={session} machineName={machineName} />}
@@ -6072,7 +6134,7 @@ export const Header = memo(function Header({
             {chrome?.title || title}
           </h1>
         )}
-        {!editing && chrome?.beside}
+        {!editing && fixed.controls.has("panel-beside") && chrome?.beside}
         {!editing && switchedMachine && session && (
           <span
             data-assistant-execution-machine={session.execution_machine_id}
@@ -6099,13 +6161,13 @@ export const Header = memo(function Header({
         </Button>
       )}
       <ChatHeaderActions actions={toolbar} />
-      {team && (
+      {showTeam && (
         <span className="relative flex shrink-0">
           <IconButton icon="users" label={team.needs && !team.open ? t("chat-chatview.team_needs_you") : t("chat-chatview.team")} onClick={team.onToggle} active={team.open} />
           {team.needs && !team.open && <span aria-hidden className="pointer-events-none absolute top-0.5 right-0.5 size-2 rounded-full bg-status-needs shadow-[0_0_0_2px_var(--page)]" />}
         </span>
       )}
-      {sides && (
+      {showSides && (
         // its side sessions (#7944): the mark and how many, on one line; the attention dot while one needs you
         <span className="relative flex shrink-0">
           <button
@@ -6129,7 +6191,7 @@ export const Header = memo(function Header({
       {/* at every width, a press away (the owner, 2026-12-04): on a phone too, beside the ⋯ rather than in it */}
       {screenOffered && !workspace && <IconButton icon="monitor" label={t("chat-chatview.screen")} onClick={openScreen} active={screenOpen} />}
       {/* the terminal: one button to the other view at every width (cindy's terminal is one of its right sidebar's tabs) */}
-      {view && onView && !toolbarHasTerminal && !workspaceAgent && (terminalVariant === "icon-label" ? (
+      {view && onView && showSwitch && !workspaceAgent && (terminalVariant === "icon-label" ? (
         <ChatHeaderActions action={{
           key: CONVERSATION_TERMINAL,
           icon: view === "chat" ? "terminal" : "chat",
@@ -6144,7 +6206,7 @@ export const Header = memo(function Header({
           {(view === "term" ? viewDot : termDot) && <span aria-hidden data-terminal-waits={view === "chat" || undefined} className="pointer-events-none absolute top-0.5 right-0.5 size-1.5 rounded-full bg-status-needs" />}
         </span>
       ))}
-      {openPanelTerminal && !toolbarHasTerminal && (terminalVariant === "icon-label" ? (
+      {openPanelTerminal && showSwitch && (terminalVariant === "icon-label" ? (
         <ChatHeaderActions action={{
           key: CONVERSATION_TERMINAL,
           icon: "terminal",
@@ -6159,7 +6221,7 @@ export const Header = memo(function Header({
           {termDot && <span aria-hidden data-terminal-waits className="pointer-events-none absolute top-0.5 right-0.5 size-1.5 rounded-full bg-status-needs" />}
         </span>
       ))}
-      {!chrome && actions}
+      {pageActions}
       {showTakeoverButton && session &&
         <Suspense fallback={null}><TakeoverAction key={`${session.machine_id}:${session.session_id}`} session={session} /></Suspense>}
       {showSpatialWindow && session && (
@@ -6181,7 +6243,7 @@ export const Header = memo(function Header({
           {othersNeed && <span aria-hidden className="pointer-events-none absolute top-0.5 right-0.5 size-2 rounded-full bg-status-needs shadow-[0_0_0_2px_var(--page)]" />}
         </span>
       )}
-      {chrome?.openPage}
+      {fixed.controls.has("panel-open-page") && chrome?.openPage}
       {chrome && panelHeader.expandButton}
       {chrome && panelHeader.closeButton}
       </div>

@@ -476,6 +476,8 @@ export interface Session {
    *  model_route / rate_limited / model_fallback_unavailable (the model Claude Code fell back to after a refusal can't
    *  be used: no "Continue"). */
   turn_error_code?: string;
+  /** Whether the failed turn had already run tool calls or produced work before the error. */
+  turn_error_after_work?: boolean;
   /** The refusal fallback still active in this session, as Claude Code recorded it (#2289). */
   model_fallback?: ModelRefusal;
   /** "Back to the configured model" was asked and no newer reply has come yet (#2528): the next start asks for `to`. Not
@@ -1596,6 +1598,8 @@ export interface AssistantInfo extends TodoReadMetadata {
   pinned_conversations?: ConversationPin[];
   /** True when both the current Hub and Manager support ordinary conversation pins and end-and-pin (#31269). */
   conversation_pins_supported?: boolean;
+  /** True when conversation pins and directions are orthogonal (P ∩ {M, B} = ∅; directions may be pinned or unpinned, #32533). */
+  conversation_pins_orthogonal?: boolean;
   /** "Fold background rounds" in effect (#4314, docs/assistant/assistant.md "Background rounds"); absent from an older hub, which means on. */
   main_background_folded?: boolean;
   /** "Follow-up messages while replying" in effect. Off by default and absent from older managers. */

@@ -5,6 +5,7 @@
 // workflow / subagent / wait / working command). Agent chats keep the full dock bar (#6230, rework after live verification).
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { pinFollowUpMode } from "../../test/follow-up-placement";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AssistantInfo, Item, Session } from "../../lib/types";
 import { initI18n, t } from "../../i18n";
@@ -381,6 +382,7 @@ describe("follow-up delivery while a reply is running", () => {
   });
 
   it("hides the composer follow-up toggle when idle or guarded, and syncs PUT /assistant when flipped during a busy turn", async () => {
+    pinFollowUpMode();
     const toggle = () => host.querySelector<HTMLButtonElement>('[data-testid="composer-follow-up-mode"]');
     const puts: Record<string, unknown>[] = [];
     let putResult: () => Response = () => new Response(JSON.stringify({ manager: "assistant", interject_background: true }), { status: 200 });
@@ -441,6 +443,7 @@ describe("follow-up delivery while a reply is running", () => {
   });
 
   it("sends immediately on direct Codex peers and queues on Codex peers with a queue", async () => {
+    pinFollowUpMode();
     setPreference(false);
     captured.session = { ...working, assistant: false, agent: "codex", source_kind: "codex_app_server", capabilities: { send: true } };
     await draw();
@@ -948,6 +951,39 @@ describe("foreground Stop and Esc are hidden when only background work remains",
     captured.session = fg;
     act(() => root.render(<ChatView mid="hub" sid="c1" />));
     await flush();
+    expect(stopBtn()?.disabled).toBe(false);
+  });
+
+  it("unlocks Stop as soon as the hub settles the interrupt, even while the row still says working", async () => {
+    const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url).endsWith("/interrupt") && init?.method === "POST") {
+        return new Response(JSON.stringify({ ok: true, settled: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    captured.session = {
+      machine_id: "hub",
+      session_id: "c1",
+      title: "Agent",
+      agent: "agy",
+      source_kind: "runtime",
+      capabilities: { send: true, interrupt: true },
+      cwd: "/code",
+      status: "working",
+      state: "working",
+      state_since: "2026-11-13T01:00:01Z",
+      background_working: false,
+    } as Session;
+    act(() => root.render(<ChatView mid="hub" sid="c1" />));
+    await flush();
+    expect(stopBtn()?.disabled).toBe(false);
+
+    act(() => { stopBtn()!.click(); });
+    await flush();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/interrupt"))).toBe(true);
+    // No status push yet: the settled answer alone ends the stopping lock.
+    expect(stopBtn()?.getAttribute("aria-label")).toBe(t("chat-composer.interrupt"));
     expect(stopBtn()?.disabled).toBe(false);
   });
 

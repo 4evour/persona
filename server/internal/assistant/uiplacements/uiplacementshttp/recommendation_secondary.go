@@ -44,11 +44,20 @@ func globalSecondaryPageBuckets() []assistantwire.UIPlacementBucket {
 			Entries: []assistantwire.UIPlacementEntry{
 				hostedPlacement("core/tasks.board-find", pinned, "web", "android", "harmony", "ios"),
 				hostedPlacement("core/tasks.open-detail", pinned, "web", "android", "harmony", "ios"),
+				hostedPlacement("core/tasks.open-workspace", hidden, "android"),
 			},
 		},
 		{
 			Scope: "global", RegionID: "core/tasks.detail-toolbar",
 			Entries: []assistantwire.UIPlacementEntry{
+				web("core/tasks.split", hidden),
+				web("core/tasks.merge", hidden),
+				web("core/tasks.parent", hidden),
+				web("core/tasks.subtask", hidden),
+				web("core/tasks.trace", hidden),
+				web("core/tasks.add-gate", hidden),
+				web("core/tasks.add-decision", hidden),
+				web("core/tasks.external-run", hidden),
 				hostedPlacement("core/tasks.done-check", more, "web", "android", "harmony"),
 				hostedPlacement("core/tasks.quiet", more, "web", "android", "harmony", "ios"),
 				web("core/tasks.refresh", more),
@@ -106,6 +115,25 @@ func globalSecondaryPageBuckets() []assistantwire.UIPlacementBucket {
 				web("core/messages.settings", pinned),
 				hostedPlacement("core/messages.collaboration-mentions", pinned, "web", "android"),
 				web("core/messages.collaboration-quarantine", pinned),
+			},
+		},
+		{
+			Scope: "global", RegionID: "core/todos.calendar-options",
+			Entries: []assistantwire.UIPlacementEntry{
+				hostedPlacement("core/todos.device-events", hidden, "android"),
+			},
+		},
+		{
+			Scope: "global", RegionID: "core/published.card-actions",
+			Entries: []assistantwire.UIPlacementEntry{
+				hostedPlacement("core/published.manage-data", hidden, "android"),
+				hostedPlacement("core/published.permanent-delete", hidden, "android"),
+			},
+		},
+		{
+			Scope: "global", RegionID: "core/conversation.delivery-actions",
+			Entries: []assistantwire.UIPlacementEntry{
+				hostedPlacement("core/conversation.stop-background-and-send", hidden, "android"),
 			},
 		},
 	}

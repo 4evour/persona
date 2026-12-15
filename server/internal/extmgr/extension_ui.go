@@ -487,7 +487,8 @@ func (h *Manager) uiCall(ctx context.Context, id, uiID string, in uiRequest) (ex
 		}
 		budget := uiTimeout
 		if in.Action != "" {
-			budget = uiActionCallBudget(p.Record.ID, item.ID, in.Action)
+			initialized, _ := hp.proc.Result()
+			budget = uiActionCallBudget(p.Record.ID, item.ID, in.Action, initialized.HostCapabilities)
 		}
 		cctx, cancel := context.WithTimeout(ctx, budget)
 		defer cancel()
@@ -730,7 +731,9 @@ func (h *Manager) extensionUIRoutes(api *http.ServeMux) {
 		writeJSON(w, map[string]any{"ui": uiPlacesOut(r, places)})
 	})
 	api.HandleFunc("POST /api/v1/extensions/{id}/-/ui/{ui}", func(w http.ResponseWriter, r *http.Request) {
-		if principalOf(r.Context()).Role != roleFull {
+		if role := principalOf(r.Context()).Role; role != roleFull {
+			// The hub's request line has only the status; say which check refused the device.
+			h.logf("extension ui %s/%s: refused: the device's role is %q, not full access", r.PathValue("id"), r.PathValue("ui"), role)
 			writeExtensionResponseErr(w, r, http.StatusForbidden, i18n.ErrEnglish("extension-status.read_only_device"))
 			return
 		}

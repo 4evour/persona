@@ -13,8 +13,23 @@
     },
     "builders": {
       "offers": "offeredHeaderActions",
-      "menu": ["own", "overflow", "overflowMenuItems"],
+      "menu": ["own", "overflow", "overflowMenuItems", "menuItems", "panelItems", "sessionItems", "archiveMenuItems"],
       "arrays": {
+        "web/src/views/ConversationMenuItems.tsx": { "conversationMenuItems": "own" },
+        "web/src/views/ConversationRowMenu.tsx": { "ConversationRowMenuBody": "baseItems" },
+        "web/src/views/Sidebar.tsx": { "agentListItems": "items" },
+        "web/src/views/agents/LocalAgentsTab.tsx": { "agentListItems": "items" },
+        "web/src/views/tasks/TaskDetailView.tsx": { "TaskDetailView": "headerActions" },
+        "web/src/views/agent-menu-layout.ts": {
+          "groupAgentMenu": "top",
+          "groupAssistantMenu": "places",
+          "listAgentMenu": "head",
+          "archiveCloseItems": "items"
+        },
+        "web/src/views/assistant/AssistantChat.tsx": { "useAssistantMenu": "items" },
+        "web/src/views/chat/ComposerPanel.tsx": { "panelActions": "actions" },
+        "web/src/views/chat/SessionReviewMenuItem.tsx": { "reviewMenuItems": "items" },
+        "web/src/views/chat/TimelineHighlightsMenuItem.tsx": { "highlightsMenuItems": "items" },
         "web/src/views/chat/MessageActions.tsx": {
           "messageActions": "out",
           "messageContextActions": "out"
@@ -36,12 +51,15 @@
       "placements": "web/src/views/chat/conversation-header-placements.ts",
       "children": [
         "web/src/ui/AgentMark.tsx",
+        "web/src/ui/AttachmentTray.tsx",
         "web/src/ui/BackgroundStallHint.tsx",
         "web/src/ui/CodingAgentAvatar.tsx",
         "web/src/ui/SignedImg.tsx",
         "web/src/ui/StatusMark.tsx",
+        "web/src/ui/atoms.tsx",
         "web/src/ui/icon-library/Icon.tsx",
         "web/src/ui/icons.tsx",
+        "web/src/views/LazyOverlay.tsx",
         "web/src/views/SectionAdd.tsx",
         "web/src/views/StartSessionButton.tsx",
         "web/src/views/agents/AgentsAdd.tsx",
@@ -50,15 +68,27 @@
         "web/src/views/assistant/Persona.tsx",
         "web/src/views/assistant/PersonaFaces.tsx",
         "web/src/views/chat/ClaudeTakeoverAction.tsx",
+        "web/src/views/chat/ComposerField.tsx",
+        "web/src/views/chat/ComposerStagedArea.tsx",
+        "web/src/views/chat/FileTiles.tsx",
+        "web/src/views/chat/ForwardCard.tsx",
+        "web/src/views/chat/PickerMenu.tsx",
         "web/src/views/chat/ReplyTranslationButton.tsx",
         "web/src/views/chat/TakeoverAction.tsx",
         "web/src/views/chat/TurnUsage.tsx",
+        "web/src/views/link/ContextChips.tsx",
         "web/src/views/spaces/ConversationCategories.tsx",
         "web/src/views/tasks/TasksRailToggle.tsx"
       ],
       "renderers": {
+        "web/src/views/ConversationRowMenu.tsx": ["ConversationRowMenuView"],
+        "web/src/views/Sidebar.tsx": ["MarkAllSeenButton"],
+        "web/src/views/agents/LocalAgentsTab.tsx": ["MarkSeenButton"],
         "web/src/views/ShellSwitch.tsx": ["ShellHeaderSlots", "ShellHeaderSlotsView", "ShellSwitchView"],
         "web/src/views/chat/ChatHeaderActions.tsx": ["ChatHeaderActions", "ChatHeaderActionItem"],
+        "web/src/views/chat/Composer.tsx": ["ComposerBody", "OverflowDictationButton"],
+        "web/src/views/chat/ComposerPanel.tsx": ["ComposerPanelView"],
+        "web/src/views/chat/FollowUpModeToggle.tsx": ["FollowUpModeToggle"],
         "web/src/views/chat/ComposerPinnedTool.tsx": ["ComposerPinnedTool"],
         "web/src/views/chat/MessageActions.tsx": ["MessageActions"],
         "web/src/views/chat/ReplyBar.tsx": ["MessageMenu", "ReplyBar", "TouchReplyBar"]
@@ -134,12 +164,17 @@
       "containers": ["CoreTaskDetailScreen.trailingHeaderActions"]
     },
     "android/feature/agents/src/main/kotlin/persona/feature/agents/taskskernel/CoreTasksScreen.kt": {
+      "bindings": ["CoreTasksScreen"],
       "containers": ["JListPage.actions"]
     },
     "android/feature/assistant/src/main/kotlin/persona/feature/assistant/AssistantScreen.kt": {
       "containers": ["JPage.topBar"],
       "builders": ["AssistantTopBar", "assistantHeaderActions"],
       "bindings": ["JTopBar.actions"]
+    },
+    "android/feature/assistant/src/main/kotlin/persona/feature/assistant/SidebarPageSections.kt": {
+      "builders": ["buildSidebarPageEntries"],
+      "bindings": ["sidebarPageSections"]
     },
     "android/feature/assistant/src/main/kotlin/persona/feature/assistant/SidebarDrawerHeader.kt": {
       "containers": ["SidebarDrawerTopBar"],
@@ -160,6 +195,31 @@
     },
     "android/feature/chat/src/main/kotlin/persona/feature/chat/ConversationHeaderPlacement.kt": {
       "bindings": ["headerPlacements"]
+    },
+    "android/feature/agents/src/main/kotlin/persona/feature/agents/TodosScreen.kt": {
+      "builders": ["TodosScreen"]
+    },
+    "android/feature/agents/src/main/kotlin/persona/feature/agents/TodoCalendar.kt": {
+      "bindings": ["CalendarOptionsButton"]
+    },
+    "android/feature/agents/src/main/kotlin/persona/feature/agents/AgentsDirectoryBar.kt": {
+      "builders": ["agentsDirectoryBarItem"],
+      "bindings": ["AgentsDirectoryBar"]
+    },
+    "android/feature/agents/src/main/kotlin/persona/feature/agents/AgentsScreen.kt": {
+      "builders": ["AgentsListSettingsMenu"]
+    },
+    "android/feature/assistant/src/main/kotlin/persona/feature/assistant/artifacts/PublishedPageCard.kt": {
+      "bindings": ["PublishedPageCard"]
+    },
+    "android/core/moduleapi/src/main/kotlin/persona/core/moduleapi/SecondaryPlacementActions.kt": {
+      "bindings": ["SecondaryPlacementActions"]
+    },
+    "android/feature/chat/src/main/kotlin/persona/feature/chat/ChatDeliveryBanner.kt": {
+      "bindings": ["DeliveryBannerBackgroundBlockedSection"]
+    },
+    "android/feature/chat/src/main/kotlin/persona/feature/chat/ChatUndeliveredBubble.kt": {
+      "bindings": ["UndeliveredBubble", "UndeliveredMarkButton"]
     }
   },
   "harmony": {

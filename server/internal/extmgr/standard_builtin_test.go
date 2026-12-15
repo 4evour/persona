@@ -133,6 +133,15 @@ func TestStandardBuiltinKeepsPreexistingMarketInstall(t *testing.T) {
 				t.Fatalf("loaded %s %s with enabled=%v and problem %q, want the enabled market installation",
 					got.Record.Source, got.Record.Version, got.Record.Enabled, got.Problem)
 			}
+			if got.Record.BuiltinPredecessor || !got.Record.InstalledAt.Equal(installed.Record.InstalledAt) {
+				t.Fatal("startup turned the independent installation into a built-in successor")
+			}
+			if _, err := h.extensions.reg.Rollback(t.Context(), id, "owner"); !errors.Is(err, extension.ErrNoRollback) {
+				t.Fatalf("independent package acquired a rollback target: %v", err)
+			}
+			if id == githubwire.ID {
+				checkModuleConnectorCatalog(t, h, id, extension.SourceInstalled)
+			}
 		})
 	}
 }
@@ -367,6 +376,22 @@ func TestStandardBuiltinLifecycle(t *testing.T) {
 		storageExpectCode(t, err, extension.CodePermissionDenied)
 	}
 	check(extension.SourceBuiltin, "1.0.0:fresh", "before", "before")
+	t.Run("ProcessGeneration", func(t *testing.T) {
+		proc := manager.extensions.get(standardID).proc
+		release := proc.Hold()
+		defer release()
+		before, ok := BindInstallation(t.Context(), manager, standardID)
+		if !ok || !before.Current(t.Context()) {
+			t.Fatal("running installation did not bind")
+		}
+		generation := proc.Generation()
+		proc.Restart()
+		waitLong(t, "replacement process", func() bool { return proc.Generation() > generation })
+		after, ok := BindInstallation(t.Context(), manager, standardID)
+		if !ok || !after.Current(t.Context()) || !before.SamePackage(after) || before.Current(t.Context()) {
+			t.Fatal("restart must invalidate only the original binding")
+		}
+	})
 	if os.Getenv(dbtest.Env) != "" {
 		t.Run("PostgresRunFence", func(t *testing.T) {
 			replacement := newTestManagerWithModules(t, moduleswitch.Set{})
