@@ -83,12 +83,7 @@ func Command(ctx context.Context, manager, hub *db.DB, date, tz string, now time
 	if _, err := manager.Setting(ctx, settings.ProfileKey, &stored); err != nil {
 		return Report{}, err
 	}
-	loc := time.Local
-	if stored.Timezone != "" {
-		if l, err := time.LoadLocation(stored.Timezone); err == nil {
-			loc = l
-		}
-	}
+	loc := settings.Zone(stored.Timezone)
 	if tz != "" {
 		l, err := time.LoadLocation(tz)
 		if err != nil {
