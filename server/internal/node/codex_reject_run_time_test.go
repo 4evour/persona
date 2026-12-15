@@ -66,7 +66,8 @@ func TestCodexRejectRunDatesRefusalBeforeLock(t *testing.T) {
 		}
 		runtime.Gosched()
 	}
-	// The dial returned before this point, and run stays at the lock until the clock has passed it.
+	// The dial returned at or before this point (the same reading on a coarse clock), and run stays at the lock until
+	// the clock has passed it, so a refusal dated after the lock is strictly later.
 	boundary := time.Now()
 	waitFor(t, "the clock to pass the boundary", func() bool { return time.Now().After(boundary) })
 	r.mu.Unlock()
@@ -79,7 +80,7 @@ func TestCodexRejectRunDatesRefusalBeforeLock(t *testing.T) {
 	r.mu.Lock()
 	at := r.rejects[endpoint].lastAt
 	r.mu.Unlock()
-	if !at.Before(boundary) {
+	if at.After(boundary) {
 		t.Fatalf("dial returned before boundary but last_at was recorded after registry wait: last_at=%s boundary=%s", at.Format(time.RFC3339Nano), boundary.Format(time.RFC3339Nano))
 	}
 }
