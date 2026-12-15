@@ -845,6 +845,35 @@ else:
         self.assertLess(next(i for i, s in enumerate(steps) if "finalize-body" in s.get("run", "")),
                         steps.index(promotion))
 
+    def test_publish_requires_a_plan_for_releases_but_accepts_site_builds(self):
+        source = (ROOT / "scripts/release/publish.sh").read_text()
+        script = source[source.index("# The build number orders releases"):source.index('COMMIT="$(git rev-parse HEAD)"')]
+        script = 'git() { echo v1.2.3; }\n' + script + '\necho "$VERSION"'
+
+        def run(**env):
+            return subprocess.run(["bash", "-eu", "-c", script], text=True, capture_output=True,
+                                  env=dict(PERSONA_RELEASE_BUILD="202612151001", **env))
+
+        for env in (dict(VERSION="v1.2.3"), dict(VERSION="v1.2.3-beta.2"),
+                    dict(VERSION="v1.2.3-beta.2", NO_DEPLOY="1"),
+                    dict(VERSION="1.2.3"), dict(VERSION="1.2.3-beta.2"),
+                    dict(PERSONA_RELEASE_TAG="v1.2.3", NO_DEPLOY="1"),
+                    dict(PERSONA_RELEASE_VERSION="1.2.3", NO_DEPLOY="1")):
+            with self.subTest(env=env):
+                result = run(**env)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("PERSONA_RELEASE_PLAN", result.stderr)
+                self.assertEqual(run(**env, PERSONA_RELEASE_PLAN="plan.json").returncode, 0)
+
+        for env, version in (({}, "v1.2.3-202612151001"),
+                             (dict(VERSION="v1.2.3-4-gabcdef0-123"), "v1.2.3-4-gabcdef0-123"),
+                             (dict(VERSION="1.2.3", NO_DEPLOY="1"), "1.2.3"),
+                             (dict(VERSION="1.2.3-beta.2", NO_DEPLOY="1"), "1.2.3-beta.2")):
+            with self.subTest(env=env):
+                result = run(**env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), version)
+
     def test_full_core_darwin_and_served_retry_pass_one_plan_and_raw_changelog(self):
         """Execute the manifest commands with a recording personad on the runner's PATH."""
         publish = (ROOT / "scripts/release/publish.sh").read_text()

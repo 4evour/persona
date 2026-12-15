@@ -237,13 +237,15 @@ fi
 
 # The build number orders releases (UTC YYYYMMDDHHMM): hubs install only a larger one. A release-PR workflow pins it
 # in its immutable plan so a retry verifies exactly the same downloads; ordinary builds keep the current UTC minute.
-if [ -z "${NO_DEPLOY:-}" ] || [ -n "${PERSONA_RELEASE_TAG:-}" ]; then
-  : "${PERSONA_RELEASE_PLAN:?a public release needs its verified version plan}"
-fi
 BUILD="${PERSONA_RELEASE_BUILD:-$(date -u +%Y%m%d%H%M)}"
 [[ "$BUILD" =~ ^[0-9]{12}$ ]] || { echo "PERSONA_RELEASE_BUILD must be UTC YYYYMMDDHHMM" >&2; exit 2; }
 # The nearest vX.Y.Z tag, a lightweight one too, as deploy.sh names its builds (#7201).
 VERSION="${PERSONA_RELEASE_VERSION:-${VERSION:-$(git describe --tags --match 'v[0-9]*' --always --dirty 2>/dev/null || echo dev)-$BUILD}}"
+# Site builds append a build number. The independent CLI/Web build uses a bare version without deploying.
+if [[ -n "${PERSONA_RELEASE_TAG:-}" || -n "${PERSONA_RELEASE_VERSION:-}" ||
+      ( "$VERSION" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ && ( "$VERSION" == v* || -z "${NO_DEPLOY:-}" ) ) ]]; then
+  : "${PERSONA_RELEASE_PLAN:?a public release needs its verified version plan}"
+fi
 COMMIT="$(git rev-parse HEAD)"
 # A release is the committed code: latest.json says which commit and lists every one it contains, and a hub
 # installs a release by itself only when its own commit is among them (docs/operations/hub-update.md "No regression"). Published with
