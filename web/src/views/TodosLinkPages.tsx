@@ -1,4 +1,4 @@
-import { useCallback, useMemo, type ReactNode } from "react";
+import { Suspense, useCallback, useMemo, type ReactNode } from "react";
 import { useExternalRead } from "../features/external-sources/useExternalRead";
 import { resolveTargetTasksCapability, type TargetTasksCapability } from "../features/tasks/target-capability";
 import { readLegacyTaskDetail } from "../features/tasks/todo-reads";
@@ -22,6 +22,7 @@ type SidebarProps = { onToggleSidebar?: () => void };
 
 const DirectionDetail = lazyPage(() => import("../features/external-sources/DirectionDetail").then((m) => m.DirectionDetail), { listed: false });
 const TaskDetailView = lazyPage(() => import("./tasks/TaskDetailView").then((m) => m.TaskDetailView), { listed: false });
+const ConversationTasksView = lazyPage(() => import("./ConversationTasksView").then((m) => m.ConversationTasksView), { listed: false });
 
 function LinkPage({ title, children, onToggleSidebar }: SidebarProps & { title: string; children: ReactNode }) {
   return (
@@ -107,7 +108,8 @@ export function ScopedTasksPage({ route, onToggleSidebar }: SidebarProps & { rou
   return <TodoLinkList route={route} manager={manager} onToggleSidebar={onToggleSidebar} />;
 }
 
-/** Core's flat task list has no conversation filter. Use the existing scoped Manager projection for that list. */
+/** Core's flat task list has no conversation filter. Use the existing scoped Manager projection for that list: a
+ *  conversation's Tasks address draws it as a page of its own (#32798), the other saved links as a plain list. */
 function TodoLinkList({ route, manager, onToggleSidebar }: SidebarProps & { route: TasksRoute | TodosRoute; manager: string }) {
   const roster = useRoster();
   const { conversation, direction } = route;
@@ -127,8 +129,15 @@ function TodoLinkList({ route, manager, onToggleSidebar }: SidebarProps & { rout
     const failure = resolveTargetTasksCapability({ roster, linkManager: manager, readError: list.error }).status;
     return <TodosLinkNotice status={todosLinkFailure(failure)} retry={list.retry} onToggleSidebar={onToggleSidebar} />;
   }
-  const calendar = route.name === "todos" && route.view === "calendar";
   const rows = list.data ?? [];
+  if (route.name === "tasks" && conversation) {
+    return (
+      <Suspense fallback={<PageLoading />}>
+        <ConversationTasksView route={{ ...route, conversation }} manager={manager} rows={rows} onToggleSidebar={onToggleSidebar} />
+      </Suspense>
+    );
+  }
+  const calendar = route.name === "todos" && route.view === "calendar";
   const visible = calendar ? rowsInCalendar(rows, route) : rows;
   return (
     <LinkPage title={t(route.name === "todos" ? "sidebar.nav_todos" : "sidebar.nav_tasks")} onToggleSidebar={onToggleSidebar}>

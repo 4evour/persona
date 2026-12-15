@@ -1,0 +1,202 @@
+// One conversation's tasks as a page (#32798): what a conversation tray's All tasks opens, and where an old saved
+// To-dos link with ?conversation= lands. The rows are the trays' own row (#24888), so the page matches the tray it was
+// opened from; the Active / Needs you / Done filters are the Tasks page's. Loaded only with this page.
+import { useMemo, useState } from "react";
+import { t } from "../i18n";
+import { taskAwaitsDecision } from "../lib/assistant-entries";
+import { conversationTitle } from "../lib/conversations";
+import { useFeed } from "../lib/feed";
+import { ago } from "../lib/format";
+import { sameManager } from "../lib/manager-choice";
+import { href, navigate, onLinkClick, type Route } from "../lib/router";
+import { useStore } from "../lib/store";
+import { reportText } from "../lib/supervision";
+import { hubNeedsYou, openByView } from "../lib/todo-triage";
+import { mostUrgentAgent, TODO_STATUS_RANK, type Todo, type TodoStatus } from "../lib/todos";
+import { Button, cx, IconButton } from "../ui/atoms";
+import { Empty } from "../ui/Empty";
+import { Icon } from "../ui/icons";
+import { useRpgRoleIcons } from "../ui/RpgRoleIcon";
+import { onSegmentKey, SegmentedTrack } from "../ui/Segmented";
+import { progressOf, statusOf, TaskMark, useTaskLookup } from "./assistant/Tasks";
+import { taskStateLook } from "./assistant/TaskRows";
+import { TaskRowFrame, TaskRowLine } from "./assistant/TaskRowFrame";
+import "./tasks/tasks-core.css";
+
+type TasksRoute = Extract<Route, { name: "tasks" }>;
+type Filter = "active" | "needs_you" | "done";
+const FILTERS: readonly Filter[] = ["active", "needs_you", "done"];
+
+/** The conversation's name as the sidebar shows it, from whatever list already holds the row; undefined when none does. */
+function useConversationName(sid: string, manager: string): string | undefined {
+  return useStore((s) => {
+    const main = s.assistant?.main === sid;
+    const fromProfile = s.assistant?.conversations?.find((row) => row.session_id === sid && !row.deleted);
+    if (fromProfile) return conversationTitle(fromProfile, main);
+    const listed = s.sessionSummaries.find((row) => row.assistant && row.session_id === sid && !row.deleted && sameManager(row.manager, manager));
+    if (listed) return conversationTitle(listed, main);
+    for (const rows of Object.values(s.sessions)) {
+      const row = rows.find((r) => r.assistant && r.session_id === sid && !r.deleted && sameManager(r.manager, manager));
+      if (row) return conversationTitle(row, main);
+    }
+    return undefined;
+  });
+}
+
+/** The read rows, each replaced by the store's live copy when it has one, plus the tasks the store has seen this
+ *  conversation start or supervise since the read: the page keeps up while it is open. */
+function useLiveRows(read: readonly Todo[], conversation: string, manager: string): Todo[] {
+  const todos = useStore((s) => s.todos);
+  return useMemo(() => {
+    const live = new Map<string, Todo>();
+    for (const todo of todos) if (sameManager(todo.manager, manager)) live.set(todo.id, todo);
+    const rows = read.map((row) => live.get(row.id) ?? row);
+    const seen = new Set(rows.map((row) => row.id));
+    for (const todo of live.values()) {
+      if (seen.has(todo.id)) continue;
+      if (todo.origin === conversation || todo.supervision?.supervisor === conversation) rows.push(todo);
+    }
+    return rows;
+  }, [read, todos, conversation, manager]);
+}
+
+interface Row { todo: Todo; status: TodoStatus; filter: Exclude<Filter, "active"> | "open" }
+
+export function ConversationTasksView({ route, manager, rows: read, onToggleSidebar }: {
+  route: TasksRoute & { conversation: string };
+  manager: string;
+  rows: readonly Todo[];
+  onToggleSidebar?: () => void;
+}) {
+  const { conversation } = route;
+  const name = useConversationName(conversation, manager);
+  const todos = useLiveRows(read, conversation, manager);
+  const lookup = useTaskLookup();
+  const plans = useFeed((s) => s.plans);
+  const rpgIcons = useRpgRoleIcons();
+  const [chosen, setChosen] = useState<Filter>();
+
+  const rows = useMemo<Row[]>(() => {
+    // Done is what the hub's view says is done, as everywhere a task's openness is read; Needs you is the hub's
+    // own needs_you where it sends one, so this page, the tray and the Tasks badge agree.
+    const open = openByView(todos);
+    return todos.map((todo) => {
+      const status = statusOf(todo, lookup, plans);
+      if (!open(todo.id)) return { todo, status, filter: "done" as const };
+      const needs = hubNeedsYou(todo, open) ?? (status === "needs_you" || status === "interrupted" || taskAwaitsDecision(todo));
+      return { todo, status, filter: needs ? "needs_you" as const : "open" as const };
+    });
+  }, [todos, lookup, plans]);
+
+  const counts = useMemo(() => {
+    const done = rows.filter((row) => row.filter === "done").length;
+    return { active: rows.length - done, needs_you: rows.filter((row) => row.filter === "needs_you").length, done };
+  }, [rows]);
+  // Until one is chosen, the filter with something in it: a conversation whose work is all done opens on Done.
+  const filter: Filter = chosen ?? (counts.active === 0 && counts.done > 0 ? "done" : "active");
+
+  const visible = useMemo(() => {
+    const at = (iso?: string) => (iso ? Date.parse(iso) || 0 : 0);
+    const picked = rows.filter((row) => filter === "done" ? row.filter === "done" : filter === "needs_you" ? row.filter === "needs_you" : row.filter !== "done");
+    return filter === "done"
+      ? picked.sort((a, b) => at(b.todo.done_at ?? b.todo.updated_at) - at(a.todo.done_at ?? a.todo.updated_at))
+      // what waits on the user first, as in the tray; then by state, as the task board ordered its sections
+      : picked.sort((a, b) => Number(b.filter === "needs_you") - Number(a.filter === "needs_you") ||
+        TODO_STATUS_RANK[a.status] - TODO_STATUS_RANK[b.status] || at(b.todo.updated_at) - at(a.todo.updated_at));
+  }, [rows, filter]);
+
+  const labels: Record<Filter, string> = {
+    active: t("tasks-core.filter_active"),
+    needs_you: t("tasks-core.filter_needs_you"),
+    done: t("tasks-core.filter_done"),
+  };
+  const empty: Record<Filter, string> = {
+    active: t("tasks-core.empty_active_title"),
+    needs_you: t("tasks-core.empty_needs_you_title"),
+    done: t("tasks-core.empty_done_title"),
+  };
+  const chat: Route = { name: "persona", sid: conversation, manager };
+  const all: Route = { name: "tasks", manager };
+
+  return (
+    <div className="flex h-full min-h-0 flex-col" data-conversation-tasks-page={conversation}>
+      <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-3 sm:px-4">
+        {onToggleSidebar && <IconButton icon="sidebar" label={t("app.sidebar")} onClick={onToggleSidebar} className="lg:hidden" />}
+        <div className="min-w-0 flex-1">
+          <h1 className="truncate text-base font-semibold text-ink">{t("sidepanel.conversation_tasks")}</h1>
+          {/* where these tasks came from, and the way back to it */}
+          {name && (
+            <a href={href(chat)} onClick={(e) => onLinkClick(e, chat)} data-conversation-link
+              className="block truncate text-meta text-ink-3 hover:text-ink hover:underline">{name}</a>
+          )}
+        </div>
+        {/* ui-placement-ok: the conversation tray's way on to every task, kept on the page it opens */}
+        <Button tone="quiet" size="sm" testId="conversation-tasks-all" className="touch-hit shrink-0 pr-1 pl-2" onClick={() => navigate(all)}>
+          {t("assistant-tasks.all_tasks")}
+          <Icon name="chevronRight" size={12} />
+        </Button>
+      </header>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-3 px-3 py-3 sm:px-4">
+          <SegmentedTrack
+            role="radiogroup"
+            label={t("tasks-core.filter_label")}
+            className="tasks-core-filter-track w-full rounded-control bg-inset p-0.5 shadow-hairline sm:max-w-sm"
+            thumbClassName="rounded-chip bg-surface shadow-btn"
+          >
+            {FILTERS.map((id, i) => {
+              const selected = filter === id;
+              return (
+                // ui-placement-ok: switches this conversation's tasks between Active, Needs you and Done
+                <button key={id} type="button" role="radio" aria-checked={selected} tabIndex={selected ? 0 : -1}
+                  data-selected={selected ? "true" : "false"} data-filter={id}
+                  onClick={() => setChosen(id)}
+                  onKeyDown={(e) => onSegmentKey(e, i, FILTERS.length, (j) => setChosen(FILTERS[j]))}
+                  className={cx(
+                    "relative z-[1] flex items-center justify-center gap-1.5 rounded-chip px-2 py-1.5 text-label font-medium transition-colors whitespace-nowrap",
+                    selected ? "text-ink" : "text-ink-2 hover:text-ink",
+                  )}
+                >
+                  <span className="tasks-core-filter-label">{labels[id]}</span>
+                  <span className={cx("text-submeta tabular-nums",
+                    id === "needs_you" && counts[id] > 0 ? "font-semibold text-attention" : selected ? "text-ink-2" : "text-ink-3")}>
+                    {counts[id]}
+                  </span>
+                </button>
+              );
+            })}
+          </SegmentedTrack>
+          {visible.length === 0 ? <Empty icon="target" title={empty[filter]} /> : (
+            <ul className="divide-y divide-line overflow-hidden rounded-card bg-surface shadow-card" data-testid="conversation-tasks-list">
+              {visible.map(({ todo, status, filter: kind }) => {
+                const session = mostUrgentAgent(todo, lookup)?.session;
+                const doing = todo.wait != null ? todo.wait.reason : reportText(todo.supervision, false) || progressOf(session)?.text || todo.start_error;
+                const summary = kind === "done" ? ago(todo.done_at ?? todo.updated_at) : doing;
+                const look = taskStateLook(todo, status, lookup);
+                const link: Route = { ...route, id: todo.id, manager };
+                return (
+                  <li key={todo.id}>
+                    <TaskRowFrame
+                      data-conversation-task={todo.id}
+                      onClick={() => navigate(link)}
+                      markAttrs={{ "data-task-mark": status }}
+                      mark={rpgIcons && (session || todo.agents?.length)
+                        ? <rpgIcons.RpgRoleIcon role={rpgIcons.taskRpgRole(session, todo.agents, todos.some((child) => child.part_of === todo.id))} size={20} />
+                        : <TaskMark status={status} />}
+                      title={todo.title}
+                      titleTooltip={todo.title}
+                      line={summary ? <TaskRowLine title={summary}>{summary}</TaskRowLine> : undefined}
+                      stateAttrs={{ "data-task-status": status }}
+                      stateClass={look.tone}
+                      state={look.label}
+                    />
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
