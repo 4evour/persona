@@ -262,7 +262,6 @@ func (h *Hub) features() []string {
 	out = append(out, h.recordingDayFeatures()...)
 	out = append(out, h.assistantSearchFeatures()...)
 	out = append(out, h.conversationTopicsFeatures()...)
-	out = append(out, h.conversationOrganizeFeatures()...)
 	out = append(out, h.assistantPagesFeatures()...)
 	out = append(out, h.taskContractsFeatures()...)
 	if owner, presentation := h.placementManager(h.uiPlacementsOwner()); owner != nil {
@@ -272,29 +271,13 @@ func (h *Hub) features() []string {
 		}
 	}
 	out = h.appendDefaultManagerFeatures(out)
-	if h.defaultManagerNames(assistantwire.CapabilityHealthTell) {
-		out = append(out, assistantwire.CapabilityHealthTell)
-	}
-	if h.defaultManagerNames(assistantwire.CapabilityHealthStrength) {
-		out = append(out, assistantwire.CapabilityHealthStrength)
-	}
-	if h.defaultManagerNames(assistantwire.CapabilityHealthItems) {
-		out = append(out, assistantwire.CapabilityHealthItems)
-	}
-	if h.defaultManagerNames(assistantwire.CapabilityHealthIntake) {
-		out = append(out, assistantwire.CapabilityHealthIntake)
-	}
-	if h.defaultManagerNames(assistantwire.CapabilityAssistantSegments) {
-		out = append(out, assistantwire.CapabilityAssistantSegments)
-	}
-	if h.defaultManagerNames(assistantwire.CapabilityAssistantDirectionClear) {
-		out = append(out, assistantwire.CapabilityAssistantDirectionClear)
-	}
-	if h.defaultManagerNames(assistantwire.CapabilityExecutionPools) {
-		out = append(out, assistantwire.CapabilityExecutionPools)
-	}
-	if h.defaultManagerNames(assistantwire.CapabilityEntityLinks) {
-		out = append(out, assistantwire.CapabilityEntityLinks)
+	// Features the default manager alone decides, each its own capability's name (Organize chats: #32854).
+	for _, c := range []string{assistantwire.CapabilityHealthTell, assistantwire.CapabilityHealthStrength, assistantwire.CapabilityHealthItems,
+		assistantwire.CapabilityHealthIntake, assistantwire.CapabilityAssistantSegments, assistantwire.CapabilityAssistantDirectionClear,
+		assistantwire.CapabilityExecutionPools, assistantwire.CapabilityEntityLinks, assistantwire.CapabilityConversationOrganize} {
+		if h.defaultManagerNames(c) {
+			out = append(out, c)
+		}
 	}
 	out = append(out, h.directionSessionsFeatures()...)
 	out = append(out, h.quietExternalMessagesFeatures()...)
