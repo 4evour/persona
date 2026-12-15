@@ -802,16 +802,18 @@ func TestABookingAndASweepAtOnce(t *testing.T) {
 func TestAMeetingThatIsDueComesFirstInTheSweepsReads(t *testing.T) {
 	r := newRig(t)
 	start := base.Add(time.Hour)
-	cal := []meetingwire.Occurrence{occ("due", "", "Due", start, time.Hour, "111111111")}
-	for i := range 20 {
+	due := occ("due", "", "Due", start, time.Hour, "111111111")
+	cal := []meetingwire.Occurrence{due}
+	for i := range 40 {
 		cal = append(cal, occ(fmt.Sprintf("far_%02d", i), "", "Far", base.Add(time.Duration(48+i)*time.Hour), time.Hour, "222222222"))
 	}
 	r.setCalendar(cal...)
 	for _, o := range cal {
 		r.book(t, meetingwire.MeetingBookingRequest{Provider: "fake", EventID: o.Event})
 	}
-	// Every far one leaves the view (each needs a read by its id); the due one stays.
-	r.setCalendar(cal[0])
+	// Every one leaves the view, so each needs a read by its id (they are still there, wherever they went): more reads
+	// than one sweep makes. The due one must be among them.
+	r.p.set(func(p *fakeProvider) { p.series, p.calendar = cal, nil })
 	r.at(start.Add(-4 * time.Minute))
 	if j := r.p.joined(); len(j) != 1 || j[0].Event != "due" {
 		t.Fatalf("the due meeting waited behind the other reads: %+v", j)
