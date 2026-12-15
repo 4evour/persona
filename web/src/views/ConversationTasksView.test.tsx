@@ -65,6 +65,14 @@ describe("a conversation's All tasks page (#32798)", () => {
     expect(titles()).toEqual(["done"]);
   });
 
+  it("lists open work in the hub's order: its sections first, then its rank, whatever moved last", async () => {
+    const finished = todo("finished", "Write the release notes", { updated_at: "2026-12-01T05:00:00Z", view: { phase: "working", section: "just_finished", reason: "finished_unseen", rank: 0 } });
+    const second = todo("second", "Run the tests", { updated_at: "2026-12-01T04:00:00Z", view: { phase: "working", section: "working", reason: "agent_running", rank: 1 } });
+    const first = todo("first", "Fix the crash", { view: { phase: "working", section: "working", reason: "agent_running", rank: 0 } });
+    await draw([finished, second, first, decide]);
+    expect(titles()).toEqual(["ask", "first", "second", "finished"]);
+  });
+
   it("opens on Done when everything the conversation started is done, and says when a filter is empty", async () => {
     await draw([done]);
     expect(filter("done").getAttribute("aria-checked")).toBe("true");

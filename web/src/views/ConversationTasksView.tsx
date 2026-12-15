@@ -3,7 +3,6 @@
 // opened from; the Active / Needs you / Done filters are the Tasks page's. Loaded only with this page.
 import { useMemo, useState } from "react";
 import { t } from "../i18n";
-import { taskAwaitsDecision } from "../lib/assistant-entries";
 import { conversationTitle } from "../lib/conversations";
 import { useFeed } from "../lib/feed";
 import { ago } from "../lib/format";
@@ -11,8 +10,8 @@ import { sameManager } from "../lib/manager-choice";
 import { href, navigate, onLinkClick, type Route } from "../lib/router";
 import { useStore } from "../lib/store";
 import { reportText } from "../lib/supervision";
-import { hubNeedsYou, openByView } from "../lib/todo-triage";
-import { mostUrgentAgent, TODO_STATUS_RANK, type Todo, type TodoStatus } from "../lib/todos";
+import { isClosedForHistory, mostUrgentAgent, todoRank, type Todo, type TodoStatus } from "../lib/todos";
+import { TODO_LIST_SECTIONS } from "../lib/todo-view-wire";
 import { Button, cx, IconButton } from "../ui/atoms";
 import { Empty } from "../ui/Empty";
 import { Icon } from "../ui/icons";
@@ -26,6 +25,13 @@ import "./tasks/tasks-core.css";
 type TasksRoute = Extract<Route, { name: "tasks" }>;
 type Filter = "active" | "needs_you" | "done";
 const FILTERS: readonly Filter[] = ["active", "needs_you", "done"];
+
+/** Where the hub files a task among its sections (Needs you, Working, … Just finished): a task without the hub's view
+ *  goes after them. */
+function place(todo: Todo): number {
+  const at = todo.view ? TODO_LIST_SECTIONS.indexOf(todo.view.section) : -1;
+  return at < 0 ? TODO_LIST_SECTIONS.length : at;
+}
 
 /** The conversation's name as the sidebar shows it, from whatever list already holds the row; undefined when none does. */
 function useConversationName(sid: string, manager: string): string | undefined {
@@ -76,17 +82,15 @@ export function ConversationTasksView({ route, manager, rows: read, onToggleSide
   const rpgIcons = useRpgRoleIcons();
   const [chosen, setChosen] = useState<Filter>();
 
-  const rows = useMemo<Row[]>(() => {
-    // Done is what the hub's view says is done, as everywhere a task's openness is read; Needs you is the hub's
-    // own needs_you where it sends one, so this page, the tray and the Tasks badge agree.
-    const open = openByView(todos);
-    return todos.map((todo) => {
-      const status = statusOf(todo, lookup, plans);
-      if (!open(todo.id)) return { todo, status, filter: "done" as const };
-      const needs = hubNeedsYou(todo, open) ?? (status === "needs_you" || status === "interrupted" || taskAwaitsDecision(todo));
-      return { todo, status, filter: needs ? "needs_you" as const : "open" as const };
-    });
-  }, [todos, lookup, plans]);
+  const rows = useMemo<Row[]>(() => todos.map((todo) => {
+    // The hub files each task (its view): Done and Needs you are its phase and section wherever it sends one, so this
+    // page, the tray and the Tasks badge agree; a hub without the view leaves done_at and the task's own state.
+    const status = statusOf(todo, lookup, plans);
+    const view = todo.view;
+    if (isClosedForHistory(todo) || (view ? view.phase === "done" : Boolean(todo.done_at))) return { todo, status, filter: "done" as const };
+    const needs = view ? view.section === "needs_you" && !todo.quiet : status === "needs_you" || status === "interrupted";
+    return { todo, status, filter: needs ? "needs_you" as const : "open" as const };
+  }), [todos, lookup, plans]);
 
   const counts = useMemo(() => {
     const done = rows.filter((row) => row.filter === "done").length;
@@ -100,9 +104,11 @@ export function ConversationTasksView({ route, manager, rows: read, onToggleSide
     const picked = rows.filter((row) => filter === "done" ? row.filter === "done" : filter === "needs_you" ? row.filter === "needs_you" : row.filter !== "done");
     return filter === "done"
       ? picked.sort((a, b) => at(b.todo.done_at ?? b.todo.updated_at) - at(a.todo.done_at ?? a.todo.updated_at))
-      // what waits on the user first, as in the tray; then by state, as the task board ordered its sections
+      // what waits on the user first, as in the tray; then in the hub's own order (its sections, its rank in each),
+      // and where it sends none in the tray's (working before finished), the latest moved first
       : picked.sort((a, b) => Number(b.filter === "needs_you") - Number(a.filter === "needs_you") ||
-        TODO_STATUS_RANK[a.status] - TODO_STATUS_RANK[b.status] || at(b.todo.updated_at) - at(a.todo.updated_at));
+        place(a.todo) - place(b.todo) || (a.todo.view?.rank ?? 0) - (b.todo.view?.rank ?? 0) ||
+        todoRank(a.todo, a.status) - todoRank(b.todo, b.status) || at(b.todo.updated_at) - at(a.todo.updated_at));
   }, [rows, filter]);
 
   const labels: Record<Filter, string> = {
@@ -141,7 +147,7 @@ export function ConversationTasksView({ route, manager, rows: read, onToggleSide
           <SegmentedTrack
             role="radiogroup"
             label={t("tasks-core.filter_label")}
-            className="tasks-core-filter-track w-full rounded-control bg-inset p-0.5 shadow-hairline sm:max-w-sm"
+            className="tasks-core-filter-track w-full max-w-sm rounded-control bg-inset p-0.5 shadow-hairline"
             thumbClassName="rounded-chip bg-surface shadow-btn"
           >
             {FILTERS.map((id, i) => {

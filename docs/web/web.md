@@ -148,8 +148,10 @@ changes presentation only, not stored source text, decision options, submission 
 **The open tray's room.** An open tray and the composer share the chat dock. With enough content, the dock takes about half
 of the visible viewport without covering the conversation. The tray header (title, **All**, close) stays while only
 `[data-tray-list]` scrolls, so a plan card's sticky Start row stays at the list's bottom edge, not under the header.
-**All tasks** goes to To-dos. In an ordinary chat the list opens with this conversation's items selected by the hub.
-The main chat opens the all-work view so items from its other directions remain reachable.
+**All tasks** opens the Tasks page. In an ordinary chat it is that conversation's page (`/tasks?conversation=`, #32798):
+the tasks the hub relates to the conversation, in the trays' rows under the Tasks page's Active / Needs you / Done filters,
+with the conversation's name and **All tasks ›** on to the full list (`views/ConversationTasksView.tsx`).
+The main chat opens the full Tasks list so items from its other directions remain reachable.
 `python3 web/e2e/assistant-tray-room.py <preview URL> --shots <output directory>` checks synthetic data at wide (1280×900)
 and phone (390×844) widths, in light and dark: half-height dock, separate chat and tray, pinned header, reachable approval
 and Start, dismissal from the composer and outside the tray, and navigation to To-dos.
