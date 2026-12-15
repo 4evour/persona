@@ -8,7 +8,7 @@ Persona's Agent environment is judged by two numbers (#4601):
 
 Both are read from what the assistant manager records anyway; nothing is sampled, mocked or read from a health check.
 The code is `server/internal/assistant/northstar/north_star.go` (readout, recording, route, briefing lines),
-`server/internal/assistant/northstar/north_star_cli.go` (the command), `server/internal/assistant/north_star_weekly.go`
+`server/internal/assistant/northstar/north_star_cli.go` (the command), `server/internal/assistant/northstarweekly/command.go`
 (the command's weekly readout), `server/internal/assistantwire/north_star.go` (the answer's newer wire shapes:
 `proactive_sync`, its rows and `interruptions.pending_authorization`) and `server/internal/db/north_star.go` (queries).
 
