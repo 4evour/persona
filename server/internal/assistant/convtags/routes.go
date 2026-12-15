@@ -24,10 +24,14 @@ type Host interface {
 	ReplaceGroups(ctx context.Context, expected, next []assistantwire.ConversationGroup) (bool, error)
 	MoveConversationToGroup(ctx context.Context, id, group, color string, expected []assistantwire.ConversationGroup) (bool, error)
 	RenameGroup(ctx context.Context, from, to string, expected []assistantwire.ConversationGroup) (bool, error)
+	ApplyGroups(ctx context.Context, expected, next []assistantwire.ConversationGroup, moves []assistantwire.ConversationGroupPlacement) (bool, error)
 }
 
 // bodyMax bounds the routes' JSON bodies.
 const bodyMax = 1 << 16
+
+// movesMax bounds one applied group plan's moves: more than Organize chats ever proposes (a day's Recent).
+const movesMax = 200
 
 var errConversationID = errors.New("invalid conversation id")
 
@@ -83,6 +87,28 @@ func Routes(handle func(string, http.HandlerFunc), h Host) {
 		changed, err := h.MoveConversationToGroup(r.Context(), id, strings.TrimSpace(in.Group), in.Color, in.ExpectedConversationGroups)
 		writeResult(w, changed, err)
 	})
+	handle(assistantwire.RouteConversationGroupsApply, func(w http.ResponseWriter, r *http.Request) {
+		if !requestrole.Full(r) {
+			apierr.Write(w, http.StatusForbidden, i18n.Err("http-status.forbidden"))
+			return
+		}
+		var in assistantwire.ConversationGroupsApply
+		if err := reqbody.Decode(w, r, &in, bodyMax); err != nil {
+			apierr.Write(w, http.StatusBadRequest, err)
+			return
+		}
+		if in.ExpectedConversationGroups == nil || in.ConversationGroups == nil || !distinctMoves(h, in.Moves) {
+			apierr.Write(w, http.StatusBadRequest, i18n.Err("http-status.bad_request"))
+			return
+		}
+		next, err := NormalizeGroups(in.ConversationGroups)
+		if err != nil {
+			apierr.Write(w, http.StatusBadRequest, err)
+			return
+		}
+		changed, err := h.ApplyGroups(r.Context(), in.ExpectedConversationGroups, next, in.Moves)
+		writeResult(w, changed, err)
+	})
 	handle(assistantwire.RouteConversationGroupRename, func(w http.ResponseWriter, r *http.Request) {
 		if !requestrole.Full(r) {
 			apierr.Write(w, http.StatusForbidden, i18n.Err("http-status.forbidden"))
@@ -109,6 +135,22 @@ func conversationID(w http.ResponseWriter, r *http.Request, h Host, refusal erro
 		return "", false
 	}
 	return id, true
+}
+
+// distinctMoves admits a plan whose chats are valid ids, each moved once, and not more of them than movesMax.
+func distinctMoves(h Host, moves []assistantwire.ConversationGroupPlacement) bool {
+	if len(moves) > movesMax {
+		return false
+	}
+	seen := make(map[string]bool, len(moves))
+	for _, m := range moves {
+		id := m.ConversationID.String()
+		if seen[id] || !h.ValidConversationID(id) {
+			return false
+		}
+		seen[id] = true
+	}
+	return true
 }
 
 func writeResult(w http.ResponseWriter, changed bool, err error) {

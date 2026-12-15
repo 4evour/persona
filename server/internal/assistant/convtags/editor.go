@@ -224,6 +224,55 @@ func (e Editor[P]) MoveConversationToGroup(ctx context.Context, id, group, color
 	return e.saveGroup(ctx, p)
 }
 
+// ApplyGroups saves a whole group plan in one compare-and-save (Organize chats, #32854): the list becomes next and each
+// move's chat goes into its group, "" taking it out of every group expected or next names. Undo sends the list and the
+// chats' groups from before, so the chats it moves back also lose the tags of the groups it drops.
+func (e Editor[P]) ApplyGroups(ctx context.Context, expected, next []assistantwire.ConversationGroup, moves []assistantwire.ConversationGroupPlacement) (bool, error) {
+	if expected == nil || next == nil {
+		return false, e.book.refuseStale()
+	}
+	p, _, err := e.readGroup(ctx)
+	if err != nil {
+		return false, err
+	}
+	groups := p.groups()
+	if !slices.Equal(groups, expected) {
+		return false, e.book.refuseStale()
+	}
+	named := slices.Clone(next)
+	for _, g := range groups {
+		if indexOf(named, g.Tag) < 0 {
+			named = append(named, g)
+		}
+	}
+	changed := p.saved == nil || !slices.Equal(p.saved, next)
+	for _, m := range moves {
+		if m.Group != "" && indexOf(next, m.Group) < 0 {
+			return false, ErrNoGroup
+		}
+		id := m.ConversationID.String()
+		machine, err := e.target(ctx, p, "", id)
+		if err != nil {
+			return false, err
+		}
+		before := p.records[id].tags()
+		tags, err := Moved(before, named, m.Group)
+		if err != nil {
+			return false, err
+		}
+		if !slices.Equal(before, tags) {
+			p.records.put(machine, id, tags, byUser)
+			changed = true
+		}
+	}
+	if !changed {
+		// Groups and membership came from separate reads. They must have coexisted before we report a no-op.
+		return false, e.commit(ctx, p, false, nil)
+	}
+	p.saved = slices.Clone(next)
+	return e.saveGroup(ctx, p)
+}
+
 func (e Editor[P]) RenameGroup(ctx context.Context, from, to string, expected []assistantwire.ConversationGroup) (bool, error) {
 	if _, err := NormalizeGroups([]assistantwire.ConversationGroup{{Tag: to}}); err != nil {
 		return false, err
