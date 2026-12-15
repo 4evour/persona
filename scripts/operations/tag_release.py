@@ -532,7 +532,7 @@ def advance_latest(repository, tag, manifest_path, plan, gh="gh"):
     if release_pr.tag_commit(repository, tag) != plan["commit"]:
         raise ConfigError("stable tag does not resolve to the verified commit")
     check_tag_feed(f"https://github.com/{repository}/releases/download/{tag}/latest.json", raw)
-    body = release_pr.read_body(repository, tag, gh).replace("\r\n", "\n").rstrip()
+    body = release_pr.read_body(repository, tag, gh).replace("\r\n", "\n").rstrip("\n")
     notes = manifest.get("notes", "")
     if plan["pr"]:
         if body != release_pr.release_body(body, notes, plan["pr"]):
@@ -615,6 +615,7 @@ def ci_signing_conclusion(repository, tag, gh="gh", commit=None):
     """The signing job's conclusion, or None when this tag's workflow has no such job."""
     runs = json.loads(subprocess.check_output(
         [gh, "run", "list", "--repo", repository, "--workflow", "release.yml", "--branch", tag,
+         "--event", "push", "--user", "chyroc",
          "--json", "databaseId,status,headSha", "--limit", "1"],
         text=True, timeout=60))
     if not isinstance(runs, list):

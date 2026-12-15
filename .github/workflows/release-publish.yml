@@ -110,7 +110,7 @@ jobs:
           set -euo pipefail
           mkdir -p release
           gh pr view "$PR_NUMBER" --repo "$REPOSITORY" --json number,title,state,isDraft,baseRefName,headRefOid,headRepository,author,mergedBy,mergeCommit > release/merged-pr.json
-          python3 scripts/operations/release_pr.py --repository "$REPOSITORY" authorize --pr-json release/merged-pr.json --run-id "$RUN_ID" >> "$GITHUB_OUTPUT"
+          python3 scripts/operations/release_merge_gate.py authorize --pr-json release/merged-pr.json --repository "$REPOSITORY" --run-id "$RUN_ID" >> "$GITHUB_OUTPUT"
       - name: Verify current main retains this exact source
         env:
           COMMIT: ${{ steps.source.outputs.commit }}
@@ -159,12 +159,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PR_TOKEN }}
           REPOSITORY: ${{ github.repository }}
-          TAG: v${{ steps.source.outputs.version }}
-          COMMIT: ${{ steps.source.outputs.commit }}
+          CHANNEL: ${{ steps.source.outputs.channel }}
         run: |
           set -euo pipefail
           test -n "$GH_TOKEN" || { echo 'persona-release is missing RELEASE_PR_TOKEN; refusing an unauthorized tag actor' >&2; exit 1; }
-          python3 scripts/operations/release_pr.py --repository "$REPOSITORY" --channel "${{ steps.source.outputs.channel }}" tag --plan release/plan.json
+          python3 scripts/operations/release_pr.py --repository "$REPOSITORY" --channel "$CHANNEL" tag --plan release/plan.json
 
   darwin-sign-gate:
     name: Darwin CLI signing gate
@@ -213,6 +212,8 @@ jobs:
     if: needs.darwin-sign-gate.outputs.enabled == 'true'
     runs-on: macos-latest
     timeout-minutes: 90
+    outputs:
+      plan_sha256: ${{ steps.rebuild.outputs.plan_sha256 }}
     environment: persona-desktop-release
     permissions:
       contents: read
@@ -297,6 +298,7 @@ jobs:
         if: always()
         run: rm -f "${RUNNER_TEMP}/persona-cli-release.keychain" "${RUNNER_TEMP}/persona-cli-signing-identity"
       - name: Rebuild manifest, verify, and rebind release plan
+        id: rebuild
         env:
           REPOSITORY: ${{ github.repository }}
           VERSION: ${{ needs.authorize.outputs.version }}
@@ -313,6 +315,7 @@ jobs:
           "$host" release manifest --plan release/plan.json --notes "$notes" --dir release/downloads --version "$VERSION" --build "$build" --commit "$COMMIT" --channel "$CHANNEL" --out release/downloads/latest.json
           "$host" release verify --plan release/plan.json --dir release/downloads --manifest release/downloads/latest.json
           python3 scripts/operations/release_pr.py --repository "$REPOSITORY" --channel "$CHANNEL" rebind-signed-darwin --plan release/plan.json --downloads release/downloads --commit "$COMMIT" --merge-commit "$MERGE_COMMIT"
+          echo "plan_sha256=$(shasum -a 256 release/plan.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           rm -rf "$staging"
       - uses: actions/upload-artifact@v4
         with:
@@ -360,14 +363,14 @@ jobs:
         run: |
           set -euo pipefail
           for attempt in $(seq 1 540); do
-            status="$(gh run list --repo "$REPOSITORY" --workflow release.yml --event push --branch "$TAG" --limit 1 --json status,conclusion,headSha --jq '.[0] | [.status,.conclusion,.headSha] | @tsv')"
+            status="$(gh run list --repo "$REPOSITORY" --workflow release.yml --event push --branch "$TAG" --limit 1 --json status,conclusion,headSha --jq '.[0] // empty | [.status,.conclusion,.headSha] | join("|")')"
             if [[ -z "$status" ]]; then
               test "$attempt" -lt 540
               sleep 20
               continue
             fi
-            IFS='|' read -r state conclusion sha <<< "${status//$'\t'/|}"
-            if [[ -n "$sha" ]]; then test "$sha" = "$COMMIT"; fi
+            IFS='|' read -r state conclusion sha <<< "$status"
+            test "$sha" = "$COMMIT"
             if [[ "$state" = completed ]]; then
               test "$conclusion" = success
               break
@@ -383,15 +386,15 @@ jobs:
           COMMIT: ${{ needs.authorize.outputs.commit }}
           MERGE_COMMIT: ${{ needs.authorize.outputs.merge_commit }}
           CHANNEL: ${{ needs.authorize.outputs.channel }}
-          PLAN_SHA: ${{ needs.authorize.outputs.plan_sha256 }}
+          PLAN_SHA: ${{ needs.darwin-sign.outputs.plan_sha256 || needs.authorize.outputs.plan_sha256 }}
           DARWIN_SIGN_ENABLED: ${{ needs.darwin-sign-gate.outputs.enabled }}
           PYTHONPATH: scripts/operations
         run: |
           set -euo pipefail
-          python3 scripts/operations/release_pr.py --repository "$REPOSITORY" --channel "$CHANNEL" verify-artifacts --plan release/plan.json --commit "$COMMIT" --merge-commit "$MERGE_COMMIT"
+          python3 scripts/operations/release_pr.py --repository "$REPOSITORY" --channel "$CHANNEL" verify-artifacts --plan release/plan.json --commit "$COMMIT" --merge-commit "$MERGE_COMMIT" --plan-sha256 "$PLAN_SHA"
           gh release view "$TAG" --repo "$REPOSITORY" --json tagName,isDraft,isPrerelease,body > release/release.json
           python3 - <<'PY'
-          import hashlib,json,os,subprocess
+          import hashlib,json,os
           from pathlib import Path
           release=json.loads(Path('release/release.json').read_text())
           assert release['tagName']==os.environ['TAG'] and not release['isDraft']
@@ -404,8 +407,6 @@ jobs:
           plan=json.loads(Path('release/plan.json').read_text())
           if os.environ.get('DARWIN_SIGN_ENABLED') == 'true':
               assert plan.get('darwin_cli_signed') is True
-          else:
-              release_pr.verify_plan_digest(Path('release/plan.json'),os.environ['PLAN_SHA'])
           release_pr.release_body(release['body'],manifest.get('notes',''),plan['pr'])
           assert manifest['build']==plan['build']
           assert manifest.get('channel','release')==plan['channel']

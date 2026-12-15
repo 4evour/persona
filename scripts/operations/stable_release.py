@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Advance a stable GitHub Release only after its immutable manifest and newest-stable status verify."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
-import hashlib
 
 from tag_release import advance_latest
 

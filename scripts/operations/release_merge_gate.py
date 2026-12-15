@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Require the release PR's exact verified merge result before a manual merge."""
+"""Verify the proposed merge for both merge paths and the actual main build before publication."""
 from __future__ import annotations
 
+import argparse
 import base64
 import hashlib
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -142,6 +144,18 @@ def verified_run(repository, number, head, merge, title, branch, *, merged=False
     return proof
 
 
+def authorize_publication(repository, pr, run_id):
+    """Resolve the run from the check at the actual main merge, including manual retries."""
+    merge = pr["mergeCommit"]["oid"]
+    release_pr.validate_identity(repository, merge)
+    channel = "beta" if "-beta." in pr["title"] else "release"
+    version = release_pr.verify_merged_pr(pr, repository, channel, merge, os.environ["GITHUB_ACTOR"])
+    proof = verified_run(repository, pr["number"], pr["headRefOid"], merge, pr["title"], "main",
+                         merged=True, run_id=run_id)
+    return {"version": version, "channel": channel, "merge_commit": merge, "commit": proof["commit"],
+            "run_id": proof["run_id"], "plan_sha256": proof["plan_sha256"]}
+
+
 def require_verified(repository, number, head, title, runner=None, expected_merge="", run_id=0):
     runner = runner or subprocess.check_output
     if not isinstance(title, str):
@@ -183,6 +197,16 @@ def require_verified(repository, number, head, title, runner=None, expected_merg
 
 def main(argv=None, env=None, runner=None):
     argv = sys.argv if argv is None else argv
+    if argv[1:2] == ["authorize"]:
+        parser = argparse.ArgumentParser(description=__doc__)
+        parser.add_argument("--pr-json", type=Path, required=True)
+        parser.add_argument("--repository", required=True)
+        parser.add_argument("--run-id", type=int, required=True)
+        args = parser.parse_args(argv[2:])
+        data = authorize_publication(args.repository, json.loads(args.pr_json.read_text()), args.run_id)
+        for key, value in data.items():
+            print(f"{key}={value}")
+        return
     if len(argv) < 4:
         raise ReleaseMergeError("usage: release_merge_gate.py <pr> <head> <title>")
     number, head, title = argv[1], argv[2], argv[3]
@@ -201,6 +225,6 @@ def main(argv=None, env=None, runner=None):
 if __name__ == "__main__":
     try:
         main()
-    except ReleaseMergeError as error:
+    except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
         print("release merge gate: " + str(error), file=sys.stderr)
         sys.exit(1)

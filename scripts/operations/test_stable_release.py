@@ -76,6 +76,7 @@ class StableReleaseTests(unittest.TestCase):
             self.refs[self.tag] = "b" * 40
             self.refs[self.tag + "^{}"] = self.commit
         elif "--notes-file" in cmd:
+            self.assertIn("--latest=false", cmd)
             self.body = Path(cmd[-1]).read_text()
         elif "--latest" in cmd:
             if self.accept:

@@ -41,11 +41,11 @@ class ReleaseAuthorizationTests(unittest.TestCase):
 
     def test_authorization_precedes_every_checkout_build_and_upload(self):
         self.assertEqual(self.jobs["authorize"]["runs-on"], "ubuntu-latest")
-        self.assertNotIn("permissions", self.jobs["authorize"])
+        self.assertEqual(self.jobs["authorize"]["permissions"], {"contents": "read", "pull-requests": "read"})
         self.assertEqual(self.jobs["smoke"]["needs"], "authorize")
         self.assertEqual(self.jobs["publish"]["needs"], ["authorize", "smoke"])
         self.assertEqual(self.workflow["permissions"]["contents"], "read")
-        self.assertEqual(self.jobs["publish"]["permissions"], {"contents": "write", "packages": "write", "pull-requests": "read"})
+        self.assertEqual(self.jobs["publish"]["permissions"], {"contents": "write", "packages": "write"})
         for job_name in ("smoke", "publish"):
             for step in self.jobs[job_name]["steps"]:
                 with self.subTest(job=job_name, step=step.get("name", step.get("uses"))):

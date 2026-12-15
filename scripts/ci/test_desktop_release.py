@@ -348,9 +348,9 @@ class DesktopReleaseWorkflowTests(unittest.TestCase):
         publish = self.jobs["publish"]
         self.assertEqual(publish["outputs"]["release_pr"], "${{ steps.create-release.outputs.release_pr }}")
         create = next(step for step in publish["steps"] if step.get("id") == "create-release")
-        self.assertIn("find-release-pr", create["run"])
+        self.assertIn("find-release-pr", self.jobs["authorize"]["steps"][-1]["run"])
         self.assertIn('--notes "release-pr: $release_pr_number"', create["run"])
-        self.assertLess(create["run"].index("find-release-pr"), create["run"].index('gh release create "$RELEASE_TAG"'))
+        self.assertEqual(create["env"]["release_pr_number"], "${{ needs.authorize.outputs.release_pr_number }}")
 
         cli_sign = self.jobs["darwin-cli-sign"]
         owner = next(step for step in cli_sign["steps"] if step.get("id") == "owner")

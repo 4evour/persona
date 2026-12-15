@@ -6,8 +6,8 @@ import json
 from pathlib import Path
 import re
 import subprocess
-import tempfile
 import sys
+import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "operations"))
 import release_pr
@@ -99,6 +99,8 @@ def release_build_timestamp(value):
 
 
 def restore(repository, tag, directory, gh, resume=None, commit=None, plan=None):
+    if plan is not None and resume is None:
+        raise ResumeError("the release plan needs its original resume state")
     if resume is not None:
         state = json.loads(resume.read_text())
         if not isinstance(state, dict):
@@ -113,6 +115,8 @@ def restore(repository, tag, directory, gh, resume=None, commit=None, plan=None)
             release_pr.check_baseline(data, gh)
     assets = release_assets(repository, tag, gh)
     if any(item["name"] in {"latest.json", "SHA256SUMS"} for item in assets):
+        if plan is not None:
+            raise ResumeError("the hub publisher took ownership during signing")
         return
     cached = {}
     descriptor = next((item for item in assets if item["name"] == "ci-latest.json"), None)

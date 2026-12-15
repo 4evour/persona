@@ -11,7 +11,6 @@ on:
 permissions:
   actions: read
   contents: read
-  checks: write
 
 concurrency:
   group: release-pr-${{ github.event.pull_request.number || github.event.workflow_run.head_sha || github.sha }}
@@ -639,6 +638,9 @@ jobs:
           retention-days: 2
 
   verify:
+    permissions:
+      contents: read
+      checks: write
     name: Collect verified platform artifacts
     needs: [plan, cli-web, android, apple, windows]
     # A failed or skipped dependency normally skips this whole job, including its failure-conclusion step. Always run
@@ -757,8 +759,10 @@ jobs:
     timeout-minutes: 20
     environment: persona-release
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
+      pull-requests: read
+      checks: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -770,6 +774,7 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ needs.plan.outputs.pr }}
           MERGE_COMMIT: ${{ needs.plan.outputs.merge_commit }}
+          READ_TOKEN: ${{ github.token }}
           HEAD: ${{ needs.plan.outputs.source_commit }}
         run: |
           set -euo pipefail
@@ -778,5 +783,5 @@ jobs:
           gh pr view "$PR_NUMBER" --repo "$REPOSITORY" --json title > release/merge-pr.json
           title="$(python3 -c 'import json; print(json.load(open("release/merge-pr.json"))["title"])')"
           [[ "$title" == release:* ]]
-          python3 scripts/operations/release_merge_gate.py "$PR_NUMBER" "$HEAD" "$title" "$MERGE_COMMIT" "$GITHUB_RUN_ID"
+          GH_TOKEN="$READ_TOKEN" python3 scripts/operations/release_merge_gate.py "$PR_NUMBER" "$HEAD" "$title" "$MERGE_COMMIT" "$GITHUB_RUN_ID"
           gh pr merge "$PR_NUMBER" --repo "$REPOSITORY" --squash --match-head-commit "$HEAD" --subject "$title (#$PR_NUMBER)"
