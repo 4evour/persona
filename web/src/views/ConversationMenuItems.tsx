@@ -8,7 +8,7 @@ import { href, mainChatHref } from "../lib/router";
 import { activityOf, copyableSessionId, sessionTitle } from "../lib/format";
 import { manualRead } from "../lib/manual-read";
 import { markRead } from "../lib/store";
-import type { Session } from "../lib/types";
+import type { DirectionOpenTasks, Session } from "../lib/types";
 import { Dialog, Loading, type MenuItem } from "../ui/atoms";
 import { t } from "../i18n";
 import {
@@ -48,28 +48,43 @@ export function pinItem(s: Session, pinned: boolean, deps: ConversationMenuDeps 
   );
 }
 
-/** Converts a real direction to an ordinary pin via atomic `/directions/{id}/end-and-pin` (never legacy `/end`). */
-export function convertDirectionToPinItem(s: Session, deps: ConversationMenuDeps = conversationMenuDeps): MenuItem {
+/** The two ways to end a direction once the manager reads the choice (#32807): its open tasks stay with this chat, or go
+ *  to the main chat. Each asks once more (`confirm`) before `run`. */
+function openTasksChoices(key: string, confirm: string, run: (openTasks: DirectionOpenTasks) => Promise<void>): MenuItem[] {
+  const choices = [
+    { openTasks: "keep" as const, label: t("conversation-menu.end_tasks_keep"), detail: t("conversation-menu.end_tasks_keep_hint"), confirmDetail: t("conversation-menu.end_open_tasks_keep_detail") },
+    { openTasks: "main" as const, label: t("conversation-menu.end_tasks_main"), detail: t("conversation-menu.end_tasks_main_hint"), confirmDetail: t("conversation-menu.end_open_tasks_main_detail") },
+  ];
+  return choices.map(({ openTasks, ...words }) => (
+    // ui-placement-ok: host-owned open-tasks choice inside its direction action's submenu
+    { key: `${key}-${openTasks}`, ...words, confirm, inline: true, onSelect: () => run(openTasks) }
+  ));
+}
+
+/** Converts a real direction to an ordinary pin via atomic `/directions/{id}/end-and-pin` (never legacy `/end`); with
+ *  `openTasksChoice` it first asks who follows up the open tasks (#32807). */
+export function convertDirectionToPinItem(s: Session, deps: ConversationMenuDeps = conversationMenuDeps, opts?: { openTasksChoice?: boolean }): MenuItem {
   const title = sessionTitle(s);
   const runConvert = deps.endAndPin ?? endDirectionAndPin;
+  const convert = async (openTasks?: DirectionOpenTasks) => {
+    try {
+      await runConvert(s, openTasks);
+      deps.notify(t("conversation-menu.converted_to_pin", { title }), "ok");
+    } catch (e) {
+      deps.notify(t("conversation-menu.convert_to_pin_failed", { error: errorText(e) }), "error");
+    }
+    reread(deps);
+  };
+  const confirm = t("conversation-menu.convert_to_pin_confirm");
   return (
     // ui-placement-ok: host-owned direction-to-pin conversion outside sidebar-conversation-menu placements
     {
       key: "convert-to-pin",
       label: t("conversation-menu.convert_to_pin"),
       icon: "pin",
-      confirm: t("conversation-menu.convert_to_pin_confirm"),
-      confirmDetail: t("conversation-menu.convert_to_pin_confirm_detail"),
-      inline: true,
-      onSelect: async () => {
-        try {
-          await runConvert(s);
-          deps.notify(t("conversation-menu.converted_to_pin", { title }), "ok");
-        } catch (e) {
-          deps.notify(t("conversation-menu.convert_to_pin_failed", { error: errorText(e) }), "error");
-        }
-        reread(deps);
-      },
+      ...(opts?.openTasksChoice
+        ? { children: openTasksChoices("convert-to-pin", confirm, convert), onSelect: () => {} }
+        : { confirm, confirmDetail: t("conversation-menu.convert_to_pin_confirm_detail"), inline: true, onSelect: () => convert() }),
     }
   );
 }
@@ -80,9 +95,25 @@ export function leaderItem(
   s: Session,
   leader: boolean,
   deps: ConversationMenuDeps = conversationMenuDeps,
-  opts?: { pinned?: boolean },
+  opts?: { pinned?: boolean; openTasksChoice?: boolean },
 ): MenuItem {
   const title = sessionTitle(s);
+  if (leader && opts?.openTasksChoice) {
+    // Ending asks who follows up the open tasks first (#32807): a submenu of the two choices, each confirmed in place.
+    const end = async (openTasks: DirectionOpenTasks) => {
+      try {
+        await deps.lead(s, false, openTasks);
+        deps.notify(t("conversation-menu.leader_ended", { title }), "ok");
+      } catch (e) {
+        deps.notify(t("conversation-menu.leader_failed", { error: errorText(e) }), "error");
+      }
+      reread(deps);
+    };
+    return (
+      // ui-placement-ok: host-owned direction role toggle outside sidebar-conversation-menu placements
+      { key: "leader", label: t("conversation-menu.end_leader"), icon: "target", children: openTasksChoices("leader", t("conversation-menu.end_leader_confirm"), end), onSelect: () => {} }
+    );
+  }
   return (
     // ui-placement-ok: host-owned direction role toggle outside sidebar-conversation-menu placements
     {
@@ -113,7 +144,7 @@ export function leaderItem(
 /** The independent pin and direction role actions for a non-main, non-built-in conversation (#31269, #32533). */
 export function conversationRoleItems(
   s: Session,
-  o: Pick<ConversationMenuOptions, "leader" | "pinned" | "canPin" | "canConvertToPin" | "orthogonalPins" | "onManageDirection" | "onMoveToDirection">,
+  o: Pick<ConversationMenuOptions, "leader" | "pinned" | "canPin" | "canConvertToPin" | "orthogonalPins" | "onManageDirection" | "onMoveToDirection" | "openTasksChoice">,
   deps: ConversationMenuDeps = conversationMenuDeps,
 ): MenuItem[] {
   if (o.orthogonalPins) {
@@ -136,9 +167,10 @@ export function conversationRoleItems(
     ];
   }
   if (o.leader) {
+    const choice = { openTasksChoice: o.openTasksChoice };
     return [
-      ...(o.canConvertToPin ? [convertDirectionToPinItem(s, deps)] : []),
-      leaderItem(s, true, deps),
+      ...(o.canConvertToPin ? [convertDirectionToPinItem(s, deps, choice)] : []),
+      leaderItem(s, true, deps, choice),
     ];
   }
   return [

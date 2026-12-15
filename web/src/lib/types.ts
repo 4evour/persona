@@ -1527,7 +1527,11 @@ export interface ConversationPinReceipt {
 /** Receipt returned by POST /api/v1/assistant/directions/{id}/end-and-pin (#31269). */
 export interface EndAndPinReceipt extends ConversationPinReceipt {
   ended: boolean;
+  open_tasks?: DirectionOpenTasks;
 }
+
+/** Who follows up an ending direction's open tasks (#32807): the chat itself, or the main chat. */
+export type DirectionOpenTasks = "keep" | "main";
 
 /** The colors a group takes, named as the --hue-* tokens (the hub's assistantwire.ConversationGroupColors). */
 export type ConversationGroupColor = "gray" | "blue" | "green" | "amber" | "orange" | "pink" | "purple" | "teal";
@@ -1600,6 +1604,8 @@ export interface AssistantInfo extends TodoReadMetadata {
   conversation_pins_supported?: boolean;
   /** True when conversation pins and directions are orthogonal (P ∩ {M, B} = ∅; directions may be pinned or unpinned, #32533). */
   conversation_pins_orthogonal?: boolean;
+  /** True when the manager reads who follows up an ending direction's open tasks (`open_tasks`, #32807); absent: Main. */
+  direction_end_open_tasks?: boolean;
   /** "Fold background rounds" in effect (#4314, docs/assistant/assistant.md "Background rounds"); absent from an older hub, which means on. */
   main_background_folded?: boolean;
   /** "Follow-up messages while replying" in effect. Off by default and absent from older managers. */

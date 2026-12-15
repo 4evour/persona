@@ -5,7 +5,7 @@ import { api, credentialOwner, enc, getToken, onCredentialChange } from "./api";
 import { isBackgroundSupervisor } from "./background-supervisor";
 import { currentHeaders, onDefaultManager, onManagerChoice, ownerHeaders, sameManager, shownManager } from "./manager-choice";
 import { getState, patchAssistant, refreshAssistant } from "./store";
-import type { AssistantInfo, ConversationPin, ConversationPinReceipt, EndAndPinReceipt, Session } from "./types";
+import type { AssistantInfo, ConversationPin, ConversationPinReceipt, DirectionOpenTasks, EndAndPinReceipt, Session } from "./types";
 
 const DISALLOWED_PIN_ORIGINS = new Set(["aside", "subagent", "meeting", "weekly_review"]);
 
@@ -188,9 +188,10 @@ export async function setConversationPinned(s: Session, pin: boolean): Promise<C
 
 /**
  * Atomically ends a real conversation-backed direction and pins it via `POST /api/v1/assistant/directions/{id}/end-and-pin`.
- * Never falls back to legacy `/directions/{id}/end`.
+ * Never falls back to legacy `/directions/{id}/end`. `openTasks` is the owner's choice (#32807); without it the hub hands
+ * open tasks to Main.
  */
-export async function endDirectionAndPin(s: Session): Promise<EndAndPinReceipt> {
+export async function endDirectionAndPin(s: Session, openTasks?: DirectionOpenTasks): Promise<EndAndPinReceipt> {
   const st = getState();
   const assistant = st.assistant;
   if (!conversationPinsSupported(assistant, st.readOnlySession)) {
@@ -214,7 +215,7 @@ export async function endDirectionAndPin(s: Session): Promise<EndAndPinReceipt> 
   try {
     const receipt = await api<EndAndPinReceipt>(`/assistant/directions/${enc(s.session_id)}/end-and-pin`, {
       method: "POST",
-      json: {},
+      json: openTasks ? { open_tasks: openTasks } : {},
       headers: requestHeaders(s, assistant),
       skipManagerSelection: true,
       isAuthContextCurrent: () => isScopeCurrent(scope),

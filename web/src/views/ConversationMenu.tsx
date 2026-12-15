@@ -8,7 +8,7 @@ import { COMPACT_REQUESTED_EVENT, compactBody, compactPath } from "../lib/compac
 import { sessionTitle } from "../lib/format";
 import { clearMainContext } from "../lib/main-clear";
 import { refreshAssistant, setConversationArchived } from "../lib/store";
-import type { Session } from "../lib/types";
+import type { DirectionOpenTasks, Session } from "../lib/types";
 import { copyText, toast, type MenuItem, type ToastAction } from "../ui/atoms";
 import { t } from "../i18n";
 
@@ -19,12 +19,13 @@ export interface ConversationMenuDeps {
   unarchive: (s: Session) => Promise<unknown>;
   end: (s: Session) => Promise<unknown>;
   refresh: () => Promise<unknown>;
-  /** Makes the conversation a direction leader or ends it, on the hub for every device. */
-  lead: (s: Session, on: boolean) => Promise<unknown>;
+  /** Makes the conversation a direction leader or ends it, on the hub for every device; ending may say who follows up
+   *  its open tasks (#32807). */
+  lead: (s: Session, on: boolean, openTasks?: DirectionOpenTasks) => Promise<unknown>;
   /** Pins or unpins an ordinary conversation on the hub for every device (#31269). */
   pin?: (s: Session, on: boolean) => Promise<unknown>;
-  /** Atomically ends a real direction and pins the conversation (#31269). */
-  endAndPin?: (s: Session) => Promise<unknown>;
+  /** Atomically ends a real direction and pins the conversation (#31269), with the open-tasks choice (#32807). */
+  endAndPin?: (s: Session, openTasks?: DirectionOpenTasks) => Promise<unknown>;
   /** Compacts the conversation's context on the hub. */
   compact?: (s: Session) => Promise<unknown>;
   /** Clears the main conversation's context in place on the hub. */
@@ -44,7 +45,7 @@ export const conversationMenuDeps: ConversationMenuDeps = {
   unarchive: (s) => api(`/assistant/conversations/${enc(s.session_id)}/unarchive`, { method: "POST", json: {} }),
   end: (s) => api(`${sessionPath(s.machine_id, s.session_id)}/close`, { method: "POST" }),
   refresh: () => refreshAssistant(),
-  lead: (s, on) => api(`/assistant/directions/${enc(s.session_id)}/${on ? "make" : "end"}`, { method: "POST", json: {} }),
+  lead: (s, on, openTasks) => api(`/assistant/directions/${enc(s.session_id)}/${on ? "make" : "end"}`, { method: "POST", json: openTasks ? { open_tasks: openTasks } : {} }),
   compact: async (s) => {
     await api(compactPath(s.session_id), { method: "POST", json: compactBody(s.machine_id) });
     if (typeof window !== "undefined") {
@@ -110,6 +111,8 @@ export interface ConversationMenuOptions {
   onMoveToDirection?: () => void;
   /** Opens the unified 3-state Direction assignment dialog in orthogonal mode (#32533). */
   onManageDirection?: () => void;
+  /** The manager reads who follows up an ending direction's open tasks (`direction_end_open_tasks`, #32807). */
+  openTasksChoice?: boolean;
   canCompact?: boolean;
   canClearMain?: boolean;
   canNewMain?: boolean;

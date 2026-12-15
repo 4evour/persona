@@ -85,6 +85,7 @@ export function readAssistantSnapshot(page: string): AssistantSnapshot | null {
         ...assistant,
         ...(pinned_conversations !== undefined ? { pinned_conversations } : {}),
         conversation_pins_supported: false,
+        direction_end_open_tasks: false,
         conversations: assistant.conversations.filter(availableConversation),
       } as unknown as AssistantInfo,
     };

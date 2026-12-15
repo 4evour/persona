@@ -470,6 +470,8 @@ interface ConversationRowMenuBodyProps {
   canPin: boolean;
   canConvertToPin: boolean;
   orthogonalPins: boolean;
+  /** The manager reads who follows up an ending direction's open tasks (#32807). */
+  openTasksChoice?: boolean;
   builtIn?: boolean;
   at: MenuAt;
   canDelete: boolean;
@@ -513,6 +515,7 @@ function ConversationRowMenuBody({
   canPin,
   canConvertToPin,
   orthogonalPins,
+  openTasksChoice,
   builtIn,
   at,
   canDelete,
@@ -634,6 +637,7 @@ function ConversationRowMenuBody({
           canPin,
           canConvertToPin,
           orthogonalPins,
+          openTasksChoice,
           builtIn,
           canDelete,
           onDelete: openDelete,
@@ -1019,6 +1023,7 @@ export function ConversationRowMenu({ s, main, leader, pinned, builtIn, anchor, 
       canPin={canPin}
       canConvertToPin={canConvertToPin}
       orthogonalPins={orthogonalPins}
+      openTasksChoice={assistant?.direction_end_open_tasks === true}
       builtIn={builtIn}
       at={p}
       canDelete={canDelete}

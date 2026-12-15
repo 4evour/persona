@@ -2344,6 +2344,7 @@ func (e *unpinEnv) handedBack(s *Service) {
 // delivered checks that the card and the queued report reached e.to once each, and the other one nothing more.
 func (e *unpinEnv) delivered() {
 	e.t.Helper()
+	e.s.drainRelays("server", []proto.Session{{SessionID: e.to, MachineID: "server", Assistant: true, Status: proto.StatusIdle}}) // its turn ended
 	waitFor(e.t, e.to+"'s card and report", func() bool {
 		all := strings.Join(e.f.noticesTo(e.to), "\n")
 		return strings.Contains(all, "interaction_id="+unpinCard) && strings.Contains(all, unpinReport)

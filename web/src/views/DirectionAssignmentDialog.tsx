@@ -1,7 +1,8 @@
 // Lazy unified Direction assignment dialog for orthogonal pins + directions (#32533):
 // Presents 3 mutually exclusive organization states for a non-direction conversation
 // (Standalone chat / File under an existing direction / Standalone direction), or manages
-// an active direction (Direction details + inline-confirmed End direction preserving pin state).
+// an active direction (Direction details + inline-confirmed End direction preserving pin state; where the manager reads it,
+// the confirmation asks who follows up the open tasks, #32807).
 import { useEffect, useMemo, useState } from "react";
 import { t } from "../i18n";
 import { api, enc, errorText } from "../lib/api";
@@ -21,7 +22,7 @@ import {
 import { sessionTitle } from "../lib/format";
 import { navigate, type Route } from "../lib/router";
 import { refreshAssistant, useStore } from "../lib/store";
-import type { Session } from "../lib/types";
+import type { DirectionOpenTasks, Session } from "../lib/types";
 import { Button, cx, Dialog, toast } from "../ui/atoms";
 import { Icon } from "../ui/icons";
 import { SearchField } from "../ui/SearchField";
@@ -44,7 +45,10 @@ export interface DirectionAssignmentDialogProps {
   onClose: () => void;
   onNavigate?: (to: Route) => void;
   onFile?: (machineId: string, sessionId: string, target: DirectionFilingTarget) => Promise<DirectionFilingAnswer>;
-  onLead?: (session: Session, on: boolean) => Promise<unknown>;
+  onLead?: (session: Session, on: boolean, openTasks?: DirectionOpenTasks) => Promise<unknown>;
+  /** The manager reads who follows up an ending direction's open tasks (`direction_end_open_tasks`, #32807); the store's
+   *  profile when not given. */
+  openTasksChoice?: boolean;
   onNotify?: MoveNotifyFn;
   onRefresh?: () => Promise<unknown> | void;
 }
@@ -87,6 +91,7 @@ function StoreDirectionAssignmentDialog(props: DirectionAssignmentDialogProps) {
       directions={directions}
       currentDirectionId={inferredCurrent}
       canFile={canFile}
+      openTasksChoice={props.openTasksChoice ?? assistant?.direction_end_open_tasks === true}
     />
   );
 }
@@ -126,12 +131,15 @@ function DirectionAssignmentDialogView({
   onLead,
   onNotify,
   onRefresh,
+  openTasksChoice = false,
 }: DirectionAssignmentDialogViewProps) {
   const initialMode: AssignmentMode = currentDirectionId ? "filed" : "standalone";
   const [mode, setMode] = useState<AssignmentMode>(initialMode);
   const [selectedDirectionId, setSelectedDirectionId] = useState<string>(currentDirectionId ?? "");
   const [query, setQuery] = useState("");
   const [confirmingEnd, setConfirmingEnd] = useState(false);
+  // Who follows up the open tasks when the direction ends (#32807): this chat unless the owner picks the main chat.
+  const [openTasks, setOpenTasks] = useState<DirectionOpenTasks>("keep");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -146,6 +154,7 @@ function DirectionAssignmentDialogView({
     setSelectedDirectionId(currentDirectionId ?? availableDirections[0]?.id ?? "");
     setQuery("");
     setConfirmingEnd(false);
+    setOpenTasks("keep");
     setBusy(false);
     setError("");
   }, [open, session?.session_id, leader, currentDirectionId]);
@@ -158,7 +167,8 @@ function DirectionAssignmentDialogView({
 
   const title = session ? (session.title || sessionTitle(session) || t("direction-sessions.agent_fallback")) : "";
   const notify: MoveNotifyFn = onNotify ?? ((msg, tone, action) => toast(msg, tone, action));
-  const doLead = onLead ?? ((s: Session, on: boolean) => api(`/assistant/directions/${enc(s.session_id)}/${on ? "make" : "end"}`, { method: "POST", json: {} }));
+  const doLead = onLead ?? ((s: Session, on: boolean, choice?: DirectionOpenTasks) =>
+    api(`/assistant/directions/${enc(s.session_id)}/${on ? "make" : "end"}`, { method: "POST", json: choice ? { open_tasks: choice } : {} }));
   const doRefresh = async () => {
     if (onRefresh) {
       await Promise.resolve(onRefresh()).catch(() => {});
@@ -178,7 +188,7 @@ function DirectionAssignmentDialogView({
     setBusy(true);
     setError("");
     try {
-      await doLead(session, false);
+      await doLead(session, false, openTasksChoice ? openTasks : undefined);
       notify(t("conversation-menu.leader_ended", { title }), "ok");
       await doRefresh();
       onClose();
@@ -283,7 +293,28 @@ function DirectionAssignmentDialogView({
                   data-direction-end-confirm-panel=""
                   className="flex flex-col gap-2.5 rounded-control border border-line bg-field px-3 py-2.5"
                 >
-                  <p className="text-label text-ink-2">{t("direction-sessions.assign_end_confirm_detail")}</p>
+                  {openTasksChoice ? (
+                    <>
+                      <label className="flex flex-col gap-1.5">
+                        <span className="text-label font-medium text-ink">{t("conversation-menu.end_open_tasks_label")}</span>
+                        <select
+                          data-direction-end-open-tasks=""
+                          value={openTasks}
+                          disabled={busy}
+                          onChange={(e) => setOpenTasks(e.target.value === "main" ? "main" : "keep")}
+                          className="min-h-9 w-full min-w-0 rounded-control border border-line bg-surface px-2.5 text-meta text-ink outline-none focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-60 pointer-coarse:min-h-11"
+                        >
+                          <option value="keep">{t("conversation-menu.end_open_tasks_keep")}</option>
+                          <option value="main">{t("conversation-menu.end_open_tasks_main")}</option>
+                        </select>
+                      </label>
+                      <p className="text-label text-ink-2">
+                        {openTasks === "keep" ? t("conversation-menu.end_open_tasks_keep_detail") : t("conversation-menu.end_open_tasks_main_detail")}
+                      </p>
+                    </>
+                  ) : (
+                    <p className="text-label text-ink-2">{t("direction-sessions.assign_end_confirm_detail")}</p>
+                  )}
                   <div className="flex items-center justify-end gap-2">
                     <Button
                       tone="secondary"
