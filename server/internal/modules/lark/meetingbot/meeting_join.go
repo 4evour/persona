@@ -90,7 +90,8 @@ type meetingMessageClient interface {
 type calendarClient interface {
 	CalendarPrimaryAsUser(ctx context.Context, userToken string) (string, error)
 	CalendarMeetingsAsUser(ctx context.Context, userToken, calendarID string, from, to time.Time) ([]larkmeetingwire.CalendarMeeting, error)
-	CalendarSeriesAsUser(ctx context.Context, userToken, calendarID string, series larkmeetingwire.LarkCalendarSeriesID, from, to time.Time) ([]larkmeetingwire.CalendarMeeting, error)
+	CalendarSeriesAsUser(ctx context.Context, userToken, calendarID string, series larkmeetingwire.LarkCalendarSeriesID, from, to time.Time, pageToken string) ([]larkmeetingwire.CalendarMeeting, string, error)
+	CalendarEventAsUser(ctx context.Context, userToken, calendarID, eventID string) (larkmeetingwire.CalendarMeeting, bool, error)
 }
 
 // joinStoreHost is where a host keeps the joins the owner picked (extmgr larkMeetingHost: the manager's settings in
@@ -126,10 +127,12 @@ type keptJoin struct {
 	Event       larkmeetingwire.LarkCalendarEventID `json:"event,omitempty"`
 	Title       string                              `json:"title,omitempty"`
 	Organizer   bool                                `json:"organizer,omitempty"`
-	Owner       string                              `json:"owner"` // the paired owner's open id when it was asked
-	Since       time.Time                           `json:"since"`
-	GiveUpAt    time.Time                           `json:"give_up_at,omitzero"`
-	Joined      bool                                `json:"joined,omitempty"`
+	// Private: the calendar event is private: its title may name the recording, never a notice in the chat.
+	Private  bool      `json:"private,omitempty"`
+	Owner    string    `json:"owner"` // the paired owner's open id when it was asked
+	Since    time.Time `json:"since"`
+	GiveUpAt time.Time `json:"give_up_at,omitzero"`
+	Joined   bool      `json:"joined,omitempty"`
 
 	password    string             // opened from PasswordEnc (or as given, without a sealing host)
 	stop        context.CancelFunc // ends a wait's retry loop
@@ -278,19 +281,23 @@ func (s *Service) JoinByNumber(ctx context.Context, req larkmeetingwire.LarkMeet
 	// The event the owner picked names the recording and says how long to wait, but only when it is the meeting whose
 	// number came with it (as last read: the calendar is read again when it is not there); else the number is a
 	// typed one.
-	title, organizer, giveUp := "", false, now.Add(typedNumberWait)
+	title, organizer, private, giveUp := "", false, false, now.Add(typedNumberWait)
 	event := larkmeetingwire.LarkCalendarEventID("")
 	if ev, found := s.pickedEvent(ctx, owner, req.EventID); found {
 		if no, ok := larkmeetingwire.MeetingNoFromURL(ev.MeetingURL); ok && no == meetingNo {
-			event, title, organizer = ev.Event, ev.Title, ev.OwnOrganized
+			event, title, organizer, private = ev.Event, ev.Title, ev.OwnOrganized, ev.Private
 			if ev.End.After(now) {
 				giveUp = ev.End
 			}
 		}
 	}
 
-	return s.joinPicked(ctx, owner, era, lang, pickSpec{meetingNo: meetingNo, password: password, event: event, title: title,
-		organizer: organizer, giveUp: giveUp})
+	ans, err := s.joinPicked(ctx, owner, era, lang, pickSpec{meetingNo: meetingNo, password: password, event: event, title: title,
+		organizer: organizer, private: private, giveUp: giveUp})
+	if errors.Is(err, errOwnerChanged) {
+		return failedAnswer(lang, "", larkmeetingwire.LarkMeetingJoinReasonJoinFailed, organizer), nil
+	}
+	return ans, err
 }
 
 // pickSpec is one meeting the owner asked the bot into: its number and password, the calendar event it is (its title,
@@ -301,7 +308,11 @@ type pickSpec struct {
 	event     larkmeetingwire.LarkCalendarEventID
 	title     string
 	organizer bool
+	private   bool
 	giveUp    time.Time
+	// recording is the id the join takes, chosen by the meetings layer (its hand-over asks again with the same one);
+	// "" makes one.
+	recording larkmeetingwire.LarkJoinRecordingID
 }
 
 // joinPicked joins the meeting p names for owner (as JoinByNumber and the meetings layer's join, meeting_provider.go, do): joined, waiting (a
@@ -311,6 +322,28 @@ func (s *Service) joinPicked(ctx context.Context, owner string, era int, lang i1
 	now := s.clock().UTC()
 	unlock := s.lockPick(meetingNo)
 	defer unlock()
+
+	// Asked again with the id it was given before (an answer the asker lost): that join, as it is now.
+	if p.recording != "" {
+		s.joins.mu.Lock()
+		w := s.joins.waiting[p.recording]
+		o, known := s.joins.outcomes[p.recording]
+		s.joins.mu.Unlock()
+		switch {
+		case w != nil:
+			return s.waitingAnswer(w, lang), nil
+		case known && o.state == larkmeetingwire.LarkMeetingJoinStateFailed:
+			return failedAnswer(lang, o.recording, o.reason, o.organizer), nil
+		case known:
+			return larkmeetingwire.LarkMeetingJoin{RecordingID: o.recording, State: o.state}, nil
+		case s.sessionByRecordingID(string(p.recording)) != nil:
+			return larkmeetingwire.LarkMeetingJoin{RecordingID: p.recording, State: larkmeetingwire.LarkMeetingJoinStateJoined}, nil
+		}
+	}
+	// Asked for an owner who is not the paired one any more: nothing is asked of Feishu.
+	if s.currentOwner() != owner || s.joinEra() != era {
+		return larkmeetingwire.LarkMeetingJoin{}, errOwnerChanged
+	}
 
 	// Already waiting for this meeting: the same wait (a password given now is used from the next try).
 	if w := s.waitingFor(meetingNo); w != nil {
@@ -323,7 +356,8 @@ func (s *Service) joinPicked(ctx context.Context, owner string, era int, lang i1
 		return s.waitingAnswer(w, lang), nil
 	}
 
-	recID, err := s.join(ctx, joinSpec{invite: larkmeetingwire.Invite{MeetingNo: meetingNo, Topic: title}, byOwner: true, password: password})
+	recID, err := s.join(ctx, joinSpec{invite: larkmeetingwire.Invite{MeetingNo: meetingNo, Topic: title}, byOwner: true, password: password,
+		recordingID: string(p.recording)})
 	if s.currentOwner() != owner || s.joinEra() != era {
 		// The owner changed or left while Feishu was asked (ForgetOwner): nothing is kept for them, and a meeting
 		// the bot got into for them is left at once. Asked again, it joins for whoever the owner is then.
@@ -355,8 +389,12 @@ func (s *Service) joinPicked(ctx context.Context, owner string, era int, lang i1
 	if reason != larkmeetingwire.LarkMeetingJoinReasonNotStarted {
 		return failedAnswer(lang, "", reason, organizer), nil
 	}
-	w := s.startWaiting(&keptJoin{Recording: newJoinRecordingID(), MeetingNo: meetingNo, Event: p.event, Title: title,
-		Organizer: organizer, Owner: owner, Since: now, GiveUpAt: p.giveUp, password: password}, era)
+	recording := p.recording
+	if recording == "" {
+		recording = newJoinRecordingID()
+	}
+	w := s.startWaiting(&keptJoin{Recording: recording, MeetingNo: meetingNo, Event: p.event, Title: title,
+		Organizer: organizer, Private: p.private, Owner: owner, Since: now, GiveUpAt: p.giveUp, password: password}, era)
 	if w == nil {
 		return failedAnswer(lang, "", larkmeetingwire.LarkMeetingJoinReasonJoinFailed, organizer), nil // the owner changed meanwhile
 	}
@@ -492,6 +530,9 @@ func joinAffordance(reason larkmeetingwire.LarkMeetingJoinReason) (retryable boo
 // errNoNumberJoin: the bot's client cannot join by number without an invite; a pick never falls back to the invite's
 // join, which would retry 121005 and drop the password.
 var errNoNumberJoin = errors.New("the bot's client cannot join a meeting by its number")
+
+// errOwnerChanged: a join was asked for an owner who is not the paired one any more; nothing was asked of Feishu.
+var errOwnerChanged = errors.New("the paired owner is not the one the join was asked for")
 
 // keepsWaiting reports whether a wait's try that failed with err is tried again: the meeting has still not started,
 // Feishu asked to slow down, or the failure may pass (the network). Anything Feishu refused for good ends it, and so
@@ -996,7 +1037,7 @@ func (s *Service) tellOwnerJoinFailed(ctx context.Context, w *keptJoin, reason l
 	lang := s.host.UserLang()
 	args := i18n.Args{"reason": reasonMessage(lang, reason, w.Organizer), "tail": strings.TrimPrefix(larkmeetingwire.MeetingNoTail(w.MeetingNo), "…")}
 	key := "hub-meeting_join.owner_failed_number"
-	if strings.TrimSpace(w.Title) != "" {
+	if strings.TrimSpace(w.Title) != "" && !w.Private { // a private event is named by its number, never its title
 		key, args["title"] = "hub-meeting_join.owner_failed", w.Title
 	}
 	sendCtx, cancel := context.WithTimeout(ctx, meetingCallTimeout)

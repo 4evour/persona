@@ -33,6 +33,9 @@ const (
 	codeMeetingsNotFound         = "not_found"
 	codeMeetingsCalendarFailed   = "calendar_failed"
 	codeMeetingsGrantUnavailable = "calendar_grant_unavailable"
+	codeMeetingsUnavailable      = "unavailable"
+	codeMeetingsChanged          = "booking_changed"
+	codeMeetingsLimit            = "limit_reached"
 	meetingsBodyLimit            = 16 << 10
 	meetingsRequestTimeout       = 45 * time.Second
 )
@@ -128,6 +131,12 @@ func writeMeetingsErr(w http.ResponseWriter, err error) {
 		writeErrCode(w, http.StatusNotFound, codeMeetingsNotFound, i18n.Err("hub-meetings.err_not_found"))
 	case errors.Is(err, meetingwire.ErrGrantUnavailable):
 		writeErrCode(w, http.StatusServiceUnavailable, codeMeetingsGrantUnavailable, i18n.Err("hub-meetings.err_grant_unavailable"))
+	case errors.Is(err, meetingwire.ErrNotReady), errors.Is(err, meetingwire.ErrAccountChanged):
+		writeErrCode(w, http.StatusServiceUnavailable, codeMeetingsUnavailable, i18n.Err("hub-meetings.err_unavailable"))
+	case errors.Is(err, meetingwire.ErrChanged):
+		writeErrCode(w, http.StatusConflict, codeMeetingsChanged, i18n.Err("hub-meetings.err_changed"))
+	case errors.Is(err, meetingwire.ErrLimit):
+		writeErrCode(w, http.StatusConflict, codeMeetingsLimit, i18n.Err("hub-meetings.err_limit"))
 	default:
 		writeErrCode(w, http.StatusBadGateway, codeMeetingsCalendarFailed, i18n.Err("hub-meetings.err_calendar"))
 	}
@@ -282,12 +291,18 @@ func (h *Manager) postMeetingsBooking(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, out)
 }
 
-// deleteMeetingsBooking is DELETE /api/v1/meetings/bookings/{id}.
+// deleteMeetingsBooking is DELETE /api/v1/meetings/bookings/{id}?repeat=once|series: repeat is what the client showed
+// the booking covers; a booking that is not that is refused (booking_changed), never cancelled wider than asked.
 func (h *Manager) deleteMeetingsBooking(w http.ResponseWriter, r *http.Request) {
 	if !h.meetingsCaller(w, r) {
 		return
 	}
-	out, err := h.meetings().Cancel(r.Context(), meetingwire.MeetingBookingID(strings.TrimSpace(r.PathValue("id"))))
+	expect := meetingwire.MeetingBookingRepeat(strings.TrimSpace(r.URL.Query().Get("repeat")))
+	if !expect.Valid() {
+		writeMeetingsErr(w, meetingwire.ErrBadInput)
+		return
+	}
+	out, err := h.meetings().Cancel(r.Context(), meetingwire.MeetingBookingID(strings.TrimSpace(r.PathValue("id"))), expect)
 	if err != nil {
 		writeMeetingsErr(w, err)
 		return

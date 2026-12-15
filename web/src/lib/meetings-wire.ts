@@ -80,8 +80,13 @@ export interface MeetingProviderStatus {
  * organizes it. in_progress: it has started and not ended. private: the event is private in the owner's calendar: its
  * title may show on the owner's own screens, never in a notification, widget or anything shared. repeating: it is one
  * occurrence of a repeating series, so it can be booked as the whole series. booking_id: the booking that covers it
- * (this occurrence or its series). overlaps: other bookings whose meeting overlaps this one in time (the assistant
- * can be in one meeting at a time per provider). Absent booleans are false; absent lists are empty.
+ * (this occurrence or its series). booking_repeat: what that booking covers (once or series): a client offers
+ * cancelling exactly that and sends it with the cancel. overlaps: other bookings whose meeting overlaps this one in
+ * time (the assistant is in one meeting at a time, at any provider); overlap_first: this meeting is the one the hub
+ * joins over those (it starts first; at the same start, it was booked first). join_state: where the assistant's join
+ * of this meeting is, when one was asked (waiting: it waits for the meeting to start; joined: it is in it); absent
+ * when none. A client says where the assistant is from join_state, never from in_progress. Absent booleans are false;
+ * absent lists are empty.
  */
 export interface MeetingOccurrence {
   provider: MeetingProviderID;
@@ -96,7 +101,10 @@ export interface MeetingOccurrence {
   private?: boolean;
   repeating?: boolean;
   booking_id?: MeetingBookingID;
+  booking_repeat?: MeetingBookingRepeat;
   overlaps?: MeetingBookingID[];
+  overlap_first?: boolean;
+  join_state?: MeetingJoinState;
 }
 
 /**
@@ -271,24 +279,30 @@ export interface MeetingBookingRequest {
 
 /**
  * The meeting a booking joins next. start and end as the calendar said when last read (end absent for a typed
- * meeting). join_id: present once the hub handed it to the join (from 5 minutes before it starts): GET
- * /api/v1/meetings/joins/{id} says whether the assistant waits for it, is in it or failed.
+ * meeting). join_id: present once the hub asked the provider to join it (from 5 minutes before it starts);
+ * join_state: where that join is as the hub last saw it: waiting, joined, or absent while the provider's answer is
+ * not in yet (a client says the join was asked for). GET /api/v1/meetings/joins/{id} says more.
  */
 export interface MeetingBookingOccurrence {
   event_id?: MeetingEventID;
   start: string;
   end?: string;
   join_id?: MeetingJoinID;
+  join_state?: MeetingJoinState;
 }
 
 /**
  * One booking. title: the calendar event's title (absent for a typed meeting); private as in MeetingOccurrence.
  * meeting_display: the meeting's number or address as the owner reads it. next: the meeting it joins next; absent
- * while a series has no occurrence ahead read yet. overlaps: other bookings whose next meeting overlaps this one's.
- * When booked meetings overlap, the one that starts first is joined (at the same start, the one booked first); the
- * other is skipped when its turn comes while the assistant still waits for or is in the first, and the owner is told
- * in the provider's chat. A once booking leaves the list when its meeting ends or its join failed or was cancelled; a
- * series booking when the series ends, is deleted or the owner leaves it.
+ * while a series has no occurrence ahead read yet. overlaps: other bookings whose next meeting overlaps this one's;
+ * overlap_first: this one is joined over them. The assistant is in one meeting at a time, at any provider. When
+ * booked meetings overlap, the one that starts first is joined (at the same start, the one booked first): a later one
+ * whose turn comes is skipped, and an earlier one booked later takes over a wait that has not started, never a
+ * meeting the assistant is in; the owner is told once in the provider's chat. A meeting right after another waits
+ * until the first lets the assistant go. passcode_unreadable: the passcode kept for it can no longer be read (the key
+ * that sealed it is gone): the hub does not join without it; booking it again with its passcode mends it. A once
+ * booking leaves the list when its meeting ends or its join failed or was cancelled; a series booking when the series
+ * ends, is deleted or the owner leaves it.
  */
 export interface MeetingBooking {
   id: MeetingBookingID;
@@ -301,11 +315,15 @@ export interface MeetingBooking {
   created_at: string;
   next?: MeetingBookingOccurrence;
   overlaps?: MeetingBookingID[];
+  overlap_first?: boolean;
+  passcode_unreadable?: boolean;
 }
 
 /**
- * GET /api/v1/meetings/bookings, and the answer of DELETE /api/v1/meetings/bookings/{id}: every booking of the owner,
- * by its next meeting's start (those without one last).
+ * GET /api/v1/meetings/bookings, and the answer of DELETE /api/v1/meetings/bookings/{id}?repeat=once|series: every
+ * booking of the owner, by its next meeting's start (those without one last). The cancel names what it expects to
+ * cancel (repeat, as the client shows it): a booking that is not that is refused (booking_changed), never cancelled
+ * wider than asked.
  */
 export interface MeetingBookings {
   bookings: MeetingBooking[];
@@ -326,11 +344,14 @@ export interface MeetingBookingSkip {
  * not repeat, skip on a once booking, or a body that is not JSON; forbidden (403): not one of the owner's own
  * signed-in devices; meetings_off (409): no provider can join meetings on this hub now; not_found (404): no such
  * join, booking or calendar event (any more); calendar_failed (502): a calendar could not be read;
- * calendar_grant_unavailable (503): the authorization is not offered here. A client hides the meetings option on
- * forbidden and meetings_off. An unknown code reads as a failure of the request.
+ * calendar_grant_unavailable (503): the authorization is not offered here; unavailable (503): the hub cannot read or
+ * keep the bookings now, or the provider's account is changing: nothing was changed, try again; booking_changed
+ * (409): the booking is not what the request expected (a cancel's repeat); limit_reached (409): too many bookings, or
+ * skipped meetings of one series, are kept. A client hides the meetings option on forbidden and meetings_off. An
+ * unknown code reads as a failure of the request.
  */
-export type MeetingsErrorCode = "invalid_request" | "forbidden" | "meetings_off" | "not_found" | "calendar_failed" | "calendar_grant_unavailable";
-export const MEETINGS_ERROR_CODES: readonly MeetingsErrorCode[] = ["invalid_request", "forbidden", "meetings_off", "not_found", "calendar_failed", "calendar_grant_unavailable"];
+export type MeetingsErrorCode = "invalid_request" | "forbidden" | "meetings_off" | "not_found" | "calendar_failed" | "calendar_grant_unavailable" | "unavailable" | "booking_changed" | "limit_reached";
+export const MEETINGS_ERROR_CODES: readonly MeetingsErrorCode[] = ["invalid_request", "forbidden", "meetings_off", "not_found", "calendar_failed", "calendar_grant_unavailable", "unavailable", "booking_changed", "limit_reached"];
 
 /** A MeetingsErrorCode this app does not know, kept as it came. */
 export interface UnknownMeetingsErrorCode {

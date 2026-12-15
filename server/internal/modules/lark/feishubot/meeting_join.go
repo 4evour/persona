@@ -125,33 +125,38 @@ func (c *Client) CalendarMeetingsAsUser(ctx context.Context, userToken, calendar
 	return calendarMeetings(out.Items, calendarID), nil
 }
 
-// calendarSeriesPage is how many occurrences one instances call asks for (the next one of a series is all a booking
-// needs; a page this long also covers the occurrences it skipped).
+// calendarSeriesPage is how many occurrences one instances call asks for.
 const calendarSeriesPage = 50
 
-// CalendarSeriesAsUser lists the occurrences of the repeating event series in calendarID (the user's primary
-// calendar) that overlap from..to (GET /open-apis/calendar/v4/calendars/:calendar_id/events/:event_id/instances, a
-// window under 2 years, the first page), asked with the user's access token, its exceptions (an occurrence moved or
-// changed on its own) as they are now. Scope as CalendarMeetingsAsUser's. All-day and cancelled occurrences are left
-// out. A series that was deleted or that the user left answers Feishu's error (193001 event not found, 193002 no
+// CalendarSeriesAsUser lists one page of the occurrences of the repeating event series in calendarID (the user's
+// primary calendar) that overlap from..to (GET /open-apis/calendar/v4/calendars/:calendar_id/events/:event_id/instances,
+// a window under 2 years), from pageToken ("" for the first), and the token of the next page ("" on the last), asked
+// with the user's access token, its exceptions (an occurrence moved or changed on its own) as they are now. Scope as
+// CalendarMeetingsAsUser's. All-day and cancelled occurrences are left out, so a page may hold none while later pages
+// do. A series that was deleted or that the user left answers Feishu's error (193001 event not found, 193002 no
 // permission, 193003 event deleted).
-func (c *Client) CalendarSeriesAsUser(ctx context.Context, userToken, calendarID string, series larkmeetingwire.LarkCalendarSeriesID, from, to time.Time) ([]larkmeetingwire.CalendarMeeting, error) {
+func (c *Client) CalendarSeriesAsUser(ctx context.Context, userToken, calendarID string, series larkmeetingwire.LarkCalendarSeriesID, from, to time.Time, pageToken string) ([]larkmeetingwire.CalendarMeeting, string, error) {
 	calendarID = strings.TrimSpace(calendarID)
 	id := strings.TrimSpace(string(series))
 	if calendarID == "" || id == "" {
-		return nil, errors.New("feishu calendar instances: calendar_id and event_id are required")
+		return nil, "", errors.New("feishu calendar instances: calendar_id and event_id are required")
 	}
 	q := url.Values{
 		"start_time": {strconv.FormatInt(from.Unix(), 10)},
 		"end_time":   {strconv.FormatInt(to.Unix(), 10)},
 		"page_size":  {strconv.Itoa(calendarSeriesPage)},
 	}
+	if t := strings.TrimSpace(pageToken); t != "" {
+		q.Set("page_token", t)
+	}
 	path := "/open-apis/calendar/v4/calendars/" + url.PathEscape(calendarID) + "/events/" + url.PathEscape(id) + "/instances?" + q.Encode()
 	var out struct {
-		Items []calendarInstance `json:"items"`
+		Items     []calendarInstance `json:"items"`
+		HasMore   bool               `json:"has_more"`
+		PageToken string             `json:"page_token"`
 	}
 	if err := c.callAsUser(ctx, userToken, "calendar instances", http.MethodGet, path, nil, &out); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	meetings := calendarMeetings(out.Items, calendarID)
 	for i := range meetings {
@@ -159,7 +164,37 @@ func (c *Client) CalendarSeriesAsUser(ctx context.Context, userToken, calendarID
 			meetings[i].Series = larkmeetingwire.LarkCalendarSeriesID(id) // asked by the series: every one is of it
 		}
 	}
-	return meetings, nil
+	next := ""
+	if out.HasMore {
+		next = strings.TrimSpace(out.PageToken)
+	}
+	return meetings, next, nil
+}
+
+// CalendarEventAsUser reads one event (or one occurrence of a repeating event) of calendarID (the user's primary
+// calendar) by its id, wherever it is now (GET /open-apis/calendar/v4/calendars/:calendar_id/events/:event_id), asked
+// with the user's access token. false: it was cancelled, or it is not a timed event any more. Feishu's errors for one
+// deleted or no longer the user's are answered as they are (193001, 193002, 193003).
+func (c *Client) CalendarEventAsUser(ctx context.Context, userToken, calendarID, eventID string) (larkmeetingwire.CalendarMeeting, bool, error) {
+	calendarID, eventID = strings.TrimSpace(calendarID), strings.TrimSpace(eventID)
+	if calendarID == "" || eventID == "" {
+		return larkmeetingwire.CalendarMeeting{}, false, errors.New("feishu calendar event: calendar_id and event_id are required")
+	}
+	path := "/open-apis/calendar/v4/calendars/" + url.PathEscape(calendarID) + "/events/" + url.PathEscape(eventID) + "?user_id_type=open_id"
+	var out struct {
+		Event calendarInstance `json:"event"`
+	}
+	if err := c.callAsUser(ctx, userToken, "calendar event", http.MethodGet, path, nil, &out); err != nil {
+		return larkmeetingwire.CalendarMeeting{}, false, err
+	}
+	if strings.TrimSpace(out.Event.EventID) == "" {
+		out.Event.EventID = eventID
+	}
+	meetings := calendarMeetings([]calendarInstance{out.Event}, calendarID)
+	if len(meetings) == 0 {
+		return larkmeetingwire.CalendarMeeting{}, false, nil
+	}
+	return meetings[0], true, nil
 }
 
 // calendarInstance is one occurrence as the calendar view and a series' instances give it.

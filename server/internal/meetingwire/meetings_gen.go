@@ -75,23 +75,30 @@ type MeetingProviderStatus struct {
 // someone else organizes it. in_progress: it has started and not ended. private: the event is private in the owner's
 // calendar: its title may show on the owner's own screens, never in a notification, widget or anything shared.
 // repeating: it is one occurrence of a repeating series, so it can be booked as the whole series. booking_id: the
-// booking that covers it (this occurrence or its series). overlaps: other bookings whose meeting overlaps this one in
-// time (the assistant can be in one meeting at a time per provider). Absent booleans are false; absent lists are
-// empty.
+// booking that covers it (this occurrence or its series). booking_repeat: what that booking covers (once or series):
+// a client offers cancelling exactly that and sends it with the cancel. overlaps: other bookings whose meeting
+// overlaps this one in time (the assistant is in one meeting at a time, at any provider); overlap_first: this meeting
+// is the one the hub joins over those (it starts first; at the same start, it was booked first). join_state: where
+// the assistant's join of this meeting is, when one was asked (waiting: it waits for the meeting to start; joined: it
+// is in it); absent when none. A client says where the assistant is from join_state, never from in_progress. Absent
+// booleans are false; absent lists are empty.
 type MeetingOccurrence struct {
-	Provider       MeetingProviderID  `json:"provider"`
-	EventID        MeetingEventID     `json:"event_id"`
-	Title          string             `json:"title"`
-	Start          time.Time          `json:"start"`
-	End            time.Time          `json:"end"`
-	MeetingDisplay string             `json:"meeting_display,omitempty"`
-	IsOrganizer    bool               `json:"is_organizer,omitempty"`
-	OrganizerName  string             `json:"organizer_name,omitempty"`
-	InProgress     bool               `json:"in_progress,omitempty"`
-	Private        bool               `json:"private,omitempty"`
-	Repeating      bool               `json:"repeating,omitempty"`
-	BookingID      MeetingBookingID   `json:"booking_id,omitempty"`
-	Overlaps       []MeetingBookingID `json:"overlaps,omitempty"`
+	Provider       MeetingProviderID    `json:"provider"`
+	EventID        MeetingEventID       `json:"event_id"`
+	Title          string               `json:"title"`
+	Start          time.Time            `json:"start"`
+	End            time.Time            `json:"end"`
+	MeetingDisplay string               `json:"meeting_display,omitempty"`
+	IsOrganizer    bool                 `json:"is_organizer,omitempty"`
+	OrganizerName  string               `json:"organizer_name,omitempty"`
+	InProgress     bool                 `json:"in_progress,omitempty"`
+	Private        bool                 `json:"private,omitempty"`
+	Repeating      bool                 `json:"repeating,omitempty"`
+	BookingID      MeetingBookingID     `json:"booking_id,omitempty"`
+	BookingRepeat  MeetingBookingRepeat `json:"booking_repeat,omitempty"`
+	Overlaps       []MeetingBookingID   `json:"overlaps,omitempty"`
+	OverlapFirst   bool                 `json:"overlap_first,omitempty"`
+	JoinState      MeetingJoinState     `json:"join_state,omitempty"`
 }
 
 // MeetingsUpcoming: GET /api/v1/meetings/upcoming?days=&from=: the owner's online meetings at every provider whose
@@ -258,37 +265,47 @@ type MeetingBookingRequest struct {
 }
 
 // MeetingBookingOccurrence: the meeting a booking joins next. start and end as the calendar said when last read (end
-// absent for a typed meeting). join_id: present once the hub handed it to the join (from 5 minutes before it starts):
-// GET /api/v1/meetings/joins/{id} says whether the assistant waits for it, is in it or failed.
+// absent for a typed meeting). join_id: present once the hub asked the provider to join it (from 5 minutes before it
+// starts); join_state: where that join is as the hub last saw it: waiting, joined, or absent while the provider's
+// answer is not in yet (a client says the join was asked for). GET /api/v1/meetings/joins/{id} says more.
 type MeetingBookingOccurrence struct {
-	EventID MeetingEventID `json:"event_id,omitempty"`
-	Start   time.Time      `json:"start"`
-	End     time.Time      `json:"end,omitzero"`
-	JoinID  MeetingJoinID  `json:"join_id,omitempty"`
+	EventID   MeetingEventID   `json:"event_id,omitempty"`
+	Start     time.Time        `json:"start"`
+	End       time.Time        `json:"end,omitzero"`
+	JoinID    MeetingJoinID    `json:"join_id,omitempty"`
+	JoinState MeetingJoinState `json:"join_state,omitempty"`
 }
 
 // MeetingBooking: one booking. title: the calendar event's title (absent for a typed meeting); private as in
 // MeetingOccurrence. meeting_display: the meeting's number or address as the owner reads it. next: the meeting it
 // joins next; absent while a series has no occurrence ahead read yet. overlaps: other bookings whose next meeting
-// overlaps this one's. When booked meetings overlap, the one that starts first is joined (at the same start, the one
-// booked first); the other is skipped when its turn comes while the assistant still waits for or is in the first, and
-// the owner is told in the provider's chat. A once booking leaves the list when its meeting ends or its join failed
-// or was cancelled; a series booking when the series ends, is deleted or the owner leaves it.
+// overlaps this one's; overlap_first: this one is joined over them. The assistant is in one meeting at a time, at any
+// provider. When booked meetings overlap, the one that starts first is joined (at the same start, the one booked
+// first): a later one whose turn comes is skipped, and an earlier one booked later takes over a wait that has not
+// started, never a meeting the assistant is in; the owner is told once in the provider's chat. A meeting right after
+// another waits until the first lets the assistant go. passcode_unreadable: the passcode kept for it can no longer be
+// read (the key that sealed it is gone): the hub does not join without it; booking it again with its passcode mends
+// it. A once booking leaves the list when its meeting ends or its join failed or was cancelled; a series booking when
+// the series ends, is deleted or the owner leaves it.
 type MeetingBooking struct {
-	ID             MeetingBookingID          `json:"id"`
-	Provider       MeetingProviderID         `json:"provider"`
-	Repeat         MeetingBookingRepeat      `json:"repeat"`
-	Source         MeetingBookingSource      `json:"source"`
-	Title          string                    `json:"title,omitempty"`
-	Private        bool                      `json:"private,omitempty"`
-	MeetingDisplay string                    `json:"meeting_display,omitempty"`
-	CreatedAt      time.Time                 `json:"created_at"`
-	Next           *MeetingBookingOccurrence `json:"next,omitempty"`
-	Overlaps       []MeetingBookingID        `json:"overlaps,omitempty"`
+	ID                 MeetingBookingID          `json:"id"`
+	Provider           MeetingProviderID         `json:"provider"`
+	Repeat             MeetingBookingRepeat      `json:"repeat"`
+	Source             MeetingBookingSource      `json:"source"`
+	Title              string                    `json:"title,omitempty"`
+	Private            bool                      `json:"private,omitempty"`
+	MeetingDisplay     string                    `json:"meeting_display,omitempty"`
+	CreatedAt          time.Time                 `json:"created_at"`
+	Next               *MeetingBookingOccurrence `json:"next,omitempty"`
+	Overlaps           []MeetingBookingID        `json:"overlaps,omitempty"`
+	OverlapFirst       bool                      `json:"overlap_first,omitempty"`
+	PasscodeUnreadable bool                      `json:"passcode_unreadable,omitempty"`
 }
 
-// MeetingBookings: GET /api/v1/meetings/bookings, and the answer of DELETE /api/v1/meetings/bookings/{id}: every
-// booking of the owner, by its next meeting's start (those without one last).
+// MeetingBookings: GET /api/v1/meetings/bookings, and the answer of DELETE
+// /api/v1/meetings/bookings/{id}?repeat=once|series: every booking of the owner, by its next meeting's start (those
+// without one last). The cancel names what it expects to cancel (repeat, as the client shows it): a booking that is
+// not that is refused (booking_changed), never cancelled wider than asked.
 type MeetingBookings struct {
 	Bookings []MeetingBooking `json:"bookings"`
 }
@@ -305,8 +322,11 @@ type MeetingBookingSkip struct {
 // for an event that does not repeat, skip on a once booking, or a body that is not JSON; forbidden (403): not one of
 // the owner's own signed-in devices; meetings_off (409): no provider can join meetings on this hub now; not_found
 // (404): no such join, booking or calendar event (any more); calendar_failed (502): a calendar could not be read;
-// calendar_grant_unavailable (503): the authorization is not offered here. A client hides the meetings option on
-// forbidden and meetings_off. An unknown code reads as a failure of the request.
+// calendar_grant_unavailable (503): the authorization is not offered here; unavailable (503): the hub cannot read or
+// keep the bookings now, or the provider's account is changing: nothing was changed, try again; booking_changed
+// (409): the booking is not what the request expected (a cancel's repeat); limit_reached (409): too many bookings, or
+// skipped meetings of one series, are kept. A client hides the meetings option on forbidden and meetings_off. An
+// unknown code reads as a failure of the request.
 // A value this side does not know keeps its raw string and is not Valid.
 type MeetingsErrorCode string
 
@@ -317,15 +337,18 @@ const (
 	MeetingsErrorCodeNotFound                 MeetingsErrorCode = "not_found"
 	MeetingsErrorCodeCalendarFailed           MeetingsErrorCode = "calendar_failed"
 	MeetingsErrorCodeCalendarGrantUnavailable MeetingsErrorCode = "calendar_grant_unavailable"
+	MeetingsErrorCodeUnavailable              MeetingsErrorCode = "unavailable"
+	MeetingsErrorCodeBookingChanged           MeetingsErrorCode = "booking_changed"
+	MeetingsErrorCodeLimitReached             MeetingsErrorCode = "limit_reached"
 )
 
 // MeetingsErrorCodes are the values of MeetingsErrorCode, in order.
-var MeetingsErrorCodes = []MeetingsErrorCode{MeetingsErrorCodeInvalidRequest, MeetingsErrorCodeForbidden, MeetingsErrorCodeMeetingsOff, MeetingsErrorCodeNotFound, MeetingsErrorCodeCalendarFailed, MeetingsErrorCodeCalendarGrantUnavailable}
+var MeetingsErrorCodes = []MeetingsErrorCode{MeetingsErrorCodeInvalidRequest, MeetingsErrorCodeForbidden, MeetingsErrorCodeMeetingsOff, MeetingsErrorCodeNotFound, MeetingsErrorCodeCalendarFailed, MeetingsErrorCodeCalendarGrantUnavailable, MeetingsErrorCodeUnavailable, MeetingsErrorCodeBookingChanged, MeetingsErrorCodeLimitReached}
 
 // Valid reports whether v is one of MeetingsErrorCodes.
 func (v MeetingsErrorCode) Valid() bool {
 	switch v {
-	case MeetingsErrorCodeInvalidRequest, MeetingsErrorCodeForbidden, MeetingsErrorCodeMeetingsOff, MeetingsErrorCodeNotFound, MeetingsErrorCodeCalendarFailed, MeetingsErrorCodeCalendarGrantUnavailable:
+	case MeetingsErrorCodeInvalidRequest, MeetingsErrorCodeForbidden, MeetingsErrorCodeMeetingsOff, MeetingsErrorCodeNotFound, MeetingsErrorCodeCalendarFailed, MeetingsErrorCodeCalendarGrantUnavailable, MeetingsErrorCodeUnavailable, MeetingsErrorCodeBookingChanged, MeetingsErrorCodeLimitReached:
 		return true
 	}
 	return false

@@ -2,6 +2,8 @@ package meetingbot
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"strings"
 	"time"
@@ -14,11 +16,27 @@ import (
 // The Feishu meeting provider (docs/protocol/protocol.md "Meetings: joining and booking ahead"): the meetings layer
 // (internal/meetings) reaches the bot's meetings and the owner's Feishu calendar only through meetingwire.Provider,
 // which this fills over the join the owner's pick uses (joinPicked: its waits, refusals, passwords and the failure
-// told in the bot's chat) and the calendar reads (the calendar view, and a series' instances). What is Feishu's stays
-// here: bots/join's codes and their words, the calendar grant, the 9-digit meeting number and its links, the password.
+// told in the bot's chat) and the calendar reads (the calendar view, one event by its id, and a series' instances).
+// What is Feishu's stays here: bots/join's codes and their words, the calendar grant, the 9-digit meeting number and
+// its links, the password.
+//
+//   - Every call names the account (the paired owner's open id) it expects: another owner by then answers
+//     meetingwire.ErrAccountChanged, and nothing is read, joined or told.
+//   - Until Start has restored the waits and the meetings the bot was in before a restart, and while the bot's settings
+//     cannot be read, the provider cannot tell (Binding unknown, Holds unknown): the meetings layer decides nothing.
+//   - A join the meetings layer hands over carries its id (the recording id): asked again with it, the same join answers.
 
 // FeishuProvider is the provider's id.
 const FeishuProvider meetingwire.MeetingProviderID = "feishu"
+
+// seriesPages is the most instance pages one series read asks before it says it could not tell.
+const seriesPages = 10
+
+// meetingsSettingsHost is a host that says whether the bot's settings were read (extmgr larkMeetingHost): until then
+// joining is neither on nor off.
+type meetingsSettingsHost interface {
+	MeetingsSettingsKnown() bool
+}
 
 // MeetingProvider is the service as a meeting provider (botport.MeetingService).
 func (s *Service) MeetingProvider() meetingwire.Provider {
@@ -34,21 +52,58 @@ var _ meetingwire.Provider = feishuProvider{}
 
 func (p feishuProvider) ID() meetingwire.MeetingProviderID { return FeishuProvider }
 
-// Owner is the paired owner's open id while the bot can join meetings here (on false: it cannot, and the bookings go;
-// an empty owner while on is one not known yet).
-func (p feishuProvider) Owner() (string, bool) {
-	if !p.s.joinsOn() {
-		return "", false
+// Binding is the paired owner while the bot can join meetings here; unknown while its settings cannot be read, while
+// Start restores, or while the bot is paired but not connected yet.
+func (p feishuProvider) Binding() meetingwire.Binding {
+	s := p.s
+	if k, ok := s.host.(meetingsSettingsHost); ok && !k.MeetingsSettingsKnown() {
+		return meetingwire.Binding{State: meetingwire.BindingUnknown}
 	}
-	return p.s.currentOwner(), true
+	if !s.restored.Load() {
+		return meetingwire.Binding{State: meetingwire.BindingUnknown}
+	}
+	if !s.joinsOn() {
+		return meetingwire.Binding{State: meetingwire.BindingOff}
+	}
+	owner := s.currentOwner()
+	if owner == "" {
+		return meetingwire.Binding{State: meetingwire.BindingUnknown} // paired, the bot not connected yet
+	}
+	return meetingwire.Binding{State: meetingwire.BindingReady, Account: owner}
 }
 
-// Calendar reads the owner's Feishu calendar view from..to.
-func (p feishuProvider) Calendar(ctx context.Context, from, to time.Time) (meetingwire.CalendarRead, error) {
+// expect answers ErrOff when the bot cannot join meetings, ErrAccountChanged when the paired owner is not account.
+func (p feishuProvider) expect(account string) error {
+	if !p.s.joinsOn() {
+		return meetingwire.ErrOff
+	}
+	if account == "" || p.s.currentOwner() != account {
+		return meetingwire.ErrAccountChanged
+	}
+	return nil
+}
+
+// access is the owner's calendar access for account.
+func (p feishuProvider) access(ctx context.Context, account string) (ownerCalendarAccess, larkmeetingwire.LarkUpcomingMeetings, bool, error) {
+	if err := p.expect(account); err != nil {
+		return ownerCalendarAccess{}, larkmeetingwire.LarkUpcomingMeetings{}, false, err
+	}
 	acc, none, ready, err := p.s.calendarAccess(ctx)
 	if errors.Is(err, larkmeetingwire.ErrJoinOff) {
-		return meetingwire.CalendarRead{}, meetingwire.ErrOff
+		return acc, none, false, meetingwire.ErrOff
 	}
+	if err != nil {
+		return acc, none, false, err
+	}
+	if ready && acc.owner != account {
+		return acc, none, false, meetingwire.ErrAccountChanged
+	}
+	return acc, none, ready, nil
+}
+
+// Calendar reads account's Feishu calendar view from..to.
+func (p feishuProvider) Calendar(ctx context.Context, account string, from, to time.Time) (meetingwire.CalendarRead, error) {
+	acc, none, ready, err := p.access(ctx, account)
 	if err != nil {
 		return meetingwire.CalendarRead{}, err
 	}
@@ -93,23 +148,30 @@ func calendarState(up larkmeetingwire.LarkUpcomingMeetings) meetingwire.Calendar
 func occurrences(meetings []larkmeetingwire.CalendarMeeting) []meetingwire.Occurrence {
 	out := make([]meetingwire.Occurrence, 0, len(meetings))
 	for _, m := range meetings {
-		if !m.FeishuVideo {
-			continue
+		if o, ok := occurrenceOf(m); ok {
+			out = append(out, o)
 		}
-		// The number is the meeting link's last 9 digits (unverified against a live calendar: MeetingNoFromURL).
-		no, ok := larkmeetingwire.MeetingNoFromURL(m.MeetingURL)
-		if !ok {
-			continue
-		}
-		o := meetingwire.Occurrence{Event: meetingwire.MeetingEventID(m.Event), Series: meetingwire.MeetingSeriesID(m.Series),
-			Title: m.Title, Start: m.Start, End: m.End, Meeting: no, Display: groupDigits(no), IsOrganizer: m.OwnOrganized,
-			Private: m.Private, Declined: m.Declined}
-		if !m.OwnOrganized {
-			o.OrganizerName = m.OrganizerName
-		}
-		out = append(out, o)
 	}
 	return out
+}
+
+// occurrenceOf is m as a provider's occurrence: false when it is no Feishu video meeting with a number.
+func occurrenceOf(m larkmeetingwire.CalendarMeeting) (meetingwire.Occurrence, bool) {
+	if !m.FeishuVideo {
+		return meetingwire.Occurrence{}, false
+	}
+	// The number is the meeting link's last 9 digits (unverified against a live calendar: MeetingNoFromURL).
+	no, ok := larkmeetingwire.MeetingNoFromURL(m.MeetingURL)
+	if !ok {
+		return meetingwire.Occurrence{}, false
+	}
+	o := meetingwire.Occurrence{Event: meetingwire.MeetingEventID(m.Event), Series: meetingwire.MeetingSeriesID(m.Series),
+		Title: m.Title, Start: m.Start, End: m.End, Meeting: no, Display: groupDigits(no), IsOrganizer: m.OwnOrganized,
+		Private: m.Private, Declined: m.Declined}
+	if !m.OwnOrganized {
+		o.OrganizerName = m.OrganizerName
+	}
+	return o, true
 }
 
 // groupDigits is a meeting number as Feishu writes it: digits in threes.
@@ -124,20 +186,28 @@ func groupDigits(no string) string {
 	return b.String()
 }
 
-// Series reads a repeating event's occurrences from..to (its instances). meetingwire.ErrSeriesGone: Feishu says it is
-// not found (193001), not the owner's to read (193002: they left it) or deleted (193003).
-func (p feishuProvider) Series(ctx context.Context, series meetingwire.MeetingSeriesID, from, to time.Time) ([]meetingwire.Occurrence, error) {
-	acc, _, ready, err := p.s.calendarAccess(ctx)
-	if errors.Is(err, larkmeetingwire.ErrJoinOff) {
-		return nil, meetingwire.ErrOff
+// goneCode reports whether Feishu said an event or series is not (or no longer) the owner's: not found (193001), not
+// theirs to read (193002: they left it) or deleted (193003).
+func goneCode(err error) bool {
+	switch botcard.ErrorCode(err) {
+	case 193001, 193002, 193003:
+		return true
 	}
+	return false
+}
+
+// Event reads one occurrence of account's calendar by its id, wherever it is now: gone when Feishu says it was
+// cancelled, deleted or is not the owner's, or when it is no Feishu video meeting any more.
+func (p feishuProvider) Event(ctx context.Context, account string, id meetingwire.MeetingEventID) (meetingwire.Occurrence, meetingwire.EventState, error) {
+	acc, _, ready, err := p.access(ctx, account)
 	if err != nil {
-		return nil, err
+		return meetingwire.Occurrence{}, "", err
 	}
 	if !ready {
-		return nil, errCalendarScope
+		return meetingwire.Occurrence{}, "", errCalendarScope
 	}
-	var meetings []larkmeetingwire.CalendarMeeting
+	var m larkmeetingwire.CalendarMeeting
+	found := false
 	err = acc.readAs(ctx, func(token string) error {
 		calendar, cerr := p.s.primaryCalendar(ctx, acc.cc, acc.owner, token)
 		if cerr != nil {
@@ -146,17 +216,92 @@ func (p feishuProvider) Series(ctx context.Context, series meetingwire.MeetingSe
 		callCtx, cancel := context.WithTimeout(ctx, meetingCallTimeout)
 		defer cancel()
 		var rerr error
-		meetings, rerr = acc.cc.CalendarSeriesAsUser(callCtx, token, calendar, larkmeetingwire.LarkCalendarSeriesID(series), from, to)
+		m, found, rerr = acc.cc.CalendarEventAsUser(callCtx, token, calendar, string(id))
 		return rerr
 	})
+	if goneCode(err) {
+		return meetingwire.Occurrence{}, meetingwire.EventGone, nil
+	}
 	if err != nil {
-		switch botcard.ErrorCode(err) {
-		case 193001, 193002, 193003:
-			return nil, meetingwire.ErrSeriesGone
+		return meetingwire.Occurrence{}, "", err
+	}
+	if !found {
+		return meetingwire.Occurrence{}, meetingwire.EventGone, nil
+	}
+	if m.Series == "" {
+		m.Series = larkmeetingwire.LarkCalendarSeriesID(seriesOf(string(m.Event)))
+	}
+	o, ok := occurrenceOf(m)
+	if !ok {
+		return meetingwire.Occurrence{}, meetingwire.EventGone, nil
+	}
+	return o, meetingwire.EventFound, nil
+}
+
+// seriesOf is the repeating event an occurrence id names ("" for one that does not repeat): Feishu names an occurrence
+// "<uid>_<original start>" and the event itself "<uid>_0" (feishubot's seriesOf reads the calendar view's).
+func seriesOf(eventID string) string {
+	i := strings.LastIndexByte(eventID, '_')
+	if i <= 0 || i == len(eventID)-1 {
+		return ""
+	}
+	suffix := eventID[i+1:]
+	for _, r := range suffix {
+		if r < '0' || r > '9' {
+			return ""
 		}
+	}
+	if strings.TrimLeft(suffix, "0") == "" || len(suffix) < 9 {
+		return ""
+	}
+	return eventID[:i] + "_0"
+}
+
+// Series reads a repeating event's occurrences from..to (its instances), page after page until one ahead of from is
+// found or the last page is read. meetingwire.ErrSeriesGone: Feishu says it is not found, not the owner's (they left
+// it) or deleted; meetingwire.ErrIncomplete: seriesPages pages held none ahead and there are more.
+func (p feishuProvider) Series(ctx context.Context, account string, series meetingwire.MeetingSeriesID, from, to time.Time) ([]meetingwire.Occurrence, error) {
+	acc, _, ready, err := p.access(ctx, account)
+	if err != nil {
 		return nil, err
 	}
-	return occurrences(meetings), nil
+	if !ready {
+		return nil, errCalendarScope
+	}
+	ahead := p.s.clock().UTC()
+	var out []meetingwire.Occurrence
+	page := ""
+	for range seriesPages {
+		var meetings []larkmeetingwire.CalendarMeeting
+		var next string
+		err = acc.readAs(ctx, func(token string) error {
+			calendar, cerr := p.s.primaryCalendar(ctx, acc.cc, acc.owner, token)
+			if cerr != nil {
+				return cerr
+			}
+			callCtx, cancel := context.WithTimeout(ctx, meetingCallTimeout)
+			defer cancel()
+			var rerr error
+			meetings, next, rerr = acc.cc.CalendarSeriesAsUser(callCtx, token, calendar, larkmeetingwire.LarkCalendarSeriesID(series), from, to, page)
+			return rerr
+		})
+		if goneCode(err) {
+			return nil, meetingwire.ErrSeriesGone
+		}
+		if err != nil {
+			return nil, err
+		}
+		found := false
+		for _, o := range occurrences(meetings) {
+			out = append(out, o)
+			found = found || o.End.After(ahead)
+		}
+		if found || next == "" {
+			return out, nil
+		}
+		page = next
+	}
+	return nil, meetingwire.ErrIncomplete
 }
 
 // AskCalendarGrant starts (or joins) the owner's one-tap authorization of their calendar.
@@ -190,12 +335,13 @@ func (p feishuProvider) CheckPasscode(passcode string) error {
 	return nil
 }
 
-// Join joins the meeting as the owner's pick does: at once, or a wait until order.GiveUp (2 hours for a typed number).
-// A background join that fails is told to the owner in the bot's chat.
+// Join joins the meeting as the owner's pick does, for order.Account only: at once, or a wait until order.GiveUp (2
+// hours for a typed number). order.JoinID is the recording id it takes (asked again with it, the same join answers). A
+// background join that fails is told to the owner in the bot's chat, by the meeting's number when it is private.
 func (p feishuProvider) Join(ctx context.Context, order meetingwire.JoinOrder) (meetingwire.MeetingJoin, error) {
 	s := p.s
-	if !s.joinsOn() {
-		return meetingwire.MeetingJoin{}, meetingwire.ErrOff
+	if err := p.expect(order.Account); err != nil {
+		return meetingwire.MeetingJoin{}, err
 	}
 	no, ok := larkmeetingwire.ParseMeetingNo(order.Meeting)
 	if !ok {
@@ -205,10 +351,6 @@ func (p feishuProvider) Join(ctx context.Context, order meetingwire.JoinOrder) (
 	if p.CheckPasscode(password) != nil {
 		return meetingwire.MeetingJoin{}, meetingwire.ErrBadInput
 	}
-	owner := s.currentOwner()
-	if owner == "" {
-		return meetingwire.MeetingJoin{}, meetingwire.ErrOff
-	}
 	s.loadWaiting(ctx)
 	era := s.joinEra()
 	lang := s.lang(ctx)
@@ -216,18 +358,21 @@ func (p feishuProvider) Join(ctx context.Context, order meetingwire.JoinOrder) (
 	if now := s.clock().UTC(); !giveUp.After(now) {
 		giveUp = now.Add(typedNumberWait)
 	}
-	ans, err := s.joinPicked(ctx, owner, era, lang, pickSpec{meetingNo: no, password: password,
-		event: larkmeetingwire.LarkCalendarEventID(order.Event), title: order.Title, organizer: order.Organizer, giveUp: giveUp})
-	if errors.Is(err, larkmeetingwire.ErrJoinOff) {
+	ans, err := s.joinPicked(ctx, order.Account, era, lang, pickSpec{meetingNo: no, password: password,
+		event: larkmeetingwire.LarkCalendarEventID(order.Event), title: order.Title, organizer: order.Organizer,
+		private: order.Private, giveUp: giveUp, recording: larkmeetingwire.LarkJoinRecordingID(order.JoinID)})
+	switch {
+	case errors.Is(err, errOwnerChanged):
+		return meetingwire.MeetingJoin{}, meetingwire.ErrAccountChanged
+	case errors.Is(err, larkmeetingwire.ErrJoinOff):
 		return meetingwire.MeetingJoin{}, meetingwire.ErrOff
-	}
-	if err != nil {
+	case err != nil:
 		return meetingwire.MeetingJoin{}, err
 	}
 	if order.Background && ans.State == larkmeetingwire.LarkMeetingJoinStateFailed {
 		// Nobody is looking at a page: the owner is told as a wait's failure is.
 		s.tellOwnerJoinFailed(context.WithoutCancel(ctx), &keptJoin{Recording: newJoinRecordingID(), MeetingNo: no,
-			Title: order.Title, Organizer: order.Organizer, Owner: owner}, ans.Reason)
+			Title: order.Title, Organizer: order.Organizer, Private: order.Private, Owner: order.Account}, ans.Reason)
 	}
 	return meetingJoin(ans), nil
 }
@@ -263,25 +408,40 @@ func (p feishuProvider) StopJoin(ctx context.Context, id meetingwire.MeetingJoin
 	return p.s.stopWaitingJoin(ctx, string(id))
 }
 
-// Holds reports whether the bot still waits for, or is in, the meeting of join id.
-func (p feishuProvider) Holds(id meetingwire.MeetingJoinID) bool {
+// Holds says whether the bot still waits for, or is in, the meeting of join id; unknown until Start restored the waits
+// and the meetings the bot was in before a restart.
+func (p feishuProvider) Holds(_ context.Context, id meetingwire.MeetingJoinID) meetingwire.HoldState {
+	if !p.s.restored.Load() {
+		return meetingwire.HoldUnknown
+	}
 	if id == "" {
-		return false
+		return meetingwire.HoldNone
 	}
 	p.s.joins.mu.Lock()
 	waiting := p.s.joins.waiting[larkmeetingwire.LarkJoinRecordingID(id)] != nil
 	p.s.joins.mu.Unlock()
-	return waiting || p.s.sessionByRecordingID(string(id)) != nil
+	switch {
+	case waiting:
+		return meetingwire.HoldWaiting
+	case p.s.sessionByRecordingID(string(id)) != nil:
+		return meetingwire.HoldInMeeting
+	}
+	return meetingwire.HoldNone
 }
 
-// TellOwner tells the paired owner text in the bot's chat.
-func (p feishuProvider) TellOwner(ctx context.Context, text, key string) error {
+// TellOwner tells account text in the bot's chat, while account is the paired owner.
+func (p feishuProvider) TellOwner(ctx context.Context, account, text, key string) error {
 	client, owner, _, _, ok := p.s.host.BotClient()
 	if !ok || client == nil || owner == "" {
 		return meetingwire.ErrOff
 	}
+	if owner != account {
+		return meetingwire.ErrAccountChanged
+	}
 	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), meetingCallTimeout)
 	defer cancel()
-	_, _, err := client.SendUser(sendCtx, owner, botcard.TypeText, botcard.TextContent(text), key[:min(len(key), 50)])
+	// Feishu takes at most 50 characters as the message's dedup key: the key's hash, so two notices never share one.
+	sum := sha256.Sum256([]byte(key))
+	_, _, err := client.SendUser(sendCtx, owner, botcard.TypeText, botcard.TextContent(text), "meet-"+hex.EncodeToString(sum[:20]))
 	return err
 }

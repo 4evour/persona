@@ -9,5 +9,12 @@
   "meeting_number": "the meeting {number}",
   "booking_skipped_overlap": "Persona skipped {meeting}: it overlaps {other}, which starts first, and Persona can be in only one meeting at a time.",
   "booking_series_ended": "{meeting} no longer repeats in your calendar (it ended, was deleted, or you left it), so Persona removed that booking.",
-  "booking_event_gone": "{meeting} is no longer in your calendar, so Persona removed that booking and won't join it."
+  "booking_event_gone": "{meeting} is no longer in your calendar, so Persona removed that booking and won't join it.",
+  "err_unavailable": "The Persona server can’t read or keep your bookings right now, or the meeting account is changing. Nothing was changed. Try again in a moment.",
+  "err_changed": "This booking has changed since it was shown. Look at it again before cancelling it.",
+  "err_limit": "Too many bookings, or skipped meetings of one series, are kept. Cancel some first.",
+  "join_busy": "Persona is already waiting for or in another meeting, and can be in only one at a time. Stop that one first.",
+  "booking_skipped_busy": "Persona skipped {meeting}: it was already in {other} then, and can be in only one meeting at a time.",
+  "booking_passcode_unreadable": "Persona didn’t join {meeting}: the passcode saved for it can no longer be read. Book it again with its passcode.",
+  "meeting_unnamed": "your meeting"
 }

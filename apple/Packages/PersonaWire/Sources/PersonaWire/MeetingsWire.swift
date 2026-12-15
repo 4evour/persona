@@ -185,8 +185,13 @@ public nonisolated struct MeetingProviderStatus: Codable, Hashable, Sendable {
 /// organizes it. in_progress: it has started and not ended. private: the event is private in the owner's calendar:
 /// its title may show on the owner's own screens, never in a notification, widget or anything shared. repeating: it
 /// is one occurrence of a repeating series, so it can be booked as the whole series. booking_id: the booking that
-/// covers it (this occurrence or its series). overlaps: other bookings whose meeting overlaps this one in time (the
-/// assistant can be in one meeting at a time per provider). Absent booleans are false; absent lists are empty.
+/// covers it (this occurrence or its series). booking_repeat: what that booking covers (once or series): a client
+/// offers cancelling exactly that and sends it with the cancel. overlaps: other bookings whose meeting overlaps this
+/// one in time (the assistant is in one meeting at a time, at any provider); overlap_first: this meeting is the one
+/// the hub joins over those (it starts first; at the same start, it was booked first). join_state: where the
+/// assistant's join of this meeting is, when one was asked (waiting: it waits for the meeting to start; joined: it is
+/// in it); absent when none. A client says where the assistant is from join_state, never from in_progress. Absent
+/// booleans are false; absent lists are empty.
 public nonisolated struct MeetingOccurrence: Codable, Hashable, Sendable {
     public var provider: MeetingProviderID
     public var eventId: MeetingEventID
@@ -200,9 +205,12 @@ public nonisolated struct MeetingOccurrence: Codable, Hashable, Sendable {
     public var `private`: Bool?
     public var repeating: Bool?
     public var bookingId: MeetingBookingID?
+    public var bookingRepeat: MeetingBookingRepeat?
     public var overlaps: [MeetingBookingID]?
+    public var overlapFirst: Bool?
+    public var joinState: MeetingJoinState?
 
-    public init(provider: MeetingProviderID = MeetingProviderID(""), eventId: MeetingEventID = MeetingEventID(""), title: String = "", start: String = "", end: String = "", meetingDisplay: String? = nil, isOrganizer: Bool? = nil, organizerName: String? = nil, inProgress: Bool? = nil, `private`: Bool? = nil, repeating: Bool? = nil, bookingId: MeetingBookingID? = nil, overlaps: [MeetingBookingID]? = nil) {
+    public init(provider: MeetingProviderID = MeetingProviderID(""), eventId: MeetingEventID = MeetingEventID(""), title: String = "", start: String = "", end: String = "", meetingDisplay: String? = nil, isOrganizer: Bool? = nil, organizerName: String? = nil, inProgress: Bool? = nil, `private`: Bool? = nil, repeating: Bool? = nil, bookingId: MeetingBookingID? = nil, bookingRepeat: MeetingBookingRepeat? = nil, overlaps: [MeetingBookingID]? = nil, overlapFirst: Bool? = nil, joinState: MeetingJoinState? = nil) {
         self.provider = provider
         self.eventId = eventId
         self.title = title
@@ -215,7 +223,10 @@ public nonisolated struct MeetingOccurrence: Codable, Hashable, Sendable {
         self.private = `private`
         self.repeating = repeating
         self.bookingId = bookingId
+        self.bookingRepeat = bookingRepeat
         self.overlaps = overlaps
+        self.overlapFirst = overlapFirst
+        self.joinState = joinState
     }
 
     enum CodingKeys: String, CodingKey {
@@ -231,7 +242,10 @@ public nonisolated struct MeetingOccurrence: Codable, Hashable, Sendable {
         case `private`
         case repeating
         case bookingId = "booking_id"
+        case bookingRepeat = "booking_repeat"
         case overlaps
+        case overlapFirst = "overlap_first"
+        case joinState = "join_state"
     }
 
     public init(from decoder: Decoder) throws {
@@ -248,7 +262,10 @@ public nonisolated struct MeetingOccurrence: Codable, Hashable, Sendable {
         self.private = try? c.decodeIfPresent(Bool.self, forKey: .`private`)
         self.repeating = try? c.decodeIfPresent(Bool.self, forKey: .repeating)
         self.bookingId = try? c.decodeIfPresent(MeetingBookingID.self, forKey: .bookingId)
+        self.bookingRepeat = try? c.decodeIfPresent(MeetingBookingRepeat.self, forKey: .bookingRepeat)
         self.overlaps = try? c.decodeIfPresent([MeetingBookingID].self, forKey: .overlaps)
+        self.overlapFirst = try? c.decodeIfPresent(Bool.self, forKey: .overlapFirst)
+        self.joinState = try? c.decodeIfPresent(MeetingJoinState.self, forKey: .joinState)
     }
 }
 
@@ -619,19 +636,22 @@ public nonisolated struct MeetingBookingRequest: Codable, Hashable, Sendable {
 }
 
 /// The meeting a booking joins next. start and end as the calendar said when last read (end absent for a typed
-/// meeting). join_id: present once the hub handed it to the join (from 5 minutes before it starts): GET
-/// /api/v1/meetings/joins/{id} says whether the assistant waits for it, is in it or failed.
+/// meeting). join_id: present once the hub asked the provider to join it (from 5 minutes before it starts);
+/// join_state: where that join is as the hub last saw it: waiting, joined, or absent while the provider's answer is
+/// not in yet (a client says the join was asked for). GET /api/v1/meetings/joins/{id} says more.
 public nonisolated struct MeetingBookingOccurrence: Codable, Hashable, Sendable {
     public var eventId: MeetingEventID?
     public var start: String
     public var end: String?
     public var joinId: MeetingJoinID?
+    public var joinState: MeetingJoinState?
 
-    public init(eventId: MeetingEventID? = nil, start: String = "", end: String? = nil, joinId: MeetingJoinID? = nil) {
+    public init(eventId: MeetingEventID? = nil, start: String = "", end: String? = nil, joinId: MeetingJoinID? = nil, joinState: MeetingJoinState? = nil) {
         self.eventId = eventId
         self.start = start
         self.end = end
         self.joinId = joinId
+        self.joinState = joinState
     }
 
     enum CodingKeys: String, CodingKey {
@@ -639,6 +659,7 @@ public nonisolated struct MeetingBookingOccurrence: Codable, Hashable, Sendable 
         case start
         case end
         case joinId = "join_id"
+        case joinState = "join_state"
     }
 
     public init(from decoder: Decoder) throws {
@@ -647,16 +668,21 @@ public nonisolated struct MeetingBookingOccurrence: Codable, Hashable, Sendable 
         self.start = (try? c.decodeIfPresent(String.self, forKey: .start)) ?? ""
         self.end = try? c.decodeIfPresent(String.self, forKey: .end)
         self.joinId = try? c.decodeIfPresent(MeetingJoinID.self, forKey: .joinId)
+        self.joinState = try? c.decodeIfPresent(MeetingJoinState.self, forKey: .joinState)
     }
 }
 
 /// One booking. title: the calendar event's title (absent for a typed meeting); private as in MeetingOccurrence.
 /// meeting_display: the meeting's number or address as the owner reads it. next: the meeting it joins next; absent
-/// while a series has no occurrence ahead read yet. overlaps: other bookings whose next meeting overlaps this one's.
-/// When booked meetings overlap, the one that starts first is joined (at the same start, the one booked first); the
-/// other is skipped when its turn comes while the assistant still waits for or is in the first, and the owner is told
-/// in the provider's chat. A once booking leaves the list when its meeting ends or its join failed or was cancelled;
-/// a series booking when the series ends, is deleted or the owner leaves it.
+/// while a series has no occurrence ahead read yet. overlaps: other bookings whose next meeting overlaps this one's;
+/// overlap_first: this one is joined over them. The assistant is in one meeting at a time, at any provider. When
+/// booked meetings overlap, the one that starts first is joined (at the same start, the one booked first): a later
+/// one whose turn comes is skipped, and an earlier one booked later takes over a wait that has not started, never a
+/// meeting the assistant is in; the owner is told once in the provider's chat. A meeting right after another waits
+/// until the first lets the assistant go. passcode_unreadable: the passcode kept for it can no longer be read (the
+/// key that sealed it is gone): the hub does not join without it; booking it again with its passcode mends it. A once
+/// booking leaves the list when its meeting ends or its join failed or was cancelled; a series booking when the
+/// series ends, is deleted or the owner leaves it.
 public nonisolated struct MeetingBooking: Codable, Hashable, Sendable {
     public var id: MeetingBookingID
     public var provider: MeetingProviderID
@@ -668,8 +694,10 @@ public nonisolated struct MeetingBooking: Codable, Hashable, Sendable {
     public var createdAt: String
     public var next: MeetingBookingOccurrence?
     public var overlaps: [MeetingBookingID]?
+    public var overlapFirst: Bool?
+    public var passcodeUnreadable: Bool?
 
-    public init(id: MeetingBookingID = MeetingBookingID(""), provider: MeetingProviderID = MeetingProviderID(""), `repeat`: MeetingBookingRepeat = .unknown(""), source: MeetingBookingSource = .unknown(""), title: String? = nil, `private`: Bool? = nil, meetingDisplay: String? = nil, createdAt: String = "", next: MeetingBookingOccurrence? = nil, overlaps: [MeetingBookingID]? = nil) {
+    public init(id: MeetingBookingID = MeetingBookingID(""), provider: MeetingProviderID = MeetingProviderID(""), `repeat`: MeetingBookingRepeat = .unknown(""), source: MeetingBookingSource = .unknown(""), title: String? = nil, `private`: Bool? = nil, meetingDisplay: String? = nil, createdAt: String = "", next: MeetingBookingOccurrence? = nil, overlaps: [MeetingBookingID]? = nil, overlapFirst: Bool? = nil, passcodeUnreadable: Bool? = nil) {
         self.id = id
         self.provider = provider
         self.repeat = `repeat`
@@ -680,6 +708,8 @@ public nonisolated struct MeetingBooking: Codable, Hashable, Sendable {
         self.createdAt = createdAt
         self.next = next
         self.overlaps = overlaps
+        self.overlapFirst = overlapFirst
+        self.passcodeUnreadable = passcodeUnreadable
     }
 
     enum CodingKeys: String, CodingKey {
@@ -693,6 +723,8 @@ public nonisolated struct MeetingBooking: Codable, Hashable, Sendable {
         case createdAt = "created_at"
         case next
         case overlaps
+        case overlapFirst = "overlap_first"
+        case passcodeUnreadable = "passcode_unreadable"
     }
 
     public init(from decoder: Decoder) throws {
@@ -707,11 +739,15 @@ public nonisolated struct MeetingBooking: Codable, Hashable, Sendable {
         self.createdAt = (try? c.decodeIfPresent(String.self, forKey: .createdAt)) ?? ""
         self.next = try? c.decodeIfPresent(MeetingBookingOccurrence.self, forKey: .next)
         self.overlaps = try? c.decodeIfPresent([MeetingBookingID].self, forKey: .overlaps)
+        self.overlapFirst = try? c.decodeIfPresent(Bool.self, forKey: .overlapFirst)
+        self.passcodeUnreadable = try? c.decodeIfPresent(Bool.self, forKey: .passcodeUnreadable)
     }
 }
 
-/// GET /api/v1/meetings/bookings, and the answer of DELETE /api/v1/meetings/bookings/{id}: every booking of the
-/// owner, by its next meeting's start (those without one last).
+/// GET /api/v1/meetings/bookings, and the answer of DELETE /api/v1/meetings/bookings/{id}?repeat=once|series: every
+/// booking of the owner, by its next meeting's start (those without one last). The cancel names what it expects to
+/// cancel (repeat, as the client shows it): a booking that is not that is refused (booking_changed), never cancelled
+/// wider than asked.
 public nonisolated struct MeetingBookings: Codable, Hashable, Sendable {
     public var bookings: [MeetingBooking]
 
@@ -754,8 +790,11 @@ public nonisolated struct MeetingBookingSkip: Codable, Hashable, Sendable {
 /// not repeat, skip on a once booking, or a body that is not JSON; forbidden (403): not one of the owner's own
 /// signed-in devices; meetings_off (409): no provider can join meetings on this hub now; not_found (404): no such
 /// join, booking or calendar event (any more); calendar_failed (502): a calendar could not be read;
-/// calendar_grant_unavailable (503): the authorization is not offered here. A client hides the meetings option on
-/// forbidden and meetings_off. An unknown code reads as a failure of the request.
+/// calendar_grant_unavailable (503): the authorization is not offered here; unavailable (503): the hub cannot read or
+/// keep the bookings now, or the provider's account is changing: nothing was changed, try again; booking_changed
+/// (409): the booking is not what the request expected (a cancel's repeat); limit_reached (409): too many bookings,
+/// or skipped meetings of one series, are kept. A client hides the meetings option on forbidden and meetings_off. An
+/// unknown code reads as a failure of the request.
 /// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
 public nonisolated enum MeetingsErrorCode: Codable, Hashable, Sendable {
     case invalidRequest
@@ -764,10 +803,13 @@ public nonisolated enum MeetingsErrorCode: Codable, Hashable, Sendable {
     case notFound
     case calendarFailed
     case calendarGrantUnavailable
+    case unavailable
+    case bookingChanged
+    case limitReached
     /// A value this app does not know, kept as it came.
     case unknown(String)
 
-    public static let all: [MeetingsErrorCode] = [.invalidRequest, .forbidden, .meetingsOff, .notFound, .calendarFailed, .calendarGrantUnavailable]
+    public static let all: [MeetingsErrorCode] = [.invalidRequest, .forbidden, .meetingsOff, .notFound, .calendarFailed, .calendarGrantUnavailable, .unavailable, .bookingChanged, .limitReached]
 
     public init(rawValue: String) {
         switch rawValue {
@@ -777,6 +819,9 @@ public nonisolated enum MeetingsErrorCode: Codable, Hashable, Sendable {
         case "not_found": self = .notFound
         case "calendar_failed": self = .calendarFailed
         case "calendar_grant_unavailable": self = .calendarGrantUnavailable
+        case "unavailable": self = .unavailable
+        case "booking_changed": self = .bookingChanged
+        case "limit_reached": self = .limitReached
         default: self = .unknown(rawValue)
         }
     }
@@ -789,6 +834,9 @@ public nonisolated enum MeetingsErrorCode: Codable, Hashable, Sendable {
         case .notFound: "not_found"
         case .calendarFailed: "calendar_failed"
         case .calendarGrantUnavailable: "calendar_grant_unavailable"
+        case .unavailable: "unavailable"
+        case .bookingChanged: "booking_changed"
+        case .limitReached: "limit_reached"
         case .unknown(let raw): raw
         }
     }

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/botcard"
@@ -120,7 +121,10 @@ type Service struct {
 	joins joinBook
 
 	startOnce sync.Once
-	wg        sync.WaitGroup
+	// restored: Start has restored the waits and the meetings the bot was in before a restart (the meetings layer
+	// decides nothing about them until then: feishuProvider.Binding, Holds).
+	restored atomic.Bool
+	wg       sync.WaitGroup
 }
 
 // NewService constructs a meeting session service bound to host. A nil host is safe and behaves as a no-op.
@@ -449,6 +453,7 @@ func (s *Service) Start(ctx context.Context) {
 		if on {
 			s.pruneJoined(ctx, s.host.Capture()) // passwords kept for meetings whose recording has ended
 		}
+		s.restored.Store(true)
 	})
 }
 

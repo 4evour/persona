@@ -46,6 +46,18 @@ func (a larkMeetingHost) MeetingsEnabled() bool {
 	return b.set.Enabled && b.set.Owner != nil && b.set.Features.Meetings
 }
 
+// MeetingsSettingsKnown reports whether the bot's settings were read: until they are, joining meetings is neither on
+// nor off (the meetings layer decides nothing about the bot's bookings meanwhile).
+func (a larkMeetingHost) MeetingsSettingsKnown() bool {
+	b := &a.h.bots
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.loaded {
+		_ = a.h.loadBotsLocked(context.Background())
+	}
+	return b.loaded
+}
+
 func (a larkMeetingHost) Capture() recordingwire.Capture {
 	return a.h.RecordingCapture()
 }
@@ -274,6 +286,16 @@ func (h *Manager) meetingProviders() []meetingwire.Provider {
 		return []meetingwire.Provider{p}
 	}
 	return nil
+}
+
+// revokeMeetings drops the bookings of the bot's meeting provider at once and for good: joining meetings was turned
+// off there, or its owner left or changed (the meetings layer keeps a revocation it cannot write now pending).
+func (h *Manager) revokeMeetings(ctx context.Context) {
+	for _, p := range h.meetingProviders() {
+		if err := h.meetings().Revoke(ctx, p.ID()); err != nil {
+			h.logf("meetings: revoking the bookings of %s: %v", p.ID(), err)
+		}
+	}
 }
 
 // ---- what the meeting service asks of the manager for a meeting the owner picks (bots_meeting_join.go) ----
