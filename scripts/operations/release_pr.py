@@ -362,7 +362,8 @@ def ensure_tag(plan, gh="gh"):
     existing = tag_commit(repository, tag)
     if existing and existing != commit:
         raise ReleaseError("tag identifies another source; refusing to move or replace it")
-    check_baseline(plan, gh)
+    if plan["channel"] == "release" and (not existing or latest_tag(repository, gh) != tag):
+        check_baseline(plan, gh)
     if not existing:
         # The administrator token creates a tag push, which starts release.yml.
         api = [gh, "api", "--method", "POST"]

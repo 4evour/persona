@@ -321,9 +321,14 @@ class TagReleaseTests(unittest.TestCase):
 
         def plan(path, repo, version_tag, commit, build, worktree):
             channel = "beta" if prerelease else "release"
+            previous = tag_release.release_pr.baseline_record("v0.1.0", "a" * 40, b"policy")
             path.write_text(json.dumps(dict(schema=1, channel=channel, repository=repo, tag=version_tag,
                                             version=version_tag[1:], commit=commit, build=build, artifacts=[], pr=0,
-                                            previous_stable={"tag": "v0.1.0"}, bridge="none")))
+                                            previous_stable=previous, bridge="none")))
+
+        def baseline(repository, gh):
+            latest = tag_release.release_pr.latest_tag(repository, gh)
+            return latest, self.commit if latest == tag else "a" * 40, b"policy"
 
         def run(command, **kwargs):
             if command[:2] == ["go", "run"]:
@@ -397,7 +402,7 @@ class TagReleaseTests(unittest.TestCase):
                 patch.object(tag_release, "upload", side_effect=upload), \
                 patch.object(tag_release.release_pr, "standalone_plan", side_effect=plan), \
                 patch.object(tag_release.release_pr, "tag_commit", return_value=self.commit), \
-                patch.object(tag_release.release_pr, "check_baseline"), \
+                patch.object(tag_release.release_pr, "stable_baseline", side_effect=baseline), \
                 patch.object(tag_release, "git", return_value=self.commit), \
                 windows_check, \
                 patch.object(tag_release.subprocess, "run", side_effect=run), \
@@ -496,6 +501,26 @@ class TagReleaseTests(unittest.TestCase):
         self.assertEqual(len([command for kind, command in events if kind == "build"]), 1)
         self.assertEqual(len(self.release_actions(events, "edit")), 1)
         state = json.loads((self.root / "publication-retry-uploaded-receipt" / "state.json").read_text())
+        self.assertEqual(state["phase"], "complete")
+
+    def test_uploaded_receipt_recovers_if_interrupted_after_latest_promotion(self):
+        events = []
+        args = self.release_receipt(), "v0.2.1", "hub", "interrupted"
+        write_state = tag_release.write_state
+
+        def interrupt(path, state):
+            if state["phase"] == "complete":
+                raise OSError("interrupted after promotion")
+            write_state(path, state)
+
+        with patch.object(tag_release, "write_state", side_effect=interrupt), \
+                self.assertRaisesRegex(OSError, "interrupted after promotion"):
+            self.publish_receipt(*args, events=events)
+        self.publish_receipt(*args, events=events)
+        self.assertEqual(len(self.release_actions(events, "edit")), 1)
+        self.assertEqual(sum(kind == "build" for kind, _ in events), 1)
+        self.assertEqual(events.count(("policy", "v0.2.1")), 2)
+        state = json.loads((self.root / "publication-interrupted" / "state.json").read_text())
         self.assertEqual(state["phase"], "complete")
 
     def test_complete_ci_hub_artifacts_replace_independent_private_builds(self):

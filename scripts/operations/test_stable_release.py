@@ -109,6 +109,31 @@ class StableReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "another source"):
             release_pr.ensure_tag(self.plan)
 
+    def test_existing_tag_retry_after_promotion_accepts_only_the_verified_commit(self):
+        self.refs[self.tag] = self.commit
+        self.latest = self.tag
+        release_pr.ensure_tag(self.plan)
+        self.refs[self.tag] = "e" * 40
+        with self.assertRaisesRegex(release_pr.ReleaseError, "another source"):
+            release_pr.ensure_tag(self.plan)
+        self.assertEqual(self.edits, [])
+
+    def test_existing_tag_retry_rejects_another_stable_release_taking_latest(self):
+        self.refs[self.tag] = self.commit
+        self.latest = "v0.2.2"
+        self.refs[self.latest] = "d" * 40
+        with self.assertRaisesRegex(release_pr.ReleaseError, "baseline"):
+            release_pr.ensure_tag(self.plan)
+        self.assertEqual(self.edits, [])
+
+    def test_existing_beta_tag_retry_does_not_depend_on_stable_latest(self):
+        tag = self.tag + "-beta.1"
+        self.refs[tag] = self.commit
+        with patch.object(release_pr, "latest_tag") as latest:
+            release_pr.ensure_tag(dict(self.plan, tag=tag, channel="beta"))
+        latest.assert_not_called()
+        self.assertEqual(self.edits, [])
+
     def test_already_promoted_verified_artifacts_need_no_second_edit(self):
         self.refs[self.tag] = self.commit
         self.body = self.notes + "\n\nrelease-pr: 7"

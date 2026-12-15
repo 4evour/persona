@@ -557,7 +557,8 @@ def verify_hub_plan(config, tag, commit, assets):
     worktree = config["worktree"]
     if git(worktree, "rev-parse", "HEAD") != commit:
         raise ConfigError("release policy must be verified from the tagged source")
-    release_pr.check_baseline(plan)
+    if channel == "release" and release_pr.latest_tag(config["repository"]) != tag:
+        release_pr.check_baseline(plan)
     with tempfile.TemporaryDirectory(prefix="persona-verify-hub-") as directory:
         for item in assets:
             shutil.copyfile(item["path"], Path(directory) / item["name"])
