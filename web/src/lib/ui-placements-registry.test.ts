@@ -116,6 +116,7 @@ const boundHosts: Readonly<Record<string, { region: string; entries: Readonly<Re
   "core/navigation.sidebar-conversations:web/src/views/Sidebar.tsx": sidebarConversationsPlacementBinding,
   "core/navigation.sidebar-conversations:web/src/views/SidebarDerived.tsx": sidebarConversationsPlacementBinding,
   "core/navigation.sidebar-conversations:web/src/views/SidebarDisplayControls.tsx": sidebarConversationsPlacementBinding,
+  "core/navigation.sidebar-conversations:web/src/views/SidebarDisplayMenus.tsx": sidebarConversationsPlacementBinding,
   "core/navigation.sidebar-conversations:web/src/views/SidebarRail.tsx": sidebarConversationsPlacementBinding,
   "core/navigation.sidebar-header:web/src/views/AssistantSwitcherMenu.tsx": sidebarHeaderPlacementBinding,
   "core/navigation.sidebar-header:web/src/views/Sidebar.tsx": sidebarHeaderPlacementBinding,

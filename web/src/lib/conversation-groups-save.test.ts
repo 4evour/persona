@@ -5,7 +5,7 @@ import { setPairedToken, setToken } from "./api";
 import { readAssistantSnapshot, writeAssistantSnapshot } from "./assistant-snapshot";
 import { conversationGroups, groupPreview } from "./conversation-groups";
 import { captureGroupWrite } from "./conversation-groups-scope";
-import { moveToGroup, renameGroup, saveGroups, ungroup } from "./conversation-groups-save";
+import { applyGroupPlan, moveToGroup, renameGroup, saveGroups, ungroup } from "./conversation-groups-save";
 import { chooseManager, MANAGER_HEADER, resetManagerChoice } from "./manager-choice";
 import { OP_HEADER } from "./ops";
 import { getState, refreshAssistant, reset } from "./store";
@@ -262,5 +262,37 @@ describe("atomic conversation group writes", () => {
     expect(header(1, OP_HEADER)).toBeTruthy();
     expect(header(1, OP_HEADER)).not.toBe(action.opId);
     expect(body(1)).toEqual({ expected_conversation_groups: [b], conversation_groups: [a, b] });
+  });
+
+  it("applies an Organize chats plan in one write and Undo writes back the list and each chat's group from before (#32854)", async () => {
+    remote = { ...remote, conversation_groups: [a], conversations: [chat("c1", ["a"]), chat("c2", ["keep"]), chat("c3")] };
+    await refreshAssistant();
+    fetcher.mockClear();
+    const trip: ConversationGroup = { tag: "trip", color: "pink" };
+    fetcher.mockImplementationOnce(async () => {
+      remote = { ...remote, conversation_groups: [a, trip], conversations: [chat("c1", ["trip"]), chat("c2", ["keep", "trip"]), chat("c3", ["a"])] };
+      return ack();
+    });
+    const done = await applyGroupPlan(capture()!, [a, trip], [
+      { conversation_id: "c1", group: "trip" }, { conversation_id: "c2", group: "trip" }, { conversation_id: "c3", group: "a" },
+    ], "Organized 3 chats");
+    expect(done?.conversation_groups).toEqual([a, trip]);
+    expect(writes()).toHaveLength(1);
+    expect(String(writes()[0][0])).toContain("/assistant/conversation-groups/apply");
+    expect(body()).toEqual({
+      conversation_groups: [a, trip], expected_conversation_groups: [a],
+      moves: [{ conversation_id: "c1", group: "trip" }, { conversation_id: "c2", group: "trip" }, { conversation_id: "c3", group: "a" }],
+    });
+    expect(toast).toHaveBeenCalledWith("Organized 3 chats", "info", expect.objectContaining({ run: expect.any(Function) }));
+    fetcher.mockImplementationOnce(async () => {
+      remote = { ...remote, conversation_groups: [a], conversations: [chat("c1", ["a"]), chat("c2", ["keep"]), chat("c3")] };
+      return ack();
+    });
+    lastUndo()!.run();
+    await vi.waitFor(() => expect(writes()).toHaveLength(2));
+    expect(body(1)).toEqual({
+      conversation_groups: [a], expected_conversation_groups: [a, trip],
+      moves: [{ conversation_id: "c1", group: "a" }, { conversation_id: "c2", group: "" }, { conversation_id: "c3", group: "" }],
+    });
   });
 });

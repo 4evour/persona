@@ -1,8 +1,6 @@
 {
   "title": "過去 {hours} 時間のチャットを整理",
   "grouping": "グループ分け中…",
-  "considered_one": "{count} 件",
-  "considered_other": "{count} 件",
   "existing": "既存",
   "count_one": "{count} 件",
   "count_other": "{count} 件",

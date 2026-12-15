@@ -1,8 +1,6 @@
 {
   "title": "整理最近 {hours} 小时的对话",
   "grouping": "正在分组…",
-  "considered_one": "{count} 个对话",
-  "considered_other": "{count} 个对话",
   "existing": "已有",
   "count_one": "{count} 个",
   "count_other": "{count} 个",

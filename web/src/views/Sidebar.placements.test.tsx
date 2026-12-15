@@ -107,6 +107,7 @@ import {
   NAV_CONVERSATION_RECENT_SECTION,
   NAV_CONVERSATION_ROW_MACHINE,
   NAV_CONVERSATION_ROW_ORIGIN,
+  NAV_CONVERSATION_ORGANIZE,
   NAV_CONVERSATION_ROW_SECONDARY_HINTS,
   NAV_CONVERSATION_ROW_TIMESTAMP,
   NAV_CONVERSATION_ROW_TODO_TAG,
@@ -340,6 +341,24 @@ describe("sidebar placement pure projections", () => {
         showArchives: snapshot !== choices, showMarkAllSeen: snapshot !== choices, showDisplay: true,
       });
     }
+  });
+
+  it("keeps Organize chats off unless the layout lists the entry and shows it (#32854)", () => {
+    // The catalog recommends the entry hidden; a layout that adopted it shows it once the user turns it on.
+    const withOrganize = (turnedOn: boolean): PublicPlacements => {
+      const snapshot = makeSnapshot(turnedOn ? [{
+        scope: uIPlacementScope("web:regular"), region_id: uIPlacementRegionID(SIDEBAR_CONVERSATIONS_REGION),
+        entries: [{ id: uIPlacementID(NAV_CONVERSATION_ORGANIZE), visibility: "pinned" }],
+      }] : []);
+      const add = (b: UIPlacementBucket) => b.region_id === SIDEBAR_CONVERSATIONS_REGION
+        ? { ...b, entries: [...(b.entries ?? []), webEntry(NAV_CONVERSATION_ORGANIZE, "hidden")] } : b;
+      return { layout: { ...snapshot.layout, baseline: snapshot.layout.baseline.map(add) },
+        recommendation: { ...snapshot.recommendation, baseline: snapshot.recommendation.baseline.map(add) } };
+    };
+    expect(projectSidebarConversations(undefined, "regular").showOrganize).toBe(false);
+    expect(projectSidebarConversations(makeSnapshot(), "regular").showOrganize).toBe(false);
+    expect(projectSidebarConversations(withOrganize(false), "regular").showOrganize).toBe(false);
+    expect(projectSidebarConversations(withOrganize(true), "regular").showOrganize).toBe(true);
   });
 
   it("falls back to pinned for unadopted Phase 7-0 entries and honors per-scope hidden overrides across all 12 controls", () => {
