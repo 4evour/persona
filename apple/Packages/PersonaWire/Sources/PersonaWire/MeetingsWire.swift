@@ -3,9 +3,9 @@
 
 import Foundation
 
-/// A meeting provider: the service whose online meetings the assistant joins and whose calendar lists them (feishu is
-/// the first). A client shows it as a small label, in its own words for one it knows and as the id otherwise; it
-/// never builds a flow on it.
+/// A meeting provider: the service whose online meetings the assistant joins and whose calendar lists them. A client
+/// shows it as a small label, in its own words for one it knows and as the id otherwise; it never builds a flow on
+/// it.
 /// It encodes as the bare string.
 public nonisolated struct MeetingProviderID: RawRepresentable, Codable, Hashable, Sendable, CustomStringConvertible {
     public let rawValue: String

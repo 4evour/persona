@@ -8,8 +8,8 @@ import (
 
 // The provider seam (docs/architecture/core-and-modules.md "Provider seams"; docs/protocol/protocol.md "Meetings:
 // joining and booking ahead"): the meetings layer (internal/meetings, in the extension manager) knows meetings,
-// calendars, bookings and joins only through Provider. A module that brings a meeting service fills it (the lark
-// module's Feishu meeting bot first); a build without such a module lists no provider, and the meetings routes answer
+// calendars, bookings and joins only through Provider. A module that brings a meeting service fills it through its
+// botport seam; a build without such a module lists no provider, and the meetings routes answer
 // meetings_off. What is a provider's own stays behind it: its join refusals and their words, its calendar
 // authorization, the shape of its meeting numbers and links, what a passcode may be.
 
@@ -81,7 +81,7 @@ type JoinOrder struct {
 // Provider is one meeting provider as the meetings layer asks of it. Every call answers ErrOff when the provider
 // cannot join meetings here now.
 type Provider interface {
-	// ID names the provider (feishu).
+	// ID names the provider: stable, lower-case, the label clients show for it.
 	ID() MeetingProviderID
 	// Owner is the provider's account the owner's bookings belong to, and on whether the provider can join meetings
 	// here now. Off, or another account, drops the bookings; an empty account while on is one not known yet (they wait).

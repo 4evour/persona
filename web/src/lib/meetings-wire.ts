@@ -2,9 +2,8 @@
 // Meetings: joining and booking ahead: The assistant joins online meetings for the owner, at any meeting provider the hub has (docs/protocol/protocol.md "Meetings: joining and booking ahead"): now, from the owner's calendar or a pasted link, or booked ahead, one meeting or every occurrence of a repeating one. The hub reports the meetings_join feature while at least one provider can join. It never joins a meeting because the owner is in it: only one the owner asked for or booked. Providers sit behind the core's seam (meetingwire.Provider); nothing here is any one provider's. The ArkTS types are not generated yet: the change that adds a HarmonyOS reader adds arkts to x-out (dropping it from x-guard) and runs scripts/gen/extension_schema.py.
 
 /**
- * A meeting provider: the service whose online meetings the assistant joins and whose calendar lists them (feishu is
- * the first). A client shows it as a small label, in its own words for one it knows and as the id otherwise; it never
- * builds a flow on it.
+ * A meeting provider: the service whose online meetings the assistant joins and whose calendar lists them. A client
+ * shows it as a small label, in its own words for one it knows and as the id otherwise; it never builds a flow on it.
  */
 export type MeetingProviderID = string & { readonly __brand: "MeetingProviderID" };
 /** A MeetingProviderID from its raw string. */

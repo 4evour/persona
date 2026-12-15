@@ -13,9 +13,9 @@ import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 
 /**
- * A meeting provider: the service whose online meetings the assistant joins and whose calendar lists them (feishu is
- * the first). A client shows it as a small label, in its own words for one it knows and as the id otherwise; it never
- * builds a flow on it. It encodes as the bare string.
+ * A meeting provider: the service whose online meetings the assistant joins and whose calendar lists them. A client
+ * shows it as a small label, in its own words for one it knows and as the id otherwise; it never builds a flow on it.
+ * It encodes as the bare string.
  */
 @Serializable
 @JvmInline
