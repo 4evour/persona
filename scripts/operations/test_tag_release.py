@@ -240,7 +240,7 @@ class TagReleaseTests(unittest.TestCase):
             data = (directory / name).read_bytes()
             files[plat] = {"name": name, "size": len(data), "sha256": tag_release.hashlib.sha256(data).hexdigest(),
                            "binary_sha256": tag_release.hashlib.sha256(body).hexdigest()}
-        manifest = {"version": version, "build": build, "files": files}
+        manifest = {"version": version, "build": build, "files": files, "commit": self.commit, "channel": "release"}
         if channel is not None:
             manifest["channel"] = channel
         (directory / "latest.json").write_text(json.dumps(manifest))
@@ -319,7 +319,19 @@ class TagReleaseTests(unittest.TestCase):
         stable_tags = [tag] if stable_tags is None else stable_tags
         real_run, real_output = subprocess.run, subprocess.check_output
 
+        def plan(path, repo, version_tag, commit, build, worktree):
+            channel = "beta" if prerelease else "release"
+            path.write_text(json.dumps(dict(schema=1, channel=channel, repository=repo, tag=version_tag,
+                                            version=version_tag[1:], commit=commit, build=build, artifacts=[], pr=0,
+                                            previous_stable={"tag": "v0.1.0"}, bridge="none")))
+
         def run(command, **kwargs):
+            if command[:2] == ["go", "run"]:
+                self.assertEqual(command[3:6], ["release", "verify", "--plan"])
+                self.assertEqual(Path(command[6]), state / "plan.json")
+                self.assertTrue((Path(command[-1]) / "latest.json").exists())
+                events.append(("policy", tag))
+                return subprocess.CompletedProcess(command, 0)
             if not command or command[0] != "gh":
                 if command and command[0] == "/usr/bin/true":
                     events.append(("build", command))
@@ -347,6 +359,9 @@ class TagReleaseTests(unittest.TestCase):
             if command[:2] == ["gh", "run"]:
                 return json.dumps([{"databaseId": 123, "status": "completed", "headSha": self.commit}] if ci_assets is not None else [])
             if command[:2] == ["gh", "api"]:
+                if command[2].endswith("/releases/latest"):
+                    latest = tag if self.release_actions(events, "edit") else "v0.1.0"
+                    return json.dumps(dict(tag_name=latest, draft=False, prerelease=False))
                 if "/actions/runs/" in command[2]:
                     return json.dumps({"jobs": [{"name": "Sign Darwin command-line programs", "status": "completed",
                                                  "conclusion": ci_conclusion}]})
@@ -355,7 +370,7 @@ class TagReleaseTests(unittest.TestCase):
                 return json.dumps([{"tagName": name} for name in stable_tags])
             self.assertEqual(command[:3], ["gh", "release", "view"])
             fields = command[-1].split(",")
-            details = {"tagName": tag, "isDraft": False, "isPrerelease": prerelease, "isLatest": False,
+            details = {"tagName": tag, "body": "", "isDraft": False, "isPrerelease": prerelease, "isLatest": False,
                        "createdAt": "2026-11-11T07:49:00Z", "assets": remote if fields == ["assets"] else []}
             return json.dumps({field: details[field] for field in fields})
 
@@ -380,6 +395,10 @@ class TagReleaseTests(unittest.TestCase):
         with patch.object(tag_release, "prepare_worktree",
                           side_effect=lambda config, commit: config["worktree"].mkdir(exist_ok=True)), \
                 patch.object(tag_release, "upload", side_effect=upload), \
+                patch.object(tag_release.release_pr, "standalone_plan", side_effect=plan), \
+                patch.object(tag_release.release_pr, "tag_commit", return_value=self.commit), \
+                patch.object(tag_release.release_pr, "check_baseline"), \
+                patch.object(tag_release, "git", return_value=self.commit), \
                 windows_check, \
                 patch.object(tag_release.subprocess, "run", side_effect=run), \
                 patch.object(tag_release.subprocess, "check_output", side_effect=output), \
@@ -452,6 +471,18 @@ class TagReleaseTests(unittest.TestCase):
         self.assertFalse(any(kind == "upload" for kind, _ in events))
         self.assertEqual(self.release_actions(events, "edit"), [])
 
+    def test_standalone_upload_and_recovery_require_a_policy_plan(self):
+        config = dict(self.config(), platform="hub")
+        assets = self.release_receipt()
+        with patch.object(tag_release, "upload") as upload, patch.object(tag_release, "check_windows_artifacts"):
+            with self.assertRaises(FileNotFoundError):
+                tag_release.finish_publication(config, "v0.2.1", self.commit, "hub", assets)
+            upload.assert_not_called()
+        with patch.object(tag_release.release_pr, "tag_commit", return_value=self.commit), \
+                self.assertRaisesRegex(ValueError, "explicit release descriptor"):
+            tag_release.release_pr.standalone_plan(self.root / "plan.json", "example/project", "v0.2.1",
+                                                    self.commit, 202611110749, self.repo)
+
     def test_promotion_retry_reuses_the_verified_uploaded_receipt(self):
         events = []
         assets = self.release_receipt()
@@ -461,6 +492,7 @@ class TagReleaseTests(unittest.TestCase):
         with patch.object(tag_release, "check_release_manifest", wraps=tag_release.check_release_manifest) as check:
             self.publish_receipt(assets, "v0.2.1", "hub", "retry-uploaded-receipt", events=events)
         self.assertEqual(check.call_count, 1)
+        self.assertEqual(events.count(("policy", "v0.2.1")), 2)
         self.assertEqual(len([command for kind, command in events if kind == "build"]), 1)
         self.assertEqual(len(self.release_actions(events, "edit")), 1)
         state = json.loads((self.root / "publication-retry-uploaded-receipt" / "state.json").read_text())
@@ -594,7 +626,7 @@ class TagReleaseTests(unittest.TestCase):
         self.assertEqual(promotions[0][3], "v0.2.1")
         self.assertIn("--latest", promotions[0])
         self.assertNotIn("--latest=false", promotions[0])
-        self.assertEqual(events[-1], ("github", promotions[0]))
+        self.assertTrue(events[-1][1][2].endswith("/releases/latest"))
 
     def test_release_manifest_must_be_its_binaries_build(self):
         # v0.2.1 (#4522): latest.json said build 202611110749, its binaries were 202611110745 (an earlier run).
@@ -784,6 +816,7 @@ class TagReleaseTests(unittest.TestCase):
         receipt.write_text(json.dumps({"commit": self.commit, "assets": assets}))
         with patch.object(tag_release, "prepare_worktree", side_effect=lambda config, commit: config["worktree"].mkdir()), \
                 patch.object(tag_release, "ci_signing_conclusion", return_value=None), \
+                patch.object(tag_release.release_pr, "standalone_plan"), \
                 patch.object(tag_release, "upload") as upload, \
                 patch.object(tag_release, "check_windows_artifacts"):
             with self.assertRaisesRegex(tag_release.ConfigError, "another build"):
