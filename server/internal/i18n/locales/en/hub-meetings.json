@@ -1,0 +1,13 @@
+{
+  "forbidden": "Only your own signed-in devices can send Persona into a meeting.",
+  "err_off": "Persona can't join online meetings on this server now. Connect a meeting service and turn on joining meetings in its settings.",
+  "err_input": "That isn't a meeting link or number Persona can join, or the booking isn't complete. Check it and try again.",
+  "err_not_found": "That meeting or booking isn't there any more. Refresh and try again.",
+  "err_calendar": "Couldn't read your calendar. Try again in a moment, or paste the meeting link.",
+  "err_grant_unavailable": "Reading your calendar can't be set up on this server. Paste the meeting link instead.",
+  "meeting_titled": "“{title}”",
+  "meeting_number": "the meeting {number}",
+  "booking_skipped_overlap": "Persona skipped {meeting}: it overlaps {other}, which starts first, and Persona can be in only one meeting at a time.",
+  "booking_series_ended": "{meeting} no longer repeats in your calendar (it ended, was deleted, or you left it), so Persona removed that booking.",
+  "booking_event_gone": "{meeting} is no longer in your calendar, so Persona removed that booking and won't join it."
+}

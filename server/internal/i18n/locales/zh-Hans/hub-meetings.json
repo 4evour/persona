@@ -1,0 +1,13 @@
+{
+  "forbidden": "只有你自己登录的设备才能让 Persona 参加会议。",
+  "err_off": "这台服务器现在不能让 Persona 参加线上会议。请先连接会议服务，并在它的设置里打开参加会议。",
+  "err_input": "这不是 Persona 能参加的会议链接或会议号，或者预约信息不完整。请检查后再试。",
+  "err_not_found": "这个会议或预约已经不在了。请刷新后再试。",
+  "err_calendar": "没能读取你的日历。稍后再试，或直接粘贴会议链接。",
+  "err_grant_unavailable": "这台服务器不能设置读取你的日历。请直接粘贴会议链接。",
+  "meeting_titled": "「{title}」",
+  "meeting_number": "会议 {number}",
+  "booking_skipped_overlap": "Persona 跳过了{meeting}：它和更早开始的{other}时间重叠，而 Persona 一次只能参加一个会议。",
+  "booking_series_ended": "{meeting}已不在你的日历里重复（已结束、被删除或你已退出），Persona 已移除这个预约。",
+  "booking_event_gone": "{meeting}已不在你的日历里，Persona 已移除这个预约，不会参加。"
+}

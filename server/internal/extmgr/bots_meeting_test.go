@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/botport"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/larkmeetingwire"
+	"github.com/nwverse/persona/server/internal/meetingwire"
 )
 
 type fakeMeetingService struct {
@@ -30,6 +31,7 @@ type fakeMeetingService struct {
 	upcoming      func(context.Context) (larkmeetingwire.LarkUpcomingMeetings, error)
 	calendarGrant func(context.Context) (larkmeetingwire.LarkCalendarGrant, error)
 	forgotOwner   int
+	provider      meetingwire.Provider // the bot as a meeting provider (meetings_api_test.go)
 }
 
 func (f *fakeMeetingService) ForgetOwner(context.Context) {
@@ -37,6 +39,8 @@ func (f *fakeMeetingService) ForgetOwner(context.Context) {
 	f.forgotOwner++
 	f.mu.Unlock()
 }
+
+func (f *fakeMeetingService) MeetingProvider() meetingwire.Provider { return f.provider }
 
 func (f *fakeMeetingService) Start(context.Context) {}
 

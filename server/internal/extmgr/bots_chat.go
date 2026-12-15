@@ -838,6 +838,7 @@ func (h *Manager) botPair(api botport.Client, openID, chatID, text string) {
 	if ok {
 		if previousOwner == nil || previousOwner.OpenID != openID {
 			h.larkMeeting().ForgetOwner(context.Background()) // another owner: nothing kept of the last one's joins
+			h.meetings().Kick()                               // and the bookings, at the meetings layer's next sweep
 		}
 		h.sendReport() // a paired bot may join meetings now (lark_meeting_join)
 	}

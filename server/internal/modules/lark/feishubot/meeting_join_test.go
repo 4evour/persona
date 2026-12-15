@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/larkmeetingwire"
 )
 
@@ -165,5 +166,54 @@ func TestCalendarMeetingsAsUser(t *testing.T) {
 	}
 	if _, err := c.CalendarPrimaryAsUser(t.Context(), ""); err == nil {
 		t.Fatal("no user token must fail before any call")
+	}
+}
+
+func TestCalendarSeriesAndOccurrenceIDs(t *testing.T) {
+	now := time.Date(2026, 12, 15, 8, 0, 0, 0, time.UTC)
+	ts := func(t time.Time) map[string]any { return map[string]any{"timestamp": fmt.Sprint(t.Unix())} }
+	var paths []string
+	code := 0
+	c := meetingTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path+"?"+r.URL.RawQuery)
+		if code != 0 {
+			w.WriteHeader(http.StatusForbidden)
+			okJSON(w, map[string]any{"code": code, "msg": "event is deleted"})
+			return
+		}
+		okJSON(w, map[string]any{"code": 0, "data": map[string]any{"items": []any{
+			// An occurrence as Feishu names it (the series' id with its original start), and one moved on its own.
+			map[string]any{"event_id": "uid-1_1765785600", "summary": "Weekly", "start_time": ts(now), "end_time": ts(now.Add(time.Hour)),
+				"vchat": map[string]any{"vc_type": "vc", "meeting_url": "https://vc.feishu.cn/j/123456789"}, "self_rsvp_status": "accept"},
+			map[string]any{"event_id": "uid-1_1766390400", "summary": "Weekly", "start_time": ts(now.Add(170 * time.Hour)),
+				"end_time": ts(now.Add(171 * time.Hour)), "is_exception": true, "recurring_event_id": "uid-1_0",
+				"vchat": map[string]any{"vc_type": "vc", "meeting_url": "https://vc.feishu.cn/j/123456789"}, "self_rsvp_status": "decline"},
+		}}})
+	})
+	got, err := c.CalendarSeriesAsUser(t.Context(), "u-owner", "cal_owner", "uid-1_0", now, now.Add(30*24*time.Hour))
+	if err != nil || len(got) != 2 {
+		t.Fatalf("CalendarSeriesAsUser = %+v, %v", got, err)
+	}
+	if got[0].Series != "uid-1_0" || got[0].Declined || got[1].Series != "uid-1_0" || !got[1].Declined {
+		t.Fatalf("series and RSVP = %+v", got)
+	}
+	if want := "/open-apis/calendar/v4/calendars/cal_owner/events/uid-1_0/instances"; !strings.HasPrefix(paths[0], want+"?") ||
+		!strings.Contains(paths[0], "page_size=50") {
+		t.Fatalf("path = %s", paths[0])
+	}
+	code = 193003
+	if _, err := c.CalendarSeriesAsUser(t.Context(), "u-owner", "cal_owner", "uid-1_0", now, now.Add(time.Hour)); botcard.ErrorCode(err) != 193003 {
+		t.Fatalf("a deleted series: %v", err)
+	}
+
+	for id, want := range map[string]larkmeetingwire.LarkCalendarSeriesID{
+		"uid-2_0": "", "uid-2_1765785600": "uid-2_0", "plain": "", "uid_": "", "a_b_1765785600": "a_b_0", "uid-3_17x": "", "ev_1": "",
+	} {
+		if got := seriesOf(id, ""); got != want {
+			t.Errorf("seriesOf(%q) = %q, want %q", id, got, want)
+		}
+	}
+	if got := seriesOf("uid-4_1765785600", "other_0"); got != "other_0" {
+		t.Errorf("an exception's recurring_event_id wins: %q", got)
 	}
 }

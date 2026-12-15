@@ -894,6 +894,7 @@ func (h *Manager) unpairBot(ctx context.Context) error {
 	_ = h.notifyAssistant(assistantwire.EventFeishuOwner, assistantwire.FeishuOwner{})
 	if had {
 		h.larkMeeting().ForgetOwner(ctx) // the joins the owner picked go with them, quietly
+		h.meetings().Kick()              // and the bookings, at the meetings layer's next sweep
 	}
 	h.sendReport() // without an owner the bot joins no meeting (lark_meeting_join)
 	return nil
@@ -1092,6 +1093,7 @@ func (h *Manager) applyBotUpdateWithReceipt(ctx context.Context, enabled *bool, 
 	}
 	if ownerLeft {
 		h.larkMeeting().ForgetOwner(ctx)
+		h.meetings().Kick() // and the bookings, at the meetings layer's next sweep
 	}
 	if creds {
 		syncCtx := h.ctx

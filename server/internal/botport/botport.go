@@ -24,6 +24,7 @@ import (
 	"github.com/nwverse/persona/server/internal/larkcommentwire"
 	"github.com/nwverse/persona/server/internal/larkmeetingwire"
 	"github.com/nwverse/persona/server/internal/larksyncwire"
+	"github.com/nwverse/persona/server/internal/meetingwire"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
@@ -205,6 +206,9 @@ type MeetingService interface {
 	// ForgetOwner ends every join the owner picked that the service keeps, and forgets what it cached of the owner,
 	// telling nobody: the paired owner changed or left.
 	ForgetOwner(ctx context.Context)
+	// MeetingProvider is the bot as a meeting provider of the meetings layer (internal/meetings, the core's
+	// meetingwire.Provider seam); nil when there is none.
+	MeetingProvider() meetingwire.Provider
 }
 
 // Provider is what the lark module provides.
@@ -341,7 +345,8 @@ func (nopMeetingService) Upcoming(context.Context) (larkmeetingwire.LarkUpcoming
 func (nopMeetingService) AskCalendarGrant(context.Context) (larkmeetingwire.LarkCalendarGrant, error) {
 	return larkmeetingwire.LarkCalendarGrant{}, larkmeetingwire.ErrJoinOff
 }
-func (nopMeetingService) ForgetOwner(context.Context) {}
+func (nopMeetingService) ForgetOwner(context.Context)           {}
+func (nopMeetingService) MeetingProvider() meetingwire.Provider { return nil }
 
 // NopMeetingService returns a no-op MeetingService used when no meeting session implementation is wired.
 func NopMeetingService() MeetingService { return nopMeetingService{} }

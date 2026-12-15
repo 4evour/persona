@@ -90,6 +90,7 @@ type meetingMessageClient interface {
 type calendarClient interface {
 	CalendarPrimaryAsUser(ctx context.Context, userToken string) (string, error)
 	CalendarMeetingsAsUser(ctx context.Context, userToken, calendarID string, from, to time.Time) ([]larkmeetingwire.CalendarMeeting, error)
+	CalendarSeriesAsUser(ctx context.Context, userToken, calendarID string, series larkmeetingwire.LarkCalendarSeriesID, from, to time.Time) ([]larkmeetingwire.CalendarMeeting, error)
 }
 
 // joinStoreHost is where a host keeps the joins the owner picked (extmgr larkMeetingHost: the manager's settings in
@@ -288,6 +289,26 @@ func (s *Service) JoinByNumber(ctx context.Context, req larkmeetingwire.LarkMeet
 		}
 	}
 
+	return s.joinPicked(ctx, owner, era, lang, pickSpec{meetingNo: meetingNo, password: password, event: event, title: title,
+		organizer: organizer, giveUp: giveUp})
+}
+
+// pickSpec is one meeting the owner asked the bot into: its number and password, the calendar event it is (its title,
+// whether the owner organizes it) or none, and when a wait for it gives up.
+type pickSpec struct {
+	meetingNo string
+	password  string
+	event     larkmeetingwire.LarkCalendarEventID
+	title     string
+	organizer bool
+	giveUp    time.Time
+}
+
+// joinPicked joins the meeting p names for owner (as JoinByNumber and the meetings layer's join, meeting_provider.go, do): joined, waiting (a
+// wait kept for a meeting that has not started, or the one kept for that number already), or failed with why.
+func (s *Service) joinPicked(ctx context.Context, owner string, era int, lang i18n.Lang, p pickSpec) (larkmeetingwire.LarkMeetingJoin, error) {
+	meetingNo, password, title, organizer := p.meetingNo, p.password, p.title, p.organizer
+	now := s.clock().UTC()
 	unlock := s.lockPick(meetingNo)
 	defer unlock()
 
@@ -334,8 +355,8 @@ func (s *Service) JoinByNumber(ctx context.Context, req larkmeetingwire.LarkMeet
 	if reason != larkmeetingwire.LarkMeetingJoinReasonNotStarted {
 		return failedAnswer(lang, "", reason, organizer), nil
 	}
-	w := s.startWaiting(&keptJoin{Recording: newJoinRecordingID(), MeetingNo: meetingNo, Event: event, Title: title,
-		Organizer: organizer, Owner: owner, Since: now, GiveUpAt: giveUp, password: password}, era)
+	w := s.startWaiting(&keptJoin{Recording: newJoinRecordingID(), MeetingNo: meetingNo, Event: p.event, Title: title,
+		Organizer: organizer, Owner: owner, Since: now, GiveUpAt: p.giveUp, password: password}, era)
 	if w == nil {
 		return failedAnswer(lang, "", larkmeetingwire.LarkMeetingJoinReasonJoinFailed, organizer), nil // the owner changed meanwhile
 	}
@@ -1084,59 +1105,16 @@ func (s *Service) pickedEvent(ctx context.Context, owner string, id larkmeetingw
 // /api/v1/meetings/lark/upcoming), read from their primary calendar with their user access token for the bot's app.
 // larkmeetingwire.ErrJoinOff: the bot cannot join meetings here; another error: Feishu could not be read.
 func (s *Service) Upcoming(ctx context.Context) (larkmeetingwire.LarkUpcomingMeetings, error) {
-	none := larkmeetingwire.LarkUpcomingMeetings{Events: []larkmeetingwire.LarkUpcomingMeeting{}}
-	if !s.joinsOn() {
-		return none, larkmeetingwire.ErrJoinOff
-	}
-	client, owner, _, _, ok := s.host.BotClient()
-	if !ok || client == nil || owner == "" {
-		return none, larkmeetingwire.ErrJoinOff
-	}
-	cc, isCalendarClient := client.(calendarClient)
-	grants, hasGrants := s.host.(calendarGrantHost)
-	if !isCalendarClient || !hasGrants {
-		none.Calendar = larkmeetingwire.LarkCalendarAccessUnavailable
-		return none, nil
-	}
-	needsGrant := func() (larkmeetingwire.LarkUpcomingMeetings, error) {
-		none.Calendar = larkmeetingwire.LarkCalendarAccessUnavailable
-		if grants.CanAskOwnerCalendar(ctx) {
-			none.Calendar = larkmeetingwire.LarkCalendarAccessNeedsGrant
-			// The open authorization's page comes with it, so a reload shows it again without asking for another
-			// (AskCalendarGrant would replace one near its end, and stop polling the page the owner is on).
-			if link, open := grants.OwnerCalendarGrantLink(ctx); open && link != "" {
-				none.GrantPending, none.GrantLink = true, link
-			}
-		}
-		return none, nil
-	}
-	token, ok, err := grants.OwnerCalendarToken(ctx, "")
-	if err != nil {
+	acc, none, ready, err := s.calendarAccess(ctx)
+	if err != nil || !ready {
 		return none, err
 	}
-	if !ok {
-		return needsGrant()
-	}
 	now := s.clock().UTC()
-	var meetings []larkmeetingwire.CalendarMeeting
-	for attempt := 0; ; attempt++ {
-		meetings, err = s.readCalendar(ctx, cc, owner, token, now)
-		if err == nil {
-			break
-		}
-		code := botcard.ErrorCode(err)
-		if attempt == 0 && userTokenGone(code) {
-			// Refused: the grant refreshes it (under its one lock) and the calendar is asked once more.
-			fresh, ok, terr := grants.OwnerCalendarToken(ctx, token)
-			if terr == nil && ok && fresh != token {
-				token = fresh
-				continue
-			}
-		}
-		if code == 99991679 || code == 99991672 || code == 191002 {
-			// The grant (or the app) does not hold the calendar's scope after all.
-			return needsGrant()
-		}
+	meetings, err := s.readOwnerCalendar(ctx, &acc, now.Add(-upcomingWindow), now.Add(upcomingWindow))
+	if errors.Is(err, errCalendarScope) {
+		return s.needsGrant(ctx, acc.grants), nil
+	}
+	if err != nil {
 		return none, err
 	}
 	out := larkmeetingwire.LarkUpcomingMeetings{Calendar: larkmeetingwire.LarkCalendarAccessReady, Events: []larkmeetingwire.LarkUpcomingMeeting{}}
@@ -1172,34 +1150,134 @@ func (s *Service) Upcoming(ctx context.Context) (larkmeetingwire.LarkUpcomingMee
 		out.Events = out.Events[:upcomingMax]
 	}
 	s.joins.mu.Lock()
-	s.joins.forOwnerLocked(owner)
+	s.joins.forOwnerLocked(acc.owner)
 	s.joins.events = events
 	s.joins.mu.Unlock()
 	return out, nil
 }
 
-// readCalendar reads the owner's primary calendar from 12 hours ago (a meeting going on now started before now) to
-// upcomingWindow ahead.
-func (s *Service) readCalendar(ctx context.Context, cc calendarClient, owner, token string, now time.Time) ([]larkmeetingwire.CalendarMeeting, error) {
+// ownerCalendarAccess is what reading the owner's calendar needs: the bot's client that reads it, the owner and their
+// token, and the grant that refreshes it; ready false with the answer that says why it cannot be read (needs_grant,
+// unavailable).
+type ownerCalendarAccess struct {
+	cc     calendarClient
+	grants calendarGrantHost
+	owner  string
+	token  string
+}
+
+// calendarAccess is the owner's calendar access, or (ready false) the upcoming answer that says why there is none.
+// larkmeetingwire.ErrJoinOff: the bot cannot join meetings here.
+func (s *Service) calendarAccess(ctx context.Context) (ownerCalendarAccess, larkmeetingwire.LarkUpcomingMeetings, bool, error) {
+	none := larkmeetingwire.LarkUpcomingMeetings{Events: []larkmeetingwire.LarkUpcomingMeeting{}}
+	if !s.joinsOn() {
+		return ownerCalendarAccess{}, none, false, larkmeetingwire.ErrJoinOff
+	}
+	client, owner, _, _, ok := s.host.BotClient()
+	if !ok || client == nil || owner == "" {
+		return ownerCalendarAccess{}, none, false, larkmeetingwire.ErrJoinOff
+	}
+	cc, isCalendarClient := client.(calendarClient)
+	grants, hasGrants := s.host.(calendarGrantHost)
+	if !isCalendarClient || !hasGrants {
+		none.Calendar = larkmeetingwire.LarkCalendarAccessUnavailable
+		return ownerCalendarAccess{}, none, false, nil
+	}
+	token, ok, err := grants.OwnerCalendarToken(ctx, "")
+	if err != nil {
+		return ownerCalendarAccess{}, none, false, err
+	}
+	if !ok {
+		return ownerCalendarAccess{}, s.needsGrant(ctx, grants), false, nil
+	}
+	return ownerCalendarAccess{cc: cc, grants: grants, owner: owner, token: token}, none, true, nil
+}
+
+// needsGrant is the upcoming answer while the owner's grant does not read the calendar: needs_grant with the open
+// authorization's page when it can be asked for here, else unavailable.
+func (s *Service) needsGrant(ctx context.Context, grants calendarGrantHost) larkmeetingwire.LarkUpcomingMeetings {
+	none := larkmeetingwire.LarkUpcomingMeetings{Calendar: larkmeetingwire.LarkCalendarAccessUnavailable, Events: []larkmeetingwire.LarkUpcomingMeeting{}}
+	if grants.CanAskOwnerCalendar(ctx) {
+		none.Calendar = larkmeetingwire.LarkCalendarAccessNeedsGrant
+		// The open authorization's page comes with it, so a reload shows it again without asking for another
+		// (AskCalendarGrant would replace one near its end, and stop polling the page the owner is on).
+		if link, open := grants.OwnerCalendarGrantLink(ctx); open && link != "" {
+			none.GrantPending, none.GrantLink = true, link
+		}
+	}
+	return none
+}
+
+// errCalendarScope: the owner's grant (or the app) does not hold the calendar's scope after all.
+var errCalendarScope = errors.New("the owner's grant does not read the calendar")
+
+// readAs runs read with the owner's calendar token, once more with a fresh one when Feishu refused it (the grant
+// refreshes it under its one lock). errCalendarScope: the grant does not read the calendar.
+func (a *ownerCalendarAccess) readAs(ctx context.Context, read func(token string) error) error {
+	for attempt := 0; ; attempt++ {
+		err := read(a.token)
+		if err == nil {
+			return nil
+		}
+		code := botcard.ErrorCode(err)
+		if attempt == 0 && userTokenGone(code) {
+			fresh, ok, terr := a.grants.OwnerCalendarToken(ctx, a.token)
+			if terr == nil && ok && fresh != a.token {
+				a.token = fresh
+				continue
+			}
+		}
+		if code == 99991679 || code == 99991672 || code == 191002 {
+			return fmt.Errorf("%w: %w", errCalendarScope, err)
+		}
+		return err
+	}
+}
+
+// readOwnerCalendar reads the owner's calendar view from..to with acc (under 40 days). errCalendarScope: the grant does
+// not read the calendar.
+func (s *Service) readOwnerCalendar(ctx context.Context, acc *ownerCalendarAccess, from, to time.Time) ([]larkmeetingwire.CalendarMeeting, error) {
+	var meetings []larkmeetingwire.CalendarMeeting
+	err := acc.readAs(ctx, func(token string) error {
+		var rerr error
+		meetings, rerr = s.readCalendar(ctx, acc.cc, acc.owner, token, from, to)
+		return rerr
+	})
+	return meetings, err
+}
+
+// readCalendar reads the owner's primary calendar view from..to (under 40 days).
+func (s *Service) readCalendar(ctx context.Context, cc calendarClient, owner, token string, from, to time.Time) ([]larkmeetingwire.CalendarMeeting, error) {
+	calendar, err := s.primaryCalendar(ctx, cc, owner, token)
+	if err != nil {
+		return nil, err
+	}
 	callCtx, cancel := context.WithTimeout(ctx, meetingCallTimeout)
 	defer cancel()
+	return cc.CalendarMeetingsAsUser(callCtx, token, calendar, from, to)
+}
+
+// primaryCalendar is the owner's primary calendar id, as cached for them or asked now.
+func (s *Service) primaryCalendar(ctx context.Context, cc calendarClient, owner, token string) (string, error) {
 	s.joins.mu.Lock()
 	s.joins.forOwnerLocked(owner)
 	calendar := s.joins.calendar
 	s.joins.mu.Unlock()
-	if calendar == "" {
-		id, err := cc.CalendarPrimaryAsUser(callCtx, token)
-		if err != nil {
-			return nil, err
-		}
-		calendar = id
-		s.joins.mu.Lock()
-		if s.joins.owner == owner {
-			s.joins.calendar = id
-		}
-		s.joins.mu.Unlock()
+	if calendar != "" {
+		return calendar, nil
 	}
-	return cc.CalendarMeetingsAsUser(callCtx, token, calendar, now.Add(-upcomingWindow), now.Add(upcomingWindow))
+	callCtx, cancel := context.WithTimeout(ctx, meetingCallTimeout)
+	defer cancel()
+	id, err := cc.CalendarPrimaryAsUser(callCtx, token)
+	if err != nil {
+		return "", err
+	}
+	s.joins.mu.Lock()
+	if s.joins.owner == owner {
+		s.joins.calendar = id
+	}
+	s.joins.mu.Unlock()
+	return id, nil
 }
 
 // AskCalendarGrant starts the owner's one-tap authorization for reading their calendar (POST

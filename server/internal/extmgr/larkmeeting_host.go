@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/botport"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/meetingwire"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
@@ -261,6 +262,18 @@ func (h *Manager) larkMeeting() botport.MeetingService {
 
 func (h *Manager) larkMeetingStart(ctx context.Context) {
 	h.larkMeeting().Start(ctx)
+}
+
+// meetingProviders are the meeting providers the manager hands the meetings layer (meetings_api.go): the lark module's
+// Feishu meeting bot, through botport; none with the module left out of the build or switched off.
+func (h *Manager) meetingProviders() []meetingwire.Provider {
+	if h == nil || !botport.Available(h.modules()) {
+		return nil
+	}
+	if p := h.larkMeeting().MeetingProvider(); p != nil {
+		return []meetingwire.Provider{p}
+	}
+	return nil
 }
 
 // ---- what the meeting service asks of the manager for a meeting the owner picks (bots_meeting_join.go) ----

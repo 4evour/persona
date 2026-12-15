@@ -487,7 +487,7 @@ The authenticated WS `hello.features` lists server capabilities. Trusted `/healt
   - The assistant's cards, always listed since #5509 (an older hub lists them only with its `assistant.persona_view` / `assistant.html_views` switches on): `assistant_views` (declarative actions carry `expected_version`, live cards, and the APIs registered by in-body cards are available), `assistant_html_bridge` (`…/html-actions` is available; whether a client runs HTML still depends on its own security sign-off, and it does not run JS based on this flag). See the card APIs in the REST table and [assistant-views.md](../assistant/assistant-views.md).
   - `preview_origin` only when `preview.domain` is validly configured in `hub.json` (an extension's report cannot add it; #17857): `POST /api/v1/machines/{mid}/preview/grant` issues a short-lived one-time redemption URL on an isolated wildcard preview origin `https://<label>.<preview.domain>[:port]` that proxies HTTP and WebSocket (HMR) over the existing `port.dial` + `streams.Mux` tunnel ([preview.md](../web/preview.md) "Isolated preview origin"). Without it web clients use the headless browser stream (`GET …/preview/connect`).
   - `sandbox_origin` only when `sandbox.origin` is validly configured in `hub.json` (cross-origin HTTPS with no credentials, path, query, or fragment; an extension's report cannot add it): advertises the optional isolated sandbox origin (`hello.sandbox_origin`) for Lane 2C non-sensitive HTML/MCP views ([assistant-views.md](../assistant/assistant-views.md) "Context sensitivity, sandbox origin, and MCP `ui://`"). Zero-config single-domain hubs omit both the feature and `hello.sandbox_origin`.
-- Reported by the manager for the extensions (its `extensions.report`, [extensions.md](../extensions/extensions.md) "Who owns what"): `extension_ui_stream_v1` (whenever the manager runs extensions: extension pages streamed on the app WebSocket once a client negotiates `context.stream`, [extensions.md](../extensions/extensions.md) "Source runtime"), `messaging` (while an extension has a message source, [extension-messaging.md](../extensions/extension-messaging.md)), `error_reports` (while an extension takes error reports, see "Error reports"), `source_subscriptions` (source subscriptions deliver to the Inbox and the knowledge base, #2039: the apps show their entry rows only with it; a manager from before that answers `/api/v1/subscriptions…` and sends `subscription` events without it, [subscriptions.md](../extensions/subscriptions.md) "API"), `subscription_push` (beside it: a device can hand in its own items with `POST /api/v1/subscriptions/-/push`, #3848; the iOS Shortcuts action tells an older hub apart by it, [subscriptions.md](../extensions/subscriptions.md) "Push sources"), `inbox_sources` (beside them: the pages are Inbox Sources, with the built-in sources, recommended subscriptions, Set Up with the assistant and the preview, #5278; the apps show Settings' Inbox Sources row only with it, [subscriptions.md](../extensions/subscriptions.md) "Pages"), `inbox_sources_graph` (beside them: `GET /api/v1/subscriptions/-/graph` answers with Inbox Sources as relations, #5741; the apps offer the relationship view only with it, the same "Pages"), `lark_docs` (while the manager's machine has lark-cli and the lark module is on: `GET /api/v1/lark/raw/documents/read` reads a Feishu document through that lark-cli, whether or not it is signed in, see "Lark API (Lark gateway)"; iOS and Android open Feishu docx and wiki links in their native readers with it, #22873), `lark_meeting_join` (while the Feishu bot is paired with Join online meetings turned on, on the owner's own hub: the apps offer to send the meeting bot into a meeting the owner picks, see "Joining a Feishu meeting the owner picks"; a hub without it shows no such option, #32149), and the `features` that the `api` contributions of enabled, running extensions declare ([extensions.md](../extensions/extensions.md) "App endpoints"). The report's features never carry `modules` or a `module.<id>` flag (the manager and the hub both drop them); an approved installed extension supplies its module's flag only through the report's `modules` ([core-and-modules.md](../architecture/core-and-modules.md) "Modules from extensions"). The report cannot add `agent_session_archives`, `agent_session_archive_close`, `agent_session_idle_archive`, `meeting_attendance`, `meeting_conversation`, `meeting_photos`, `meeting_live_view`, `meeting_highlights`, `meeting_notes`, `meeting_echo`, `meeting_transcription` or `meeting_speakers` or add `assistant_start_service_tier`, `direction_sessions`, `quiet_external_messages`, `todo_view`, `todo_revision`, `todo_places`, `todo_asks`, `todo_timeline` or `todo_images`: only the managers' hellos decide those.
+- Reported by the manager for the extensions (its `extensions.report`, [extensions.md](../extensions/extensions.md) "Who owns what"): `extension_ui_stream_v1` (whenever the manager runs extensions: extension pages streamed on the app WebSocket once a client negotiates `context.stream`, [extensions.md](../extensions/extensions.md) "Source runtime"), `messaging` (while an extension has a message source, [extension-messaging.md](../extensions/extension-messaging.md)), `error_reports` (while an extension takes error reports, see "Error reports"), `source_subscriptions` (source subscriptions deliver to the Inbox and the knowledge base, #2039: the apps show their entry rows only with it; a manager from before that answers `/api/v1/subscriptions…` and sends `subscription` events without it, [subscriptions.md](../extensions/subscriptions.md) "API"), `subscription_push` (beside it: a device can hand in its own items with `POST /api/v1/subscriptions/-/push`, #3848; the iOS Shortcuts action tells an older hub apart by it, [subscriptions.md](../extensions/subscriptions.md) "Push sources"), `inbox_sources` (beside them: the pages are Inbox Sources, with the built-in sources, recommended subscriptions, Set Up with the assistant and the preview, #5278; the apps show Settings' Inbox Sources row only with it, [subscriptions.md](../extensions/subscriptions.md) "Pages"), `inbox_sources_graph` (beside them: `GET /api/v1/subscriptions/-/graph` answers with Inbox Sources as relations, #5741; the apps offer the relationship view only with it, the same "Pages"), `lark_docs` (while the manager's machine has lark-cli and the lark module is on: `GET /api/v1/lark/raw/documents/read` reads a Feishu document through that lark-cli, whether or not it is signed in, see "Lark API (Lark gateway)"; iOS and Android open Feishu docx and wiki links in their native readers with it, #22873), `lark_meeting_join` (while the Feishu bot is paired with Join online meetings turned on, on the owner's own hub: the apps offer to send the meeting bot into a meeting the owner picks, see "Joining a Feishu meeting the owner picks"; a hub without it shows no such option, #32149), `meetings_join` (while some meeting provider can join meetings here, on the owner's own hub: the apps offer the upcoming meetings, joining now and booking ahead, see "Meetings: joining and booking ahead", #33037), and the `features` that the `api` contributions of enabled, running extensions declare ([extensions.md](../extensions/extensions.md) "App endpoints"). The report's features never carry `modules` or a `module.<id>` flag (the manager and the hub both drop them); an approved installed extension supplies its module's flag only through the report's `modules` ([core-and-modules.md](../architecture/core-and-modules.md) "Modules from extensions"). The report cannot add `agent_session_archives`, `agent_session_archive_close`, `agent_session_idle_archive`, `meeting_attendance`, `meeting_conversation`, `meeting_photos`, `meeting_live_view`, `meeting_highlights`, `meeting_notes`, `meeting_echo`, `meeting_transcription` or `meeting_speakers` or add `assistant_start_service_tier`, `direction_sessions`, `quiet_external_messages`, `todo_view`, `todo_revision`, `todo_places`, `todo_asks`, `todo_timeline` or `todo_images`: only the managers' hellos decide those.
 
 A feature flag means the implementation supports it; `tls` does not mean the listener is on, so also check `tls_port` / `fp`. A new client talking to an old hub falls back to the old behavior based on the flags. `node_version` / `node_mismatch` in the machine list flag whether the hub offers to redeploy the node: it runs another build than the one its platform gets (the hub's, or, with no build of the hub's version for that platform, the newest release its manager drives: `docs/operations/node-update.md` ("Node packages")) (the personad on that computer was not deployed by this hub deployment, i.e. `deploy.sh` deployed only part of it, or it was installed on its own; the hub also logs a line when it connects), or its manager cannot drive it. Optional `node_pinned` is `true` while an online node's resolved target comes from a manually pinned local `.version` sidecar differing from the hub's version (without a matching `package-manifest.json`), and is omitted for hub builds, release fallbacks, downgrade-protected newer nodes, and offline machines; a node already running that pinned build keeps `node_mismatch` false while resource health checks leave its outdated status unknown rather than asserting it is up to date. Another build alone is an upgrade offer, not a fault: whether a node can be used is decided by the node handshake (`node_protocol`, `node_incompatible`; see "Node handshake"). New fields are all optional, and the App currently checks whether a field is present. When a future request would be "misunderstood by an old hub", check here first.
 
@@ -8154,6 +8154,83 @@ An `aged_out` entry has `now: "done_aged_out"` and can be reopened through the u
 
 When the list changes, WebSocket pushes `{"type":"inbox"}` (no content; the App fetches it).
 
+## Meetings: joining and booking ahead
+
+The assistant joins online meetings for the owner at any meeting provider the hub has (#33037): now, from the owner's
+calendar or a pasted link or number, or booked ahead, one meeting or every occurrence of a repeating one. It joins only
+a meeting the owner asked for or booked: never one because the owner is in it. The apps offer it while hello's
+features carry `meetings_join` (above).
+
+**Layers.** The manager answers the routes (`server/internal/extmgr/meetings_api.go`). The provider-neutral meetings
+layer (`server/internal/meetings`) keeps the bookings and hands them over. Providers sit behind the core's seam,
+`meetingwire.Provider` (`server/internal/meetingwire/provider.go`): calendar reads, a series' occurrences, the calendar
+authorization, reading a link or number, joining, a join's state, stopping a wait, and telling the owner on the
+provider's own channel. The Feishu meeting bot is the first provider (`server/internal/modules/lark/meetingbot/meeting_provider.go`,
+through `botport.MeetingService.MeetingProvider`). A build without the lark module lists no provider and the routes
+answer `meetings_off`. Its join refusals and their words, its calendar authorization, the shape of its meeting numbers
+and links, and what a passcode may be stay inside the provider. The Feishu-only routes below ("Joining a Feishu meeting
+the owner picks") stay unchanged for older clients; both share the provider's joins and waits.
+
+**Contract.** `schema/wire/meetings.schema.json` (samples in `spec/fixtures/meetings`), generated for Go
+(`meetingwire`), the web (`web/src/lib/meetings-wire.ts`), Swift and Kotlin. ArkTS is not generated yet.
+
+| Method | Path | Answer |
+| --- | --- | --- |
+| GET | `/api/v1/meetings/upcoming?days=&from=` | 200 `MeetingsUpcoming {providers, events, until}` |
+| POST | `/api/v1/meetings/calendar-grant` | `MeetingCalendarGrantRequest {provider}` → 200 `MeetingCalendarGrant {link}` |
+| POST | `/api/v1/meetings/join` | `MeetingJoinRequest {provider?, event_id?, input?, passcode?}` → 200 `MeetingJoin` |
+| GET | `/api/v1/meetings/joins/{id}` | 200 `MeetingJoin` |
+| DELETE | `/api/v1/meetings/joins/{id}` | 200 `MeetingJoin`: the wait stopped (`cancelled`) |
+| GET | `/api/v1/meetings/bookings` | 200 `MeetingBookings {bookings}` |
+| POST | `/api/v1/meetings/bookings` | `MeetingBookingRequest {provider?, event_id?, repeat?, input?, start?, passcode?}` → 200 `MeetingBooking` |
+| DELETE | `/api/v1/meetings/bookings/{id}` | 200 `MeetingBookings`: what is left |
+| POST | `/api/v1/meetings/bookings/{id}/skip` | `MeetingBookingSkip {event_id?}` → 200 `MeetingBooking` |
+
+**Refusals.** `MeetingsError {error, code}`: `forbidden` (403: not one of the owner's own signed-in devices),
+`meetings_off` (409: no provider can join meetings here now), `invalid_request` (400), `not_found` (404: no such join,
+booking or calendar event), `calendar_failed` (502), `calendar_grant_unavailable` (503). A client hides the option on
+`forbidden` and `meetings_off`. A join's `reason` is the provider's own code: a client shows `message` (in the
+request's `Accept-Language`) and offers what `retryable` and `action` (`passcode`, `provider_settings`, `none`) say.
+
+**Upcoming.** Every online meeting of each provider whose calendar is `ready` that overlaps `from`..`from + days`
+(`days` 1 to 38, default 14; `from` default now, with the meetings going on then included), by start, at most 300.
+`until` is the end of the window read; ask again with `from=until` for more. Each meeting carries `repeating`, the
+`booking_id` that covers it and the other bookings it `overlaps`. `providers` gives each provider's calendar state; on
+`needs_grant` the owner allows it in one tap (`calendar-grant`, a link the owner taps; `grant_link` while
+`grant_pending`).
+
+**Booking.** A booking is `once` (a calendar occurrence, or `input` with its `start`) or `series` (every occurrence of
+the picked occurrence's repeating event). Booking what is booked already answers that booking; a series booking folds in
+the once bookings of its occurrences. Each booking has a `source`: `owner` from these routes; the assistant's chat tool
+(`chat`) and the owner's auto-join rules (`rule`) book through the same layer (`meetings.Booking`).
+
+- Bookings are kept in the manager's settings (`meetings.bookings`, the passcode sealed with the manager's key, which a
+  key rotation re-seals) with the provider account that booked, and survive a restart.
+- Nothing happens until 5 minutes before a meeting starts. Then it is handed to the provider's join, the one `join`
+  uses: joined at once, or waiting until the meeting ends (2 hours for a typed meeting). A booking's `next.join_id` is
+  that join; a failure in the background is told to the owner on the provider's channel.
+- The calendar is read again every 15 minutes while calendar bookings are kept, and shortly before each is handed over:
+  a moved meeting is followed, the meeting number is the one the calendar gives then, and a meeting no longer in the
+  calendar ends its booking, which the owner is told. An occurrence the owner declined is not joined.
+- A series booking joins every occurrence not handed over or skipped. A moved occurrence keeps its id and is joined at
+  its new time; a cancelled one is passed. With none in the 38-day calendar view, the series' own occurrences (up to two
+  years ahead) say whether one is further ahead. None left, or the series deleted or no longer the owner's (they left
+  it), ends the booking and tells the owner. Declining one occurrence is not leaving the series.
+- A once booking leaves the list when its meeting ends or its join failed or was cancelled.
+- Cancelling a booking (a whole series) or skipping an occurrence stops a wait it was handed to; a meeting the assistant
+  is in goes on until its recording is stopped.
+- Overlaps: the assistant can be in one meeting at a time per provider. Bookings and upcoming meetings show the other
+  bookings they overlap. At run time the meeting that starts first wins; at the same start, the one booked first. When
+  the other's turn comes while the assistant still waits for or is in the first, the other is skipped and the owner is
+  told on the provider's channel.
+- A provider that turns joining off (for Feishu: Join online meetings off, unpairing) or whose account changes drops its
+  bookings without a word. A provider left out of the build or switched off keeps them untouched until it returns.
+
+**Polling.** No event pushes these states: a client reads `joins/{id}` every 15 seconds while a join is on screen, and
+`upcoming` and `bookings` when the page shows and again when it comes back to the foreground.
+
+The logs name a booking by its id and never carry a title, a meeting number, a link or a passcode.
+
 ## Lark bot
 
 `/api/v1/bots/feishu` (read status / change credentials, toggles and features), `…/identity` (the paired bot's public identity, scope `bots.feishu.identity`), `…/handoffs` (hand a group question to the bot, scope `bots.feishu.handoff`), `…/group-access` (GET/PUT the group-access policy, full credentials only), `…/pair` (pairing code), `…/owner` (DELETE unpairs), `…/test` (test message); fields in `docs/extensions/bots.md` ("Configuration and endpoints").
@@ -8165,6 +8242,9 @@ Persona (#32149): by its number, typed or pasted, or from their Feishu calendar.
 joins a meeting because the owner is in it. The apps offer it while hello's features carry `lark_meeting_join` (above).
 The extension manager answers the routes (`server/internal/extmgr/bots_meeting_join.go`, the bot's side in
 `server/internal/modules/lark/meetingbot/meeting_join.go`).
+
+This Feishu-only API stays for older clients. New clients use the provider-neutral routes ("Meetings: joining and
+booking ahead" above), whose first provider is this same meeting bot: both share its joins and waits.
 
 **Contract.** The shapes are `schema/wire/lark-meeting-join.schema.json` (samples in `spec/fixtures/lark-meeting-join`),
 generated for Go (`larkmeetingwire`) and the web (`web/src/lib/lark-meeting-join-wire.ts`). Swift, Kotlin and ArkTS are
