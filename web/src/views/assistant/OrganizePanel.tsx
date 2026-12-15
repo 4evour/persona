@@ -199,7 +199,8 @@ export function OrganizePanel({ open, onClose, hours, onHours, capture }: {
                 {d.existing && <span className="shrink-0 rounded-chip bg-field px-1.5 text-submeta text-ink-3">{t("conversation-organize.existing")}</span>}
                 <span className="shrink-0 text-submeta text-ink-3 tabular-nums">{t("conversation-organize.count", { count: d.chats.length })}</span>
                 <span className="flex-1" />
-                <DismissGroup off={d.off} onToggle={() => update(d.key, (x) => ({ ...x, off: !x.off }))} />
+                <IconButton icon={d.off ? "undo" : "x"} size={24} label={t(d.off ? "conversation-organize.restore_group" : "conversation-organize.remove_group")}
+                  onClick={() => update(d.key, (x) => ({ ...x, off: !x.off }))} />
               </div>
               {problem && <p role="alert" className="px-1 pb-1 text-submeta text-red">{problem}</p>}
               <div className="flex flex-col gap-0.5">
@@ -222,14 +223,6 @@ export function OrganizePanel({ open, onClose, hours, onHours, capture }: {
       {moving && <Menu anchor={moving.anchor} align="right" width={208} onClose={() => setMoving(null)} items={moveItems(moving.id)} />}
     </Dialog>
   );
-}
-
-/** Leaves a proposed group out of the save (dismiss) or puts it back (restore); nothing is saved either way. */
-function DismissGroup({ off, onToggle }: { off: boolean; onToggle: () => void }) {
-  const dismiss = onToggle, restore = onToggle;
-  return off
-    ? <IconButton icon="undo" size={24} label={t("conversation-organize.restore_group")} onClick={restore} />
-    : <IconButton icon="x" size={24} label={t("conversation-organize.remove_group")} onClick={dismiss} />;
 }
 
 /** An empty or failed result: at the top of the panel, centered, one or two lines and at most one action. */
