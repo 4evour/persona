@@ -262,6 +262,50 @@ describe("DirectionAssignmentDialog (#32533)", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it("asks who follows up the open tasks when the manager reads the choice, this chat by default (#32807)", async () => {
+    const leadCalls: Array<[string, boolean, string | undefined]> = [];
+    act(() => {
+      root.render(
+        <DirectionAssignmentDialog
+          open
+          session={{ ...SESSION, session_id: "lead-a", title: "Release Rollout" }}
+          leader
+          directions={DIRECTIONS}
+          currentDirectionId={null}
+          canFile={false}
+          openTasksChoice
+          onClose={() => {}}
+          onLead={async (s, on, openTasks) => { leadCalls.push([s.session_id, on, openTasks]); }}
+          onRefresh={() => {}}
+          onNotify={() => {}}
+        />,
+      );
+    });
+    await flush();
+    act(() => { document.querySelector<HTMLButtonElement>("[data-direction-end-trigger]")!.click(); });
+    await flush();
+    const select = document.querySelector<HTMLSelectElement>("[data-direction-end-open-tasks]")!;
+    const panel = () => document.querySelector("[data-direction-end-confirm-panel]")?.textContent ?? "";
+    expect(select.value).toBe("keep");
+    expect(panel()).toContain(t("conversation-menu.end_open_tasks_keep_detail"));
+    expect(panel()).not.toContain(t("direction-sessions.assign_end_confirm_detail"));
+    const confirm = async () => {
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>("[data-direction-end-confirm]")!.click();
+        await Promise.resolve();
+      });
+      await flush();
+    };
+    await confirm();
+    act(() => {
+      select.value = "main";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(panel()).toContain(t("conversation-menu.end_open_tasks_main_detail"));
+    await confirm();
+    expect(leadCalls).toEqual([["lead-a", false, "keep"], ["lead-a", false, "main"]]);
+  });
+
   it("keeps dialog open and shows alert when makeDirection fails", async () => {
     const onClose = vi.fn();
     act(() => {

@@ -1,6 +1,6 @@
 import { lazy, Suspense } from "react";
 // Conversation-row actions load with the sidebar menu or History, not with the first screen.
-import { errorText } from "../lib/api";
+import { api, enc, errorText } from "../lib/api";
 import { endDirectionAndPin, setConversationPinned } from "../lib/assistant-conversation-pin-actions";
 import { conversationPage } from "../lib/conversation-page";
 import { openInNewTabItems } from "../lib/open-in-tab";
@@ -47,6 +47,10 @@ export function pinItem(s: Session, pinned: boolean, deps: ConversationMenuDeps 
     }
   );
 }
+
+/** Ends direction `s`, saying who follows up its open tasks (#32807). Here rather than in the first screen's menu deps. */
+const endDirectionChoosing = (s: Session, openTasks: DirectionOpenTasks) =>
+  api(`/assistant/directions/${enc(s.session_id)}/end`, { method: "POST", json: { open_tasks: openTasks } });
 
 /** The two ways to end a direction once the manager reads the choice (#32807): its open tasks stay with this chat, or go
  *  to the main chat. Each asks once more (`confirm`) before `run`. */
@@ -102,7 +106,7 @@ export function leaderItem(
     // Ending asks who follows up the open tasks first (#32807): a submenu of the two choices, each confirmed in place.
     const end = async (openTasks: DirectionOpenTasks) => {
       try {
-        await deps.lead(s, false, openTasks);
+        await (deps.endDirection ?? endDirectionChoosing)(s, openTasks);
         deps.notify(t("conversation-menu.leader_ended", { title }), "ok");
       } catch (e) {
         deps.notify(t("conversation-menu.leader_failed", { error: errorText(e) }), "error");

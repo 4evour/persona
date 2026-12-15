@@ -19,9 +19,10 @@ export interface ConversationMenuDeps {
   unarchive: (s: Session) => Promise<unknown>;
   end: (s: Session) => Promise<unknown>;
   refresh: () => Promise<unknown>;
-  /** Makes the conversation a direction leader or ends it, on the hub for every device; ending may say who follows up
-   *  its open tasks (#32807). */
-  lead: (s: Session, on: boolean, openTasks?: DirectionOpenTasks) => Promise<unknown>;
+  /** Makes the conversation a direction leader or ends it, on the hub for every device. */
+  lead: (s: Session, on: boolean) => Promise<unknown>;
+  /** Ends a direction saying who follows up its open tasks (#32807); ConversationMenuItems' request when not given. */
+  endDirection?: (s: Session, openTasks: DirectionOpenTasks) => Promise<unknown>;
   /** Pins or unpins an ordinary conversation on the hub for every device (#31269). */
   pin?: (s: Session, on: boolean) => Promise<unknown>;
   /** Atomically ends a real direction and pins the conversation (#31269), with the open-tasks choice (#32807). */
@@ -45,7 +46,7 @@ export const conversationMenuDeps: ConversationMenuDeps = {
   unarchive: (s) => api(`/assistant/conversations/${enc(s.session_id)}/unarchive`, { method: "POST", json: {} }),
   end: (s) => api(`${sessionPath(s.machine_id, s.session_id)}/close`, { method: "POST" }),
   refresh: () => refreshAssistant(),
-  lead: (s, on, openTasks) => api(`/assistant/directions/${enc(s.session_id)}/${on ? "make" : "end"}`, { method: "POST", json: openTasks ? { open_tasks: openTasks } : {} }),
+  lead: (s, on) => api(`/assistant/directions/${enc(s.session_id)}/${on ? "make" : "end"}`, { method: "POST", json: {} }),
   compact: async (s) => {
     await api(compactPath(s.session_id), { method: "POST", json: compactBody(s.machine_id) });
     if (typeof window !== "undefined") {

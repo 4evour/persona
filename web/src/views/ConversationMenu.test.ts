@@ -8,7 +8,7 @@ vi.hoisted(() => {
 });
 
 import type { Session } from "../lib/types";
-import type { ToastAction } from "../ui/atoms";
+import type { MenuItem, ToastAction } from "../ui/atoms";
 import { activation, rowLabel } from "../ui/menu-model";
 import type { ConversationMenuDeps } from "./ConversationMenu";
 import { conversationMenuItems, convertDirectionToPinItem, leaderItem, pinItem } from "./ConversationMenuItems";
@@ -150,6 +150,24 @@ describe("a Persona conversation's sidebar menu (iOS AssistantSidebar)", () => {
     calls.length = 0;
     await leaderItem(conv(), true, d).onSelect();
     expect(calls).toEqual(["end:c1", "ok:已结束方向「周报」", "refresh"]);
+  });
+
+  it("ends a direction or converts it to a pin with a choice of who follows up its open tasks (#32807)", async () => {
+    const ran: string[] = [];
+    const { d } = deps({
+      endDirection: async (s, openTasks) => void ran.push(`end:${s.session_id}:${openTasks}`),
+      endAndPin: async (s, openTasks) => void ran.push(`endAndPin:${s.session_id}:${openTasks}`),
+    });
+    for (const item of [leaderItem(conv(), true, d, { openTasksChoice: true }), convertDirectionToPinItem(conv(), d, { openTasksChoice: true })]) {
+      const choices = item.children as MenuItem[];
+      expect(activation(item, null)).toBe("children");
+      expect(choices.map((c) => c.label)).toEqual(["任务留在这个对话", "任务交给主对话"]);
+      expect(choices.map((c) => activation(c, null))).toEqual(["confirm", "confirm"]);
+      expect(choices[0].confirmDetail).toContain("照常跟进");
+      expect(choices[1].confirmDetail).toContain("交给主对话");
+      for (const choice of choices) await choice.onSelect();
+    }
+    expect(ran).toEqual(["end:c1:keep", "end:c1:main", "endAndPin:c1:keep", "endAndPin:c1:main"]);
   });
 
   it("says so when the hub refuses", async () => {
