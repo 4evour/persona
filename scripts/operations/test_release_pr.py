@@ -16,6 +16,9 @@ import io
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release_pr as release
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "release"))
+import resume_github_release as resume
+
 COMMIT = "a" * 40
 OTHER = "b" * 40
 
@@ -410,6 +413,48 @@ class ReleasePRTests(unittest.TestCase):
                         self.assertRaises(release.ReleaseError):
                     release.check_baseline(plan)
 
+    def test_restore_signed_manifest_reuses_notes_and_rejects_swapped_policy_or_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path, state = root / "plan.json", root / "resume.json"
+            owner = root / ".github/release-prs/1.2.0.json"
+            owner.parent.mkdir(parents=True)
+            owner.write_text(json.dumps(dict(version="1.2.0", channel="release", bridge="self", notes="Changes")))
+            manifest = json.dumps(dict(commit=COMMIT, build=202612151000, version="1.2.0", channel="release",
+                                       notes="Instructions\n\n升级说明\n\nChanges")).encode()  # i18n-ignore
+            args = ("example/project", "v1.2.0")
+            with patch.object(Path, "cwd", return_value=root), \
+                    patch.object(release, "tag_commit", return_value=COMMIT), \
+                    patch.object(release, "snapshot", return_value=b"candidate"), \
+                    patch.object(release, "stable_baseline", return_value=("v1.1.0", OTHER, b"previous")), \
+                    patch.object(resume, "release_assets", return_value=[{"name": "ci-latest.json"}]), \
+                    patch.object(resume, "download", return_value=manifest) as download:
+                self.assertEqual(resume.prepare(*args, COMMIT, state, "gh", path), (202612151000, True, False))
+                resume.restore(*args, root, "gh", state, COMMIT, path)
+                self.assertEqual((root / "bin/ci-latest.json").read_bytes(), manifest)
+                download.return_value = manifest + b" "
+                with self.assertRaisesRegex(resume.ResumeError, "changed"):
+                    resume.restore(*args, root, "gh", state, COMMIT, path)
+                (root / "previous-policy.json").write_bytes(b"changed")
+                with self.assertRaisesRegex(release.ReleaseError, "policy"):
+                    resume.restore(*args, root, "gh", state, COMMIT, path)
+
+    def test_only_the_audited_tag_and_commit_can_bootstrap_without_a_snapshot(self):
+        tag, commit = release.BOOTSTRAP
+        for source in (commit, OTHER):
+            manifest = json.dumps(dict(version=tag[1:], channel="release", commit=source))
+            with patch.object(release, "latest_tag", return_value=tag), \
+                    patch.object(release, "tag_commit", return_value=source), \
+                    patch.object(subprocess, "check_output", return_value=manifest), \
+                    patch.object(release, "snapshot", side_effect=release.ReleaseError("missing snapshot")):
+                if source == commit:
+                    previous = release.stable_baseline("nwverse/persona")[2]
+                    self.assertEqual(hashlib.sha256(previous).hexdigest(),
+                                     "5d994bc5120c8e6efc7e4c9451b263887cb91eb3955c7066c4b34c3574df7115")
+                else:
+                    with self.assertRaisesRegex(release.ReleaseError, "missing snapshot"):
+                        release.stable_baseline("nwverse/persona")
+
     def test_rebind_signed_darwin_updates_only_darwin_archives_and_indexes(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -422,6 +467,7 @@ class ReleasePRTests(unittest.TestCase):
             def build_manifest(raw_map):
                 m = {
                     "version": "0.9.2",
+                    "notes": "Instructions\n\n升级说明\n\nChanges",  # i18n-ignore
                     "commit": COMMIT,
                     "build": build,
                     "channel": "release",
@@ -490,6 +536,12 @@ class ReleasePRTests(unittest.TestCase):
             for name in release.DARWIN_CLI_ARCHIVES:
                 signed_raw[name] = b"signed-" + raw_files[name]
             build_manifest(signed_raw)
+            manifest_path = downloads / "latest.json"
+            signed = manifest_path.read_bytes()
+            manifest_path.write_text(json.dumps(dict(json.loads(signed), notes="Changes")))
+            with self.assertRaisesRegex(release.ReleaseError, "changed the verified release notes"):
+                release.rebind_signed_darwin(plan_path, downloads, "nwverse/persona", "release", COMMIT, OTHER)
+            manifest_path.write_bytes(signed)
 
             rebound = release.rebind_signed_darwin(plan_path, downloads, "nwverse/persona", "release", COMMIT, OTHER)
             self.assertTrue(rebound["darwin_cli_signed"])

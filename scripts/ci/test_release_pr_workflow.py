@@ -1,4 +1,7 @@
 """Release PR and protected publication workflow boundaries."""
+import base64
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -29,7 +32,9 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", text)
         self.assertIn("github.event.pull_request.user.login == 'chyroc'", text)
         self.assertIn("github.event.pull_request.merge_commit_sha", text)
-        self.assertEqual(self.pr["permissions"], {"actions": "read", "contents": "read", "checks": "write"})
+        self.assertEqual(self.pr["permissions"], {"actions": "read", "contents": "read"})
+        for job in ("plan", "verify"):
+            self.assertEqual(self.pr["jobs"][job]["permissions"]["checks"], "write")
 
     def test_all_platforms_feed_the_one_verified_plan(self):
         jobs = self.pr["jobs"]
@@ -731,6 +736,145 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 timeout=10,
             )
             self.assertEqual(probe.returncode, 0, probe.stdout + probe.stderr)
+
+    def test_post_merge_steps_use_real_receipt_and_exact_download_bytes(self):
+        """Run the actual shell and Python with GitHub responses recorded by endpoint."""
+        steps = self.publish["jobs"]["authorize"]["steps"]
+        authorize = next(s for s in steps if s.get("id") == "source")["run"]
+        verify = next(s for s in steps if s.get("name", "").startswith("Verify plan identity"))["run"]
+        report = next(s for s in self.pr["jobs"]["verify"]["steps"]
+                      if "--conclusion success" in s.get("run", ""))["run"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts").symlink_to(ROOT / "scripts", target_is_directory=True)
+            gh = root / "gh"
+            gh.write_text("""#!/usr/bin/env python3
+import json,sys
+from pathlib import Path
+if '--input' in sys.argv:
+    Path('check.json').write_text(sys.stdin.read())
+else:
+    endpoint='pr' if sys.argv[1]=='pr' else sys.argv[2]
+    print(json.dumps(json.loads(Path('api.json').read_text())[endpoint]))
+""")
+            gh.chmod(0o755)
+            head, merge, target = (c * 40 for c in "abc")
+            repo = "example/project"
+            output = root / "output"
+            env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], GH_TOKEN="fixture",
+                       GITHUB_ACTOR="chyroc", GITHUB_RUN_ID="91", REPOSITORY=repo, PR_NUMBER="17",
+                       GITHUB_OUTPUT=str(output), CHECK_RUN_ID="19", ARTIFACT_ID="73", DIGEST="e"*64)
+            env.pop("TITLE", None)
+            def execute(script, **values):
+                return subprocess.run(["bash", "-euo", "pipefail", "-c", script], cwd=root, text=True,
+                                      capture_output=True, env=dict(env, **values), timeout=15)
+
+            directory = root / "release"
+            (directory / "downloads").mkdir(parents=True)
+            manifest = directory / "downloads/latest.json"
+            manifest.write_bytes(b"verified bytes")
+            descriptor = dict(version="1.0.0", commit=target, channel="release", bridge="self")
+            stores = dict(iphone_watch=dict(build="202612150810", processing="VALID", groups=["Internal", "Friends"],
+                                            external="IN_BETA_TESTING"))
+            (directory / "store-verified.json").write_text(json.dumps(stores))
+            (directory / "previous-policy.json").write_bytes(b"prior")
+            plan = dict(descriptor, schema=1, pr=17, repository=repo, tag="v1.0.0", build=202612150810, stores=stores,
+                        source_commit=head, merge_commit=merge, policy_sha256=hashlib.sha256(b"candidate").hexdigest(),
+                        previous_stable=dict(policy="previous-policy.json", sha256=hashlib.sha256(b"prior").hexdigest()),
+                        artifacts=[dict(name="latest.json", path="release/downloads/latest.json",
+                                        sha256=hashlib.sha256(manifest.read_bytes()).hexdigest())])
+            plan_file = directory / "plan.json"
+            plan_file.write_text(json.dumps(plan, indent=2) + "\n")
+            report = report.replace("${{ github.repository }}", repo)
+            self.assertNotEqual(execute(report, ARTIFACT_ID="", DIGEST="").returncode, 0)
+            self.assertFalse((root / "check.json").exists())
+            result = execute(report)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            check = json.loads((root / "check.json").read_text())
+            check.update(name="All available release-PR checks passed", head_sha=merge, app={"slug": "github-actions"},
+                         external_id=f"release-pr/17/{merge}")
+            actor = dict(login="chyroc")
+            run = dict(id=91, event="push", head_sha=merge, head_branch="main", repository=dict(full_name=repo),
+                       head_repository=dict(full_name=repo), status="completed", conclusion="success",
+                       path=".github/workflows/release-pr.yml", actor=actor, triggering_actor=actor)
+            artifact = dict(id=73, name=f"release-pr-verified-17-{merge}", expired=False,
+                            workflow_run=dict(id=91), digest="sha256:" + "e"*64)
+            api = {
+                "pr": dict(number=17, headRefOid=head, mergeCommit=dict(oid=merge), author=actor, mergedBy=actor,
+                           baseRefName="main", state="MERGED", isDraft=False, headRepository=dict(nameWithOwner=repo),
+                           title="release: v1.0.0"),
+                f"repos/{repo}/commits/{merge}/check-runs?per_page=100": dict(check_runs=[check]),
+                f"repos/{repo}/actions/artifacts?name={artifact['name']}&per_page=100": dict(artifacts=[artifact]),
+                f"repos/{repo}/actions/runs/91": run,
+                f"repos/{repo}/contents/.github/release-prs/1.0.0.json?ref={merge}":
+                    dict(content=base64.b64encode(json.dumps(descriptor).encode()).decode()),
+                f"repos/{repo}/contents/server/internal/upgrade/testdata/release-policy.json?ref={target}":
+                    dict(content=base64.b64encode(b"candidate").decode()),
+            }
+            (root / "api.json").write_text(json.dumps(api))
+            self.assertNotEqual(execute(authorize, RUN_ID="92").returncode, 0)
+            for source in ("0", "91"):
+                output.write_text("")
+                result = execute(authorize, RUN_ID=source)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                data = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                self.assertEqual((data["run_id"], data["merge_commit"], data["commit"]), ("91", merge, target))
+                values = dict(PLAN_SHA=data["plan_sha256"], COMMIT=target, MERGE_COMMIT=merge, CHANNEL="release")
+                result = execute(verify, **values)
+                self.assertEqual(result.returncode, 0, result.stderr)
+            for path in (plan_file, manifest, directory / "previous-policy.json"):
+                original = path.read_bytes()
+                path.write_bytes(original + b" ")
+                self.assertNotEqual(execute(verify, **values).returncode, 0, path.name)
+                path.write_bytes(original)
+
+    def test_only_verified_stable_publication_can_advance_docker_latest(self):
+        self.assertIn("'stable'", self.publish["concurrency"]["group"])
+        steps = self.publish["jobs"]["cli-web"]["steps"]
+        promotion = next(s for s in steps if 'imagetools create' in s.get("run", ""))
+        self.assertEqual(promotion["if"], "needs.authorize.outputs.channel == 'release'")
+        self.assertLess(promotion["run"].index("stable_release.py"), promotion["run"].index("imagetools create"))
+        self.assertLess(next(i for i, s in enumerate(steps) if "finalize-body" in s.get("run", "")),
+                        steps.index(promotion))
+
+    def test_full_core_darwin_and_served_retry_pass_one_plan_and_raw_changelog(self):
+        """Execute the manifest commands with a recording personad on the runner's PATH."""
+        publish = (ROOT / "scripts/release/publish.sh").read_text()
+        core = (ROOT / "scripts/release/core_edition.sh").read_text()
+        tag = yaml.load((ROOT / ".github/workflows/release.yml").read_text(), Loader=yaml.BaseLoader)
+        for name, source, count in (
+            ("full", publish, 3), ("core", core, 2),
+            ("darwin", next(step["run"] for step in self.publish["jobs"]["darwin-sign"]["steps"]
+                            if "release manifest" in step.get("run", "")), 2),
+            ("tag", next(step["run"] for step in tag["jobs"]["darwin-cli-sign"]["steps"]
+                         if "release manifest" in step.get("run", "")), 2),
+        ):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                plan = root / "release/plan.json"
+                plan.parent.mkdir()
+                plan.write_text(json.dumps({"bridge": "self", "changelog": "Updates\n\nSecond paragraph"}))
+                host = root / "personad"
+                host.write_text("#!/usr/bin/env python3\nimport sys,json\nprint(json.dumps(sys.argv[1:]))\n")
+                host.chmod(0o755)
+                env = dict(os.environ, PERSONA_RELEASE_PLAN=str(plan), RUNNER_TEMP=str(plan.parent), host=str(host),
+                           host_bin=str(host), OUT=tmp, out=tmp, VERSION="1.0.0", version="1.0.0",
+                           BUILD="202612151001", build="202612151001", COMMIT="c"*40, commit="c"*40,
+                           CHANNEL="release", RELEASE_CHANNEL="release", channel="release")
+                lines = [line for line in source.splitlines()
+                         if line.strip().startswith(('notes="$(', '"$host" release ', '"$host_bin" release '))
+                         and "check-next" not in line]
+                result = subprocess.run(["bash", "-eu", "-c", "\n".join(lines)], cwd=root, env=env,
+                                        text=True, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                commands = [json.loads(line) for line in result.stdout.splitlines()]
+                self.assertEqual(len(commands), count)
+                for args in commands:
+                    self.assertEqual((root / args[args.index("--plan")+1]).resolve(), plan)
+                    if args[1] == "manifest":
+                        self.assertEqual(args[args.index("--notes")+1], "Updates\n\nSecond paragraph")
+                    else:
+                        self.assertEqual(args[1], "verify")
 
     def test_workflows_lint(self):
         result = subprocess.run(["actionlint", str(PR), str(IOS_RELEASE), str(PUBLISH), str(SCHEDULE)], capture_output=True, text=True)
