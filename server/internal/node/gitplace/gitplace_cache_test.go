@@ -1,4 +1,4 @@
-package node
+package gitplace
 
 import (
 	"fmt"
@@ -9,35 +9,35 @@ import (
 
 func TestGitPlaceBlockedReadsAreBounded(t *testing.T) {
 	release := make(chan struct{})
-	entered := make(chan struct{}, gitPlaceReaders)
+	entered := make(chan struct{}, Readers)
 	var calls atomic.Int32
-	c := newGitPlaceCache(func(string) gitPlace {
+	c := NewCache(func(string) Place {
 		calls.Add(1)
 		entered <- struct{}{}
 		<-release
-		return gitPlace{branch: "main"}
+		return Place{branch: "main"}
 	})
 	defer func() {
 		close(release)
-		for i := range gitPlaceReaders {
+		for i := range Readers {
 			awaitGitPlace(t, c, fmt.Sprint(i))
 		}
 	}()
-	for i := range gitPlaceReaders {
-		c.lookup(fmt.Sprint(i))
+	for i := range Readers {
+		c.Lookup(fmt.Sprint(i))
 		select {
 		case <-entered:
 		case <-time.After(time.Second):
 			t.Fatal("reader did not start")
 		}
 	}
-	for i := range gitPlaceLimit * 2 {
-		c.lookup(fmt.Sprint(i))
+	for i := range PlaceLimit * 2 {
+		c.Lookup(fmt.Sprint(i))
 	}
-	if got := calls.Load(); got != gitPlaceReaders {
+	if got := calls.Load(); got != Readers {
 		t.Fatalf("started %d readers", got)
 	}
-	if len(c.entries) != gitPlaceReaders {
+	if len(c.entries) != Readers {
 		t.Fatalf("unbounded pending entries: %d", len(c.entries))
 	}
 }
@@ -45,21 +45,21 @@ func TestGitPlaceBlockedReadsAreBounded(t *testing.T) {
 func TestGitPlaceRefreshRetainsLabelsAndRecovers(t *testing.T) {
 	release, entered := make(chan struct{}), make(chan struct{}, 1)
 	var calls atomic.Int32
-	c := newGitPlaceCache(func(string) gitPlace {
+	c := NewCache(func(string) Place {
 		if calls.Add(1) == 1 {
-			return gitPlace{branch: "main"}
+			return Place{branch: "main"}
 		}
 		entered <- struct{}{}
 		<-release
-		return gitPlace{branch: "topic"}
+		return Place{branch: "topic"}
 	})
 	if got := awaitGitPlace(t, c, "/repo"); got.branch != "main" {
 		t.Fatal(got)
 	}
 	c.mu.Lock()
-	c.entries["/repo"].at = time.Now().Add(-gitPlaceTTL)
+	c.entries["/repo"].at = time.Now().Add(-PlaceTTL)
 	c.mu.Unlock()
-	if got := c.lookup("/repo"); got.branch != "main" {
+	if got := c.Lookup("/repo"); got.branch != "main" {
 		t.Fatal(got)
 	}
 	select {
@@ -68,7 +68,7 @@ func TestGitPlaceRefreshRetainsLabelsAndRecovers(t *testing.T) {
 		t.Fatal("refresh did not start")
 	}
 	for range 100 {
-		if got := c.lookup("/repo"); got.branch != "main" {
+		if got := c.Lookup("/repo"); got.branch != "main" {
 			t.Fatal(got)
 		}
 	}
@@ -82,11 +82,11 @@ func TestGitPlaceRefreshRetainsLabelsAndRecovers(t *testing.T) {
 }
 
 func TestGitPlaceCacheBoundsCompletedEntries(t *testing.T) {
-	c := newGitPlaceCache(func(string) gitPlace { return gitPlace{} })
-	for i := range gitPlaceLimit + 2 {
+	c := NewCache(func(string) Place { return Place{} })
+	for i := range PlaceLimit + 2 {
 		awaitGitPlace(t, c, fmt.Sprint(i))
 	}
-	if len(c.entries) != gitPlaceLimit {
+	if len(c.entries) != PlaceLimit {
 		t.Fatalf("entries: %d", len(c.entries))
 	}
 }

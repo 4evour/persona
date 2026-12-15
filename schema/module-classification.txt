@@ -720,6 +720,7 @@ go server/internal/node/agysubagent core
 go server/internal/node/bgmatch core
 go server/internal/node/checkpointrewind core
 go server/internal/node/claudediscovery core
+go server/internal/node/claudeoverflow core
 go server/internal/node/clipshare core
 go server/internal/node/codexdesktop core
 go server/internal/node/codexrewrite core
@@ -728,12 +729,14 @@ go server/internal/node/diskmap core
 go server/internal/node/displays core
 go server/internal/node/engineport core
 go server/internal/node/githunk core
+go server/internal/node/gitplace core
 go server/internal/node/hookreceipt core
 go server/internal/node/hubwatch core
 go server/internal/node/imessageport core
 go server/internal/node/iphoneport core
 go server/internal/node/larkgateport core
 go server/internal/node/launchhook core
+go server/internal/node/lcuinstall core
 go server/internal/node/machdiag core
 go server/internal/node/managedworkspace core
 go server/internal/node/mcpcatalog core
@@ -750,6 +753,7 @@ go server/internal/node/screenport core
 go server/internal/node/sessionsearch core
 go server/internal/node/subagentlife core
 go server/internal/node/subagentlife/integration core
+go server/internal/node/sysproxy core
 go server/internal/node/t3codestatus core
 go server/internal/node/t3codevisit core
 go server/internal/node/t3codevisit/t3codevisittest core

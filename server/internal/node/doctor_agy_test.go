@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/sysproxy"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -213,11 +214,10 @@ func TestDoctorFixLegacyAgyLaunchAgents(t *testing.T) {
 }
 
 func TestAgyProxySignature(t *testing.T) {
-	old := detectSystemProxy
-	t.Cleanup(func() { detectSystemProxy = old })
-	detectSystemProxy = func(context.Context) systemProxy {
-		return systemProxy{SOCKS: "socks5h://127.0.0.1:1080"}
-	}
+	socks := "socks5h://127.0.0.1:1080"
+	t.Cleanup(sysproxy.SwapDetectSystemProxyForTest(func(context.Context) (string, string, string, []string, bool) {
+		return "", "", socks, nil, false
+	}))
 	want := strings.Join([]string{
 		"ALL_PROXY=socks5h://127.0.0.1:1080",
 		"NO_PROXY=" + loopbackNoProxy,
@@ -227,7 +227,7 @@ func TestAgyProxySignature(t *testing.T) {
 	if got := agyProxySignature(t.Context()); got != want {
 		t.Fatalf("signature = %q, want %q", got, want)
 	}
-	detectSystemProxy = func(context.Context) systemProxy { return systemProxy{} }
+	socks = ""
 	if got := agyProxySignature(t.Context()); got != "" {
 		t.Fatalf("no proxy signature = %q", got)
 	}

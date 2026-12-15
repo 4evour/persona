@@ -9,10 +9,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/node/gitplace"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/herdr"
@@ -528,7 +531,7 @@ func pollRepo(t *testing.T) string {
 	t.Helper()
 	cwd := physicalTempDir(t)
 	writeGitFile(t, filepath.Join(cwd, ".git", "HEAD"), "ref: refs/heads/main\n")
-	if got := awaitGitPlace(t, gitPlaces, cwd); got != (gitPlace{cwd, cwd, "main"}) {
+	if got := awaitGitPlace(t, gitPlaces, cwd); got != (gitplace.NewPlace(cwd, cwd, "main")) {
 		t.Fatalf("poll repository: %+v", got)
 	}
 	return cwd
@@ -575,3 +578,24 @@ func hubPushes(n *Node) (<-chan hubPush, *io.PipeWriter) {
 
 // rememberStarted is what the hub's state store says after a node restart: Persona started this session.
 func rememberStarted(n *Node, id string) { n.state.put(id, sessionState{Launcher: "claude"}) }
+
+func physicalTempDir(t *testing.T) string {
+	t.Helper()
+	return realPath(t.TempDir())
+}
+
+func awaitGitPlace(t *testing.T, c *gitPlaceCache, cwd string) gitPlace {
+	t.Helper()
+	var got gitPlace
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if got = c.Lookup(cwd); got != (gitPlace{}) {
+			return got
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("git place for %s did not load", cwd)
+		}
+		runtime.Gosched()
+	}
+	return got
+}

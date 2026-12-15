@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/sysproxy"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/orcart"
@@ -209,8 +210,8 @@ func nodeTestMain(m *testing.M) int {
 	// never reads it. zsh, as on most Macs; a test that wants another sets SHELL, or macLoginShell for an unset one.
 	pinTestLoginShell()
 	// Default both proxy detectors to empty so tests use their own system and login-shell proxy fixtures.
-	detectSystemProxy = func(context.Context) systemProxy { return systemProxy{} }
-	detectShellProxy = func(context.Context) shellProxy { return shellProxy{} }
+	_ = sysproxy.SwapDetectSystemProxyForTest(func(context.Context) (string, string, string, []string, bool) { return "", "", "", nil, false })
+	_ = sysproxy.SwapDetectShellProxyForTest(func(context.Context) (string, string, string, string) { return "", "", "", "" })
 	// Nor the user's Claude config directory (claude under a profile, or these tests run from inside a Claude Code
 	// session): the node's own default is then ~/.claude of the test's home (#2140; a test that wants one sets its own).
 	os.Unsetenv("CLAUDE_CONFIG_DIR")

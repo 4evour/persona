@@ -1,4 +1,4 @@
-package node
+package gitplace
 
 import (
 	"os"
@@ -76,22 +76,22 @@ func TestReadGitPlace(t *testing.T) {
 
 	for _, c := range []struct {
 		name, cwd string
-		want      gitPlace
+		want      Place
 	}{
-		{"main checkout", repo, gitPlace{repo, repo, "main"}},
-		{"folder inside the main checkout", filepath.Join(repo, "web", "src"), gitPlace{repo, repo, "main"}},
-		{"trailing slash", repo + "/", gitPlace{repo, repo, "main"}},
-		{"linked worktree elsewhere", tree, gitPlace{repo, tree, "fix/login"}},
-		{"detached worktree inside the repo", inner, gitPlace{repo, inner, ""}},
-		{"submodule", sub, gitPlace{sub, sub, "trunk"}},
-		{"submodule's linked worktree", subTree, gitPlace{sub, subTree, "linked"}},
-		{"bare repository's worktree", bareTree, gitPlace{bare, bareTree, "main"}},
-		{"not a repository", plain, gitPlace{}},
-		{"relative path", "Code/app", gitPlace{}},
-		{"empty", "", gitPlace{}},
+		{"main checkout", repo, Place{repo, repo, "main"}},
+		{"folder inside the main checkout", filepath.Join(repo, "web", "src"), Place{repo, repo, "main"}},
+		{"trailing slash", repo + "/", Place{repo, repo, "main"}},
+		{"linked worktree elsewhere", tree, Place{repo, tree, "fix/login"}},
+		{"detached worktree inside the repo", inner, Place{repo, inner, ""}},
+		{"submodule", sub, Place{sub, sub, "trunk"}},
+		{"submodule's linked worktree", subTree, Place{sub, subTree, "linked"}},
+		{"bare repository's worktree", bareTree, Place{bare, bareTree, "main"}},
+		{"not a repository", plain, Place{}},
+		{"relative path", "Code/app", Place{}},
+		{"empty", "", Place{}},
 	} {
-		if got := readGitPlace(c.cwd); got != c.want {
-			t.Errorf("%s: readGitPlace(%q) = %+v, want %+v", c.name, c.cwd, got, c.want)
+		if got := Read(c.cwd); got != c.want {
+			t.Errorf("%s: Read(%q) = %+v, want %+v", c.name, c.cwd, got, c.want)
 		}
 	}
 }
@@ -99,24 +99,24 @@ func TestReadGitPlace(t *testing.T) {
 func TestFillGitPlaceKeepsHostRoot(t *testing.T) {
 	repo := filepath.Join(physicalTempDir(t), "app")
 	writeGitFile(t, filepath.Join(repo, ".git", "HEAD"), "ref: refs/heads/main\n")
-	awaitGitPlace(t, gitPlaces, repo)
+	awaitGitPlace(t, Places, repo)
 
 	s := proto.Session{Cwd: repo}
-	fillGitPlace(&s)
+	Fill(&s)
 	if s.RepoRoot != repo || s.Worktree != repo || s.Branch != "main" {
 		t.Fatalf("filled %q %q %q", s.RepoRoot, s.Worktree, s.Branch)
 	}
 
 	// A host that names the project (Paseo, a Codex project) keeps its own root.
 	hosted := proto.Session{Cwd: repo, RepoRoot: "/elsewhere/app"}
-	fillGitPlace(&hosted)
+	Fill(&hosted)
 	if hosted.RepoRoot != "/elsewhere/app" || hosted.Worktree != repo || hosted.Branch != "main" {
 		t.Fatalf("hosted %q %q %q", hosted.RepoRoot, hosted.Worktree, hosted.Branch)
 	}
 
 	// The assistant's conversations are not in a project.
 	chat := proto.Session{Cwd: repo, Assistant: true}
-	fillGitPlace(&chat)
+	Fill(&chat)
 	if chat.RepoRoot != "" || chat.Worktree != "" || chat.Branch != "" {
 		t.Fatalf("assistant got %q %q %q", chat.RepoRoot, chat.Worktree, chat.Branch)
 	}
@@ -165,55 +165,55 @@ func TestPhysicalGitPlaceResolvesSymlinks(t *testing.T) {
 
 	for _, c := range []struct {
 		name, cwd string
-		want      gitPlace
+		want      Place
 	}{
-		{"the physical directory", repo, gitPlace{root: repo, worktree: repo, branch: "main"}},
-		{"through the link", linked, gitPlace{root: repo, worktree: repo, branch: "main"}},
-		{"a folder inside, through the link", filepath.Join(linked, "web"), gitPlace{root: repo, worktree: repo, branch: "main"}},
-		{"a linked worktree whose gitdir is written through the link", tree, gitPlace{root: repo, worktree: tree, branch: "fix"}},
-		{"that worktree through the link", filepath.Join(link, "trees", "fix"), gitPlace{root: repo, worktree: tree, branch: "fix"}},
-		{"not a repository", filepath.Join(link, "projects"), gitPlace{}},
-		{"a link into the repository", into, gitPlace{root: repo, worktree: repo, branch: "main"}},
-		{"a link out of the repository", out, gitPlace{}},
-		{"a relative path", "projects/app", gitPlace{}},
+		{"the physical directory", repo, Place{root: repo, worktree: repo, branch: "main"}},
+		{"through the link", linked, Place{root: repo, worktree: repo, branch: "main"}},
+		{"a folder inside, through the link", filepath.Join(linked, "web"), Place{root: repo, worktree: repo, branch: "main"}},
+		{"a linked worktree whose gitdir is written through the link", tree, Place{root: repo, worktree: tree, branch: "fix"}},
+		{"that worktree through the link", filepath.Join(link, "trees", "fix"), Place{root: repo, worktree: tree, branch: "fix"}},
+		{"not a repository", filepath.Join(link, "projects"), Place{}},
+		{"a link into the repository", into, Place{root: repo, worktree: repo, branch: "main"}},
+		{"a link out of the repository", out, Place{}},
+		{"a relative path", "projects/app", Place{}},
 	} {
-		got := physicalGitPlace(c.cwd)
+		got := Physical(c.cwd)
 		if got != c.want {
-			t.Errorf("%s: physicalGitPlace(%q) = %+v, want %+v", c.name, c.cwd, got, c.want)
+			t.Errorf("%s: Physical(%q) = %+v, want %+v", c.name, c.cwd, got, c.want)
 		}
 	}
 	// As written, the same repository is two projects: what the sessions' records do not agree on.
-	if got := readGitPlace(linked); got.root != linked || got.worktree != linked {
+	if got := Read(linked); got.root != linked || got.worktree != linked {
 		t.Errorf("readGitPlace resolves links itself now: %+v", got)
 	}
 
 	// A host that names the project (Paseo: git's own word, the physical directory; another host may write it as it
 	// was opened, through the link) for a session whose cwd goes through the link: either way its main checkout is
 	// the project itself, not a linked worktree of it.
-	old, oldDirs := gitPlaces, physicalDirs
-	gitPlaces, physicalDirs = newGitPlaceCache(physicalGitPlace), newGitPlaceCache(oldDirs.read)
-	defer func() { gitPlaces, physicalDirs = old, oldDirs }()
-	awaitGitPlace(t, gitPlaces, linked)
+	old, oldDirs := Places, Dirs
+	Places, Dirs = NewCache(Physical), NewCache(oldDirs.read)
+	defer func() { Places, Dirs = old, oldDirs }()
+	awaitGitPlace(t, Places, linked)
 	for _, named := range []string{repo, linked} {
-		awaitGitPlace(t, physicalDirs, named)
+		awaitGitPlace(t, Dirs, named)
 		hosted := proto.Session{Cwd: linked, RepoRoot: named}
-		fillGitPlace(&hosted)
+		Fill(&hosted)
 		if hosted.RepoRoot != repo || hosted.Worktree != repo || hosted.Branch != "main" {
 			t.Fatalf("hosted through the link, its root named %q: %q %q %q", named, hosted.RepoRoot, hosted.Worktree, hosted.Branch)
 		}
 	}
 	// A root the host names that is not on this computer stays as it says, and so does a relative one.
-	awaitGitPlace(t, physicalDirs, "/elsewhere/app")
+	awaitGitPlace(t, Dirs, "/elsewhere/app")
 	for _, named := range []string{"/elsewhere/app", "app"} {
 		far := proto.Session{Cwd: linked, RepoRoot: named}
-		fillGitPlace(&far)
+		Fill(&far)
 		if far.RepoRoot != named || far.Worktree != repo {
 			t.Fatalf("a root named %q: %q %q", named, far.RepoRoot, far.Worktree)
 		}
 	}
 }
 
-// physicalTempDir is t.TempDir() by its physical path, which is how a Git place names a directory (physicalGitPlace):
+// physicalTempDir is t.TempDir() by its physical path, which is how a Git place names a directory (Physical):
 // macOS's own temporary directory is behind a symbolic link.
 func physicalTempDir(t *testing.T) string {
 	t.Helper()
@@ -224,9 +224,9 @@ func physicalTempDir(t *testing.T) string {
 	return dir
 }
 
-func awaitGitPlace(t *testing.T, cache *gitPlaceCache, cwd string) gitPlace {
+func awaitGitPlace(t *testing.T, cache *Cache, cwd string) Place {
 	t.Helper()
-	cache.lookup(cwd)
+	cache.Lookup(cwd)
 	cache.mu.Lock()
 	var pending <-chan struct{}
 	if e := cache.entries[cwd]; e != nil {
@@ -240,5 +240,5 @@ func awaitGitPlace(t *testing.T, cache *gitPlaceCache, cwd string) gitPlace {
 			t.Fatal("Git decoration did not complete")
 		}
 	}
-	return cache.lookup(cwd)
+	return cache.Lookup(cwd)
 }

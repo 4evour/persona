@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/sysproxy"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -546,11 +547,9 @@ func TestCodexUsageRefreshDoesNotBlockSnapshotsAndDisableCancelsIt(t *testing.T)
 
 func TestCodexUsageRefreshForwardsLoginShellProxyEnv(t *testing.T) {
 	useFakeCodexUsageApp(t)
-	prevShell := detectShellProxy
-	detectShellProxy = func(context.Context) shellProxy {
-		return shellProxy{HTTPSProxy: "http://proxy.example.test:8080", NoProxy: "127.0.0.1,localhost"}
-	}
-	t.Cleanup(func() { detectShellProxy = prevShell })
+	t.Cleanup(sysproxy.SwapDetectShellProxyForTest(func(context.Context) (string, string, string, string) {
+		return "", "http://proxy.example.test:8080", "", "127.0.0.1,localhost"
+	}))
 	for _, k := range shellProxyEnvClear {
 		t.Setenv(k, "")
 		_ = os.Unsetenv(k)

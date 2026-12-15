@@ -38,7 +38,7 @@ func (n *Node) enrichListedWorkspace(s *proto.Session, live bool, fill func()) {
 		return
 	}
 	s.WorkspaceCwd = n.cachedSessionWorkspaceCwd(s.Cwd)
-	fillGitPlaceFrom(s, (*gitPlaceCache).peek)
+	fillGitPlaceFrom(s, (*gitPlaceCache).Peek)
 }
 
 // listedFolderDir is the physical path of folder, the folder s's space stands for, for joinFolderSpaces: the cache's

@@ -1,4 +1,4 @@
-package node
+package gitplace
 
 import (
 	"os"
@@ -16,17 +16,17 @@ func TestFillCurrentGitPlaceFollowsCwdIntoLinkedWorktree(t *testing.T) {
 	writeGitFile(t, filepath.Join(base, ".git"), "") // stop discovery at the fixture boundary
 	repo := filepath.Join(base, "app")
 	writeGitFile(t, filepath.Join(repo, ".git", "HEAD"), "ref: refs/heads/main\n")
-	awaitGitPlace(t, gitPlaces, repo)
+	awaitGitPlace(t, Places, repo)
 
 	tree := filepath.Join(repo, ".worktrees", "feat")
 	meta := filepath.Join(repo, ".git", "worktrees", "feat")
 	writeGitFile(t, filepath.Join(tree, ".git"), "gitdir: "+meta+"\n")
 	writeGitFile(t, filepath.Join(meta, "commondir"), "../..\n")
 	writeGitFile(t, filepath.Join(meta, "HEAD"), "ref: refs/heads/me/feat\n")
-	awaitGitPlace(t, gitPlaces, tree)
+	awaitGitPlace(t, Places, tree)
 
 	s := proto.Session{Cwd: repo, Worktree: repo, Branch: "main", RepoRoot: repo}
-	fillCurrentGitPlace(&s, tree)
+	FillCurrent(&s, tree)
 
 	cwd, wt, branch := s.CurrentGitPlace()
 	if branch != "me/feat" {
@@ -49,10 +49,10 @@ func TestFillCurrentGitPlaceFollowsCwdIntoLinkedWorktree(t *testing.T) {
 func TestFillCurrentGitPlaceNoopAtStart(t *testing.T) {
 	repo := filepath.Join(physicalTempDir(t), "app")
 	writeGitFile(t, filepath.Join(repo, ".git", "HEAD"), "ref: refs/heads/main\n")
-	awaitGitPlace(t, gitPlaces, repo)
+	awaitGitPlace(t, Places, repo)
 
 	s := proto.Session{Cwd: repo}
-	fillCurrentGitPlace(&s, repo+"/")
+	FillCurrent(&s, repo+"/")
 	if s.Hierarchy != nil {
 		t.Fatalf("same cwd allocated hierarchy: %+v", s.Hierarchy)
 	}
@@ -60,7 +60,7 @@ func TestFillCurrentGitPlaceNoopAtStart(t *testing.T) {
 	// A symlink alias of the start directory is the same place.
 	if link := filepath.Join(filepath.Dir(repo), "app-link"); os.Symlink(repo, link) == nil {
 		defer os.Remove(link)
-		fillCurrentGitPlace(&s, link)
+		FillCurrent(&s, link)
 		if s.Hierarchy != nil {
 			t.Fatalf("symlink-equal cwd allocated hierarchy: %+v", s.Hierarchy)
 		}
@@ -74,7 +74,7 @@ func TestFillCurrentGitPlaceNonRepo(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := proto.Session{Cwd: filepath.Join(physicalTempDir(t), "repo")}
-	fillCurrentGitPlace(&s, plain)
+	FillCurrent(&s, plain)
 	if _, _, branch := s.CurrentGitPlace(); branch != "" {
 		t.Fatalf("non-repo current place published: %q", branch)
 	}
@@ -90,10 +90,10 @@ func TestFillCurrentGitPlaceSameTreeSubfolderNoop(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(repo, "web", "src"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	awaitGitPlace(t, gitPlaces, repo)
+	awaitGitPlace(t, Places, repo)
 
 	s := proto.Session{Cwd: repo, Worktree: repo, Branch: "main", RepoRoot: repo}
-	fillCurrentGitPlace(&s, filepath.Join(repo, "web", "src"))
+	FillCurrent(&s, filepath.Join(repo, "web", "src"))
 	if s.Hierarchy != nil {
 		t.Fatalf("same-tree subfolder allocated current place: %+v", s.Hierarchy)
 	}
@@ -106,13 +106,13 @@ func TestFillCurrentGitPlaceSeparateCloneNotAWorktree(t *testing.T) {
 	writeGitFile(t, filepath.Join(base, ".git"), "")
 	repo := filepath.Join(base, "app")
 	writeGitFile(t, filepath.Join(repo, ".git", "HEAD"), "ref: refs/heads/main\n")
-	awaitGitPlace(t, gitPlaces, repo)
+	awaitGitPlace(t, Places, repo)
 	other := filepath.Join(base, "other-clone")
 	writeGitFile(t, filepath.Join(other, ".git", "HEAD"), "ref: refs/heads/dev\n")
-	awaitGitPlace(t, gitPlaces, other)
+	awaitGitPlace(t, Places, other)
 
 	s := proto.Session{Cwd: repo, RepoRoot: repo, Worktree: repo, Branch: "main"}
-	fillCurrentGitPlace(&s, other)
+	FillCurrent(&s, other)
 	if _, _, branch := s.CurrentGitPlace(); branch != "" {
 		t.Fatalf("separate repository published as current worktree: %+v", s.Hierarchy)
 	}
@@ -120,40 +120,3 @@ func TestFillCurrentGitPlaceSeparateCloneNotAWorktree(t *testing.T) {
 
 // Engine-specific current-cwd precedence (ARK P2): Codex rollouts freeze the startup cwd while ForegroundCwd tracks
 // the live shell, so Codex prefers the foreground cwd; Claude prefers the transcript's latest (post-cd) cwd.
-func TestCurrentCwdChoicePrecedence(t *testing.T) {
-	if got := currentCwdChoice("codex", "/fg", "/start"); got != "/fg" {
-		t.Fatalf("codex choice = %q, want foreground /fg", got)
-	}
-	if got := currentCwdChoice("codex", "", "/start"); got != "/start" {
-		t.Fatalf("codex without foreground = %q, want transcript /start", got)
-	}
-	if got := currentCwdChoice("claude", "/fg", "/latest"); got != "/latest" {
-		t.Fatalf("claude choice = %q, want transcript /latest", got)
-	}
-	if got := currentCwdChoice("claude", "/fg", ""); got != "/fg" {
-		t.Fatalf("claude without transcript = %q, want foreground /fg", got)
-	}
-	if got := currentCwdChoice("", "/fg", "/latest"); got != "/latest" {
-		t.Fatalf("default choice = %q, want transcript /latest", got)
-	}
-}
-
-// Assistant rows and empty/relative observations are ignored.
-func TestFillCurrentGitPlaceGuards(t *testing.T) {
-	repo := filepath.Join(physicalTempDir(t), "app")
-	writeGitFile(t, filepath.Join(repo, ".git", "HEAD"), "ref: refs/heads/main\n")
-	awaitGitPlace(t, gitPlaces, repo)
-
-	assistant := proto.Session{Cwd: repo, Assistant: true}
-	fillCurrentGitPlace(&assistant, repo)
-	if assistant.Hierarchy != nil {
-		t.Fatal("assistant row got a current git place")
-	}
-	rel := proto.Session{Cwd: repo}
-	fillCurrentGitPlace(&rel, "rel/path")
-	if rel.Hierarchy != nil {
-		t.Fatal("relative current cwd accepted")
-	}
-	var nilS *proto.Session
-	fillCurrentGitPlace(nilS, repo) // must not panic
-}

@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/node/gitplace"
 	"testing/synctest"
 	"time"
 
@@ -152,19 +154,17 @@ func TestGitPlaceCacheRecoversFromPanicWithoutLeakingSlot(t *testing.T) {
 		if strings.HasPrefix(cwd, "/abort-") {
 			runtime.Goexit()
 		}
-		return gitPlace{branch: "main"}
+		return gitplace.NewPlace("", "", "main")
 	})
 	for i := range gitPlaceReaders {
 		key := fmt.Sprintf("/abort-%d", i)
-		c.lookup(key)
+		c.Lookup(key)
 		select {
 		case <-entered:
 		case <-time.After(time.Second):
 			t.Fatal("reader did not start")
 		}
-		c.mu.Lock()
-		pending := c.entries[key].pending
-		c.mu.Unlock()
+		pending := c.PendingForTest(key)
 		if pending != nil {
 			select {
 			case <-pending:
@@ -173,7 +173,7 @@ func TestGitPlaceCacheRecoversFromPanicWithoutLeakingSlot(t *testing.T) {
 			}
 		}
 	}
-	if got := awaitGitPlace(t, c, "/healthy"); got.branch != "main" {
+	if got := awaitGitPlace(t, c, "/healthy"); got.Branch() != "main" {
 		t.Fatalf("healthy lookup = %+v, want branch main", got)
 	}
 }

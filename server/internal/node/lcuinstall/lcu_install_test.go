@@ -1,4 +1,4 @@
-package node
+package lcuinstall
 
 import (
 	"archive/tar"
@@ -16,46 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/nwverse/persona/server/internal/proto"
 )
-
-func TestLCUVersionFromTheReleaseDirectory(t *testing.T) {
-	dir := t.TempDir()
-	release := filepath.Join(dir, "lcu-0.13.5-darwin-arm64")
-	if err := os.MkdirAll(filepath.Join(release, "bin"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(release, "bin", "lcu"), []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	current := filepath.Join(dir, "current")
-	if err := os.Symlink(release, current); err != nil {
-		t.Fatal(err)
-	}
-	if got := lcuVersion(filepath.Join(current, "bin", "lcu")); got != "0.13.5" {
-		t.Fatal(got)
-	}
-}
-
-func TestLCUReadySaysWhatIsMissing(t *testing.T) {
-	oldOS, oldArch := installOS, installArch
-	installOS, installArch = "darwin", "arm64"
-	t.Cleanup(func() { installOS, installArch = oldOS, oldArch })
-	if ok, note := lcuReady(proto.Computer{}); ok || !strings.Contains(note, "没有装 LCU") {
-		t.Fatalf("%v %s", ok, note)
-	}
-	if ok, note := lcuReady(proto.Computer{Installed: true}); ok || !strings.Contains(note, "ChatGPT") {
-		t.Fatalf("%v %s", ok, note)
-	}
-	if ok, note := lcuReady(proto.Computer{Installed: true, ChatGPT: true, Desktop: "active"}); !ok || note != "" {
-		t.Fatalf("ready: %v %s", ok, note)
-	}
-	installArch = "amd64"
-	if ok, note := lcuReady(proto.Computer{Installed: true, ChatGPT: true}); ok || !strings.Contains(note, "Apple") {
-		t.Fatalf("%v %s", ok, note)
-	}
-}
 
 func TestLCUInstallVerifiesTheArchiveAndDoesNotRegisterAHarness(t *testing.T) {
 	stagingParent := t.TempDir()
@@ -117,7 +78,7 @@ func TestLCUInstallVerifiesTheArchiveAndDoesNotRegisterAHarness(t *testing.T) {
 	t.Cleanup(func() {
 		lcuReleaseAPI, lcuBin, chatgptApp, installOS, installArch, lcuInstallRun = oldAPI, oldBin, oldApp, oldOS, oldArch, oldRun
 	})
-	if err := installLCU(context.Background(), func(string) {}); err != nil {
+	if err := Install(context.Background(), func(string) {}); err != nil {
 		t.Fatal(err)
 	}
 	if root == "" {
@@ -139,7 +100,7 @@ func TestLCUInstallVerifiesTheArchiveAndDoesNotRegisterAHarness(t *testing.T) {
 	checkClean()
 
 	sidecar = strings.Repeat("0", 64)
-	if err := installLCU(context.Background(), func(string) {}); err == nil {
+	if err := Install(context.Background(), func(string) {}); err == nil {
 		t.Fatal("accepted an invalid checksum")
 	}
 	checkClean()
@@ -150,7 +111,7 @@ func TestLCUInstallVerifiesTheArchiveAndDoesNotRegisterAHarness(t *testing.T) {
 	})
 	sum = sha256.Sum256(archive)
 	sidecar = hex.EncodeToString(sum[:])
-	if err := installLCU(context.Background(), func(string) {}); err == nil {
+	if err := Install(context.Background(), func(string) {}); err == nil {
 		t.Fatal("accepted an unsafe archive")
 	}
 	checkClean()
@@ -158,13 +119,13 @@ func TestLCUInstallVerifiesTheArchiveAndDoesNotRegisterAHarness(t *testing.T) {
 	archive = lcuTestArchive(t, []lcuTarEntry{{name: "bundle/scripts/install.sh", mode: 0o755, body: "not a script --runtime-only"}})
 	sum = sha256.Sum256(archive)
 	sidecar = hex.EncodeToString(sum[:])
-	if err := installLCU(context.Background(), func(string) {}); err == nil {
+	if err := Install(context.Background(), func(string) {}); err == nil {
 		t.Fatal("accepted an invalid installer")
 	}
 	checkClean()
 
 	chatgptApp = func() bool { return false }
-	if err := installLCU(context.Background(), func(string) {}); err == nil || !strings.Contains(err.Error(), "ChatGPT") {
+	if err := Install(context.Background(), func(string) {}); err == nil || !strings.Contains(err.Error(), "ChatGPT") {
 		t.Fatalf("missing app: %v", err)
 	}
 }
@@ -358,7 +319,7 @@ if (isMain(import.meta)) run('LCU installer', () => main(process.argv.slice(2)))
 			}
 			return nil
 		}
-		if err := installLCU(context.Background(), func(string) {}); err != nil {
+		if err := Install(context.Background(), func(string) {}); err != nil {
 			t.Fatal(err)
 		}
 		if staged == "" {

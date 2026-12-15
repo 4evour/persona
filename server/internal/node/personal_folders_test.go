@@ -3,6 +3,8 @@ package node
 import (
 	"sync/atomic"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/node/gitplace"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
@@ -56,10 +58,9 @@ func withFakeGitCaches(t *testing.T) *atomic.Int32 {
 	var reads atomic.Int32
 	read := func(cwd string) gitPlace {
 		reads.Add(1)
-		return gitPlace{root: cwd, worktree: cwd, branch: "main"}
+		return gitplace.NewPlace(cwd, cwd, "main")
 	}
-	swap(t, &gitPlaces, newGitPlaceCache(read))
-	swap(t, &physicalDirs, newGitPlaceCache(read))
+	t.Cleanup(swapGitPlaceGlobals(newGitPlaceCache(read), newGitPlaceCache(read)))
 	return &reads
 }
 
@@ -67,15 +68,7 @@ func withFakeGitCaches(t *testing.T) *atomic.Int32 {
 func noReadScheduled(t *testing.T) {
 	t.Helper()
 	for name, c := range map[string]*gitPlaceCache{"gitPlaces": gitPlaces, "physicalDirs": physicalDirs} {
-		c.mu.Lock()
-		active := c.active + c.stalled
-		pending := 0
-		for _, e := range c.entries {
-			if e.pending != nil {
-				pending++
-			}
-		}
-		c.mu.Unlock()
+		active, pending := c.ActiveAndPendingForTest()
 		if active != 0 || pending != 0 {
 			t.Fatalf("%s started a read (%d active, %d pending)", name, active, pending)
 		}
@@ -100,7 +93,7 @@ func TestOfflinePersonalFolderRowStartsNoRead(t *testing.T) {
 		}
 	}
 	noReadScheduled(t)
-	if len(gitPlaces.entries) != 0 || len(physicalDirs.entries) != 0 || len(n.workspaceDirs.entries) != 0 {
+	if gitPlaces.EntryCount() != 0 || physicalDirs.EntryCount() != 0 || len(n.workspaceDirs.entries) != 0 {
 		t.Fatal("a cache entry was created")
 	}
 	if got := reads.Load(); got != 0 {
@@ -113,7 +106,7 @@ func TestOfflinePersonalFolderRowUsesCachedLabels(t *testing.T) {
 	swap(t, &listGOOS, "darwin")
 	reads := withFakeGitCaches(t)
 	cwd := fakeHome + "/Documents/project"
-	gitPlaces.entries[cwd] = &gitPlaceEntry{place: gitPlace{root: cwd, worktree: cwd, branch: "feature"}, at: time.Now().Add(-time.Hour)}
+	gitPlaces.SetEntryForTest(cwd, gitplace.NewPlace(cwd, cwd, "feature"), time.Now().Add(-time.Hour))
 	n := &Node{home: fakeHome}
 	n.workspaceDirs.entries = map[string]workspaceDirectoryEntry{cwd: {cwd: cwd, at: time.Now().Add(-time.Hour)}}
 

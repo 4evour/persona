@@ -99,8 +99,6 @@ launchercheck_model_test.go 3
 launcherquota_test.go 1
 launchers_agy_proxy_test.go 1
 launchers_test.go 2
-lcu_archive_test.go 4
-lcu_install_test.go 4
 livereply_test.go 1
 managed_test.go 2
 mcp_gate_tools_test.go 2
@@ -127,7 +125,6 @@ selfprogram_test.go 1
 senders_test.go 5
 skills_import_test.go 2
 suggestion_test.go 1
-sysproxy_test.go 2
 task_workspace_test.go 1
 terminal_conn_test.go 2
 terminal_lease_test.go 1

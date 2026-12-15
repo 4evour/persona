@@ -307,3 +307,38 @@ func TestComputerCallSessionEnded(t *testing.T) {
 		t.Fatal("start_session with no label of the call's own")
 	}
 }
+
+func TestLCUVersionFromTheReleaseDirectory(t *testing.T) {
+	dir := t.TempDir()
+	release := filepath.Join(dir, "lcu-0.13.5-darwin-arm64")
+	if err := os.MkdirAll(filepath.Join(release, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fakeexe.Write(t, filepath.Join(release, "bin", "lcu"), "#!/bin/sh\n")
+	current := filepath.Join(dir, "current")
+	if err := os.Symlink(release, current); err != nil {
+		t.Fatal(err)
+	}
+	if got := lcuVersion(filepath.Join(current, "bin", "lcu")); got != "0.13.5" {
+		t.Fatal(got)
+	}
+}
+
+func TestLCUReadySaysWhatIsMissing(t *testing.T) {
+	oldOS, oldArch := installOS, installArch
+	installOS, installArch = "darwin", "arm64"
+	t.Cleanup(func() { installOS, installArch = oldOS, oldArch })
+	if ok, note := lcuReady(proto.Computer{}); ok || !strings.Contains(note, "没有装 LCU") {
+		t.Fatalf("%v %s", ok, note)
+	}
+	if ok, note := lcuReady(proto.Computer{Installed: true}); ok || !strings.Contains(note, "ChatGPT") {
+		t.Fatalf("%v %s", ok, note)
+	}
+	if ok, note := lcuReady(proto.Computer{Installed: true, ChatGPT: true, Desktop: "active"}); !ok || note != "" {
+		t.Fatalf("ready: %v %s", ok, note)
+	}
+	installArch = "amd64"
+	if ok, note := lcuReady(proto.Computer{Installed: true, ChatGPT: true}); ok || !strings.Contains(note, "Apple") {
+		t.Fatalf("%v %s", ok, note)
+	}
+}

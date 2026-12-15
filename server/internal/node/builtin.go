@@ -24,6 +24,7 @@ import (
 	"github.com/nwverse/persona/server/internal/imessagewire"
 	"github.com/nwverse/persona/server/internal/node/imessageport"
 	"github.com/nwverse/persona/server/internal/node/iphoneport"
+	"github.com/nwverse/persona/server/internal/node/lcuinstall"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -96,7 +97,7 @@ func builtinCall(ctx context.Context, id, method string, params json.RawMessage,
 			if method == "grant" {
 				run = grantCua
 			} else if backend == "lcu" {
-				run = installLCU
+				run = lcuinstall.Install
 			}
 			if err := startJob(method, run); err != nil {
 				return nil, err

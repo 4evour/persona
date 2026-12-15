@@ -1,4 +1,4 @@
-package node
+package lcuinstall
 
 import (
 	"io"

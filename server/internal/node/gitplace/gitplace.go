@@ -1,4 +1,4 @@
-package node
+package gitplace
 
 import (
 	"os"
@@ -8,31 +8,38 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// gitPlace is where a working directory sits in git: the repository's main checkout (root), the working tree it is in
+// Place is where a working directory sits in git: the repository's main checkout (root), the working tree it is in
 // (worktree: root itself, or a linked worktree's folder) and the branch checked out there ("" when detached). The apps
 // list machine → project (root) → worktree (labelled branch) → sessions with it (#1805).
-type gitPlace struct{ root, worktree, branch string }
+type Place struct{ root, worktree, branch string }
+
+func NewPlace(root, worktree, branch string) Place {
+	return Place{root: root, worktree: worktree, branch: branch}
+}
+func (p Place) Root() string     { return p.root }
+func (p Place) Worktree() string { return p.worktree }
+func (p Place) Branch() string   { return p.branch }
 
 // fillGitPlace sets s's RepoRoot (unless its host already named it: Paseo, a Codex project), Worktree and Branch from
 // its working directory. Both paths are physical directories (physicalGitPlace), whichever way s names its own, and
 // so is the root a host named: a host that writes it through a link would have its main checkout a linked worktree
-// of itself (physicalDirs). The assistant's own conversations are not in a project.
-func fillGitPlace(s *proto.Session) {
-	fillGitPlaceFrom(s, (*gitPlaceCache).lookup)
+// of itself (Dirs). The assistant's own conversations are not in a project.
+func Fill(s *proto.Session) {
+	FillFrom(s, (*Cache).Lookup)
 }
 
 // fillGitPlaceFrom is fillGitPlace reading the caches through get: lookup (refresh in the background) or peek (only
 // what is already cached, no new read; personal_folders.go).
-func fillGitPlaceFrom(s *proto.Session, get func(*gitPlaceCache, string) gitPlace) {
+func FillFrom(s *proto.Session, get func(*Cache, string) Place) {
 	if s.Cwd == "" || s.Assistant {
 		return
 	}
 	if filepath.IsAbs(s.RepoRoot) {
-		if real := get(physicalDirs, s.RepoRoot).root; real != "" {
+		if real := get(Dirs, s.RepoRoot).root; real != "" {
 			s.RepoRoot = real
 		}
 	}
-	p := get(gitPlaces, s.Cwd)
+	p := get(Places, s.Cwd)
 	if p.worktree == "" {
 		return
 	}
@@ -53,16 +60,16 @@ func fillGitPlaceFrom(s *proto.Session, get func(*gitPlaceCache, string) gitPlac
 // currentCwd is already the best observed current directory (transcript's latest cwd, then the pane/agent foreground
 // cwd); empty or equal to the start cwd means there is nothing new to say, so no sparse hierarchy is allocated. The
 // git lookup goes through the same bounded, cached read fillGitPlace uses.
-func fillCurrentGitPlace(s *proto.Session, currentCwd string) {
+func FillCurrent(s *proto.Session, currentCwd string) {
 	if s == nil || s.Assistant || currentCwd == "" || !filepath.IsAbs(currentCwd) {
 		return
 	}
 	cwd := filepath.Clean(currentCwd)
 	startCwd := filepath.Clean(s.Cwd)
-	if cwd == startCwd || samePhysicalDir(cwd, startCwd) {
+	if cwd == startCwd || SamePhysicalDir(cwd, startCwd) {
 		return
 	}
-	p := gitPlaces.lookup(cwd)
+	p := Places.Lookup(cwd)
 	if p.worktree == "" {
 		return
 	}
@@ -84,7 +91,7 @@ func fillCurrentGitPlace(s *proto.Session, currentCwd string) {
 // samePhysicalDir reports whether two absolute paths name the same directory after symlink resolution, best effort. The
 // cheap lexical equality is checked by the caller first; this catches macOS /var vs /private/var spellings. The name
 // is distinct from the samePath helper in the Windows herdrlive tagged tests so `go test -tags herdrlive` links.
-func samePhysicalDir(a, b string) bool {
+func SamePhysicalDir(a, b string) bool {
 	ra, errA := filepath.EvalSymlinks(a)
 	rb, errB := filepath.EvalSymlinks(b)
 	return errA == nil && errB == nil && ra == rb
@@ -94,31 +101,31 @@ func samePhysicalDir(a, b string) bool {
 // listed session): a .git folder is a main checkout; a .git file points at a linked worktree's (or a submodule's) git
 // dir, whose commondir, when it has one, is the main checkout's .git. Paths are as cwd and git's files write them
 // (no symlink resolution: physicalGitPlace does that).
-func readGitPlace(cwd string) gitPlace {
+func Read(cwd string) Place {
 	if cwd == "" || !filepath.IsAbs(cwd) {
-		return gitPlace{}
+		return Place{}
 	}
 	for dir := filepath.Clean(cwd); ; {
 		dotGit := filepath.Join(dir, ".git")
 		if st, err := os.Stat(dotGit); err == nil {
 			switch {
 			case st.IsDir():
-				return gitPlace{root: dir, worktree: dir, branch: headBranch(dotGit)}
+				return Place{root: dir, worktree: dir, branch: headBranch(dotGit)}
 			case st.Mode().IsRegular():
-				gitDir := pointedGitDir(dotGit, dir)
+				gitDir := PointedGitDir(dotGit, dir)
 				if gitDir == "" {
-					return gitPlace{}
+					return Place{}
 				}
 				root := dir
-				if common := commonDir(gitDir); common != "" {
+				if common := CommonDir(gitDir); common != "" {
 					root = mainCheckout(common)
 				}
-				return gitPlace{root: root, worktree: dir, branch: headBranch(gitDir)}
+				return Place{root: root, worktree: dir, branch: headBranch(gitDir)}
 			}
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return gitPlace{}
+			return Place{}
 		}
 		dir = parent
 	}
@@ -134,11 +141,11 @@ func readGitPlace(cwd string) gitPlace {
 // repository, and a link that leads out of one is not in it. The project and the working tree are resolved after
 // it, because a linked worktree's .git file still writes its git dir the way `git worktree add` was run. A session's
 // own cwd stays as its record has it; workspace_cwd is its physical directory.
-func physicalGitPlace(cwd string) gitPlace {
+func Physical(cwd string) Place {
 	if cwd == "" || !filepath.IsAbs(cwd) {
-		return gitPlace{}
+		return Place{}
 	}
-	p := readGitPlace(realPath(filepath.Clean(cwd)))
+	p := Read(realPath(filepath.Clean(cwd)))
 	if p.worktree == "" {
 		return p
 	}
@@ -153,7 +160,7 @@ func physicalGitPlace(cwd string) gitPlace {
 }
 
 // pointedGitDir reads a .git file ("gitdir: <path>", relative to the folder it is in).
-func pointedGitDir(file, dir string) string {
+func PointedGitDir(file, dir string) string {
 	b, err := os.ReadFile(file)
 	if err != nil {
 		return ""
@@ -171,7 +178,7 @@ func pointedGitDir(file, dir string) string {
 
 // commonDir is a linked worktree's shared git dir (its "commondir" file, relative to gitDir); "" for a submodule or a
 // main checkout, which have none.
-func commonDir(gitDir string) string {
+func CommonDir(gitDir string) string {
 	b, err := os.ReadFile(filepath.Join(gitDir, "commondir"))
 	if err != nil {
 		return ""
@@ -240,4 +247,11 @@ func headBranch(gitDir string) string {
 	}
 	branch, _ := strings.CutPrefix(strings.TrimSpace(ref), "refs/heads/")
 	return branch
+}
+
+func realPath(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return filepath.Clean(path)
 }

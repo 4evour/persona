@@ -338,20 +338,20 @@ func resolveUsageDir(ctx context.Context, home, dir string) (proto.UsageDir, boo
 	out := proto.UsageDir{Dir: dir}
 	p := readGitPlace(physical)
 	if temp {
-		if root := usageTempRoot(physical); root != "" && !strings.HasPrefix(p.worktree, root+string(filepath.Separator)) {
+		if root := usageTempRoot(physical); root != "" && !strings.HasPrefix(p.Worktree(), root+string(filepath.Separator)) {
 			return tempDir, true
 		}
 	}
 	// A repository at home or above it (dotfiles kept in git) is the project of the home folder only: a folder in it
 	// is its own (a trip's notes are not the dotfiles). A repository whose config cannot be read is a folder too.
-	aboveHome := p.worktree != "" && (p.worktree == physHome || strings.HasPrefix(physHome, p.worktree+string(filepath.Separator)))
+	aboveHome := p.Worktree() != "" && (p.Worktree() == physHome || strings.HasPrefix(physHome, p.Worktree()+string(filepath.Separator)))
 	var name, raw string
 	read := false
-	if p.worktree != "" && (!aboveHome || physical == p.worktree) {
-		name, raw, read = configRemote(gitConfigOf(realPath(p.worktree)))
+	if p.Worktree() != "" && (!aboveHome || physical == p.Worktree()) {
+		name, raw, read = configRemote(gitConfigOf(realPath(p.Worktree())))
 	}
 	if read {
-		worktree, root := realPath(p.worktree), realPath(p.root)
+		worktree, root := realPath(p.Worktree()), realPath(p.Root())
 		out.Place, out.Worktree = homeRelative(worktree, home), worktree != root
 		host, path, key, ok := usageRemote(raw)
 		if (!ok || !strings.Contains(host, ".")) && raw != "" && strings.ContainsRune(raw, ':') && !filepath.IsAbs(raw) &&

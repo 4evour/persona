@@ -814,7 +814,7 @@ func placeClaudeDesktop(list []proto.Session, origins map[string]string, home st
 	if home != "" {
 		home = filepath.Clean(home)
 		homes = append(homes, home)
-		if real := physicalDirs.lookup(home).root; real != "" && real != home {
+		if real := physicalDirs.Lookup(home).Root(); real != "" && real != home {
 			homes = append(homes, real)
 		}
 	}

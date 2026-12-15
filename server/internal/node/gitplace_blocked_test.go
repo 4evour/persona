@@ -26,9 +26,7 @@ func TestBlockedGitHeadDoesNotHideWorkingSession(t *testing.T) {
 	if err := syscall.Mkfifo(head, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	old := gitPlaces
-	gitPlaces = newGitPlaceCache(readGitPlace)
-	defer func() { gitPlaces = old }()
+	defer swapGitPlaceGlobals(newGitPlaceCache(readGitPlace), physicalDirs)()
 	const id = "0d000000-0000-4000-8000-000000002750"
 	n.agents[id] = host.Agent{Agent: "claude", Cwd: repo, AgentStatus: proto.StatusWorking}
 	n.onAgentsList = map[string]bool{id: true}
@@ -55,12 +53,7 @@ func TestBlockedGitHeadDoesNotHideWorkingSession(t *testing.T) {
 				t.Error("inventory did not recover")
 			}
 		}
-		gitPlaces.mu.Lock()
-		var pending <-chan struct{}
-		if e := gitPlaces.entries[repo]; e != nil {
-			pending = e.pending
-		}
-		gitPlaces.mu.Unlock()
+		pending := gitPlaces.PendingForTest(repo)
 		if pending != nil {
 			select {
 			case <-pending:

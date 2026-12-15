@@ -1,4 +1,4 @@
-package node
+package lcuinstall
 
 import (
 	"archive/tar"
@@ -34,7 +34,7 @@ var lcuInstallRun = runLCUInstaller
 // lcuArchiveMost is a ceiling for one release archive (the published ones are about 6 MB).
 const lcuArchiveMost = 80 << 20
 
-func installLCU(ctx context.Context, step func(string)) error {
+func Install(ctx context.Context, step func(string)) error {
 	if installOS != "darwin" && installOS != "linux" {
 		return errors.New("LCU 目前只在 Mac 和 Linux 上安装")
 	}

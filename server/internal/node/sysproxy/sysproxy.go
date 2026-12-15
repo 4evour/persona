@@ -1,4 +1,4 @@
-package node
+package sysproxy
 
 import (
 	"cmp"
@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	// loopbackNoProxy keeps companion <-> agy acp loopback RPC/HTTP and local gate proxies off any system proxy.
-	loopbackNoProxy = "localhost,127.0.0.1,::1"
+	// LoopbackNoProxy keeps companion <-> agy acp loopback RPC/HTTP and local gate proxies off any system proxy.
+	LoopbackNoProxy = "localhost,127.0.0.1,::1"
 	shellProxyBegin = "\x01persona-shell-proxy-begin\x01"
 	shellProxyEnd   = "\x01persona-shell-proxy-end\x01"
 	// shellProxyMaxOutput bounds stdout retained from the login-shell probe so noisy rc loops cannot balloon memory.
@@ -44,9 +44,9 @@ var (
 	shellProxyCommand = loginShell
 )
 
-// shellProxyEnvClear lists all proxy/bypass variables stripped before probing the login shell so only variables
+// ShellProxyEnvClear lists all proxy/bypass variables stripped before probing the login shell so only variables
 // exported by the user's shell startup files are observed.
-var shellProxyEnvClear = []string{
+var ShellProxyEnvClear = []string{
 	"HTTP_PROXY", "http_proxy",
 	"HTTPS_PROXY", "https_proxy",
 	"ALL_PROXY", "all_proxy",
@@ -77,8 +77,8 @@ func (p systemProxy) hasProxy() bool {
 
 // withSystemProxyEnv falls back to OS system proxy settings (macOS `scutil --proxy`, no-op on other OSes) when base
 // does not explicitly set any proxy variable (including an explicit empty value such as `HTTPS_PROXY=`).
-func withSystemProxyEnv(ctx context.Context, base []string) []string {
-	if hasExplicitProxyEnv(base) {
+func WithSystemProxyEnv(ctx context.Context, base []string) []string {
+	if HasExplicitProxyEnv(base) {
 		return base
 	}
 	return applySystemProxyEnv(base, detectSystemProxy(ctx))
@@ -86,40 +86,40 @@ func withSystemProxyEnv(ctx context.Context, base []string) []string {
 
 // applySystemProxyEnv merges validated system proxy settings into base without mutating base.
 func applySystemProxyEnv(base []string, p systemProxy) []string {
-	if !p.hasProxy() || hasExplicitProxyEnv(base) {
+	if !p.hasProxy() || HasExplicitProxyEnv(base) {
 		return base
 	}
 	env := slices.Clone(base)
 	if p.HTTP != "" {
-		env = setEnvVar(env, "HTTP_PROXY", p.HTTP)
-		env = setEnvVar(env, "http_proxy", p.HTTP)
+		env = SetEnvVar(env, "HTTP_PROXY", p.HTTP)
+		env = SetEnvVar(env, "http_proxy", p.HTTP)
 	}
 	if p.HTTPS != "" {
-		env = setEnvVar(env, "HTTPS_PROXY", p.HTTPS)
-		env = setEnvVar(env, "https_proxy", p.HTTPS)
+		env = SetEnvVar(env, "HTTPS_PROXY", p.HTTPS)
+		env = SetEnvVar(env, "https_proxy", p.HTTPS)
 	}
 	if p.SOCKS != "" {
-		env = setEnvVar(env, "ALL_PROXY", p.SOCKS)
-		env = setEnvVar(env, "all_proxy", p.SOCKS)
+		env = SetEnvVar(env, "ALL_PROXY", p.SOCKS)
+		env = SetEnvVar(env, "all_proxy", p.SOCKS)
 	}
-	noProxy := mergeNoProxy(lastEnvValue(env, "NO_PROXY"), lastEnvValue(env, "no_proxy"))
-	noProxy = mergeNoProxy(noProxy, loopbackNoProxy)
+	noProxy := MergeNoProxy(lastEnvValue(env, "NO_PROXY"), lastEnvValue(env, "no_proxy"))
+	noProxy = MergeNoProxy(noProxy, LoopbackNoProxy)
 	if len(p.Exceptions) > 0 {
-		noProxy = mergeNoProxy(noProxy, strings.Join(p.Exceptions, ","))
+		noProxy = MergeNoProxy(noProxy, strings.Join(p.Exceptions, ","))
 	}
 	if p.ExcludeSimpleHostnames {
 		if host := simpleGatewayHost(lastEnvValue(env, "GOOGLE_GEMINI_BASE_URL")); host != "" {
-			noProxy = mergeNoProxy(noProxy, host)
+			noProxy = MergeNoProxy(noProxy, host)
 		}
 	}
-	env = setEnvVar(env, "NO_PROXY", noProxy)
-	env = setEnvVar(env, "no_proxy", noProxy)
+	env = SetEnvVar(env, "NO_PROXY", noProxy)
+	env = SetEnvVar(env, "no_proxy", noProxy)
 	return env
 }
 
 // hasExplicitProxyEnv reports whether env explicitly names any HTTP/HTTPS/ALL proxy variable, even with an empty
 // value (e.g. a launchd plist or managed launcher clearing a proxy with `HTTPS_PROXY=`).
-func hasExplicitProxyEnv(env []string) bool {
+func HasExplicitProxyEnv(env []string) bool {
 	for _, kv := range env {
 		k, _, ok := strings.Cut(kv, "=")
 		if ok && slices.Contains(proxyVars, k) {
@@ -141,7 +141,7 @@ func lastEnvValue(env []string, key string) string {
 }
 
 // setEnvVar returns a new slice with key set to value, deduplicating any repeated entries for key.
-func setEnvVar(env []string, key, value string) []string {
+func SetEnvVar(env []string, key, value string) []string {
 	prefix := key + "="
 	out := make([]string, 0, len(env)+1)
 	replaced := false
@@ -276,7 +276,7 @@ func parseScutilProxy(out string) systemProxy {
 func formatProxyURL(scheme, rawHost, rawPort string) string {
 	host := strings.Trim(rawHost, " \t")
 	portStr, ok := parseValidPort(strings.Trim(rawPort, " \t"))
-	if !ok || host == "" || hasUnsafeASCII(host) {
+	if !ok || host == "" || HasUnsafeASCII(host) {
 		return ""
 	}
 	bracketed := strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]")
@@ -332,7 +332,7 @@ func normalizeNoProxyToken(raw string, allowBareHost bool) string {
 	if s == "*" {
 		return "*"
 	}
-	if hasUnsafeASCII(s) || strings.ContainsAny(s, ",;'\"\\<>@?=#") {
+	if HasUnsafeASCII(s) || strings.ContainsAny(s, ",;'\"\\<>@?=#") {
 		return ""
 	}
 	if strings.Contains(s, "/") {
@@ -530,7 +530,7 @@ func isASCIIAlnum(b byte) bool {
 }
 
 // hasUnsafeASCII reports whether s contains any control character, whitespace, or non-ASCII byte.
-func hasUnsafeASCII(s string) bool {
+func HasUnsafeASCII(s string) bool {
 	for i := 0; i < len(s); i++ {
 		b := s[i]
 		if b <= 0x20 || b >= 0x7f {
@@ -560,21 +560,21 @@ func (p shellProxy) hasProxy() bool {
 
 func (p shellProxy) sanitized() shellProxy {
 	return shellProxy{
-		HTTPProxy:  validateShellProxyURL(p.HTTPProxy),
-		httpProxy:  validateShellProxyURL(p.httpProxy),
-		HTTPSProxy: validateShellProxyURL(p.HTTPSProxy),
-		httpsProxy: validateShellProxyURL(p.httpsProxy),
-		ALLProxy:   validateShellProxyURL(p.ALLProxy),
-		allProxy:   validateShellProxyURL(p.allProxy),
-		NoProxy:    sanitizeShellNoProxy(p.NoProxy),
-		noProxy:    sanitizeShellNoProxy(p.noProxy),
+		HTTPProxy:  ValidateShellProxyURL(p.HTTPProxy),
+		httpProxy:  ValidateShellProxyURL(p.httpProxy),
+		HTTPSProxy: ValidateShellProxyURL(p.HTTPSProxy),
+		httpsProxy: ValidateShellProxyURL(p.httpsProxy),
+		ALLProxy:   ValidateShellProxyURL(p.ALLProxy),
+		allProxy:   ValidateShellProxyURL(p.allProxy),
+		NoProxy:    SanitizeShellNoProxy(p.NoProxy),
+		noProxy:    SanitizeShellNoProxy(p.noProxy),
 	}
 }
 
 // withShellProxyEnv falls back to validated proxy variables exported by the user's login shell when base does not
 // explicitly set any proxy variable (including an explicit empty value such as `HTTPS_PROXY=`).
-func withShellProxyEnv(ctx context.Context, base []string) []string {
-	if hasExplicitProxyEnv(base) {
+func WithShellProxyEnv(ctx context.Context, base []string) []string {
+	if HasExplicitProxyEnv(base) {
 		return base
 	}
 	return applyShellProxyEnv(base, detectShellProxy(ctx))
@@ -584,29 +584,29 @@ func withShellProxyEnv(ctx context.Context, base []string) []string {
 // and lowercase spellings and keeping loopback addresses excluded via NO_PROXY / no_proxy.
 func applyShellProxyEnv(base []string, p shellProxy) []string {
 	p = p.sanitized()
-	if !p.hasProxy() || hasExplicitProxyEnv(base) {
+	if !p.hasProxy() || HasExplicitProxyEnv(base) {
 		return base
 	}
 	env := slices.Clone(base)
 	if upper, lower := cmp.Or(p.HTTPProxy, p.httpProxy), cmp.Or(p.httpProxy, p.HTTPProxy); upper != "" {
-		env = setEnvVar(env, "HTTP_PROXY", upper)
-		env = setEnvVar(env, "http_proxy", lower)
+		env = SetEnvVar(env, "HTTP_PROXY", upper)
+		env = SetEnvVar(env, "http_proxy", lower)
 	}
 	if upper, lower := cmp.Or(p.HTTPSProxy, p.httpsProxy), cmp.Or(p.httpsProxy, p.HTTPSProxy); upper != "" {
-		env = setEnvVar(env, "HTTPS_PROXY", upper)
-		env = setEnvVar(env, "https_proxy", lower)
+		env = SetEnvVar(env, "HTTPS_PROXY", upper)
+		env = SetEnvVar(env, "https_proxy", lower)
 	}
 	if upper, lower := cmp.Or(p.ALLProxy, p.allProxy), cmp.Or(p.allProxy, p.ALLProxy); upper != "" {
-		env = setEnvVar(env, "ALL_PROXY", upper)
-		env = setEnvVar(env, "all_proxy", lower)
+		env = SetEnvVar(env, "ALL_PROXY", upper)
+		env = SetEnvVar(env, "all_proxy", lower)
 	}
-	noProxy := mergeNoProxy(lastEnvValue(env, "NO_PROXY"), lastEnvValue(env, "no_proxy"))
-	noProxy = mergeNoProxy(noProxy, loopbackNoProxy)
-	if shellNoProxy := mergeNoProxy(p.NoProxy, p.noProxy); shellNoProxy != "" {
-		noProxy = mergeNoProxy(noProxy, shellNoProxy)
+	noProxy := MergeNoProxy(lastEnvValue(env, "NO_PROXY"), lastEnvValue(env, "no_proxy"))
+	noProxy = MergeNoProxy(noProxy, LoopbackNoProxy)
+	if shellNoProxy := MergeNoProxy(p.NoProxy, p.noProxy); shellNoProxy != "" {
+		noProxy = MergeNoProxy(noProxy, shellNoProxy)
 	}
-	env = setEnvVar(env, "NO_PROXY", noProxy)
-	env = setEnvVar(env, "no_proxy", noProxy)
+	env = SetEnvVar(env, "NO_PROXY", noProxy)
+	env = SetEnvVar(env, "no_proxy", noProxy)
 	return env
 }
 
@@ -634,9 +634,9 @@ func readShellProxy(ctx context.Context) shellProxy {
 			cmd.Dir = home
 		}
 	}
-	env := withoutEnv(os.Environ(), shellProxyEnvClear)
+	env := withoutEnv(os.Environ(), ShellProxyEnvClear)
 	for _, kv := range shellProxyGuardEnv {
-		env = setEnvVar(env, kv[0], kv[1])
+		env = SetEnvVar(env, kv[0], kv[1])
 	}
 	cmd.Env = env
 	stdout := &shellProxyTailBuffer{max: shellProxyMaxOutput}
@@ -722,21 +722,21 @@ func parseShellProxyOutput(out string) shellProxy {
 		}
 		switch k {
 		case "HTTP_PROXY":
-			p.HTTPProxy = validateShellProxyURL(v)
+			p.HTTPProxy = ValidateShellProxyURL(v)
 		case "http_proxy":
-			p.httpProxy = validateShellProxyURL(v)
+			p.httpProxy = ValidateShellProxyURL(v)
 		case "HTTPS_PROXY":
-			p.HTTPSProxy = validateShellProxyURL(v)
+			p.HTTPSProxy = ValidateShellProxyURL(v)
 		case "https_proxy":
-			p.httpsProxy = validateShellProxyURL(v)
+			p.httpsProxy = ValidateShellProxyURL(v)
 		case "ALL_PROXY":
-			p.ALLProxy = validateShellProxyURL(v)
+			p.ALLProxy = ValidateShellProxyURL(v)
 		case "all_proxy":
-			p.allProxy = validateShellProxyURL(v)
+			p.allProxy = ValidateShellProxyURL(v)
 		case "NO_PROXY":
-			p.NoProxy = sanitizeShellNoProxy(v)
+			p.NoProxy = SanitizeShellNoProxy(v)
 		case "no_proxy":
-			p.noProxy = sanitizeShellNoProxy(v)
+			p.noProxy = SanitizeShellNoProxy(v)
 		}
 	}
 	return p
@@ -745,9 +745,9 @@ func parseShellProxyOutput(out string) shellProxy {
 // validateShellProxyURL validates a proxy URL (or bare `host:port`) exported by a shell profile, allowing standard
 // HTTP/HTTPS/SOCKS proxy schemes and optional userinfo while rejecting control/whitespace bytes, unsupported schemes,
 // invalid hosts/ports, paths (other than `/`), queries, and fragments.
-func validateShellProxyURL(raw string) string {
+func ValidateShellProxyURL(raw string) string {
 	s := strings.Trim(raw, " \t")
-	if s == "" || hasUnsafeASCII(s) {
+	if s == "" || HasUnsafeASCII(s) {
 		return ""
 	}
 	parseTarget := s
@@ -798,7 +798,7 @@ func validateShellProxyURL(raw string) string {
 
 // sanitizeShellNoProxy filters a login-shell NO_PROXY / no_proxy list to validated comma-separated host, suffix, IP,
 // CIDR, port, or `*` tokens, dropping empty entries and any shell metacharacters, control characters, or malformed items.
-func sanitizeShellNoProxy(raw string) string {
+func SanitizeShellNoProxy(raw string) string {
 	var out []string
 	seen := map[string]bool{}
 	for _, part := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' }) {
@@ -816,4 +816,34 @@ func sanitizeShellNoProxy(raw string) string {
 		}
 	}
 	return strings.Join(out, ",")
+}
+
+// SwapDetectShellProxyForTest replaces shell proxy detection for tests and returns a restore function.
+func SwapDetectShellProxyForTest(fn func(context.Context) (httpProxy, httpsProxy, allProxy, noProxy string)) func() {
+	old := detectShellProxy
+	detectShellProxy = func(ctx context.Context) shellProxy {
+		h, hs, a, np := fn(ctx)
+		return shellProxy{HTTPProxy: h, HTTPSProxy: hs, ALLProxy: a, NoProxy: np}
+	}
+	return func() { detectShellProxy = old }
+}
+
+// SwapDetectSystemProxyForTest replaces system proxy detection for tests and returns a restore function.
+func SwapDetectSystemProxyForTest(fn func(context.Context) (httpProxy, httpsProxy, socksProxy string, exceptions []string, excludeSimple bool)) func() {
+	old := detectSystemProxy
+	detectSystemProxy = func(ctx context.Context) systemProxy {
+		h, hs, s, ex, excl := fn(ctx)
+		return systemProxy{HTTP: h, HTTPS: hs, SOCKS: s, Exceptions: ex, ExcludeSimpleHostnames: excl}
+	}
+	return func() { detectSystemProxy = old }
+}
+
+// SwapDetectShellProxyAllForTest replaces shell proxy detection with all eight variables for tests.
+func SwapDetectShellProxyAllForTest(fn func(context.Context) (httpP, httpLower, httpsP, httpsLower, allP, allLower, noP, noLower string)) func() {
+	old := detectShellProxy
+	detectShellProxy = func(ctx context.Context) shellProxy {
+		h, hl, hs, hsl, a, al, np, npl := fn(ctx)
+		return shellProxy{HTTPProxy: h, httpProxy: hl, HTTPSProxy: hs, httpsProxy: hsl, ALLProxy: a, allProxy: al, NoProxy: np, noProxy: npl}
+	}
+	return func() { detectShellProxy = old }
 }

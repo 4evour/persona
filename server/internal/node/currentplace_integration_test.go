@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -77,4 +78,52 @@ func TestSessionListNoCurrentPlaceWhenStillAtStart(t *testing.T) {
 		return
 	}
 	t.Fatal("session not listed")
+}
+
+func TestCurrentCwdChoicePrecedence(t *testing.T) {
+	if got := currentCwdChoice("codex", "/fg", "/start"); got != "/fg" {
+		t.Fatalf("codex choice = %q, want foreground /fg", got)
+	}
+	if got := currentCwdChoice("codex", "", "/start"); got != "/start" {
+		t.Fatalf("codex without foreground = %q, want transcript /start", got)
+	}
+	if got := currentCwdChoice("claude", "/fg", "/latest"); got != "/latest" {
+		t.Fatalf("claude choice = %q, want transcript /latest", got)
+	}
+	if got := currentCwdChoice("claude", "/fg", ""); got != "/fg" {
+		t.Fatalf("claude without transcript = %q, want foreground /fg", got)
+	}
+	if got := currentCwdChoice("", "/fg", "/latest"); got != "/latest" {
+		t.Fatalf("default choice = %q, want transcript /latest", got)
+	}
+}
+
+// Assistant rows and empty/relative observations are ignored.
+func TestFillCurrentGitPlaceGuards(t *testing.T) {
+	repo := filepath.Join(physicalTempDir(t), "app")
+	writeGitFile(t, filepath.Join(repo, ".git", "HEAD"), "ref: refs/heads/main\n")
+	awaitGitPlace(t, gitPlaces, repo)
+
+	assistant := proto.Session{Cwd: repo, Assistant: true}
+	fillCurrentGitPlace(&assistant, repo)
+	if assistant.Hierarchy != nil {
+		t.Fatal("assistant row got a current git place")
+	}
+	rel := proto.Session{Cwd: repo}
+	fillCurrentGitPlace(&rel, "rel/path")
+	if rel.Hierarchy != nil {
+		t.Fatal("relative current cwd accepted")
+	}
+	var nilS *proto.Session
+	fillCurrentGitPlace(nilS, repo) // must not panic
+}
+
+func writeGitFile(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
