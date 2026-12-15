@@ -4091,7 +4091,8 @@ struct ChatView: View {
                     let queued = session?.queued ?? []
                     let sending = pendingPlacement.strip
                     if !queued.isEmpty || !sending.isEmpty, style == .dev || session?.assistant == true {
-                        QueueStrip(key: key, queued: queued, own: session?.ownQueuedCount ?? queued.count, sending: sending,
+                        QueueStrip(key: key, queued: queued, own: session?.ownQueuedCount ?? queued.count,
+                                   unconfirmed: session?.unconfirmedQueuedPositions ?? [], sending: sending,
                                    photoMarks: model.chat(key).queuePhotoMarks,
                                    sendsNow: session?.steersQueue == true, reorders: session?.reordersQueue == true,
                                    edits: session?.canEditQueue == true,
@@ -7840,6 +7841,10 @@ struct Composer: View, Equatable {
     /// (the voice module's `ConversationVoice`). Why a call could not be placed shows over the app (`PersonaCalls.refusal`).
     private var voiceEntry: (() -> Void)? {
         guard model.voice?.offersCall(in: key) == true else { return nil }
+        #if os(iOS)
+        // A live call uses this same button to return to its screen.
+        guard ComposerActionPlacement.voiceCall.shows(in: composerPlacement) || PersonaCalls.shared.isOwnerCallConversation(key) else { return nil }
+        #endif
         return { startVoice() }
     }
 
@@ -8339,6 +8344,8 @@ struct Composer: View, Equatable {
         let voice = model.voice
         let inCall = voice?.isLive(on: key) ?? false
         let session = model.session(key)
+        // Keep the ordinary placeholder for Steer. Only the send path needs to inspect pending cards.
+        let showQueueHint = status.isActive && session.flatMap { model.followUpPreference(for: $0) } != true
         let showsUltracodeLost = session.map { Ultracode.lostShown($0, features: model.features(key.group)) } == true
         let showsAgyQuota = !status.isActive && session.map(AgyQuotaNotice.applies) == true
         let showsModelFallback = session.flatMap { ModelFallbackText.card($0, headless: $0.assistant == true) } != nil
@@ -8515,7 +8522,7 @@ struct Composer: View, Equatable {
                     .transition(.opacity)
             } else if usesShellComposer {
                 // The shell's composer (docs/apple/ios.md「New shell」), whatever the style: the assistant's and an agent's (#1091).
-                ShellComposerBar(placeholder: status.isActive ? String(localized: "Add a note (queued)")
+                ShellComposerBar(placeholder: showQueueHint ? String(localized: "Add a note (queued)")
                                      : (suggestion ?? (shellChat ? String(localized: "Ask \(model.assistantShownName)") : placeholder ?? String(localized: "Message Claude"))),
                                  text: textBinding, selection: $selection,
                                  focused: {
@@ -8595,7 +8602,7 @@ struct Composer: View, Equatable {
             } else if AppStyle.current.usesBeautifulUI {
                 // The BeautifulUI style's prompt bar; every other style keeps the original input line. Its direct
                 // model action opens the main chat's Change Model sheet, including on macOS (#6542).
-                PromptComposer(placeholder: status.isActive ? String(localized: "Add a note (queued)") : (suggestion ?? placeholder ?? String(localized: "Message Claude")),
+                PromptComposer(placeholder: showQueueHint ? String(localized: "Add a note (queued)") : (suggestion ?? placeholder ?? String(localized: "Message Claude")),
                                text: textBinding, selection: $selection, focused: $fieldFocused,
                                hasAttachments: hasAttachments,
                                stop: status.isActive && model.session(key)?.canInterrupt == true ? { Task { await model.interrupt(key) } } : nil,
@@ -8682,7 +8689,7 @@ struct Composer: View, Equatable {
                                    }
                                })
             } else {
-                ComposerRow(placeholder: status.isActive ? String(localized: "Add a note (queued)") : (suggestion ?? placeholder ?? String(localized: "Message Claude")),
+                ComposerRow(placeholder: showQueueHint ? String(localized: "Add a note (queued)") : (suggestion ?? placeholder ?? String(localized: "Message Claude")),
                             text: textBinding, selection: $selection, focused: $fieldFocused, canSend: canSend,
                             stop: status.isActive && model.session(key)?.canInterrupt == true ? { Task { await model.interrupt(key) } } : nil,
                             send: { deliverOrGate() }, quotes: contexts,
@@ -8952,7 +8959,7 @@ struct Composer: View, Equatable {
                                                 scan: DocumentScanner.isAvailable ? { showScan = true } : nil,
                                                 modules: Modules.registry.composerActions, open: { moduleSheet = $0 },
                                                 placement: composerPlacement, mention: reference, context: { contextPick = $0 })
-        if let prompts = AttachMenuSection.prompts(declarations.prompts, fill: { prompt in
+        if let prompts = AttachMenuSection.prompts(declarations.prompts, placement: composerPlacement, fill: { prompt in
             text = ExtensionTextContributions.filling(prompt)
             selection = TextSelection(insertionPoint: text.endIndex)
             focused = true
