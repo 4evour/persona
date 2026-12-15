@@ -362,8 +362,14 @@ class ReleasePRTests(unittest.TestCase):
 
         def runner(argv, **kwargs):
             endpoint = argv[-1]
-            if endpoint.startswith("repos/nwverse/persona/pulls"):
-                return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(pulls), stderr="")
+            if endpoint.startswith("search/issues"):
+                self.assertIn("--paginate", argv)
+                pages = [{"total_count": len(pulls), "incomplete_results": False, "items": page}
+                         for page in (pulls[:2], pulls[2:])]
+                return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(pages))
+            if endpoint.startswith("repos/nwverse/persona/pulls/"):
+                pr = next(p for p in pulls if p["number"] == int(endpoint.split("/")[-1]))
+                return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(dict(pr, merged_by={"login": "chyroc"})))
             if ".github/release-prs/0.9.2-beta.1.json" in endpoint:
                 content = base64.b64encode(json.dumps({
                     "version": "0.9.2-beta.1",
@@ -377,6 +383,32 @@ class ReleasePRTests(unittest.TestCase):
         self.assertEqual(release.find_release_pr("nwverse/persona", "v0.9.2-beta.1", COMMIT, runner=runner), 104)
         self.assertIsNone(release.find_release_pr("nwverse/persona", "v0.9.9", COMMIT, runner=runner))
         self.assertIsNone(release.find_release_pr("nwverse/persona", "v0.9.2-rc.1", COMMIT, runner=runner))
+
+        pulls.append(dict(pulls[2], number=105))
+        with self.assertRaisesRegex(release.ReleaseError, "multiple"):
+            release.find_release_pr("nwverse/persona", "v0.9.2", COMMIT, runner=runner)
+
+    def test_policy_is_pinned_to_the_actual_stable_release_and_the_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "plan.json"
+            descriptor = {"version": "0.9.2", "channel": "release", "commit": COMMIT, "bridge": "self"}
+            baseline = ("v0.9.1", OTHER, b"previous")
+            with patch.object(release, "stable_baseline", return_value=baseline), \
+                    patch.object(release, "snapshot", return_value=b"candidate"):
+                plan = release.publication_plan(path, "example/project", descriptor, 202612151200, 7, OTHER, "c"*40)
+                self.assertEqual(plan["bridge"], "self")
+                self.assertEqual(plan["policy_sha256"], hashlib.sha256(b"candidate").hexdigest())
+                self.assertEqual((path.parent / plan["previous_stable"]["policy"]).read_bytes(), b"previous")
+                release.check_baseline(plan)
+                for key in ("bridge", "commit"):
+                    with self.assertRaises(release.ReleaseError):
+                        release.publication_plan(path, "example/project", dict(descriptor, **{key: ""}),
+                                                 202612151200, 7, OTHER, "c"*40)
+            for drift in (("v0.9.0", OTHER, b"previous"), ("v0.9.1", COMMIT, b"previous"),
+                          ("v0.9.1", OTHER, b"changed")):
+                with self.subTest(drift=drift), patch.object(release, "stable_baseline", return_value=drift), \
+                        self.assertRaises(release.ReleaseError):
+                    release.check_baseline(plan)
 
     def test_rebind_signed_darwin_updates_only_darwin_archives_and_indexes(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -589,7 +621,9 @@ class ReleasePRTests(unittest.TestCase):
         }]
 
         def runner(argv, **kwargs):
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(pulls), stderr="")
+            data = ([{"items": pulls, "total_count": 1, "incomplete_results": False}]
+                    if "search/issues" in argv[-1] else dict(pulls[0], merged_by={"login": "chyroc"}))
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(data), stderr="")
 
         self.assertIsNone(release.find_release_pr("nwverse/persona", "v0.9.2", COMMIT, runner=runner))
 

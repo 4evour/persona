@@ -14,6 +14,11 @@ on:
         type: choice
         options: [release, beta]
         default: beta
+      bridge:
+        description: 'Upgrade instructions for this version'
+        type: choice
+        options: [none, self, required]
+        default: none
 
 permissions:
   actions: read
@@ -180,6 +185,7 @@ jobs:
           TITLE: ${{ steps.select.outputs.title }}
           VERSION: ${{ steps.select.outputs.version }}
           COMMIT: ${{ steps.select.outputs.commit }}
+          BRIDGE: ${{ inputs.bridge || 'none' }}
           CI_RUN_ID: ${{ steps.select.outputs.ci_run_id }}
           CHANNEL: ${{ needs.channel.outputs.name }}
         run: |
@@ -192,7 +198,7 @@ jobs:
           python3 - <<'PY'
           import json,os
           from pathlib import Path
-          data={'version':os.environ['VERSION'],'commit':os.environ['COMMIT'],'ci_run_id':int(os.environ['CI_RUN_ID']),'channel':os.environ['CHANNEL']}
+          data={'version':os.environ['VERSION'],'commit':os.environ['COMMIT'],'ci_run_id':int(os.environ['CI_RUN_ID']),'channel':os.environ['CHANNEL'],'bridge':os.environ['BRIDGE']}
           Path('.github/release-prs/'+os.environ['VERSION']+'.json').write_text(json.dumps(data,indent=2)+'\n')
           PY
           git add ".github/release-prs/$VERSION.json"

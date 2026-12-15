@@ -18,6 +18,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from urllib.parse import urlencode
 
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 STABLE = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
@@ -185,6 +186,85 @@ def next_build(current_build):
     return max(candidate, now)
 
 
+POLICY_PATH = "server/internal/upgrade/testdata/release-policy.json"
+# The last stable release before snapshots. Verified against this tag's proto.go,
+# migration_ledger.go, hub-preflight.json, candidate.go and published latest.json.
+BOOTSTRAP = ("v0.19.0", "9fdd0189e4931a000a808bb9ed9d6662b8710d01")
+BOOTSTRAP_POLICY = {
+    "schema": 1, "protocol": 1, "min_client_protocol": 0, "min_app_build": 0,
+    "hub": {"read": [1, 2], "write": [1, 2], "from": 0},
+    "manager": {"read": [1, 1], "write": [1, 1], "from": 0},
+    "recommended_bridge": "",
+}
+
+
+def tag_commit(repository, tag):
+    refs = tags(repository, subprocess.check_output)
+    return refs.get(tag + "^{}", refs.get(tag))
+
+
+def snapshot(repository, commit, gh="gh"):
+    validate_identity(repository, commit)
+    data = subprocess.check_output([gh, "api", f"repos/{repository}/contents/{POLICY_PATH}?ref={commit}"],
+                                   text=True, timeout=60)
+    return base64.b64decode(json.loads(data)["content"])
+
+
+def latest_tag(repository, gh="gh"):
+    latest = json.loads(subprocess.check_output(
+        [gh, "api", f"repos/{repository}/releases/latest"], text=True, timeout=60))
+    tag = latest["tag_name"]
+    if latest["prerelease"] or latest["draft"] or not STABLE.fullmatch(tag):
+        raise ReleaseError("Latest is not a published stable release")
+    return tag
+
+
+def stable_baseline(repository, gh="gh"):
+    tag = latest_tag(repository, gh)
+    commit = tag_commit(repository, tag)
+    if not commit:
+        raise ReleaseError("stable tag is missing")
+    manifest = json.loads(subprocess.check_output(
+        [gh, "release", "download", tag, "--repo", repository, "--pattern", "latest.json", "--output", "-"],
+        text=True, timeout=120))
+    if (manifest.get("version"), manifest.get("commit"), manifest.get("channel")) != (tag[1:], commit, "release"):
+        raise ReleaseError("Latest manifest disagrees with its stable tag")
+    if repository == "nwverse/persona" and (tag, commit) == BOOTSTRAP:
+        raw = (json.dumps(BOOTSTRAP_POLICY, indent=2) + "\n").encode()
+    else:
+        raw = snapshot(repository, commit, gh)
+    return tag, commit, raw
+
+
+def baseline_record(tag, commit, raw):
+    return {"tag": tag, "commit": commit, "policy": "previous-policy.json",
+            "sha256": hashlib.sha256(raw).hexdigest()}
+
+
+def check_baseline(plan, gh="gh"):
+    if plan["channel"] == "release" and plan.get("previous_stable") != baseline_record(
+            *stable_baseline(plan["repository"], gh)):
+        raise ReleaseError("stable baseline changed; revalidate the release plan")
+
+
+def publication_plan(path, repository, descriptor, build, pr, merge, head, gh="gh"):
+    commit, version, channel = descriptor["commit"], descriptor["version"], descriptor["channel"]
+    role = descriptor.get("bridge")
+    if role not in ("none", "self", "required") or (role == "self" and channel != "release"):
+        raise ReleaseError("invalid or missing release bridge role")
+    validate_identity(repository, merge)
+    validate_identity(repository, head)
+    plan = write_plan(path, repository, channel, version, commit, pr, merge, build, head)
+    plan["bridge"] = role
+    plan["policy_sha256"] = hashlib.sha256(snapshot(repository, commit, gh)).hexdigest()
+    if channel == "release":
+        tag, previous, raw = stable_baseline(repository, gh)
+        plan["previous_stable"] = baseline_record(tag, previous, raw)
+        (path.parent / plan["previous_stable"]["policy"]).write_bytes(raw)
+    path.write_text(json.dumps(plan, indent=2) + "\n")
+    return plan
+
+
 def write_plan(path, repository, channel, version, commit, pr_number, merge_commit, build=None, source_commit=""):
     validate_identity(repository, commit)
     if source_commit and not SHA.fullmatch(source_commit):
@@ -333,6 +413,8 @@ def resolve_target_commit(plan_dir, version, channel, merge_commit, cwd=None, ru
     target = data.get("commit")
     if not isinstance(target, str) or not SHA.fullmatch(target):
         raise ReleaseError("release target descriptor must name a full 40-character commit SHA")
+    if "bridge" in data and data["bridge"] not in ("none", "self", "required"):
+        raise ReleaseError("invalid release bridge role")
     if "ci_run_id" in data:
         ci_run_id = data["ci_run_id"]
         if type(ci_run_id) is not int or ci_run_id < 1:
@@ -388,23 +470,29 @@ def find_release_pr(repository, tag, commit, gh="gh", runner=subprocess.run):
     else:
         return None
     version = tag[1:]
-    res = runner(
-        [gh, "api", f"repos/{repository}/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=50"],
-        capture_output=True, text=True, timeout=60,
-    )
-    if res.returncode != 0:
-        raise ReleaseError("could not query merged release PRs")
-    pulls = json.loads(res.stdout or "[]")
-    if not isinstance(pulls, list):
-        raise ReleaseError("unexpected response from GitHub pulls API")
-    for pr in pulls:
+    # Paginate release titles, then match the version exactly. Re-read each PR because
+    # search results alone cannot establish the owner or the pinned target.
+    query = urlencode({"q": f'repo:{repository} is:pr is:merged base:main author:chyroc release in:title',
+                       "per_page": 100})
+    res = runner([gh, "api", "--paginate", "--slurp", "search/issues?" + query],
+                 capture_output=True, text=True, timeout=120, check=True)
+    pages = json.loads(res.stdout)
+    numbers = {item["number"] for page in pages for item in page["items"]
+               if (match := TITLE_VERSION.fullmatch(item["title"])) and match[1] == version}
+    if (not pages or any(page["incomplete_results"] for page in pages)
+            or sum(len(page["items"]) for page in pages) != pages[0]["total_count"]):
+        raise ReleaseError("incomplete release PR search")
+    owners = set()
+    for number in numbers:
+        pr = json.loads(runner([gh, "api", f"repos/{repository}/pulls/{number}"],
+                               capture_output=True, text=True, timeout=60, check=True).stdout)
         if not isinstance(pr, dict) or not pr.get("merged_at") or pr.get("draft") is not False:
             continue
         if (pr.get("base") or {}).get("ref") != "main":
             continue
         if ((pr.get("head") or {}).get("repo") or {}).get("full_name") != repository:
             continue
-        if (pr.get("user") or {}).get("login") != "chyroc":
+        if (pr.get("user") or {}).get("login") != "chyroc" or (pr.get("merged_by") or {}).get("login") != "chyroc":
             continue
         try:
             pr_version = release_title(pr.get("title", ""), channel == "beta")
@@ -413,8 +501,6 @@ def find_release_pr(repository, tag, commit, gh="gh", runner=subprocess.run):
         if pr_version != version:
             continue
         merge_sha = pr.get("merge_commit_sha") or ""
-        if merge_sha == commit:
-            return int(pr["number"])
         if SHA.fullmatch(merge_sha):
             desc_res = runner(
                 [gh, "api", f"repos/{repository}/contents/.github/release-prs/{version}.json?ref={merge_sha}"],
@@ -423,6 +509,8 @@ def find_release_pr(repository, tag, commit, gh="gh", runner=subprocess.run):
             if desc_res.returncode != 0:
                 combined = (desc_res.stdout or "") + "\n" + (desc_res.stderr or "")
                 if "404" in combined or "Not Found" in combined:
+                    if merge_sha == commit:
+                        owners.add(number)
                     continue
                 raise ReleaseError("could not read pinned release PR descriptor")
             payload = json.loads(desc_res.stdout or "{}")
@@ -432,8 +520,10 @@ def find_release_pr(repository, tag, commit, gh="gh", runner=subprocess.run):
             descriptor = json.loads(base64.b64decode(raw_b64).decode("utf-8"))
             if (isinstance(descriptor, dict) and descriptor.get("version") == version
                     and descriptor.get("channel") == channel and descriptor.get("commit") == commit):
-                return int(pr["number"])
-    return None
+                owners.add(number)
+    if len(owners) > 1:
+        raise ReleaseError("multiple release PRs own this tag and source")
+    return next(iter(owners), None)
 
 
 def _parse_sha256sums(text):
@@ -549,7 +639,7 @@ def main(argv=None):
     plan.add_argument("--pr", type=int, required=True)
     plan.add_argument("--merge-commit", required=True)
     plan.add_argument("--build", type=int, required=True)
-    plan.add_argument("--source-commit", default="")
+    plan.add_argument("--source-commit", required=True)
     plan.add_argument("--out", type=Path, required=True)
     check = sub.add_parser("check-plan")
     check.add_argument("--plan", type=Path, required=True)
@@ -601,7 +691,11 @@ def main(argv=None):
         if args.pr < 1:
             raise ReleaseError("release PR number must be positive")
         validate_identity(args.repository, args.merge_commit)
-        data = write_plan(args.out, args.repository, args.channel, args.version, args.commit, args.pr, args.merge_commit, args.build, args.source_commit)
+        descriptor = json.loads((Path(".github/release-prs") / (args.version + ".json")).read_text())
+        if (descriptor["commit"], descriptor["version"], descriptor["channel"]) != (args.commit, args.version, args.channel):
+            raise ReleaseError("descriptor differs from resolved release identity")
+        data = publication_plan(args.out, args.repository, descriptor, args.build, args.pr,
+                                args.merge_commit, args.source_commit)
         print(data["tag"])
     elif args.command == "verify-merged-pr":
         print(verify_merged_pr(json.loads(args.pr_json.read_text()), args.repository, args.channel, args.commit, args.actor))
