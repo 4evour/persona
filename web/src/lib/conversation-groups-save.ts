@@ -138,7 +138,8 @@ export async function applyGroupPlan(action: GroupWriteContext, next: readonly C
     const tags = action.profile.conversations.find(c => c.session_id === conversation_id)?.tags ?? [];
     return { conversation_id, group: action.expected.find(g => tags.includes(g.tag))?.tag ?? "" };
   });
-  toast(done, "info", { label: t("conversation-groups.undo"), run: () => { void writePlan(undo, action.expected, before); } });
+  const restore = () => { void writePlan(undo, action.expected, before); };
+  toast(done, "info", { label: t("conversation-groups.undo"), run: restore });
   return confirmed;
 }
 

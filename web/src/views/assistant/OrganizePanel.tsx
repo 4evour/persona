@@ -47,12 +47,10 @@ function drafts(p: OrganizeProposal, have: number): { list: Draft[]; full: boole
   return { list, full };
 }
 
-export function OrganizePanel({ open, onClose, hours, onHours, capture }: {
+export function OrganizePanel({ open, onClose, hours, capture }: {
   open: boolean;
   onClose: () => void;
   hours: OrganizeHours;
-  /** Look at another window instead (the empty state's "last 24 hours"). */
-  onHours: (hours: OrganizeHours) => void;
   /** The group write the panel's proposal and its save belong to (the sidebar's current list and manager). */
   capture: () => GroupWriteContext | undefined;
 }) {
@@ -101,7 +99,7 @@ export function OrganizePanel({ open, onClose, hours, onHours, capture }: {
   const fresh = live.filter((d) => !d.existing).length;
   const moves = live.flatMap((d) => d.chats.map((id) => ({ conversation_id: id, group: d.existing ? d.tag : d.tag.trim() })));
 
-  const save = async () => {
+  const confirm = async () => {
     const now = capture();
     if (!now || moves.length === 0 || invalid) return;
     const next = [...now.expected, ...live.filter((d) => !d.existing).map((d) => ({ tag: d.tag.trim(), color: d.color }))];
@@ -115,6 +113,8 @@ export function OrganizePanel({ open, onClose, hours, onHours, capture }: {
     }
   };
   const update = (key: string, change: (d: Draft) => Draft) => setList((l) => l.map((d) => (d.key === key ? change(d) : d)));
+  const retry = () => setAttempt((n) => n + 1);
+  const openSettings = () => { onClose(); navigate(settingsHref("models", "inbox.triage", false)); };
   const moveTo = (id: string, key: string | null) =>
     setList((l) => l.map((d) => ({ ...d, chats: d.key === key ? [...d.chats.filter((c) => c !== id), id] : d.chats.filter((c) => c !== id) })));
 
@@ -134,7 +134,7 @@ export function OrganizePanel({ open, onClose, hours, onHours, capture }: {
         <span className="truncate">{t("conversation-organize.note")}</span>
       </span>
       <Button tone="secondary" onClick={onClose}>{t("conversation-organize.cancel")}</Button>
-      <Button tone="primary" busy={busy} disabled={moves.length === 0 || invalid || busy} onClick={() => void save()}>
+      <Button tone="primary" busy={busy} disabled={moves.length === 0 || invalid || busy} onClick={confirm}>
         {fresh > 0 ? t("conversation-organize.create", { count: fresh }) : t("conversation-organize.add_to_existing")}
       </Button>
     </div>
@@ -161,16 +161,14 @@ export function OrganizePanel({ open, onClose, hours, onHours, capture }: {
           <Result icon={phase.noModel ? "settings" : "warning"} tone={phase.noModel ? "text-attention" : "text-red"}
             title={t(phase.noModel ? "conversation-organize.no_model_title" : "conversation-organize.failed_title")} text={phase.message}>
             {phase.noModel
-              ? <Button tone="secondary" onClick={() => { onClose(); navigate(settingsHref("models", "inbox.triage", false)); }}>{t("conversation-organize.choose_model")}</Button>
-              : <Button tone="secondary" onClick={() => setAttempt((n) => n + 1)}>{t("conversation-organize.retry")}</Button>}
+              ? <Button tone="secondary" onClick={openSettings}>{t("conversation-organize.choose_model")}</Button>
+              : <Button tone="secondary" onClick={retry}>{t("conversation-organize.retry")}</Button>}
           </Result>
         )}
         {phase.kind === "ready" && list.length === 0 && (
           <Result icon="chat" tone="text-ink-3"
             title={t(phase.considered < ORGANIZE_MIN_CHATS ? "conversation-organize.too_few_title" : "conversation-organize.nothing_title")}
-            text={phase.considered < ORGANIZE_MIN_CHATS ? t("conversation-organize.too_few_text", { count: phase.considered, hours }) : t("conversation-organize.nothing_text")}>
-            {hours < 24 && <Button tone="secondary" onClick={() => onHours(24)}>{t("conversation-organize.widen")}</Button>}
-          </Result>
+            text={phase.considered < ORGANIZE_MIN_CHATS ? t("conversation-organize.too_few_text", { count: phase.considered, hours }) : t("conversation-organize.nothing_text")} />
         )}
         {phase.kind === "ready" && phase.full && (
           <p className="flex items-start gap-2 rounded-row bg-orange-tint px-2.5 py-2 text-label text-ink">
@@ -194,8 +192,7 @@ export function OrganizePanel({ open, onClose, hours, onHours, capture }: {
                 {d.existing && <span className="shrink-0 rounded-chip bg-field px-1.5 text-submeta text-ink-3">{t("conversation-organize.existing")}</span>}
                 <span className="shrink-0 text-submeta text-ink-3 tabular-nums">{t("conversation-organize.count", { count: d.chats.length })}</span>
                 <span className="flex-1" />
-                <IconButton icon={d.off ? "undo" : "x"} size={24} label={t(d.off ? "conversation-organize.restore_group" : "conversation-organize.remove_group")}
-                  onClick={() => update(d.key, (x) => ({ ...x, off: !x.off }))} />
+                <GroupToggle off={d.off} onToggle={() => update(d.key, (x) => ({ ...x, off: !x.off }))} />
               </div>
               {problem && <p role="alert" className="px-1 pb-1 text-submeta text-red">{problem}</p>}
               <div className="flex flex-col gap-0.5">
@@ -218,6 +215,14 @@ export function OrganizePanel({ open, onClose, hours, onHours, capture }: {
       {moving && <Menu anchor={moving.anchor} align="right" width={208} onClose={() => setMoving(null)} items={moveItems(moving.id)} />}
     </Dialog>
   );
+}
+
+/** Leaves a proposed group out of the save (dismiss) or puts it back (restore); nothing is saved either way. */
+function GroupToggle({ off, onToggle }: { off: boolean; onToggle: () => void }) {
+  const dismiss = onToggle, restore = onToggle;
+  return off
+    ? <IconButton icon="undo" size={24} label={t("conversation-organize.restore_group")} onClick={restore} />
+    : <IconButton icon="x" size={24} label={t("conversation-organize.remove_group")} onClick={dismiss} />;
 }
 
 /** An empty or failed result: at the top of the panel, centered, one or two lines and at most one action. */
