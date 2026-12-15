@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
+	"github.com/nwverse/persona/server/internal/assistant/northstarweekly"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -1326,13 +1327,12 @@ func TestAutoReviewRepoHelpersAndClone(t *testing.T) {
 	// North Star weekly metrics exclude autoSkipped from runs_started.
 	started := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	ended := started.Add(5 * time.Minute)
-	weeks := []northStarWeek{{since: started.Add(-time.Hour), until: started.Add(24 * time.Hour)}}
 	rawClean, _ := json.Marshal(AutoReview{ID: "rv-clean", State: autoClean, StartedAt: started, EndedAt: &ended})
 	rawSkipped, _ := json.Marshal(AutoReview{ID: "rv-skipped", State: autoSkipped, StartedAt: started, EndedAt: &ended})
-	row := weeklyIndependentReview(weeks, []json.RawMessage{rawClean, rawSkipped}, []db.TodoAgentRow{}, true, true, false)
-	cell, ok := row.Cells[0].(map[string]any)
+	cells := northstarweekly.IndependentReview([]json.RawMessage{rawClean, rawSkipped}, []db.TodoAgentRow{}, started.Add(-time.Hour), started.Add(24*time.Hour), true, true, false)
+	cell, ok := cells[0].(map[string]any)
 	if !ok {
-		t.Fatalf("cell type = %T", row.Cells[0])
+		t.Fatalf("cell type = %T", cells[0])
 	}
 	if cell["runs_started"] != 1 {
 		t.Fatalf("runs_started = %v, want 1 (autoSkipped must not increment runs_started)", cell["runs_started"])

@@ -1,6 +1,4 @@
-//go:build !assistant_shard || assistant_schedule
-
-package assistant
+package northstarweekly
 
 import (
 	"context"
@@ -32,7 +30,7 @@ func seedWeeklyRows(t *testing.T, database *db.DB, instants []time.Time) {
 		todo := prefix + "todo"
 		mustDo(t, database.CreateTodo(ctx, db.TodoRow{ID: todo, Title: prefix + "title",
 			CreatedAt: at.Add(-time.Hour), UpdatedAt: at}))
-		tasks, err := json.Marshal([]PlanTask{{TodoID: todo, WorkspaceResolved: &TaskWorkspaceResolved{Path: path, Created: true}}})
+		tasks, err := json.Marshal([]testPlanTask{{TodoID: todo, WorkspaceResolved: &TaskWorkspaceResolved{Path: path, Created: true}}})
 		mustDo(t, err)
 		mustDo(t, database.CreateTaskPlan(ctx, db.TaskPlanRow{ID: prefix + "plan", Conversation: "main-chat",
 			Tasks: tasks, State: "started", CreatedAt: at, UpdatedAt: at}))

@@ -167,12 +167,11 @@ type Service struct {
 	parkWatchAsking       sync.Mutex // one watch approval card per computer and command (approveParkWatch)
 	criterionObservations criterionObservationBook
 
-	toolVisibility        toolVisibilityBook
-	goalSync              goalSyncBook
-	goalSyncReportFailure func(Todo, SessionRef, string) // tests observe the one supervisor notice
-	blockerReconcile      todoBlockerReconciler
-	moduleRuntime         modruntime.Runtime
-	moduleChanges         *settings.ModuleChanges
+	toolVisibility   toolVisibilityBook
+	goalSync         goalSyncBook
+	blockerReconcile todoBlockerReconciler
+	moduleRuntime    modruntime.Runtime
+	moduleChanges    *settings.ModuleChanges
 	// moduleSwitch is the startup switch used by the provider seams (recording, Lark and others).
 	moduleSwitch    moduleswitch.Set
 	compactRecovery compactRecoveryCache

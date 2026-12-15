@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/northstar"
+	"github.com/nwverse/persona/server/internal/assistant/northstarweekly"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -131,5 +132,5 @@ func (northStarCommandRoot) HubDatabaseURL() (string, error) {
 }
 
 func (northStarCommandRoot) Weekly(ctx context.Context, manager, hub *db.DB, date, tz string, now time.Time) (any, error) {
-	return northStarWeeklyCommand(ctx, manager, hub, date, tz, now)
+	return northstarweekly.Command(ctx, manager, hub, date, tz, now)
 }

@@ -116,7 +116,7 @@ func newGoalSyncService() (*Service, *goalSyncDevices) {
 	}}
 	s := &Service{devs: d}
 	s.logf = func(string, ...any) {}
-	s.goalSyncReportFailure = func(Todo, SessionRef, string) {}
+	s.goalSync.reportFailure = func(Todo, SessionRef, string) {}
 	return s, d
 }
 
@@ -178,7 +178,7 @@ func TestCodexGoalWakeRetriesTransientFailureAndStopsAtThree(t *testing.T) {
 	s2, d2 := newGoalSyncService()
 	d2.fail = true
 	reports := 0
-	s2.goalSyncReportFailure = func(Todo, SessionRef, string) { reports++ }
+	s2.goalSync.reportFailure = func(Todo, SessionRef, string) { reports++ }
 	if _, err := s2.resumeCodexGoalForWake(context.Background(), task, ref, params); err == nil || !strings.Contains(err.Error(), "after 3 attempts") {
 		t.Fatalf("persistent failure err = %v", err)
 	}
@@ -197,7 +197,7 @@ func TestTaskReviewParkPausesAndAgentWakeResumesGoal(t *testing.T) {
 	row := proto.Session{SessionID: session, Agent: "codex", Status: proto.StatusIdle, Goal: &proto.GoalInfo{Status: proto.GoalActive}}
 	s.devs = &goalSyncDevices{sessions: map[string]proto.Session{session: row}}
 	d := s.devs.(*goalSyncDevices)
-	s.goalSyncReportFailure = func(Todo, SessionRef, string) {}
+	s.goalSync.reportFailure = func(Todo, SessionRef, string) {}
 	if _, err := reviewErr(s, task.ID, waitingPark()); err != nil {
 		t.Fatal(err)
 	}
@@ -240,7 +240,7 @@ func TestCodexGoalSyncTerminalFailureSuppressedAcrossRestart(t *testing.T) {
 	firstRow.SetStartedAt(started)
 	d.sessions["thread-1"] = firstRow
 	var reports int
-	s.goalSyncReportFailure = func(Todo, SessionRef, string) { reports++ }
+	s.goalSync.reportFailure = func(Todo, SessionRef, string) { reports++ }
 	d.terminalCode = assistantwire.GoalSyncErrorTerminalFinished
 	d.terminalError = "电脑上这个 Agent 的终端已经结束，这次什么都没输入"
 

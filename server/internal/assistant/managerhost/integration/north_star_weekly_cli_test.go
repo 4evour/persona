@@ -1,33 +1,41 @@
-//go:build !assistant_shard || assistant_schedule
-
-package assistant
+package integration
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
 	"testing"
+	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/db/dbtest"
 )
 
-func northStarWeeklyDB(t *testing.T) (*Service, *db.DB, *db.DB, string) {
-	t.Helper()
-	s, manager, dsn := northStarDBOn(t, newMigratedDatabase(t, db.AllSets))
-	hub, err := db.Open(context.Background(), dsn, db.HubSet)
-	mustDo(t, err)
-	t.Cleanup(hub.Close)
-	return s, manager, hub, dsn
-}
-
 func TestNorthStarWeeklyCommandEndsAtReadingDayAcrossClockChange(t *testing.T) {
-	_, _, _, dsn := northStarWeeklyDB(t)
+	base := os.Getenv(dbtest.Env)
+	if base == "" {
+		t.Skip(dbtest.Env + " not set")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	dsn, drop, err := dbtest.Own(ctx, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(drop)
+	all, err := db.Open(ctx, dsn, db.AllSets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all.Close()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("PERSONA_HOME", home)
 	t.Setenv("PERSONA_DATABASE_URL", dsn)
 	var stdout, stderr bytes.Buffer
-	err := NorthStarCommand(context.Background(), []string{
+	err = assistant.NorthStarCommand(context.Background(), []string{
 		"--weekly", "--date", "2026-11-04", "--tz", "America/New_York",
 	}, &stdout, &stderr)
 	if err != nil {

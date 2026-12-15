@@ -31,7 +31,8 @@ type goalSyncBook struct {
 	wake     dispatchguard.WakeBook
 	terminal codexgoal.Book // the durable suppression of terminal failures
 	// wakeFences holds wait episodes whose goal was just resumed for a hub wake; see codexgoal.WakeFenceBook (#30468).
-	wakeFences codexgoal.WakeFenceBook
+	wakeFences    codexgoal.WakeFenceBook
+	reportFailure func(Todo, SessionRef, string) // tests observe the one supervisor notice
 }
 
 func wakeKey(ref SessionRef) codexwake.Key {
@@ -203,10 +204,10 @@ func (s *Service) goalSyncResult(ctx context.Context, t Todo, ref SessionRef, ge
 	}
 	s.logf("task %s: Codex goal sync for %s failed once: %s", t.ID, ref.SessionID, detail)
 	code, terminal, alert := s.goalSync.terminal.Failed(ctx, s.store(), s.logf, codexgoal.Key(ref.MachineID, ref.SessionID), reply, callErr, clip(detail, 500), generation, codexgoal.Incarnation(row))
-	if s.goalSyncReportFailure != nil {
+	if s.goalSync.reportFailure != nil {
 		// Tests observe failures through this hook. The durable pre-send suppression is what keeps
 		// restart/reconcile re-entry from reaching here; alert marks a new terminal episode.
-		s.goalSyncReportFailure(t, ref, detail)
+		s.goalSync.reportFailure(t, ref, detail)
 		return
 	}
 	if terminal && !alert {

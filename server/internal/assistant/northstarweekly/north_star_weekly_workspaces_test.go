@@ -1,6 +1,4 @@
-//go:build !assistant_shard || assistant_schedule
-
-package assistant
+package northstarweekly
 
 import (
 	"context"
@@ -22,11 +20,11 @@ func TestNorthStarWeeklyWorkspacesOfClosedTodos(t *testing.T) {
 	mustDo(t, database.PutSetting(ctx, northstar.RecordingStartKey, northstar.RecordingStart{At: time.Date(2026, 10, 1, 0, 0, 0, 0, loc), Build: "fixture"}))
 	closed := time.Date(2026, 11, 1, 12, 0, 0, 0, loc)
 	categories := []string{"created", "reused", "shared", "existing", "none"}
-	tasks := make([]PlanTask, 0, len(categories))
+	tasks := make([]testPlanTask, 0, len(categories))
 	for _, category := range categories {
 		id := "todo-" + category
 		mustDo(t, database.CreateTodo(ctx, db.TodoRow{ID: id, Title: "synthetic", PlanID: "plan-workspace", DoneAt: &closed, CreatedAt: closed.Add(-time.Hour), UpdatedAt: closed}))
-		task := PlanTask{TodoID: id, WorkspaceResolved: &TaskWorkspaceResolved{Path: "/synthetic/private/path"}}
+		task := testPlanTask{TodoID: id, WorkspaceResolved: &TaskWorkspaceResolved{Path: "/synthetic/private/path"}}
 		switch category {
 		case "created":
 			task.Workspace = &TaskWorkspace{Mode: workspaceNew}
@@ -50,7 +48,7 @@ func TestNorthStarWeeklyWorkspacesOfClosedTodos(t *testing.T) {
 	mustDo(t, err)
 	mustDo(t, database.CreateTaskPlan(ctx, db.TaskPlanRow{ID: "plan-workspace", Conversation: "main-chat", Tasks: raw, State: "started", CreatedAt: closed.Add(-time.Hour), UpdatedAt: closed}))
 	// The other plan was created later but ran first. Taking over cleared its execution binding only.
-	former, err := json.Marshal([]PlanTask{{ReuseTodo: "todo-created", ReservedTodoID: "todo-created",
+	former, err := json.Marshal([]testPlanTask{{ReuseTodo: "todo-created", ReservedTodoID: "todo-created",
 		Workspace: &TaskWorkspace{Mode: workspaceExisting}, WorkspaceResolved: &TaskWorkspaceResolved{Path: "/private/former"}}})
 	mustDo(t, err)
 	mustDo(t, database.CreateTaskPlan(ctx, db.TaskPlanRow{ID: "former-plan", Conversation: "main-chat", Tasks: former, State: "started", CreatedAt: closed, UpdatedAt: closed}))
