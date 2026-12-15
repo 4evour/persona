@@ -40,8 +40,8 @@ func (h *fakeHost) record(call hostCall) (bool, error) {
 	return h.changed, h.err
 }
 
-func (h *fakeHost) ReplaceGroups(_ context.Context, expected, next []group) (bool, error) {
-	return h.record(hostCall{op: "replace", expected: expected, next: next})
+func (h *fakeHost) ReplaceGroups(_ context.Context, expected, next []group, moves []assistantwire.ConversationGroupPlacement) (bool, error) {
+	return h.record(hostCall{op: "replace", expected: expected, next: next, moves: moves})
 }
 
 func (h *fakeHost) MoveConversationToGroup(_ context.Context, id, group, color string, expected []assistantwire.ConversationGroup) (bool, error) {
@@ -50,10 +50,6 @@ func (h *fakeHost) MoveConversationToGroup(_ context.Context, id, group, color s
 
 func (h *fakeHost) RenameGroup(_ context.Context, from, to string, expected []group) (bool, error) {
 	return h.record(hostCall{op: "rename", from: from, to: to, expected: expected})
-}
-
-func (h *fakeHost) ApplyGroups(_ context.Context, expected, next []group, moves []assistantwire.ConversationGroupPlacement) (bool, error) {
-	return h.record(hostCall{op: "apply", expected: expected, next: next, moves: moves})
 }
 
 func (h *fakeHost) SetConversationTags(_ context.Context, id string, tags []string) (bool, error) {
@@ -103,7 +99,7 @@ func TestRoutesDelegateOneMutation(t *testing.T) {
 		{"set tags", tagsRoute, `{"tags":[" planning ","trip","planning"]}`, hostCall{op: "tags", id: "c1", tags: []string{" planning ", "trip", "planning"}}, true},
 		{"clear tags", tagsRoute, tagsRoute.body, hostCall{op: "tags", id: "c1", tags: []string{}}, false},
 		{"apply a plan", applyRoute, `{"conversation_groups":[{"tag":" trip "}],"expected_conversation_groups":` + snapshot + `,"moves":[{"conversation_id":"c1","group":"trip"},{"conversation_id":"c2","group":""}]}`,
-			hostCall{op: "apply", expected: expected, next: []group{{Tag: "trip", Color: "blue"}}, moves: []assistantwire.ConversationGroupPlacement{{ConversationID: "c1", Group: "trip"}, {ConversationID: "c2"}}}, true},
+			hostCall{op: "replace", expected: expected, next: []group{{Tag: "trip", Color: "blue"}}, moves: []assistantwire.ConversationGroupPlacement{{ConversationID: "c1", Group: "trip"}, {ConversationID: "c2"}}}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := &fakeHost{changed: tc.changed}

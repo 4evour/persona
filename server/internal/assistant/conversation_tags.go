@@ -27,9 +27,11 @@ func (s *Service) tagEditor() convtags.Editor[storedSettings] {
 	return convtags.NewEditor[storedSettings](tagsHost{s, s}, &s.prefs.change, &s.tags)
 }
 
-// Organize chats (convorganize, #32854) reads the assistant as the apps get it and runs on Sorting's model.
-func (h tagsHost) Snapshot(ctx context.Context) ([]byte, error) {
-	return json.Marshal(h.s.view(ctx, false))
+// Organize chats (convorganize, #32854) reads the assistant as the apps get it, leaves the registry's supervisors
+// out and runs on Sorting's model.
+func (h tagsHost) Snapshot(ctx context.Context) ([]byte, []string, error) {
+	raw, err := json.Marshal(h.s.view(ctx, false))
+	return raw, h.s.supervisors(ctx).ActiveIDs(ctx), err
 }
 func (h tagsHost) Model(ctx context.Context) (*ai.Client, error) {
 	_, err := h.s.models().ResolveModel(ctx, models.PurposeOrganize)

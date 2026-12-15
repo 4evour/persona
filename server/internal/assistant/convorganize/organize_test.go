@@ -30,7 +30,10 @@ type host struct {
 	sent     []ai.Request
 }
 
-func (h *host) Snapshot(context.Context) ([]byte, error) { return json.Marshal(h.snapshot) }
+func (h *host) Snapshot(context.Context) ([]byte, []string, error) {
+	raw, err := json.Marshal(h.snapshot)
+	return raw, []string{"lead"}, err
+}
 
 func (h *host) Model(context.Context) (*ai.Client, error) {
 	if h.noModel {
@@ -57,7 +60,6 @@ func newHost(t *testing.T, locale string) *host {
 	return &host{FakeBase: b, snapshot: map[string]any{
 		"main":                  "main",
 		"background_supervisor": "bg",
-		"leaders":               []string{"lead"},
 		"pinned_conversations":  []map[string]string{{"conversation_id": "pin", "machine_id": "mac"}},
 		"conversation_groups":   []assistantwire.ConversationGroup{{Tag: "Reading", Color: "teal"}},
 		"conversations": []map[string]any{

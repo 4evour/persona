@@ -32,8 +32,9 @@ import (
 // Host is what Organize chats takes from the assistant.
 type Host interface {
 	platform.Base
-	// Snapshot is the assistant as GET /api/v1/assistant answers it, as JSON: the same picture of Recent the apps draw.
-	Snapshot(ctx context.Context) ([]byte, error)
+	// Snapshot is the assistant as GET /api/v1/assistant answers it, as JSON (the same picture of Recent the apps draw),
+	// and the chats the supervisor registry holds as supervisors (directions and spaces), which Recent leaves out.
+	Snapshot(ctx context.Context) ([]byte, []string, error)
 	// Model is the model Organize chats runs on (models.PurposeOrganize, Sorting's); an error when none can run it.
 	Model(ctx context.Context) (*ai.Client, error)
 }
@@ -84,9 +85,8 @@ func Routes(handle func(string, http.HandlerFunc), h Host) {
 
 // view is the part of the assistant snapshot Organize chats reads (assistantwire's JSON names).
 type view struct {
-	Main       string   `json:"main"`
-	Background string   `json:"background_supervisor"`
-	Leaders    []string `json:"leaders"`
+	Main       string `json:"main"`
+	Background string `json:"background_supervisor"`
 	Pinned     []struct {
 		ID string `json:"conversation_id"`
 	} `json:"pinned_conversations"`
@@ -110,7 +110,7 @@ type chat struct {
 // hours before now. Fewer than minChats such chats is an empty proposal, without a model call.
 func Propose(ctx context.Context, h Host, hours int, now time.Time) (assistantwire.ConversationOrganizeProposal, error) {
 	out := assistantwire.ConversationOrganizeProposal{Hours: hours, Groups: []assistantwire.ConversationOrganizeGroup{}}
-	raw, err := h.Snapshot(ctx)
+	raw, supervisors, err := h.Snapshot(ctx)
 	if err != nil {
 		return out, err
 	}
@@ -119,7 +119,7 @@ func Propose(ctx context.Context, h Host, hours int, now time.Time) (assistantwi
 		return out, err
 	}
 	groups := convtags.Groups(v.Groups, v.Filters)
-	chats := candidates(v, groups, now.Add(-time.Duration(hours)*time.Hour))
+	chats := candidates(v, supervisors, groups, now.Add(-time.Duration(hours)*time.Hour))
 	out.Considered = len(chats)
 	if len(chats) < minChats {
 		return out, nil
@@ -187,11 +187,11 @@ func Propose(ctx context.Context, h Host, hours int, now time.Time) (assistantwi
 }
 
 // candidates are the chats Recent shows that are in no group and were active since, newest first, at most maxChats:
-// not the main chat, the background supervisor, a direction or a pinned chat; not archived, deleted, in another
-// space, a scheduled task's or a side chat; and with a title to group by.
-func candidates(v view, groups []assistantwire.ConversationGroup, since time.Time) []chat {
+// not the main chat, the background supervisor, a supervisor (a direction) or a pinned chat; not archived, deleted,
+// in another space, a scheduled task's or a side chat; and with a title to group by.
+func candidates(v view, supervisors []string, groups []assistantwire.ConversationGroup, since time.Time) []chat {
 	skip := map[string]bool{v.Main: true, v.Background: true}
-	for _, id := range v.Leaders {
+	for _, id := range supervisors {
 		skip[id] = true
 	}
 	for _, p := range v.Pinned {

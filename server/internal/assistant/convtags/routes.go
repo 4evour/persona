@@ -21,10 +21,10 @@ type Host interface {
 	SetConversationTags(ctx context.Context, id string, tags []string) (bool, error)
 	// Group edits commit the list and membership together. Only a legacy move or rename
 	// can supply nil for expected. An explicit empty slice is always a real precondition.
-	ReplaceGroups(ctx context.Context, expected, next []assistantwire.ConversationGroup) (bool, error)
+	// ReplaceGroups replaces the list and, given moves, puts those chats into their groups in the same write.
+	ReplaceGroups(ctx context.Context, expected, next []assistantwire.ConversationGroup, moves []assistantwire.ConversationGroupPlacement) (bool, error)
 	MoveConversationToGroup(ctx context.Context, id, group, color string, expected []assistantwire.ConversationGroup) (bool, error)
 	RenameGroup(ctx context.Context, from, to string, expected []assistantwire.ConversationGroup) (bool, error)
-	ApplyGroups(ctx context.Context, expected, next []assistantwire.ConversationGroup, moves []assistantwire.ConversationGroupPlacement) (bool, error)
 }
 
 // bodyMax bounds the routes' JSON bodies.
@@ -56,7 +56,7 @@ func Routes(handle func(string, http.HandlerFunc), h Host) {
 			apierr.Write(w, http.StatusBadRequest, err)
 			return
 		}
-		changed, err := h.ReplaceGroups(r.Context(), in.ExpectedConversationGroups, next)
+		changed, err := h.ReplaceGroups(r.Context(), in.ExpectedConversationGroups, next, nil)
 		writeResult(w, changed, err)
 	})
 	handle("PUT /api/v1/assistant/conversations/{id}/tags", func(w http.ResponseWriter, r *http.Request) {
@@ -106,7 +106,7 @@ func Routes(handle func(string, http.HandlerFunc), h Host) {
 			apierr.Write(w, http.StatusBadRequest, err)
 			return
 		}
-		changed, err := h.ApplyGroups(r.Context(), in.ExpectedConversationGroups, next, in.Moves)
+		changed, err := h.ReplaceGroups(r.Context(), in.ExpectedConversationGroups, next, in.Moves)
 		writeResult(w, changed, err)
 	})
 	handle(assistantwire.RouteConversationGroupRename, func(w http.ResponseWriter, r *http.Request) {
