@@ -3,8 +3,10 @@
 // recorded while one is, and the meetings so far. A web recording transcribes on the hub only (the owner's decision):
 // the page says so before the first one, and says why when the hub can't. Above it, a meeting this browser did not finish
 // (a tab closed, the hub out of reach at the end) is being finished, or how that went (recorder.ts finishKeptMeetings).
-// On a hub that lists lark_meeting_join, Sound also offers a Feishu meeting: the hub's meeting bot joins the one meeting
-// the owner picks and this browser records nothing (LarkJoin.tsx); its card takes the quick start's place meanwhile.
+// On a hub that lists meetings_join, Online meetings follows the quick start: the owner's upcoming online meetings at
+// every provider the hub has, to join now or book ahead, and the bookings (OnlineMeetings.tsx); the assistant joins and
+// this browser records nothing. On an older hub that lists only lark_meeting_join, Sound offers a Feishu meeting instead
+// (LarkJoin.tsx), whose card takes the quick start's place meanwhile.
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { formatDate, t } from "../../../i18n";
 import { api } from "../../../lib/api";
@@ -27,6 +29,7 @@ import { LiveAsk, useJustMeOn } from "./LiveAsk";
 import { LarkJoinCard, LarkPicker, larkPickReady, useLark, useLarkJoinOn } from "./LarkJoin";
 import { joinLark, leaveLark, meetingDigits } from "./lark-join";
 import { MeetingReminder } from "./MeetingReminder";
+import { OnlineMeetings, useMeetingsJoinOn } from "./OnlineMeetings";
 import { PhotoButton, PhotoStrip, usePhotosOn } from "./LivePhotos";
 
 const SOURCE_KEY = "persona.meetings.source";
@@ -79,6 +82,7 @@ export function MeetingsPage() {
           <FinishingNotices />
           <ElsewhereRows list={others} />
           {live ? <LiveMeeting rec={rec} /> : rec && rec.phase !== "failed" ? <EndedMeeting rec={rec} /> : <QuickStart failed={rec?.phase === "failed" ? rec.error : null} others={others} />}
+          <OnlineMeetings />
           <MeetingList />
         </div>
       </div>
@@ -129,7 +133,9 @@ function QuickStart({ failed, others }: { failed: string | null; others: Recordi
   const [offer, setOffer] = useState<Offer | null>(null);
   const menu = useMenu();
   const transcribeMenu = useMenu();
-  const larkOn = useLarkJoinOn();
+  // a hub that joins online meetings at any provider lists them under Online meetings: the Feishu source is an older hub's
+  const meetingsOn = useMeetingsJoinOn();
+  const larkOn = useLarkJoinOn() && !meetingsOn;
   const { pick, join } = useLark();
   // the Feishu meeting only while the hub's bot can join one: before the hello lists it, or once the hub said it can't,
   // this computer's sound
