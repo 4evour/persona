@@ -262,6 +262,7 @@ func (h *Hub) features() []string {
 	out = append(out, h.recordingDayFeatures()...)
 	out = append(out, h.assistantSearchFeatures()...)
 	out = append(out, h.conversationTopicsFeatures()...)
+	out = append(out, h.conversationOrganizeFeatures()...)
 	out = append(out, h.assistantPagesFeatures()...)
 	out = append(out, h.taskContractsFeatures()...)
 	if owner, presentation := h.placementManager(h.uiPlacementsOwner()); owner != nil {

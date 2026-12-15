@@ -13,6 +13,10 @@ func init() {
 	Routes = append(Routes, RouteConversationOrganize, RouteConversationGroupsApply)
 }
 
+// CapabilityConversationOrganize is advertised by a manager that serves both routes; the hub turns the default
+// manager's into the hello feature of the same name, which the clients wait for before offering Organize chats.
+const CapabilityConversationOrganize = "conversation_organize"
+
 // ConversationOrganizeHours are the windows Organize chats offers, in hours.
 var ConversationOrganizeHours = []int{6, 12, 24}
 
