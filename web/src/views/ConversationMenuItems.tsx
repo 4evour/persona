@@ -60,7 +60,6 @@ function openTasksChoices(key: string, confirm: string, run: (openTasks: Directi
     { openTasks: "main" as const, label: t("conversation-menu.end_tasks_main"), detail: t("conversation-menu.end_tasks_main_hint"), confirmDetail: t("conversation-menu.end_open_tasks_main_detail") },
   ];
   return choices.map(({ openTasks, ...words }) => (
-    // ui-placement-ok: host-owned open-tasks choice inside its direction action's submenu
     { key: `${key}-${openTasks}`, ...words, confirm, inline: true, onSelect: () => run(openTasks) }
   ));
 }
@@ -114,7 +113,6 @@ export function leaderItem(
       reread(deps);
     };
     return (
-      // ui-placement-ok: host-owned direction role toggle outside sidebar-conversation-menu placements
       { key: "leader", label: t("conversation-menu.end_leader"), icon: "target", children: openTasksChoices("leader", t("conversation-menu.end_leader_confirm"), end), onSelect: () => {} }
     );
   }
