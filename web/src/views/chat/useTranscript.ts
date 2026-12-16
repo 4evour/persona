@@ -6,7 +6,7 @@ import { noteItemsRead, PAGE, takeEarlyItems } from "../../lib/early-reads";
 import { isProgramError } from "../../lib/network-failure";
 import { sessionLoadError } from "../../lib/session-link";
 import { getState, listenSession, markConversationDeleted, send, type ItemsEvent } from "../../lib/store";
-import { afterPull, afterPush, FRESH_TALLY, newestItemAt, notLive as tallyNotLive, RevWatch, shouldPull, type StaleTally } from "../../lib/stale-page";
+import { afterPull, afterPush, CATCH_UP_WINDOW_MS, FRESH_TALLY, newestItemAt, notLive as tallyNotLive, RevWatch, shouldPull, type StaleTally } from "../../lib/stale-page";
 import { foldsNeedingBoundaryRecovery, insideFold, isAnswerText, isUserInput, mergeItems, savedReply, segments, withoutFolded } from "../../lib/turns";
 import { sameValue } from "../../lib/stable-lines";
 import { isEcho, type Sent } from "../../lib/echo";
@@ -42,7 +42,6 @@ function preloadReconcile(): Promise<ReconcileHistoryTail | undefined> {
 
 /** How often a page checks whether it is behind (a pure comparison; nothing is asked unless it is, lib/stale-page.ts). */
 const STALE_TICK_MS = 2000;
-export const CATCH_UP_WINDOW_MS = 120_000;
 // Give the reply item time to follow the idle status when the stream's end event is missing.
 const IDLE_PREVIEW_GRACE_MS = 2000;
 /** When each session was last asked for what its stream may have lost: kept across remounts, so reopening a page does not ask again at once. */

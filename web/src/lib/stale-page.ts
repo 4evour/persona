@@ -21,6 +21,8 @@ export const STALE_SLACK_MS = 1000;
 export const STALE_HINT_AFTER = 2;
 /** Two isolated recoveries farther apart than this are treated as separate blips rather than a broken stream. */
 export const STALE_RECOVERY_WINDOW_MS = 120_000;
+/** Time limit for a newest-page recovery window and for retaining an accepted send while its echo is missing. */
+export const CATCH_UP_WINDOW_MS = 120_000;
 
 export interface StaleView {
   /** The session's `updated_at` as the list has it now. */
