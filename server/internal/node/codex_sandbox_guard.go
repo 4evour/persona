@@ -135,7 +135,7 @@ func codexHomeIn(env []string, home string) string {
 
 // codexTakesAddedRoots reports whether the codex argv runs, started in cwd with codexHome, takes another writable root
 // (--add-dir): Codex 0.177 ends at startup when one meets a read-only sandbox, whether asked for (-s, -c, a config's or
-// a profile's sandbox_mode) or Codex's own in a folder its config does not trust (codexsandbox.TakesAddedRoots, #32721).
+// a profile's sandbox_mode) or Codex's own where its config holds no trust decision (codexsandbox.TakesAddedRoots, #32721).
 // Another program (a managed launcher, a script), a remote app-server or a configuration this cannot read keeps them.
 func codexTakesAddedRoots(argv []string, codexHome, cwd, home string) bool {
 	if len(argv) == 0 || filepath.Base(argv[0]) != "codex" || codexOnRemote(argv) {

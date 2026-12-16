@@ -39,7 +39,7 @@ func TestTakesAddedRootsOnlyWhereCodexStartsWithWriteAccess(t *testing.T) {
 		{"no mode, main checkout trusted (a subfolder, a linked worktree)", "", trusts(checkout), []string{repo, checkout}, true},
 		{"no mode, folder trusted under another spelling, ends", "", trusts("/tmp/work/repo"), []string{repo}, false},
 		{"no mode, only a parent folder trusted, ends", "", trusts("/private/tmp/work"), []string{repo}, false},
-		{"no mode, folder marked untrusted, ends", "", "[projects.\"" + repo + "\"]\ntrust_level = \"untrusted\"\n", []string{repo}, false},
+		{"no mode, folder marked untrusted", "", "[projects.\"" + repo + "\"]\ntrust_level = \"untrusted\"\n", []string{repo}, true},
 		{"no mode, not in a repository", "", trusts(repo), []string{repo, ""}, true},
 		{"no mode, config that does not parse", "", "[projects\n", []string{repo}, false},
 		{"unknown mode", "something-else", trusts(repo), []string{repo}, false},
@@ -52,8 +52,43 @@ func TestTakesAddedRootsOnlyWhereCodexStartsWithWriteAccess(t *testing.T) {
 	}
 }
 
-func TestTrustedMatchesNoEmptyFolder(t *testing.T) {
-	if Trusted([]byte("[projects.\"\"]\ntrust_level = \"trusted\"\n"), "") {
+func TestDecidedMatchesNoEmptyFolder(t *testing.T) {
+	if Decided([]byte("[projects.\"\"]\ntrust_level = \"trusted\"\n"), "") {
 		t.Fatal("an empty folder name matched")
+	}
+}
+
+// Codex 0.177.4's lookup (codex-rs/config/src/project_trust.rs, derive_permission_profile): the folder's entry before
+// the main checkout's, the first entry found decides, trusted and untrusted alike start workspace-write, and on
+// Windows names compare without ASCII case, with or without the \\?\ prefix (Codex writes its keys in lower case).
+func TestDecidedFindsTheFolderTheWayCodexDoes(t *testing.T) {
+	entry := func(dir, level string) string {
+		s := "[projects.'" + dir + "']\n"
+		if level != "" {
+			s += "trust_level = \"" + level + "\"\n"
+		}
+		return s
+	}
+	const winRepo, winCheckout = `C:\Users\u\work\repo`, `C:\Users\u\work\main`
+	for _, c := range []struct {
+		name, config string
+		windows      bool
+		dirs         []string
+		decided      bool
+	}{
+		{"windows, key in lower case as Codex writes it", entry(`c:\users\u\work\repo`, "trusted"), true, []string{winRepo}, true},
+		{"windows, key with the extended-length prefix", entry(`\\?\C:\Users\u\work\repo`, "trusted"), true, []string{winRepo}, true},
+		{"windows, main checkout in lower case", entry(`c:\users\u\work\main`, "trusted"), true, []string{winRepo, winCheckout}, true},
+		{"windows, untrusted in lower case", entry(`c:\users\u\work\repo`, "untrusted"), true, []string{winRepo}, true},
+		{"windows, another folder", entry(`c:\users\u\work\other`, "trusted"), true, []string{winRepo}, false},
+		{"elsewhere, case matters", entry("/Users/U/work/repo", "trusted"), false, []string{"/Users/u/work/repo"}, false},
+		{"folder named without a trust level wins over a trusted checkout", entry("/w/repo", "") + entry("/w/main", "trusted"), false, []string{"/w/repo", "/w/main"}, false},
+		{"untrusted folder wins over an unnamed checkout", entry("/w/repo", "untrusted"), false, []string{"/w/repo", "/w/main"}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := decided([]byte(c.config), c.windows, c.dirs...); got != c.decided {
+				t.Fatalf("decided(%q, windows=%v, %q) = %v, want %v", c.config, c.windows, c.dirs, got, c.decided)
+			}
+		})
 	}
 }

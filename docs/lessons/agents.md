@@ -2169,6 +2169,11 @@ Cover unwatch before completion, a pending batch, and a later watcher in the SDK
 - Trust is `[projects."<path>"] trust_level = "trusted"` in the user's `config.toml`, keyed by the physical path
   (`/private/tmp/…`, not `/tmp/…`). A trusted repository root covers its subfolders and its linked worktrees; a trusted
   parent folder covers nothing below it.
+- With no mode set, `trust_level = "untrusted"` starts workspace-write too (`derive_permission_profile`; measured:
+  keeps running, as trusted does); only a folder with no decision starts read-only. The folder's own entry, even one
+  without a `trust_level`, wins over the main checkout's. On Windows Codex writes the keys in lower case
+  (`c:\users\…`) and compares them without ASCII case, with or without `\\?\`: an exact-case lookup misses them
+  (`project_trust.rs`, #32729 review).
 - Add writable roots only where the effective sandbox takes them (`node/codexsandbox`). To measure, run the CLI in a
   pseudo-terminal with a throwaway `CODEX_HOME`; each home starts its own app-server daemon that outlives the run, so
   stop those by PID afterwards.

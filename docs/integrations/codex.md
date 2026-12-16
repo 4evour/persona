@@ -554,9 +554,10 @@ The entry point is the same as Claude's (machine, directory, launcher); subseque
 - **Creation defaults**: Codex uses launcher arguments and `~/.codex/config.toml`. An empty effort uses those defaults. An explicit effort already set by the effective config needs no override. Otherwise Persona prepares it on the shared daemon as described above.
   For local worktree starts, Persona sends the working directory and absolute `--add-dir` paths as runtime workspace roots.
   A start in a backend workspace adds each repository's git dir with `--add-dir` only when Codex's effective sandbox
-  takes another writable root: workspace-write or full access, or no mode set in a folder `config.toml` trusts. In a
-  read-only sandbox (asked for, or Codex's default in a folder it does not trust) codex-cli 0.177 would end at startup
-  instead ("Error adding directories"), so the start goes without them (`node/codexsandbox`, #32721).
+  takes another writable root: workspace-write or full access, or no mode set in a folder `config.toml` holds a trust
+  decision for (`trusted` or `untrusted`; on Windows its keys compare without ASCII case). In a read-only sandbox
+  (asked for, or Codex's default in a folder with no decision) codex-cli 0.177 would end at startup instead ("Error
+  adding directories"), so the start goes without them (`node/codexsandbox`, #32721).
   It checks the sandbox returned by `thread/start` before resuming the thread. If Codex cannot confirm the necessary write
   access in the requested sandbox, the terminal fallback keeps the original launcher flags (#19996).
   On Orca, a new start of the stock `codex` launcher with no explicit Persona permission mode first reads `settings.getAgentLaunch` and inserts `agentDefaultArgs.codex` as literal argv before the normal model, effort and permission resolution. Alias and configured launchers, and every explicit Persona permission mode, keep their own launch configuration without reading those Orca defaults. Unavailable preferences, a custom Orca command or environment, incomplete quoting, newlines and shell-dependent arguments refuse the start with `codex_launch_preferences` before a terminal opens; Persona never writes Orca's launch settings on this path.
