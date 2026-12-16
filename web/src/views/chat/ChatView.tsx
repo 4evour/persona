@@ -473,6 +473,7 @@ const ULTRACODE_SEND_TRIES = 4;
 const STOP_SETTLE_MS = 5_000;
 /** Brief settle window after a working turn goes idle so a final assistant reply arriving shortly after the status push does not flash "No response returned". */
 const EMPTY_TURN_SETTLE_MS = 1000;
+const EMPTY_TURN_RECENT_MS = 30_000;
 /** Per chat: the messages whose turn this page saw open (`open`) or already showed as "No response returned"
  *  (`shown`), and the emptyResponse keys a confirming reread has covered (`done`). */
 type OpenTurns = { chat: string; open: Set<string>; shown: Set<string>; done: Set<string>; inFlight: boolean };
@@ -1708,13 +1709,16 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     if (!promotedIds.length) return;
     setPending((ps) => promoteDequeuedToHandoff(ps, ownQueued, now).nextPending);
     const key = outboxKey(mid, sid);
+    const echoes: (() => boolean)[] = [];
     for (const id of promotedIds) {
       const entry = pending.find((p) => p.id === id);
       acceptOutgoing(key, id, now);
-      resumeMessageHandoff(mid, sid, id, entry?.raw);
+      const echoed = resumeMessageHandoff(mid, sid, id, entry?.raw);
+      if (echoed) echoes.push(echoed);
     }
+    if (echoes.length) live.catchUp?.(() => echoes.every((echoed) => echoed()));
     if (atEnd.current) follow(true);
-  }, [pending, ownQueued, mid, sid, follow]);
+  }, [pending, ownQueued, mid, sid, follow, live.catchUp]);
   const dragging = useRef(false);
   const pointerButtons = useRef<number | undefined>(undefined);
   const firstLiveSeq = earlier.liveItems[0]?.seq ?? Infinity;
@@ -2423,6 +2427,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         if (relayed) toast(relayed, "info");
         // a Codex's first message: the answer is the thread it began, where the conversation goes on (lib/codex-waiting.ts)
         const began = reply?.session;
+        // The queue projection can confirm acceptance before or after the POST returns.
+        if (!reply?.queued && !reply?.waits_on_computer && (!began?.session_id || began.session_id === sid)) live.catchUp?.(flight.accepted);
         if (began?.session_id && began.session_id !== sid) {
           upsertSession({ ...began, machine_id: mid });
           if (inPage) navigate({ name: "session", mid, sid: began.session_id }, true);
@@ -2467,7 +2473,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `failed` reads only stable setters and these
-    [mid, sid, session, assistant, closeWindow, cancelNavigation, follow, inPage],
+    [mid, sid, session, assistant, closeWindow, cancelNavigation, follow, inPage, live.catchUp],
   );
 
   /** Keeps a message that did not go as a failed bubble where it was sent, with why, "Retry" and "Delete", the box empty
@@ -2899,6 +2905,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     chat: string;
     activeAtEpoch: number;
     wasWorking: boolean;
+    workingUser?: string;
+    workingEndedAt?: number;
     wasActiveOrDegraded: boolean;
     episodeWorked: boolean;
     episode: number;
@@ -2912,9 +2920,11 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   }
   const hasReplyPreview = !detached && !viewingHistory && !outgoing && Boolean(replyPreview) && streamEnded && canShowPreview;
   const activeOrDegraded = !detached && !viewingHistory && (working || lastLive || hasReplyPreview || waitingOnUser || stateUnknown || Boolean(live.partial) || Boolean(live.replacing));
-  if (working && !emptyVerifyRef.current.wasWorking) {
-    emptyVerifyRef.current.attempts.clear();
+  if (working !== emptyVerifyRef.current.wasWorking) {
+    if (working) emptyVerifyRef.current.attempts.clear();
+    else emptyVerifyRef.current.workingEndedAt = Date.now();
   }
+  if (working && !outgoing) emptyVerifyRef.current.workingUser = lastSeg?.user?.id;
   emptyVerifyRef.current.wasWorking = working;
   if (activeOrDegraded) {
     if (!emptyVerifyRef.current.wasActiveOrDegraded) {
@@ -2961,6 +2971,13 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     !(emptyGraceDone && emptyGraceDone.chat === chatScope && emptyGraceDone.key === emptyCandidateKey && emptyGraceDone.episode === verifyEpisode),
   );
   const confirmingEmpty = needsConfirmRead || needsEmptyGrace;
+  const rawLastUser = rawLast?.kind === "segment" ? rawLast.seg.user?.id : undefined;
+  const catchUpEmpty = emptyCandidateKey && !confirmingEmpty && emptyVerifyRef.current.episodeWorked &&
+    rawLastUser === emptyVerifyRef.current.workingUser &&
+    Date.now() - (emptyVerifyRef.current.workingEndedAt ?? -Infinity) < EMPTY_TURN_RECENT_MS ? emptyCandidateKey : undefined;
+  useEffect(() => {
+    if (catchUpEmpty) live.catchUp?.((items) => segments(items).some((seg) => seg.user?.id === rawLastUser && Boolean(seg.answer)));
+  }, [chatScope, verifyEpisode, catchUpEmpty, rawLastUser, live.catchUp]);
   // The check above looks only at the last line. A turn this page saw open that ends without its reply in hand can be
   // pushed off the end before that reply is read: a message sent, queued or worked on right after it takes the last
   // line. Such a turn gets one confirming full-page reread (and the settle grace) wherever it sits before it may say
@@ -2968,7 +2985,6 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const openTurnsRef = useRef<OpenTurns>(newOpenTurns(chatScope));
   if (openTurnsRef.current.chat !== chatScope) openTurnsRef.current = newOpenTurns(chatScope);
   const openTurns = openTurnsRef.current;
-  const rawLastUser = rawLast?.kind === "segment" ? rawLast.seg.user?.id : undefined;
   if (rawLast?.kind === "segment" && rawLastUser && !detached && !viewingHistory) {
     if (emptyCandidateKey && !confirmingEmpty) {
       openTurns.open.delete(rawLastUser);

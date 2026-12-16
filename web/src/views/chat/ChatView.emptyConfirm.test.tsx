@@ -168,7 +168,7 @@ describe("ChatView empty-response confirmation reread and partial protection", (
     expect(fullPageCalls).toBe(2);
   });
 
-  it("shows No response returned after one bounded full-page reread confirms genuinely empty output, without looping", async () => {
+  it("shows No response returned after one confirming full-page reread and the post-working grace", async () => {
     hub = new SyncHub(makeCase({ state: "working", status: "working" }), "a");
     FakeSocket.hub = hub;
     let fullPageCalls = 0;
@@ -205,10 +205,6 @@ describe("ChatView empty-response confirmation reread and partial protection", (
     expect(fullPageCalls).toBe(2);
     expect(noReply()).toBe(true);
     expect(retryButton()).toBeDefined();
-
-    // Advancing timers must not trigger any further confirming full-page rereads.
-    await settle(5000);
-    expect(fullPageCalls).toBe(2);
   });
 
   it("does not flash No response returned when final assistant text arrives via WebSocket shortly after working -> idle", async () => {
@@ -250,6 +246,7 @@ describe("ChatView empty-response confirmation reread and partial protection", (
     expect(host.textContent).toContain("Completed after flush.");
     expect(noReply()).toBe(false);
     expect(retryButton()).toBeUndefined();
+    await settle(8000);
     expect(fullPageCalls).toBe(2);
   });
 
@@ -396,5 +393,169 @@ describe("ChatView empty-response confirmation reread and partial protection", (
     expect(fullPageCalls).toBe(1);
     expect(noReply()).toBe(true);
     expect(retryButton()).toBeDefined();
+  });
+});
+
+describe("ChatView catches up when the main chat's live delivery goes quiet", () => {
+  const answer: Item = { ...inPlaceAnswer, seq: 12, ts: "2026-01-02T03:00:03Z" };
+  const followUp: Item = { id: "u#13", seq: 13, role: "user", kind: "text", text: "Check the next run", ts: "2026-01-02T03:00:04Z" };
+  const sent = "Check today's run";
+
+  async function mountMain(state: "idle" | "working", initial: Item[]) {
+    const main = makeCase({ state, assistant: true }, initial);
+    main.chat.assistant = true;
+    hub = new SyncHub(main, "a");
+    FakeSocket.hub = hub;
+    // Only explicit test pushes carry conversation events, even if send feedback asks for a replay.
+    hub.fromPage = (_socket, raw) => {
+      const { type, id } = JSON.parse(raw);
+      if (type === "ping") hub.push({ type: "pong", id });
+    };
+    let page = initial;
+    const newestReads: number[] = [];
+    const afterReads: number[] = [];
+    const json = (data: unknown) => new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } });
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), window.location.href);
+      if (url.pathname.endsWith("/api/v1/assistant")) return json({ machine_id: MID, main: SID, conversations: [] });
+      if (url.pathname.endsWith(`/sessions/${MID}/${SID}/items`)) {
+        if (url.searchParams.has("after_seq")) afterReads.push(Date.now());
+        if (url.searchParams.has("turns") && !url.searchParams.has("before_seq")) {
+          newestReads.push(Date.now());
+          return json({ history: "h1", items: page, to_seq: page.at(-1)?.seq ?? 0, has_more: false });
+        }
+      }
+      return hub.fetch(input, init);
+    });
+    await act(async () => {
+      store.connect();
+      await store.refreshAssistant();
+    });
+    await settle();
+    root = createRoot(host);
+    await act(async () => root.render(<ChatView mid={MID} sid={SID} assistant mainCache={{ scope: "catch-up-test" }} />));
+    await settle(100);
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(newestReads).toHaveLength(1);
+    return { newestReads, afterReads, setPage: (items: Item[]) => { page = items; } };
+  }
+
+  async function acceptSend(body?: { waits_on_computer: boolean }, beforeReply?: () => Promise<void>) {
+    hub.expectSend("send", sent);
+    const box = host.querySelector<HTMLTextAreaElement>("[data-chat-dock] textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, sent);
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-composer.send")}"]`)!.click());
+    await settle();
+    expect(hub.inFlight("messages", "send")).toBe(true);
+    await beforeReply?.();
+    await act(async () => hub.reply({ device: hub.device, write: "send", status: 200, body }));
+    await settle();
+    await act(async () => { await vi.dynamicImportSettled(); });
+    return { ...followUp, text: sent, ts: new Date().toISOString(), client_msg_id: "send" };
+  }
+
+  it("keeps catching up through a work-only page after confirming the same-revision idle prefix", async () => {
+    const prefix = [question, thinking];
+    const { newestReads, afterReads, setPage } = await mountMain("working", prefix);
+    expect(host.textContent).toContain(question.text);
+    expect(noReply()).toBe(false);
+
+    const row = store.getSession(MID, SID)!;
+    await act(async () => {
+      hub.apply({ session: { state: "idle" } });
+      hub.push({ type: "sessions", machine_id: MID, sessions: [{ ...row, status: "idle", state: "idle" }] });
+    });
+    await settle(100);
+    await settle(1050);
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(newestReads).toHaveLength(2);
+    expect(noReply()).toBe(true);
+
+    const moreWork: Item = { ...thinking, id: "p#more", seq: 12, text: "Inspecting the remaining logs..." };
+    setPage([...prefix, moreWork]);
+    await settle(2100); // The first catch-up finds more work for the same turn.
+    expect(newestReads).toHaveLength(3);
+    expect(noReply()).toBe(true);
+    const laterReply: Item = { ...answer, id: "a#14", seq: 15, text: "The next run passed too.", ts: followUp.ts };
+    setPage([...prefix, moreWork, { ...answer, seq: 13 }, { ...followUp, seq: 14 }, laterReply]);
+    await settle(4200);
+    expect(host.textContent).toContain(answer.text);
+    expect(host.textContent).toContain(followUp.text);
+    expect(noReply()).toBe(false);
+    expect(newestReads).toHaveLength(4);
+    await settle(125_000);
+    expect(newestReads).toHaveLength(4);
+    expect(afterReads).toHaveLength(0);
+  });
+
+  it("recovers the persisted echo after a send returns 200 without any live delivery", async () => {
+    const prefix = [question, answer];
+    const { newestReads, afterReads, setPage } = await mountMain("idle", prefix);
+    const echo = await acceptSend();
+    expect(host.querySelector('[data-user-bubble][data-items="u#13"]')).toBeNull();
+    expect(newestReads).toHaveLength(1);
+
+    const reply: Item = { ...answer, id: "a#14", seq: 14, text: "Today's run passed.", ts: echo.ts };
+    setPage([...prefix, hub.tie(echo), reply]);
+    await settle(2100);
+    expect(host.querySelector('[data-user-bubble][data-items="u#13"]')?.textContent).toContain(sent);
+    expect(host.textContent).toContain(reply.text);
+    expect(newestReads).toHaveLength(2);
+    await settle(125_000);
+    expect(newestReads).toHaveLength(2);
+    expect(afterReads).toHaveLength(0);
+  });
+
+  it.each(["queue before POST reply", "queue after POST reply", "computer wait"] as const)("waits for dequeue before looking for an echo (%s)", async (acceptance) => {
+    const prefix = [question, answer];
+    const { newestReads, setPage } = await mountMain("idle", prefix);
+    const row = store.getSession(MID, SID)!;
+    const queue = async (queued: string[]) => {
+      await act(async () => {
+        hub.apply({ session: { state: "working", queued } });
+        hub.push({ type: "sessions", machine_id: MID, sessions: [{ ...row, status: "working", state: "working", queued }] });
+      });
+      await act(async () => { await vi.dynamicImportSettled(); });
+      await settle();
+    };
+    const echo = await acceptSend(
+      acceptance === "computer wait" ? { waits_on_computer: true } : undefined,
+      acceptance === "queue before POST reply" ? () => queue([sent]) : undefined,
+    );
+    if (acceptance === "computer wait") {
+      await settle(2100);
+      expect(newestReads).toHaveLength(1);
+    }
+    if (acceptance !== "queue before POST reply") await queue([sent]);
+    await settle(8000);
+    expect(newestReads).toHaveLength(1);
+
+    setPage([...prefix, hub.tie(echo)]);
+    await queue([]);
+    await settle(2100);
+    expect(host.querySelector('[data-user-bubble][data-items="u#13"]')?.textContent).toContain(sent);
+    expect(newestReads).toHaveLength(2);
+  });
+
+  it("makes no extra reads when the accepted send and reply arrive over the socket", async () => {
+    const { newestReads, afterReads } = await mountMain("idle", [question, answer]);
+    const echo = await acceptSend();
+    const reply: Item = { ...answer, id: "a#14", seq: 14, text: "Today's run passed.", ts: echo.ts };
+    const row = store.getSession(MID, SID)!;
+    await act(async () => {
+      hub.push({ type: "sessions", machine_id: MID, sessions: [{ ...row, status: "working", state: "working" }] });
+      hub.push({ type: "items", machine_id: MID, session_id: SID, history: "h1", items: [echo, reply], from_seq: 12, to_seq: 14 });
+    });
+    await settle(150);
+    await act(async () => hub.push({ type: "sessions", machine_id: MID, sessions: [row] }));
+    await settle(125_000);
+    expect(host.querySelector('[data-user-bubble][data-items="u#13"]')?.textContent).toContain(sent);
+    expect(host.textContent).toContain(reply.text);
+    expect(noReply()).toBe(false);
+    expect(newestReads).toHaveLength(1);
+    expect(afterReads).toHaveLength(0);
   });
 });

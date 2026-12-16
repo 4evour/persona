@@ -16,7 +16,7 @@ import { createTextThrottle, type TextThrottle } from "../../ui/stream/throttle"
 import { unlandedLive } from "../../lib/live-text";
 import { injectedOf } from "../../lib/injected";
 import { clearLive } from "../../lib/live";
-import { endPull, pullKey as gateKeyOf, resetPullGatesForTests, startPull } from "../../lib/pull-gate";
+import { endPull, pullKey as gateKeyOf, pullWait, resetPullGatesForTests, startPull } from "../../lib/pull-gate";
 import { archivedNow } from "../../lib/agent-archives";
 import { createItemCoalescer, type ItemCoalescer } from "../../lib/item-coalescer";
 
@@ -295,6 +295,8 @@ export interface Transcript {
   reload: () => void;
   /** Silent background page read (no spinner or WS resubscribe unless history changed). */
   refresh?: () => Promise<void> | void;
+  /** Bounded newest-page recovery after an empty turn or an accepted send without an echo. */
+  catchUp?: (resolved?: (items: Item[]) => boolean) => void;
 }
 
 /** One delta: the reply so far is throttled; "" (the turn's end) goes out at once and drops what was pending. */
@@ -367,6 +369,7 @@ export function useTranscript(mid: string, sid: string, opts: {
   const [streamEndedThrough, setStreamEndedThrough] = useState<number>();
   const settleIdlePreview = useRef<((preview: string) => void) | undefined>(undefined);
   const reread = useRef<(silent?: boolean) => Promise<void>>(() => Promise.resolve());
+  const catchUp = useRef<Transcript["catchUp"]>(undefined);
   const replacing = useRef(false);
   const [isReplacing, setIsReplacing] = useState(false);
   const setReplacing = useCallback((next: boolean) => {
@@ -658,6 +661,7 @@ export function useTranscript(mid: string, sid: string, opts: {
     let everAuthoritative = false; // stays true after any non-fallback snapshot in this mount
     let partialPage = false; // the newest committed page came from a degraded durable fallback
     let pulling = false;
+    let liveDelivery = 0;
     let checkedFor: string | undefined;
     // An ordinary first read covers the revision known at mount. An early page may predate it.
     const mountedRev = rev.current;
@@ -1099,14 +1103,24 @@ export function useTranscript(mid: string, sid: string, opts: {
     // this tab's views of the session, and after a failure the next waits longer (#13677).
     const gateKey = gateKeyOf("after", mid, sid);
     const pullBlocked = () => dead || !ready || replacing.current || pageHub.reading.size > 0;
-    const gatedPull = (): Promise<number> | undefined => {
+    const gatedPull = <T,>(read: () => Promise<T>): Promise<T> | undefined => {
       if (pullBlocked() || startPull(gateKey, Date.now()) > 0) return undefined;
-      return pull().then(
-        (fresh) => { endPull(gateKey, "ok", Date.now()); return fresh; },
+      return read().then(
+        (result) => { endPull(gateKey, "ok", Date.now()); return result; },
         (e: unknown) => { endPull(gateKey, isAbort(e) ? "aborted" : "failed", Date.now()); throw e; },
       );
     };
-    const queueGapFill = () => {
+    catchUp.current = (resolved) => {
+      if (dead || readOnly || resolved?.(latest)) return;
+      const delivery = liveDelivery;
+      const revision = revs.sending();
+      const started = Date.now();
+      void import("./transcript-catch-up").then(({ catchUpNewest }) => {
+        catchUpNewest(ctl.signal, started, () => liveDelivery !== delivery || revs.sending() !== revision || Boolean(resolved?.(latest)), isHiddenOrOffline,
+          (signal) => gapTimer.current === undefined ? gatedPull(() => readPage(false, { catchUp: signal })) : undefined);
+      }).catch(() => {});
+    };
+    const queueGapFill = (delay = 1500) => {
       if (dead || replacing.current) return;
       // Defer gap fills discovered while any readPage() is in flight (including commitPage() itself) until reads settle.
       if (!ready || pageHub.reading.size > 0) {
@@ -1122,8 +1136,10 @@ export function useTranscript(mid: string, sid: string, opts: {
           pendingGapFill = true;
           return;
         }
-        void gatedPull()?.catch(() => {});
-      }, 1500);
+        const asking = gatedPull(pull);
+        if (asking) void asking.catch(() => {});
+        else queueGapFill(pullWait(gateKey, Date.now()));
+      }, delay);
     };
     const keepExpanded = (batch: Item[]) => batch.filter(i => {
       const open = expanded.current.get(i.id);
@@ -1143,7 +1159,7 @@ export function useTranscript(mid: string, sid: string, opts: {
       })) return;
       // An archived session gets no new lines: nothing to catch up on, and on a slow link every ask costs (#13677).
       if (archivedNow(mid, sid)) return;
-      const asking = gatedPull();
+      const asking = gatedPull(pull);
       if (!asking) return; // another view of it is asking, or the last ask failed and the wait is not over
       lastPulls.set(pullKey, now);
       pulling = true;
@@ -1265,6 +1281,7 @@ export function useTranscript(mid: string, sid: string, opts: {
 
     const onItems = (event: ItemsEvent) => {
       if (dead) return;
+      liveDelivery++;
       let e = event;
       const known = replacing.current ? pendingHistory : history.current;
       if (clearFloor.current !== undefined && (e.clear_floor_seq ?? -1) < clearFloor.current && e.history !== known) return;
@@ -1444,9 +1461,11 @@ export function useTranscript(mid: string, sid: string, opts: {
 
     const off = listenSession(mid, sid, {
       items: onItems,
-      delta: onDelta,
+      delta: (text) => { liveDelivery++; onDelta(text); },
       rev: (r) => {
-        if (!dead) revs.heard(r, Date.now());
+        if (dead) return;
+        liveDelivery++;
+        revs.heard(r, Date.now());
       },
       // Every hello (the first one too) resubscribes from what the chat has. Before the first page is in that is
       // nothing: a subscribe without since_seq has the hub read and send that whole page again, while the read
@@ -1778,14 +1797,16 @@ export function useTranscript(mid: string, sid: string, opts: {
       }
     });
 
-    async function readPage(openWatch = true, options?: { forceResubscribe?: boolean; autoRetry?: boolean }) {
+    async function readPage(openWatch = true, options?: { forceResubscribe?: boolean; autoRetry?: boolean; catchUp?: AbortSignal }) {
       const isFirstPageRead = firstPageRead;
       firstPageRead = false;
       const before = history.current;
       const version = ++pageRequest;
       const ticket = ++nextPageReadTicket;
-      clearAutoRetryTimer();
-      setAutoRetryPending(false);
+      if (!options?.catchUp) {
+        clearAutoRetryTimer();
+        setAutoRetryPending(false);
+      }
       if (!options?.autoRetry && autoRetryCtl) {
         const current = autoRetryCtl;
         autoRetryCtl = undefined;
@@ -1801,20 +1822,23 @@ export function useTranscript(mid: string, sid: string, opts: {
       activePageCtl = pageCtl;
       if (prevPageCtl && !prevPageCtl.signal.aborted) prevPageCtl.abort();
       if (options?.autoRetry) autoRetryCtl = pageCtl;
+      const ownerSignal = options?.catchUp ?? ctl.signal;
       const onOuterAbort = () => pageCtl.abort();
-      if (ctl.signal.aborted) pageCtl.abort();
-      else ctl.signal.addEventListener("abort", onOuterAbort, { once: true });
+      if (ownerSignal.aborted) pageCtl.abort();
+      else ownerSignal.addEventListener("abort", onOuterAbort, { once: true });
       ready = false;
-      pendingGapFill = false;
-      pullCtl?.abort();
-      clearTimeout(gapTimer.current);
-      gapTimer.current = undefined;
-      historyMissing.current = true;
-      if (!options?.autoRetry && !itemsRef.current.length && !liveRaw.current) setLoading(true);
-      clearTimeout(refused);
-      refused = undefined;
+      if (!options?.catchUp) {
+        pendingGapFill = false;
+        pullCtl?.abort();
+        clearTimeout(gapTimer.current);
+        gapTimer.current = undefined;
+        historyMissing.current = true;
+        if (!options?.autoRetry && !itemsRef.current.length && !liveRaw.current) setLoading(true);
+        clearTimeout(refused);
+        refused = undefined;
+      }
       if (dead) {
-        ctl.signal.removeEventListener("abort", onOuterAbort);
+        ownerSignal.removeEventListener("abort", onOuterAbort);
         if (activePageCtl === pageCtl) activePageCtl = undefined;
         if (autoRetryCtl === pageCtl) autoRetryCtl = undefined;
         return;
@@ -1847,10 +1871,8 @@ export function useTranscript(mid: string, sid: string, opts: {
         requested?.();
         const p = await page;
         if (dead || version !== pageRequest) return;
-        if (ticket <= pageHub.invalidThrough) {
-          if (openWatch && !subscribed) subscribe();
-          return;
-        }
+        if (options?.catchUp && (pageCtl.signal.aborted || p.fallback || !p.items?.length)) return;
+        if (ticket <= pageHub.invalidThrough) return;
         receivedItems = Boolean(p.items?.length);
         publishPageRead(pageReadKey, ticket, p);
         if (dead || version !== pageRequest) return;
@@ -1875,6 +1897,8 @@ export function useTranscript(mid: string, sid: string, opts: {
         } else if (e instanceof ApiError && e.code === "conversation_deleted") {
           if (!pageReadSuperseded(pageReadKey, ticket)) markConversationDeleted(mid, sid);
           return;
+        } else if (options?.catchUp) {
+          throw e; // Let the gate back off without replacing a usable transcript with a refresh error.
         } else if (ticket > pageHub.invalidThrough && !pageReadSuperseded(pageReadKey, ticket)) {
           if (opts.starting) recovered();
           // A subscribe may already have supplied the page while the HTTP read was pending.
@@ -1913,7 +1937,7 @@ export function useTranscript(mid: string, sid: string, opts: {
           }
         }
       } finally {
-        ctl.signal.removeEventListener("abort", onOuterAbort);
+        ownerSignal.removeEventListener("abort", onOuterAbort);
         if (activePageCtl === pageCtl) activePageCtl = undefined;
         if (autoRetryCtl === pageCtl) autoRetryCtl = undefined;
         if (!dead && version === pageRequest) {
@@ -1929,13 +1953,13 @@ export function useTranscript(mid: string, sid: string, opts: {
           ready = true;
         }
         finishPageRead(pageHub, pageCtl.signal);
-      }
-      if (!dead && version === pageRequest && (pendingResubscribe || (!autoAborted && (openWatch || before !== history.current)))) {
-        if (options?.forceResubscribe && subscribed && !readOnly && !conversationDeleted(mid, sid)) {
-          send({ type: "unsubscribe", machine_id: mid, session_id: sid });
-          subscribed = false;
+        if (!dead && version === pageRequest && (pendingResubscribe || (!autoAborted && (openWatch || before !== history.current)))) {
+          if (options?.forceResubscribe && subscribed && !readOnly && !conversationDeleted(mid, sid)) {
+            send({ type: "unsubscribe", machine_id: mid, session_id: sid });
+            subscribed = false;
+          }
+          subscribe();
         }
-        subscribe();
       }
     }
     let pendingSilent = false;
@@ -2187,5 +2211,5 @@ export function useTranscript(mid: string, sid: string, opts: {
   }, [items, anchored, isReplacing, expandFold]);
 
   return { items, history: history.current, clearFloorSeq: clearFloor.current, beforeClear, applyClear, replaceEpoch, reconcileEpoch, pageEpoch, liveUpdatedAfterPage, replacing: isReplacing, loading, firstRead, onFirstVisibleItems, partial, error, pageError, pageErrorKind, anchored, retrying, autoRetryPending, hasMore, loadingEarlier, earlierPage,
-    loadEarlier, expandFold, streaming, streamEnded: streamEndedThrough !== undefined, streamEndedThrough, notLive, reloading, tailBranches, reload: () => { void reread.current(false); }, refresh: () => reread.current(true) };
+    loadEarlier, expandFold, streaming, streamEnded: streamEndedThrough !== undefined, streamEndedThrough, notLive, reloading, tailBranches, reload: () => { void reread.current(false); }, refresh: () => reread.current(true), catchUp: catchUp.current };
 }
