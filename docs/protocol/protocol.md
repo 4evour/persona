@@ -8217,27 +8217,35 @@ link the owner taps), and `grant_link` is given while `grant_pending`.
 **Booking.** A booking is `once` (a calendar occurrence, or `input` with its `start`) or `series` (every occurrence of
 the picked occurrence's repeating event). Booking what the same account booked already answers that booking (a typed
 meeting by its number and start as booked, even after its hand-over), with the passcode given now. A series booking
-folds in the once bookings of its occurrences. Each booking has a `source`: `owner` from these routes; the assistant's
-chat tool (`chat`) and the owner's auto-join rules (`rule`) book through the same layer (`meetings.Booking`).
+folds in the once bookings of its occurrences; one whose meeting holds the assistant goes on, and the series goes on
+from the occurrence after that one (the same meeting is never an overlap with itself). Each booking has a `source`:
+`owner` from these routes; the assistant's chat tool (`chat`) and the owner's auto-join rules (`rule`) book through the
+same layer (`meetings.Booking`).
 
-- **The account.** Everything is for one account of a provider: the booking, the calendar read for it, its hand-over
-  and its notices carry the account, and the provider refuses one meant for another (`ErrAccountChanged`). A provider's
-  binding is `ready` (with its account), `off`, or `unknown`: its settings cannot be read, it restores its waits and
-  meetings after a start, or its bot is not connected yet. Unknown pauses everything of that provider, and is never
-  taken as off. Only the bookings of the account bound now are listed, ranked and joined; a hold another account
-  left is let go.
+- **The account and the generation.** Everything is for one account of a provider, under one joining generation:
+  the booking, the calendar read for it, its hand-over and its notices carry the account and the generation, and the
+  provider refuses one meant for another (`ErrAccountChanged`). A provider's binding is `ready` (with its account),
+  `off`, or `unknown`: its settings cannot be read, it restores its waits and meetings after a start, or its bot is not
+  connected yet. Unknown pauses everything of that provider, and is never taken as off. The binding's generation
+  (`meetingwire.Binding.Gen`) changes every time joining there is turned on or off or its account changes, and the
+  provider keeps it in the same write as that change (Feishu: in the bot's settings, `meeting_join_gen`). Only the
+  bookings of the account and generation bound now are listed, ranked and joined; a hold another account or
+  generation left is let go.
 - **Revocation.** Turning joining off (Feishu: Join online meetings, or the bot), the owner leaving (unpairing) or
-  changing revokes the provider's bookings at once and for good. Their waits are stopped, a provider that is off now
-  is still asked to stop them (each stop is kept until the provider says the wait let go), and turning joining on
-  again revives none (`Revoke`, kept as a count per provider). A meeting the assistant is in goes on. A revocation
-  that cannot be written now stays pending: nothing of that provider is booked or handed over until it is. A provider
-  left out of the build keeps its bookings untouched until it returns.
+  changing moves the provider's generation, and that revokes its bookings, its hold and its notices at once and for
+  good: whatever carries an older generation is never handed over, joined, told or shown. The manager drops them at
+  once (`Revoke`), and every sweep drops whatever that could not (a failed write, or a restart in between): the
+  generation, kept by the provider, is what revokes, never a write here or a clock. Their waits are stopped, a provider
+  that is off now is still asked to stop them, and turning joining on again revives none. A meeting the assistant is
+  in goes on. A revocation not written yet stays pending: nothing of that provider is booked, handed over or joined
+  now until it is. A provider left out of the build keeps its bookings untouched until it returns.
 - **What is kept.** The manager's settings key `meetings.bookings` holds one list of records, each with its `kind`:
-  - `meta`: the format, the bookings' order and the revocation counts;
-  - `booking`: one booking, its `passcode_enc` sealed with the manager's key, which a key rotation re-seals in place;
-  - `hold`: the one meeting that holds the assistant;
-  - `stop`: a wait to stop;
-  - `notice`: something to tell the owner.
+  - `meta`: the format and the bookings' order;
+  - `booking`: one booking, its generation, its `passcode_enc` sealed with the manager's key, which a key rotation
+    re-seals in place;
+  - `hold`: the one meeting that holds the assistant, with the generation it was asked under;
+  - `stop`: a join to stop, with when its wait gives up by itself;
+  - `notice`: something to tell the owner, with its booking's generation.
 
   Every change is made on a copy, sealed and written whole, and becomes the state, and the route's answer, only once
   the write succeeded. A seal or a write that fails changes nothing and is refused (`unavailable`). Nothing is decided
@@ -8251,7 +8259,13 @@ chat tool (`chat`) and the owner's auto-join rules (`rule`) book through the sam
   answer a restart cut off is asked again with the same id, which finds the same join. A booking's `next.join_id` and
   `join_state` are that join; a failure in the background is told to the owner on the provider's channel, and so is
   a booked meeting whose link or number is not one the provider can join, or whose join got no answer before it
-  ended.
+  ended. A join that got no answer is given up when its meeting ends, never held past it waiting for its next try, so
+  the meeting after it is joined on time.
+- **Letting the hold go.** Every release of the hold (its join ended or failed, its meeting changed or was taken over,
+  it was revoked, or the owner's join now found its provider off) keeps its join to stop in the same write: the
+  provider is asked to stop it, and the stop is kept until the provider says the join let go (a meeting the assistant
+  is in goes on), across a restart. One whose provider still cannot tell an hour past the join's own give-up is no
+  longer asked.
 - **The calendar.** It is read every 15 minutes while calendar bookings are kept. A once meeting missing from the
   38-day view is asked by its id: moved anywhere, it is followed; gone, its booking ends and the owner is told; a read
   that fails is asked again later.
@@ -8260,10 +8274,10 @@ chat tool (`chat`) and the owner's auto-join rules (`rule`) book through the sam
   wait for an occurrence goes on, a move, a new number, a decline or a cancel of it stops that wait, and a moved one is
   joined at its new time once the provider says the wait let go (nothing else is handed over until then, and it stays
   the booking's next whatever the calendar reads meanwhile). An old wait that got into its meeting before it let go
-  stays in it. With none in the view, the series' own occurrences (up to two years ahead, read page after page to one
-  ahead or to the last page) say whether one is further ahead. None left, or the series deleted or no
-  longer the owner's (they left it), ends the booking and tells the owner. Skipped occurrences ahead are never
-  forgotten; past 200, a skip is refused.
+  stays in it, and that occurrence counts as handed over. With none in the view, the series' own occurrences (up to
+  two years ahead, read page after page to one ahead or to the last page) say whether one is further ahead. None
+  left, or the series deleted or no longer the owner's (they left it), ends the booking and tells the owner. Skipped
+  occurrences ahead are never forgotten; past 200, a skip is refused.
 - **One meeting at a time.** The assistant is in one meeting at a time, at any provider: one hold. Its order is the
   meeting's start, then the order bookings were made (kept, so a restart keeps it; a booking of the first format, which
   has none, takes its place by when it was made):
@@ -8277,8 +8291,9 @@ chat tool (`chat`) and the owner's auto-join rules (`rule`) book through the sam
   - The hold lasts as long as the provider says the join waits or is in its meeting, never an estimated length.
   - Each skip is told to the owner once, on the provider's channel. So is every meeting that went by while another
     held the assistant: each one whose turn came behind it, also while the hold's provider could not tell where it
-    was or its wait would not stop, and also when that is noticed only after a restart or the calendar says it ended.
-    A moved or renumbered meeting is never told as missed behind its own wait. The owner's join now is refused
+    was or its wait would not stop, and also when that is noticed only after a restart or the calendar says it ended,
+    at its new time when it was moved (one moved earlier that is over already went by too). A moved or renumbered
+    meeting is never told as missed behind its own wait. The owner's join now is refused
     (`busy`) while another holds the assistant, unless that hold's provider is off.
 - **Cancel and skip.** Cancelling names what the client showed the booking covers (`repeat`): a booking that is not
   that is refused (`booking_changed`), never cancelled wider than asked. Cancelling or skipping keeps the wait to stop
@@ -8411,8 +8426,12 @@ restart. It is dropped without a word to anyone:
   being asked of Feishu then keeps nothing, and the waits kept in the manager's settings go too;
 - when its give-up passed more than an hour before a restart found it.
 
-A restart that cannot read the bot's settings yet neither drops nor revives the waits: it restores them once it can,
-none of them if Join online meetings was turned off meanwhile.
+Every pick and wait carries the bot's joining generation (`meeting_join_gen` in the bot's settings), which changes in
+the same write that turns Join online meetings on or off or pairs another owner. One of an older generation never
+joins: it is checked before and after every ask of Feishu and when a wait is kept, and a restart never restores one.
+So a switch-off holds even when dropping the kept waits fails, the request that asked for it is cut off, a restart
+comes in between, or the clock is set back. A restart that cannot read the bot's settings yet neither drops nor
+revives the waits: it restores them once it can, none of them if Join online meetings was turned off meanwhile.
 
 A wait that ends `failed` in the background is also told to the owner in the bot's chat.
 
