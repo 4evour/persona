@@ -827,6 +827,53 @@ func TestAfterSeqWatermarkRereadCursorsMissToAuthoritativeStore(t *testing.T) {
 	}
 }
 
+func TestShortFinalContinuationKeepsRereadGuard(t *testing.T) {
+	var c Cache
+	k := keyOf("m", "s")
+	s := Session{listed: true, rev: 1}
+	projected := func(seq int) proto.Item {
+		return proto.Item{ID: fmt.Sprintf("proj%d#0", seq), Seq: seq, Role: "assistant", Kind: proto.KindText, Text: fmt.Sprintf("optimistic %d", seq)}
+	}
+	persisted := func(seq int) proto.Item {
+		return proto.Item{ID: fmt.Sprintf("persisted%d#0", seq), Seq: seq, Role: "assistant", Kind: proto.KindText, Text: fmt.Sprintf("persisted %d", seq)}
+	}
+	items := []proto.Item{userItem(1, "q1"), assistantItem(2, "a1"), userItem(3, "q2"), projected(4), projected(5), projected(6), projected(7)}
+	page := latestPage("h", false, items...)
+	page.committedToSeq = ptr(3)
+	c.Store(k, s, Query{turns: 2}, page)
+	c.Store(k, s, Query{after: true, afterSeq: 0}, Page{
+		items:     []proto.Item{userItem(1, "q1"), assistantItem(2, "a1"), userItem(3, "q2"), persisted(4), persisted(5)},
+		moreAfter: true, span: Span{history: "h", fromSeq: ptr(0), toSeq: ptr(5)},
+	})
+	// A final continuation that stops below the cached tip must keep the guard and continuation cursor intact.
+	c.Store(k, s, Query{after: true, afterSeq: 5}, Page{
+		items: []proto.Item{persisted(6)}, span: Span{history: "h", fromSeq: ptr(5), toSeq: ptr(6)},
+	})
+	e := c.entries[k]
+	if e == nil || e.committedToSeq == nil || *e.committedToSeq != 3 || e.rereadThrough == nil || *e.rereadThrough != 5 || e.coveredTo != 7 {
+		t.Fatalf("short final continuation changed reread state: %+v", e)
+	}
+	if _, ok := c.Lookup(k, s, Query{after: true, afterSeq: 5}); ok {
+		t.Fatal("short final continuation let after_seq=5 hit the cache")
+	}
+	if _, ok := c.Stale(k, s, Query{after: true, afterSeq: 5}); ok {
+		t.Fatal("short final continuation let stale after_seq=5 hit the cache")
+	}
+	// A full continuation still settles the reread and clears both the watermark and the guard.
+	c.Store(k, s, Query{after: true, afterSeq: 5}, Page{
+		items: []proto.Item{persisted(6), persisted(7)}, span: Span{history: "h", fromSeq: ptr(5), toSeq: ptr(7)},
+	})
+	e = c.entries[k]
+	if e == nil || e.committedToSeq != nil || e.rereadThrough != nil || len(e.items) != 7 {
+		t.Fatalf("full continuation state = %+v", e)
+	}
+	for _, it := range e.items {
+		if strings.HasPrefix(it.ID, "proj") {
+			t.Fatalf("full continuation kept superseded projection %s", it.ID)
+		}
+	}
+}
+
 func TestQueryFrom(t *testing.T) {
 	q := QueryFrom(url.Values{
 		"strict": {"1"}, "user_inputs": {"1"}, "include_before_clear": {"1"}, "through_seq": {"5"},

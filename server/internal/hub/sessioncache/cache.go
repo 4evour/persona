@@ -685,13 +685,14 @@ func startAfterReread(e *entry, p Page, from, to int) (reread bool, floor int, s
 		return false, 0, false
 	}
 	committed := *e.committedToSeq
-	if from <= committed && !p.moreAfter && to < e.coveredTo {
+	continuation := e.rereadThrough != nil && *e.rereadThrough == from
+	if (from <= committed || continuation) && !p.moreAfter && to < e.coveredTo {
 		return false, 0, true
 	}
 	if len(p.items) == 0 {
 		return false, 0, false
 	}
-	if from <= committed || e.rereadThrough != nil && *e.rereadThrough == from {
+	if from <= committed || continuation {
 		return true, max(committed, from), false
 	}
 	return false, 0, false
