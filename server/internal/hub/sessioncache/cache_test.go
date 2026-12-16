@@ -575,6 +575,72 @@ func TestPageMarshalJSONPreservesHTML(t *testing.T) {
 	}
 }
 
+func TestFoldedCacheHitReappliesRequestedWindow(t *testing.T) {
+	var c Cache
+	k := keyOf("m", "s")
+	s := Session{listed: true, rev: 1}
+	items := []proto.Item{userItem(1, "q1"), assistantItem(2, "a1"), userItem(3, "q2"), assistantItem(4, "a2")}
+	c.Store(k, s, Query{turns: 1, foldWork: true}, latestPage("h", false, items...))
+	got, ok := c.Lookup(k, s, Query{turns: 1, foldWork: true})
+	if !ok || len(got.Items()) != 2 || got.Items()[0].Seq != 3 || got.Items()[1].Seq != 4 || !got.HasMore() {
+		t.Fatalf("folded turns window = %+v, ok=%v", got.Items(), ok)
+	}
+	var c2 Cache
+	c2.Store(k, s, Query{limit: 2, foldWork: true}, latestPage("h", false, items...))
+	got, ok = c2.Lookup(k, s, Query{limit: 2, foldWork: true})
+	if !ok || len(got.Items()) != 2 || got.Items()[0].Seq != 3 || got.Items()[1].Seq != 4 || !got.HasMore() {
+		t.Fatalf("folded limit window = %+v, ok=%v", got.Items(), ok)
+	}
+
+	// Repeated latest folded responses with overlapping coverage replace the previous window instead of
+	// accumulating older pages in one entry.
+	var c3 Cache
+	c3.Store(k, s, Query{turns: 1, foldWork: true}, latestPage("h", true, userItem(1, "q1"), assistantItem(2, "a1")))
+	next := latestPage("h", true, userItem(3, "q2"), assistantItem(4, "a2"))
+	next.span.clearFloorSeq = nil
+	c3.Store(k, s, Query{turns: 1, foldWork: true}, next)
+	got, ok = c3.Lookup(k, s, Query{turns: 1, foldWork: true})
+	if !ok || len(got.Items()) != 2 || got.Items()[0].Seq != 3 || got.Items()[1].Seq != 4 {
+		t.Fatalf("overlapping folded replacement = %+v, ok=%v", got.Items(), ok)
+	}
+}
+
+func TestAfterSeqCompleteReadClearsCommittedWatermark(t *testing.T) {
+	var c Cache
+	k := keyOf("m", "s")
+	s := Session{listed: true, rev: 1}
+	committed := 9
+	first := latestPage("h", false, userItem(1, "q"), assistantItem(2, "a"))
+	first.committedToSeq = &committed
+	c.Store(k, s, Query{turns: 2}, first)
+	c.Store(k, s, Query{after: true, afterSeq: 2}, Page{
+		items: []proto.Item{userItem(3, "q2"), assistantItem(4, "a2")}, span: Span{history: "h", fromSeq: ptr(2), toSeq: ptr(4)},
+	})
+	got, ok := c.Lookup(k, s, Query{turns: 2})
+	if !ok || got.committedToSeq != nil {
+		t.Fatalf("overlap complete after_seq kept watermark: %v, ok=%v", got.committedToSeq, ok)
+	}
+
+	// The absorb branch clears it too, while a capped partial response keeps the previous watermark.
+	var c2 Cache
+	k2 := keyOf("m", "s2")
+	committed2 := 11
+	second := Page{items: []proto.Item{userItem(5, "q5"), assistantItem(6, "a6")}, hasMore: true, span: Span{history: "h", toSeq: ptr(6)}, committedToSeq: &committed2}
+	c2.Store(k2, s, Query{turns: 2}, second)
+	c2.Store(k2, s, Query{after: true, afterSeq: 0}, Page{
+		items: []proto.Item{userItem(1, "q1"), assistantItem(2, "a2")}, moreAfter: true, span: Span{history: "h", fromSeq: ptr(0), toSeq: ptr(8)},
+	})
+	if e := c2.entries[k2]; e == nil || e.committedToSeq == nil || *e.committedToSeq != 11 {
+		t.Fatalf("capped after_seq cleared watermark: %+v", e)
+	}
+	c2.Store(k2, s, Query{after: true, afterSeq: 0}, Page{
+		items: []proto.Item{userItem(1, "q1"), assistantItem(2, "a2")}, span: Span{history: "h", fromSeq: ptr(0), toSeq: ptr(8)},
+	})
+	if e := c2.entries[k2]; e == nil || e.committedToSeq != nil {
+		t.Fatalf("absorb complete after_seq kept watermark: %+v", e)
+	}
+}
+
 func TestQueryFrom(t *testing.T) {
 	q := QueryFrom(url.Values{
 		"strict": {"1"}, "user_inputs": {"1"}, "include_before_clear": {"1"}, "through_seq": {"5"},

@@ -638,6 +638,9 @@ func (c *Cache) storeLatestLocked(key Key, session Session, q Query, p Page, ite
 			}
 			c.deleteLocked(key)
 		} else if e.coveredTo > next.coveredTo {
+			if e.folded {
+				return
+			}
 			// A push advanced the cache while this read was in flight: keep the newer tail and refresh
 			// the items this page covers.
 			if p.hasMore && next.coveredFrom > e.coveredTo {
@@ -654,7 +657,9 @@ func (c *Cache) storeLatestLocked(key Key, session Session, q Query, p Page, ite
 			return
 		} else if e.coveredTo >= next.coveredFrom {
 			// Overlapping coverage: keep the older cached items the new page did not carry and extend.
-			if e.coveredFrom < next.coveredFrom {
+			// Folded responses are authoritative for their exact window; replacing them avoids mixing
+			// windows folded for different pages.
+			if !e.folded && e.coveredFrom < next.coveredFrom {
 				olderItems := make([]proto.Item, 0)
 				for _, it := range e.items {
 					if it.Seq <= next.coveredFrom {
@@ -696,7 +701,7 @@ func (c *Cache) storeAfterLocked(key Key, session Session, q Query, p Page, item
 			if p.tailBranches != nil {
 				e.tailBranches = cloneBranches(p.tailBranches)
 			}
-			if p.committedToSeq != nil {
+			if !p.moreAfter || p.committedToSeq != nil {
 				e.committedToSeq = cloneInt(p.committedToSeq)
 			}
 			sortItems(e.items)
@@ -719,7 +724,7 @@ func (c *Cache) storeAfterLocked(key Key, session Session, q Query, p Page, item
 			if p.tailBranches != nil {
 				e.tailBranches = cloneBranches(p.tailBranches)
 			}
-			if p.committedToSeq != nil {
+			if !p.moreAfter || p.committedToSeq != nil {
 				e.committedToSeq = cloneInt(p.committedToSeq)
 			}
 			sortItems(e.items)
@@ -930,10 +935,35 @@ func servePageLocked(e *entry, q Query) (Page, bool) {
 			if e.foldTurns != q.turns {
 				return Page{}, false
 			}
-		} else if e.foldTurns > 0 || e.foldLimit != limitOf(q) {
+			all := e.items
+			turns := min(q.turns, maxTurns)
+			end := len(all)
+			start, seen := end, 0
+			for start > 0 && seen < turns && end-start < maxTurnsItems {
+				start--
+				if transcript.IsPagePrompt(all[start]) {
+					seen++
+				}
+			}
+			for start > 0 && start < len(all) && all[start].Seq == all[start-1].Seq {
+				start--
+			}
+			if seen < turns && start == 0 && (e.older || e.coveredFrom > 0) {
+				return Page{}, false
+			}
+			pageItems := cloneItems(all[start:end])
+			hasMore := start > 0 || e.older || e.coveredFrom > 0
+			return entryPage(e, pageItems, hasMore, e.coveredTo), true
+		}
+		if e.foldTurns > 0 || e.foldLimit != limitOf(q) {
 			return Page{}, false
 		}
-		return entryPage(e, cloneItems(e.items), e.older || e.coveredFrom > 0, e.coveredTo), true
+		limit := limitOf(q)
+		start := max(len(e.items)-limit, 0)
+		for start > 0 && start < len(e.items) && e.items[start].Seq == e.items[start-1].Seq {
+			start--
+		}
+		return entryPage(e, cloneItems(e.items[start:]), start > 0 || e.older || e.coveredFrom > 0, e.coveredTo), true
 	}
 	if e.folded {
 		return Page{}, false
