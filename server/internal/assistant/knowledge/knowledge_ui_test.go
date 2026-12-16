@@ -3,8 +3,13 @@ package knowledge
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"sync"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/notifylog"
+	"github.com/nwverse/persona/server/internal/assistant/platform"
+	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/knowledgeuihost"
@@ -78,5 +83,56 @@ func TestUIHostAnswersFromTheComponent(t *testing.T) {
 	}
 	if asked := f.appParams(assistantwire.AppConnectors, assistantwire.ConnectorsHistoryChats); len(asked) != 1 || asked[0]["id"] != "chat" {
 		t.Fatalf("the source's chats were asked with %+v", asked)
+	}
+}
+
+type historyLogHost struct {
+	notifylog.Host
+	store platform.Store
+}
+
+func (h historyLogHost) Store() platform.Store              { return h.store }
+func (historyLogHost) NotificationsChanged(context.Context) {}
+
+func TestHistoryStopNotification(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		result  assistantwire.NotifyResult
+		failure string
+	}{
+		{"sent", assistantwire.NotifyResult{OK: true}, ""},
+		{"held", assistantwire.NotifyResult{OK: true, Held: true, Reason: "ln_p1_held"}, ""},
+		{"failed", assistantwire.NotifyResult{}, "push unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &platformtest.MemStore{}
+			log := notifylog.New(historyLogHost{store: store}, new(sync.Mutex), new([]assistantwire.NotificationRecord))
+			var id string
+			push := func(ctx context.Context, n assistantwire.Notification) (assistantwire.NotifyResult, error) {
+				if id != "" || n.ID == "" || platform.CardSource(ctx) != "kb_history" || n.Title != "Import paused" ||
+					n.Body != "Review the plan" || n.Link != "/kb" || n.Level != "P1" || n.Subtitle != "Persona" {
+					t.Fatalf("unexpected push: %+v", n)
+				}
+				id = n.ID
+				if tc.failure != "" {
+					return tc.result, errors.New(tc.failure)
+				}
+				return tc.result, nil
+			}
+			HistoryNotice(t.Context(), "kb_history", "Import paused", "Review the plan", push, log.Record)
+			var saved struct {
+				Items []assistantwire.NotificationRecord
+			}
+			if ok, err := store.Setting(t.Context(), notifylog.LogSettingKey, &saved); !ok || err != nil || len(saved.Items) != 1 {
+				t.Fatalf("saved notice: %v, %v, %+v", ok, err, saved.Items)
+			}
+			entry := saved.Items[0]
+			if id == "" || string(entry.ID) != id || entry.Source != "kb_history" || entry.Kind != assistantwire.NotificationKindNotifyUser ||
+				entry.Title != "Import paused" || entry.Body != "Review the plan" || entry.PushLevel != "P1" ||
+				entry.DeliveryFailed != (tc.failure != "") || entry.DeliveryReason != tc.failure ||
+				entry.Held != tc.result.Held || entry.HeldReason != tc.result.Reason {
+				t.Errorf("unexpected history notification: %+v", entry)
+			}
+		})
 	}
 }

@@ -6,8 +6,10 @@ import (
 	"errors"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
+	"github.com/nwverse/persona/server/internal/deeplink"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/knowledgeuihost"
@@ -74,6 +76,26 @@ func (h knowledgeUIHost) History(ctx context.Context) *assistantwire.KBHistory {
 
 func (h knowledgeUIHost) Notify(ctx context.Context, title, body string) {
 	h.c.host.HistoryNotice(ctx, title, body)
+}
+
+// HistoryNotice keeps the import request visible in the log even if the hub holds or rejects the push.
+func HistoryNotice(ctx context.Context, source, title, body string,
+	push func(context.Context, assistantwire.Notification) (assistantwire.NotifyResult, error),
+	record func(context.Context, assistantwire.NotificationRecord, bool),
+) {
+	n := assistantwire.Notification{
+		ID: "ntf_" + randomHex(8), Subtitle: "Persona", Title: title, Body: body, Level: "P1", Link: deeplink.Knowledge(""),
+	}
+	res, err := push(platform.WithCardSource(ctx, source), n)
+	entry := assistantwire.NotificationRecord{
+		ID: assistantwire.NotificationID(n.ID), Kind: assistantwire.NotificationKindNotifyUser,
+		Source: source, Title: title, Body: body, PushLevel: n.Level,
+		Held: res.Held, HeldReason: res.Reason, DeliveryFailed: err != nil,
+	}
+	if err != nil {
+		entry.DeliveryReason = err.Error()
+	}
+	record(ctx, entry, true)
 }
 
 // EditHistory resolves the requested chat IDs against the saved listing.
