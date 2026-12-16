@@ -3,6 +3,7 @@ package meetingbot
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -159,9 +160,12 @@ type joinBook struct {
 	joined   map[larkmeetingwire.LarkJoinRecordingID]*keptJoin
 	outcomes map[larkmeetingwire.LarkJoinRecordingID]joinOutcome
 	retry    time.Duration
-	// era counts the times every kept join was dropped (dropKept: the owner changed or left, or joining is off): a
-	// pick that began before cannot keep anything after.
+	// era counts the times every kept join was dropped (dropKept: the owner changed or left, or joining is off), or
+	// their waits stopped (StopWaits): a pick that began before cannot keep anything after.
 	era int
+	// waitsStopped is when joining meetings was last switched off: a wait kept from before it is never restored, even
+	// when dropping it from the settings failed.
+	waitsStopped time.Time
 	// gotIn runs when a wait's try got in, before its end is kept (tests).
 	gotIn func()
 
@@ -359,12 +363,13 @@ func (s *Service) joinPicked(ctx context.Context, owner string, era int, lang i1
 	recID, err := s.join(ctx, joinSpec{invite: larkmeetingwire.Invite{MeetingNo: meetingNo, Topic: title}, byOwner: true, password: password,
 		recordingID: string(p.recording)})
 	if s.currentOwner() != owner || s.joinEra() != era {
-		// The owner changed or left while Feishu was asked (ForgetOwner): nothing is kept for them, and a meeting
-		// the bot got into for them is left at once. Asked again, it joins for whoever the owner is then.
+		// The owner changed or left (ForgetOwner), or joining meetings was switched off (StopWaits), while Feishu was
+		// asked: nothing is kept, and a meeting the bot got into meanwhile is left at once. Asked again, it joins for
+		// whoever the owner is then, if joining is on.
 		if err == nil {
 			s.leaveJoined(recID)
 		}
-		s.logf("meetingbot: the owner changed while joining meeting_no=%s; not kept", larkmeetingwire.MeetingNoTail(meetingNo))
+		s.logf("meetingbot: the owner changed or joining was switched off while joining meeting_no=%s; not kept", larkmeetingwire.MeetingNoTail(meetingNo))
 		return failedAnswer(lang, "", larkmeetingwire.LarkMeetingJoinReasonJoinFailed, organizer), nil
 	}
 	switch {
@@ -577,7 +582,7 @@ func (s *Service) loadWaiting(ctx context.Context) {
 		return
 	}
 	s.joins.loaded = true
-	era := s.joins.era
+	era, stopped := s.joins.era, s.joins.waitsStopped
 	s.joins.mu.Unlock()
 	store, ok := s.host.(joinStoreHost)
 	if !ok {
@@ -597,7 +602,7 @@ func (s *Service) loadWaiting(ctx context.Context) {
 	for i := range kept {
 		k := kept[i]
 		if k.Recording == "" || k.MeetingNo == "" || owner == "" || k.Owner != owner ||
-			(!k.Joined && k.GiveUpAt.Add(staleWaitGrace).Before(now)) {
+			(!k.Joined && k.GiveUpAt.Add(staleWaitGrace).Before(now)) || (!k.Joined && !k.Since.After(stopped)) {
 			dropped++
 			continue
 		}
@@ -667,12 +672,19 @@ func (s *Service) dropKept(ctx context.Context) {
 }
 
 // StopWaits ends every join still waiting for its meeting, telling nobody (extmgr, when joining meetings is switched off
-// while the owner stays paired): turned on again, none of them joins. The password meetings the bot is in stay kept.
+// while the owner stays paired): turned on again, none of them joins. The waits kept in the settings go first (also
+// those never read since a start, which a restore would bring back), then a pick or a restore under way keeps nothing
+// (era), then the waits running now end. The password meetings the bot is in stay kept.
 func (s *Service) StopWaits(ctx context.Context) {
 	if s == nil || s.host == nil {
 		return
 	}
 	s.joins.mu.Lock()
+	s.joins.waitsStopped = s.clock().UTC()
+	s.joins.mu.Unlock()
+	s.dropKeptWaits(ctx)
+	s.joins.mu.Lock()
+	s.joins.era++
 	waits := make([]*keptJoin, 0, len(s.joins.waiting))
 	for _, w := range s.joins.waiting {
 		waits = append(waits, w)
@@ -681,6 +693,43 @@ func (s *Service) StopWaits(ctx context.Context) {
 	for _, w := range waits {
 		s.logf("meetingbot: joining meetings was switched off; stopped waiting for meeting_no=%s", larkmeetingwire.MeetingNoTail(w.MeetingNo))
 		s.endWaiting(ctx, w, larkmeetingwire.LarkMeetingJoinStateCancelled, "", "")
+	}
+}
+
+// dropKeptWaits takes the waits out of the joins kept in the settings, keeping the password meetings the bot is in.
+func (s *Service) dropKeptWaits(ctx context.Context) {
+	store, ok := s.host.(joinStoreHost)
+	if !ok {
+		return
+	}
+	s.joins.saveMu.Lock()
+	defer s.joins.saveMu.Unlock()
+	var kept []json.RawMessage
+	found, err := store.Setting(ctx, joinsKey, &kept)
+	if err != nil {
+		s.logf("meetingbot: reading the joins kept, to drop their waits: %v", err)
+		return
+	}
+	if !found {
+		return
+	}
+	left := make([]json.RawMessage, 0, len(kept))
+	for _, raw := range kept {
+		var k struct {
+			Joined bool `json:"joined"`
+		}
+		if json.Unmarshal(raw, &k) == nil && !k.Joined {
+			continue
+		}
+		left = append(left, raw) // a meeting the bot is in (or a record this build cannot read): kept as it is
+	}
+	if len(left) == len(kept) {
+		return
+	}
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), meetingCallTimeout)
+	defer cancel()
+	if err := store.PutSetting(saveCtx, joinsKey, left); err != nil {
+		s.logf("meetingbot: dropping the waits kept: %v", err)
 	}
 }
 

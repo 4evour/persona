@@ -16,5 +16,7 @@
   "join_busy": "Persona 正在等待或参加另一场会议，同一时间只能参加一场。请先停止那一场。",
   "booking_skipped_busy": "Persona 跳过了{meeting}：那时它已在{other}中，同一时间只能参加一场会议。",
   "booking_passcode_unreadable": "Persona 没有加入{meeting}：为它保存的会议密码已无法读取。请带上密码重新预约。",
+  "booking_not_joinable": "Persona 没有加入{meeting}：它的会议链接或会议号不是 Persona 能参加的。",
+  "booking_no_answer": "Persona 没有加入{meeting}：会议结束前，会议服务一直没有回应。",
   "meeting_unnamed": "你的会议"
 }

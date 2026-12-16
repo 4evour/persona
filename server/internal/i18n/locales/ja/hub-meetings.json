@@ -16,5 +16,7 @@
   "join_busy": "Persona はすでに別の会議を待っているか参加中で、一度に参加できるのは一つだけです。先にそちらを止めてください。",
   "booking_skipped_busy": "Persona は{meeting}をスキップしました。その時すでに{other}に参加しており、一度に参加できる会議は一つだけです。",
   "booking_passcode_unreadable": "Persona は{meeting}に参加しませんでした。保存されたパスコードを読めなくなりました。パスコードを付けてもう一度予約してください。",
+  "booking_not_joinable": "Persona は{meeting}に参加しませんでした。その会議リンクまたは会議番号には Persona が参加できません。",
+  "booking_no_answer": "Persona は{meeting}に参加しませんでした。会議が終わるまで会議サービスから応答がありませんでした。",
   "meeting_unnamed": "あなたの会議"
 }

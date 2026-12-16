@@ -16,5 +16,7 @@
   "join_busy": "Persona is already waiting for or in another meeting, and can be in only one at a time. Stop that one first.",
   "booking_skipped_busy": "Persona skipped {meeting}: it was already in {other} then, and can be in only one meeting at a time.",
   "booking_passcode_unreadable": "Persona didn’t join {meeting}: the passcode saved for it can no longer be read. Book it again with its passcode.",
+  "booking_not_joinable": "Persona didn’t join {meeting}: its meeting link or number is not one Persona can join.",
+  "booking_no_answer": "Persona didn’t join {meeting}: the meeting service did not answer before the meeting ended.",
   "meeting_unnamed": "your meeting"
 }

@@ -152,12 +152,9 @@ func (s *Service) stopNow(ctx context.Context) {
 		switch {
 		case !ok || b.b.State == meetingwire.BindingUnknown:
 			continue // absent from the build, or cannot tell yet: kept
-		case b.b.State == meetingwire.BindingOff || b.b.Account != x.Account:
-			// Asked to stop all the same (the provider may still hold it, joining being off): then it is let go.
-			b.p.StopJoin(ctx, x.Join)
-			results = append(results, result{join: x.Join, drop: true})
-			continue
 		}
+		// Asked to stop also when the provider is off or another account's now (it may still hold the wait): kept
+		// until the provider says the wait let go.
 		b.p.StopJoin(ctx, x.Join)
 		switch b.p.Holds(ctx, x.Join) {
 		case meetingwire.HoldNone, meetingwire.HoldInMeeting:
@@ -220,7 +217,7 @@ func (sw *sweep) holdState() {
 		case meetingwire.HoldNone:
 			_ = s.release(sw.ctx, *h)
 		case meetingwire.HoldInMeeting:
-			_ = s.setHold(sw.ctx, h.Key, holdJoined) // the meeting began before it let go: the assistant stays in it
+			s.gotInWhileStopping(sw.ctx, *h) // the meeting began before it let go: the assistant stays in it
 		default:
 			sw.blocked = true
 		}
@@ -247,7 +244,7 @@ func (sw *sweep) holdState() {
 			return
 		}
 		if !h.Inst.until().After(now) {
-			_ = s.release(sw.ctx, *h)
+			s.giveUp(sw.ctx, *h, "booking_no_answer") // never answered before its meeting ended
 			return
 		}
 		if bk.passcodeLost {
@@ -309,6 +306,38 @@ func (s *Service) setHold(ctx context.Context, key, st string) error {
 	})
 }
 
+// gotInWhileStopping keeps that stopping hold h's wait got into its meeting before it let go: the assistant stays in
+// it, and it is its booking's meeting again (no longer its next: a series goes on to the one after).
+func (s *Service) gotInWhileStopping(ctx context.Context, h hold) {
+	now := s.clock()
+	_ = s.commit(ctx, func(next *state) error {
+		cur := next.holder
+		if cur == nil || cur.Key != h.Key || cur.State != holdStopping {
+			return errUnchanged
+		}
+		cur.State = holdJoined
+		b := next.bookings[cur.Booking]
+		if b == nil || !b.Next.known() || b.Next.Event != cur.Inst.Event {
+			return nil
+		}
+		b.Behind = nil
+		if !b.series() {
+			b.Next = instance{}
+			return nil
+		}
+		for _, m := range []instance{cur.Inst, b.Next} {
+			if !b.done(m) {
+				b.Done = append(b.Done, mark{Event: m.Event, Start: m.Start})
+			}
+		}
+		b.Next = instance{}
+		if n, ok := s.nextCached(next, b, now); ok {
+			b.Next = n
+		}
+		return nil
+	})
+}
+
 // release lets hold h go (its join holds nothing any more): a once booking whose meeting that was ends.
 func (s *Service) release(ctx context.Context, h hold) error {
 	return s.commit(ctx, func(next *state) error {
@@ -344,8 +373,20 @@ func (s *Service) settle(ctx context.Context, key string, provider meetingwire.M
 				delete(next.bookings, b.ID)
 			}
 		}
+		tell := func(notice string) {
+			if b == nil {
+				return
+			}
+			if key := noticeKey(b, notice, h.Inst); !b.told(key) {
+				next.tell(b.Provider, b.Owner, key, noticeText(s.host.UserLang(), notice, h.Inst, instance{}), now)
+				b.Told = append(b.Told, key)
+			}
+		}
 		switch {
-		case errors.Is(jerr, meetingwire.ErrAccountChanged), errors.Is(jerr, meetingwire.ErrOff), errors.Is(jerr, meetingwire.ErrBadInput):
+		case errors.Is(jerr, meetingwire.ErrAccountChanged), errors.Is(jerr, meetingwire.ErrOff):
+			end()
+		case errors.Is(jerr, meetingwire.ErrBadInput):
+			tell("booking_not_joinable") // its number is not one the provider can join
 			end()
 		case jerr != nil:
 			h.Tries++
@@ -353,6 +394,7 @@ func (s *Service) settle(ctx context.Context, key string, provider meetingwire.M
 			p.failed(now, 0)
 			h.RetryAt = p.next
 			if !h.Inst.until().After(now) {
+				tell("booking_no_answer")
 				end()
 			}
 		case j.State == meetingwire.MeetingJoinStateJoined:
@@ -447,7 +489,7 @@ func (sw *sweep) reads() {
 // not the one it holds.
 func eligible(st *state, b *booking, o meetingwire.Occurrence, now time.Time) bool {
 	inst := instanceOf(o, time.Time{})
-	held := st.holder != nil && st.holder.Booking == b.ID && st.holder.Inst.Event == o.Event
+	held := st.holder != nil && st.holder.State != holdStopping && st.holder.Booking == b.ID && st.holder.Inst.Event == o.Event
 	return o.Series == b.Series && !b.done(inst) && !b.skipped(o.Event) && !o.Declined && o.End.After(now) && !held
 }
 
@@ -504,7 +546,10 @@ func (sw *sweep) reconcile() {
 				b.prune(now)
 				switch {
 				case b.series():
-					tellMissed(next, b, lang, now)
+					o, found := byEvent[b.Next.Event]
+					if m, ok := asRead(b, o, found); ok {
+						tellMissed(next, b, m, lang, now)
+					}
 					if o, ok := nextIn(next, b, view, now); ok {
 						b.Next = instanceOf(o, now)
 						continue
@@ -523,8 +568,8 @@ func (sw *sweep) reconcile() {
 						lookups = append(lookups, id) // cancelled, or moved out of the view: asked by its id
 					case o.Declined, !o.End.After(now):
 						// The owner is not going, or it is over: quietly, unless it went by while another held the assistant.
-						if !o.Declined {
-							tellMissed(next, b, lang, now)
+						if m, ok := asRead(b, o, true); ok {
+							tellMissed(next, b, m, lang, now)
 						}
 						delete(next.bookings, id)
 					default:
@@ -607,8 +652,8 @@ func (sw *sweep) lookup(id meetingwire.MeetingBookingID) bool {
 			delete(next.bookings, id)
 			next.tell(cur.Provider, cur.Owner, noticeKey(cur, "gone", cur.Next), noticeText(lang, "booking_event_gone", cur.Next, instance{}), now)
 		case o.Declined, !o.End.After(now):
-			if !o.Declined {
-				tellMissed(next, cur, lang, now)
+			if m, ok := asRead(cur, o, true); ok {
+				tellMissed(next, cur, m, lang, now)
 			}
 			delete(next.bookings, id)
 		default:
@@ -652,7 +697,14 @@ func (sw *sweep) readSeries(id meetingwire.MeetingBookingID) {
 			return errUnchanged
 		}
 		cur.SeriesRead = now
-		tellMissed(next, cur, lang, now)
+		i := slices.IndexFunc(occ, func(o meetingwire.Occurrence) bool { return o.Event == cur.Next.Event })
+		var o meetingwire.Occurrence
+		if i >= 0 {
+			o = occ[i]
+		}
+		if m, ok := asRead(cur, o, i >= 0); ok {
+			tellMissed(next, cur, m, lang, now)
+		}
 		if o, found := nextIn(next, cur, occ, now); found && !gone {
 			cur.Next = instanceOf(o, now)
 			return nil
@@ -790,6 +842,8 @@ func (sw *sweep) checkHold() {
 //     was missed that way (the meeting before overran).
 func (sw *sweep) handOvers() {
 	s := sw.s
+	sw.markBehind()
+	defer sw.markBehind()
 	for range 2 * sweepCalls {
 		if sw.blocked {
 			return
@@ -849,8 +903,7 @@ func (sw *sweep) handOvers() {
 			earlier := rankOf(c, c.Next).before(rank{h.Inst.Start, h.Seq, h.Booking})
 			switch {
 			case h.State == holdPending || h.State == holdStopping:
-				sw.behind(c, h)
-				return
+				return // it waits for that one to be settled (markBehind keeps it)
 			case h.State == holdWaiting && h.Booking != "" && earlier && span.overlaps(c.Next):
 				if !sw.preempt(*h, c) {
 					return
@@ -868,8 +921,7 @@ func (sw *sweep) handOvers() {
 				sw.pass(c, "booking_skipped_overlap", h)
 				continue
 			default:
-				sw.behind(c, h) // right after the meeting that holds the assistant: it waits for that one to let go
-				return
+				return // right after the meeting that holds the assistant: it waits for that one to let go
 			}
 		}
 		if !sw.handOver(c) {
@@ -878,19 +930,47 @@ func (sw *sweep) handOvers() {
 	}
 }
 
-// behind keeps that c's next meeting waits behind hold h, so that missing it that way is told.
-func (sw *sweep) behind(c *booking, h *hold) {
-	if c.Behind.of(c.Next) && sameInst(c.Behind.Other, h.Inst) {
+// markBehind keeps, for each booking whose next meeting's turn came (or went by) while another meeting holds the
+// assistant, the meeting it waits behind: missing it that way is told, also once that one let go, and whatever else
+// this sweep could not do (a hold whose provider cannot tell, a wait that will not stop).
+func (sw *sweep) markBehind() {
+	s := sw.s
+	snap := s.snapshot()
+	h := snap.holder
+	if h == nil {
 		return
 	}
-	_ = sw.s.commit(sw.ctx, func(next *state) error {
-		b := next.bookings[c.ID]
-		if b == nil || !sameInst(b.Next, c.Next) {
+	now := s.clock()
+	lead := s.leadTime()
+	var marks []meetingwire.MeetingBookingID
+	for _, b := range snap.bookings {
+		m := b.Next
+		if !b.acts() || !m.known() || m.Start.Add(-lead).After(now) || ownHold(h, b, m) || !h.Since.Before(m.until()) ||
+			(b.Behind.of(m) && sameInst(b.Behind.Other, h.Inst)) {
+			continue
+		}
+		marks = append(marks, b.ID)
+	}
+	if len(marks) == 0 {
+		return
+	}
+	_ = s.commit(sw.ctx, func(next *state) error {
+		cur := next.holder
+		if cur == nil || cur.Key != h.Key {
 			return errUnchanged
 		}
-		b.Behind = &behind{For: mark{Event: c.Next.Event, Start: c.Next.Start}, Other: h.Inst}
+		for _, id := range marks {
+			if b := next.bookings[id]; b != nil && b.Next.known() {
+				b.Behind = &behind{For: mark{Event: b.Next.Event, Start: b.Next.Start}, Other: cur.Inst}
+			}
+		}
 		return nil
 	})
+}
+
+// ownHold reports whether hold h is b's own meeting m, or m as it is now (moved or renumbered: the same event).
+func ownHold(h *hold, b *booking, m instance) bool {
+	return h.Booking == b.ID && (sameInst(h.Inst, m) || (h.Inst.Event != "" && h.Inst.Event == m.Event))
 }
 
 // missedBehind is the meeting that held the assistant while b's meeting m went by: the one m's turn waited behind, or
@@ -899,15 +979,30 @@ func missedBehind(st *state, b *booking, m instance) (instance, bool) {
 	if b.Behind.of(m) {
 		return b.Behind.Other, true
 	}
-	if h := st.holder; h != nil && h.Since.Before(m.until()) && !(h.Booking == b.ID && sameInst(h.Inst, m)) {
+	if h := st.holder; h != nil && h.Since.Before(m.until()) && !ownHold(h, b, m) {
 		return h.Inst, true
 	}
 	return instance{}, false
 }
 
-// tellMissed tells, once, that b's next meeting went by unjoined while another meeting held the assistant.
-func tellMissed(next *state, b *booking, lang i18n.Lang, now time.Time) {
+// asRead is b's next meeting with the end the calendar gives it now (o, when found at the same start); false when the
+// owner declined it (nothing is told of a meeting they are not going to).
+func asRead(b *booking, o meetingwire.Occurrence, found bool) (instance, bool) {
 	m := b.Next
+	if !found {
+		return m, true
+	}
+	if o.Declined {
+		return m, false
+	}
+	if o.Start.Equal(m.Start) {
+		m.End = o.End
+	}
+	return m, true
+}
+
+// tellMissed tells, once, that b's meeting m (its next) went by unjoined while another meeting held the assistant.
+func tellMissed(next *state, b *booking, m instance, lang i18n.Lang, now time.Time) {
 	if !m.known() || m.until().After(now) {
 		return
 	}
@@ -972,6 +1067,7 @@ func (sw *sweep) confirm(c *booking) bool {
 			sw.s.failedOn(c.ID, now)
 			return false
 		}
+		lang := sw.s.host.UserLang()
 		_ = sw.s.commit(sw.ctx, func(next *state) error {
 			cur := next.bookings[c.ID]
 			if cur == nil || cur.Next.Event != c.Next.Event {
@@ -980,6 +1076,9 @@ func (sw *sweep) confirm(c *booking) bool {
 			if st == meetingwire.EventFound && eligible(next, cur, o, now) {
 				cur.Next = instanceOf(o, now) // as it is now: moved or renumbered, followed
 				return nil
+			}
+			if m, ok := asRead(cur, o, st == meetingwire.EventFound); ok {
+				tellMissed(next, cur, m, lang, now) // over already: told when it went by behind another meeting
 			}
 			cur.Next = instance{} // cancelled, declined or over: the series goes on to its next one
 			if n, ok := sw.s.nextCached(next, cur, now); ok && n.Event != c.Next.Event {
