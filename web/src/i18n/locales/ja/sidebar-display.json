@@ -3,6 +3,7 @@
   "organize": "チャットを整理",
   "last_hours": "過去 {hours} 時間",
   "todo_tag": "行 To-Do タグ",
+  "direction_badge": "行方向バッジ",
   "directions_max_visible": "方向の表示数",
   "directions_order": "方向の並び順",
   "time_sort": "時間順の安定化",

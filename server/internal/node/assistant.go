@@ -252,9 +252,8 @@ type assistantProc struct {
 	// awaitRoundTurn); a Stop meanwhile ends the process at once and lets that message go in once it exited
 	// (assistantInterrupt), and awaitStopped says so to the wait.
 	awaited, awaitStopped bool
-	// lastOut: when it last printed a line, as nanoseconds since born on the monotonic clock (readAssistant, printed):
-	// it has settled once it printed nothing for assistantSettle, not working (assistant_round.go quiet). reading: the
-	// line reader is on a line now, so the lines behind it are not read yet (readAssistant).
+	// lastOut: the last output or turn send, as nanoseconds since born on the monotonic clock (printed, quiet).
+	// reading: the line reader is on a line now, so the lines behind it are not read yet (readAssistant).
 	lastOut atomic.Int64
 	reading atomic.Int32
 	// initSeen: it printed its system/init. Claude Code prints one as each turn starts (measured on 2.1.322): the first
@@ -1813,12 +1812,10 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 			return "", err
 		}
 	}
-	explicitCompacted, err := n.explicitCompactBeforeInput(ctx, p, text, images)
-	if err != nil {
-		return "", err
-	}
 	// A compaction this request just ran already settled the context; do not start a second one in the idle pass.
-	if !explicitCompacted {
+	if compacted, err := n.explicitCompactBeforeInput(ctx, p, text, images); err != nil {
+		return "", err
+	} else if !compacted {
 		if err := n.idleCompactBeforeInput(ctx, p); err != nil {
 			return "", err
 		}
@@ -2031,6 +2028,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		p.mu.Lock()
 		wasBusy := p.busy
 		p.busy = true
+		p.printed() // Claude's idle record and transcript can still describe the previous turn.
 		p.turnInterrupted = false
 		p.turnError = ""
 		p.turnErrorKind = ""

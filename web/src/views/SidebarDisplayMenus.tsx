@@ -3,8 +3,8 @@ import {
   DIRECTIONS_MAX_VISIBLE_DEFAULT, DIRECTIONS_MAX_VISIBLE_PRESETS, setDirectionsMaxVisible, useDirectionsMaxVisible,
 } from "../lib/sidebar-directions";
 import {
-  isDefaultRowDisplay, resetSidebarRowDisplay, restoreSidebarRowDisplay, toggleSidebarRowDisplayOption,
-  useSidebarRowDisplay,
+  DEFAULT_ROW_DISPLAY, isDefaultRowDisplay, resetSidebarRowDisplay, restoreSidebarRowDisplay,
+  toggleSidebarRowDisplayOption, useSidebarRowDisplay,
 } from "../lib/sidebar-display";
 import {
   DIRECTIONS_ORDER_DEFAULT,
@@ -21,7 +21,7 @@ import {
 } from "../lib/sidebar-time-sort";
 import { publicPlacementsSnapshot } from "../lib/ui-placements-client";
 import { Menu, toast, type MenuItem } from "../ui/atoms";
-import { SIDEBAR_ROW_META_DESCRIPTORS as rows, saveDisplayEdits, useDisplayLayout, visibilityEdit } from "./display-placement-edits";
+import { saveDisplayEdits, sidebarRowOptions, useDisplayLayout, visibilityEdit } from "./display-placement-edits";
 import { NAV_CONVERSATION_ORGANIZE, projectSidebarConversations, SIDEBAR_CONVERSATIONS_REGION } from "./sidebar-placements";
 import { ORGANIZE_HOURS, type OrganizeHours } from "../lib/conversation-organize";
 
@@ -39,6 +39,7 @@ export function SidebarRowDisplayMenu({
   onOrganize?: (hours: OrganizeHours) => void;
 }) {
   const layout = useDisplayLayout();
+  const rows = sidebarRowOptions(layout);
   const prefs = useSidebarRowDisplay(layout && projectSidebarConversations(layout.base, layout.formFactor).rowDisplay);
   const maxDirections = useDirectionsMaxVisible();
   const directionsOrder = useDirectionsOrder();
@@ -67,7 +68,7 @@ export function SidebarRowDisplayMenu({
       restoreLocal();
     };
     if (layout) {
-      const saved = isDefaultRowDisplay(prefs) ? null : await saveDisplayEdits(layout, rows.map((row) => edit(row.placementId, true)));
+      const saved = isDefaultRowDisplay(prefs) ? null : await saveDisplayEdits(layout, rows.map((row) => edit(row.placementId, DEFAULT_ROW_DISPLAY[row.key])));
       if (!isDefaultRowDisplay(prefs) && !saved) return;
       resetLocal();
       undo = () => {

@@ -162,6 +162,9 @@ func TestRouteChecksHoursAndMapsFailures(t *testing.T) {
 	}
 	h := newHost(t, "en")
 	h.reply = `{"groups":[]}`
+	for _, c := range h.snapshot["conversations"].([]map[string]any) { // the route reads the real clock, not now
+		c["updated_at"] = c["updated_at"].(time.Time).Add(time.Since(now))
+	}
 	for _, tc := range []struct {
 		role, body string
 		status     int

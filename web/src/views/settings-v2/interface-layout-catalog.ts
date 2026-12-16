@@ -406,6 +406,13 @@ export const WORKBENCH_REGIONS: readonly WorkbenchRegionDef[] = [
         defaultVisibility: "pinned",
       },
       {
+        id: "core/navigation.conversation-row-direction-badge",
+        titleKey: "settings-ui-layout.item_sidebar_conv_row_direction_badge",
+        descKey: "settings-ui-layout.item_sidebar_conv_row_direction_badge_desc",
+        icon: "target",
+        defaultVisibility: "hidden",
+      },
+      {
         id: "core/navigation.conversation-organize",
         titleKey: "settings-ui-layout.item_sidebar_organize",
         descKey: "settings-ui-layout.item_sidebar_organize_desc",
@@ -885,6 +892,13 @@ export const WORKBENCH_REGIONS: readonly WorkbenchRegionDef[] = [
         defaultVisibility: "more",
       },
       {
+        id: "core/conversation.auto-rename",
+        titleKey: "settings-ui-layout.item_header_auto_rename",
+        descKey: "settings-ui-layout.item_header_auto_rename_desc",
+        icon: "sparkles",
+        defaultVisibility: "hidden",
+      },
+      {
         id: "core/conversation.export",
         titleKey: "settings-ui-layout.item_header_export",
         descKey: "settings-ui-layout.item_header_export_desc",
@@ -1029,6 +1043,7 @@ export const WORKBENCH_REGIONS: readonly WorkbenchRegionDef[] = [
       { id: "core/conversation.goal-bar", titleKey: "settings-ui-layout.item_chrome_goal_bar", descKey: "settings-ui-layout.item_chrome_goal_bar_desc", icon: "target", defaultVisibility: "pinned" },
       { id: "core/conversation.running-status-bar", titleKey: "settings-ui-layout.item_chrome_running_status", descKey: "settings-ui-layout.item_chrome_running_status_desc", icon: "sparkles", defaultVisibility: "pinned" },
       { id: "core/conversation.queue-strip", titleKey: "settings-ui-layout.item_chrome_queue_strip", descKey: "settings-ui-layout.item_chrome_queue_strip_desc", icon: "clock", defaultVisibility: "pinned" },
+      { id: "core/conversation.leader-timeline", titleKey: "settings-ui-layout.item_chrome_leader_timeline", descKey: "settings-ui-layout.item_chrome_leader_timeline_desc", icon: "sliders", defaultVisibility: "hidden" },
     ],
   },
   {

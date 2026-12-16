@@ -3,6 +3,7 @@
   "organize": "整理对话",
   "last_hours": "最近 {hours} 小时",
   "todo_tag": "行内待办标记",
+  "direction_badge": "行内方向标识",
   "directions_max_visible": "方向显示数量",
   "directions_order": "方向排序",
   "time_sort": "稳定时间排序",

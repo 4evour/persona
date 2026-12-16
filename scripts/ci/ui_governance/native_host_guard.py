@@ -27,11 +27,18 @@ COMMENT = re.compile(r'/\*|\*/')
 REGEX_PREFIX = set('([{,:;=+-*/%&|^!?~<>') | {
     '==', '!=', '=>', 'return', 'throw', 'case', 'in', 'where', 'if', 'guard', 'while', 'switch', 'try', 'await', 'yield',
 }
+JS_REGEX_PREFIX = REGEX_PREFIX | {'}', 'of', 'instanceof', 'typeof', 'void', 'delete', 'new', 'else', 'do'}
 BARE_REGEX = re.compile(r'(?![\s/*)])(?:\\[^\r\n]|[^\\/\r\n])+(?<![ \t])/')
+JS_REGEX = re.compile(r'(?:\\[^\r\n]|\[(?:\\[^\r\n]|[^\\\]\r\n])*\]|[^\\/\r\n\[])+/[a-zA-Z]*')
+JS_LANGUAGES = frozenset({'ets', 'ts'})
 
 
 @lru_cache(maxsize=None)
 def span_pattern(language, interpolated):
+    if language in JS_LANGUAGES:
+        # TypeScript / ArkTS has no triple-quoted or #-raw strings, and supports /.../ regex literals.
+        pattern = r'//[^\n]*|/\*|(?P<quote>["\'`])|(?P<regex>/)'
+        return re.compile(pattern + (r'|[(){}]' if interpolated else ''))
     # Swift's opening triple quote requires a newline. A raw string can itself start with quotes.
     triple = r'"""(?=[\r\n])' if language == 'swift' else '"""'
     pattern = r'//[^\n]*|/\*|(?P<quote>#*(?:' + triple + r'|["\'`]))'
@@ -72,6 +79,12 @@ def scan(text, language, offset=0, *, interpolated=False):
         if match[0].startswith('//'):
             continue
         if match[0] == '/*':
+            if language in JS_LANGUAGES:
+                end = text.find('*/', offset)
+                if end < 0:
+                    raise ValueError('unterminated comment')
+                offset = end + 2
+                continue
             depth = 1
             while depth:
                 marker = COMMENT.search(text, offset)
@@ -84,7 +97,9 @@ def scan(text, language, offset=0, *, interpolated=False):
             offset = literal_end(text, match, language)
         elif match[0] == '/':
             # A slash after a value is division, even if another slash follows on this line.
-            if (not words or words[-1] in REGEX_PREFIX) and (regex := BARE_REGEX.match(text, offset)):
+            prefixes = JS_REGEX_PREFIX if language in JS_LANGUAGES else REGEX_PREFIX
+            regex_pattern = JS_REGEX if language in JS_LANGUAGES else BARE_REGEX
+            if (not words or words[-1] in prefixes) and (regex := regex_pattern.match(text, offset)):
                 offset = regex.end()
         elif match.lastgroup == 'regex':
             delimiter = '/' + match[0][:-1]
@@ -319,6 +334,8 @@ POSITIONAL_ACTIONS = {'hoverDeckPill': (2, 3), 'shortcut': (1, 4), 'setOnClickPe
                       'CapsuleControl': (1, 2)}
 HOST_CONTROLS = {'MenuRow', 'SidebarPageEntry', 'SidebarPageRow', 'SidebarMoreToggleRow', 'JMenu',
                  'selectable', 'AssistPickerChip', 'startActivityAndCollapse', 'setContentIntent', 'addAction'}
+# Count icon mounts only in registered conversation rows. Artwork and tint are presentation details.
+ROW_ICONS = {'ConversationRow': 'JIcon', 'AssistantChatTitle': 'SymbolGlyph', 'SidebarConversationLabel': 'SymbolGlyph'}
 
 
 def actions(path, source, start, end, scope, binding=''):
@@ -412,6 +429,8 @@ def actions(path, source, start, end, scope, binding=''):
             key, target = POSITIONAL_ACTIONS[word]
             if len(args) > max(key, target):
                 yield scope, word, identity(args[key]), operation(args[target])
+        elif word == ROW_ICONS.get(scope):
+            yield scope, word, '', binding
         elif word in CONTROLS:
             index, name = control(source, index)
             if name is not None:
@@ -593,7 +612,8 @@ def projections(path, source):
             if w[i - 2:i + 2] == ['ordered', '.', 'filter', '(']:
                 predicate = w[i + 2:source.ends[i + 1]]
                 yield 'filter', 'ordered switch' if 'switch' in predicate else 'ordered'
-        if word in ('shows', 'headerVisibility', 'deviceVisibility', 'messageMore', 'choice', 'nativeActionOrder',
+        if word in ('showDirectionBadges', 'showDirectionMark', 'showsDirectionBadge',
+                    'shows', 'headerVisibility', 'deviceVisibility', 'messageMore', 'choice', 'nativeActionOrder',
                     'pinnedDeviceEntries', 'placedChatMenuActions', 'guardConversationLayoutActions') or (
                 word in ('order', 'menu', 'visibility', 'pinned', 'more') and i >= 2 and
                 w[i - 1] in ('.', '::') and re.search('placement|layout', w[i - 2], re.I)):
