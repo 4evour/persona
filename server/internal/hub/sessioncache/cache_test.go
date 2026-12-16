@@ -528,32 +528,32 @@ func TestCachePreservesTailBranchesAndCommittedToSeq(t *testing.T) {
 	k := keyOf("m", "s")
 	s := Session{listed: true, rev: 1}
 	branches := []proto.BranchSummary{{BranchID: "br_tail1", Preview: "old"}}
-	committed := 9
+	committed := 1
 	page := latestPage("h", false, userItem(1, "q"), assistantItem(2, "a"))
 	page.tailBranches, page.committedToSeq = branches, &committed
 	c.Store(k, s, Query{turns: 2}, page)
 	branches[0].Preview, committed = "mutated", 99
 	got, ok := c.Lookup(k, s, Query{turns: 2})
 	if !ok || len(got.tailBranches) != 1 || got.tailBranches[0].BranchID != "br_tail1" || got.tailBranches[0].Preview != "old" ||
-		got.committedToSeq == nil || *got.committedToSeq != 9 {
+		got.committedToSeq == nil || *got.committedToSeq != 1 {
 		t.Fatalf("stored metadata = %+v, committed=%v, ok=%v", got.tailBranches, got.committedToSeq, ok)
 	}
 	got.tailBranches[0].Preview, *got.committedToSeq = "changed", 42
 	again, _ := c.Lookup(k, s, Query{turns: 2})
-	if again.tailBranches[0].Preview != "old" || *again.committedToSeq != 9 {
+	if again.tailBranches[0].Preview != "old" || *again.committedToSeq != 1 {
 		t.Fatalf("served metadata was not cloned: %+v, %v", again.tailBranches, *again.committedToSeq)
 	}
 	encoded, err := json.Marshal(again)
-	if err != nil || !strings.Contains(string(encoded), `"tail_branches"`) || !strings.Contains(string(encoded), `"committed_to_seq":9`) {
+	if err != nil || !strings.Contains(string(encoded), `"tail_branches"`) || !strings.Contains(string(encoded), `"committed_to_seq":1`) {
 		t.Fatalf("encoded page missing metadata: %s, err=%v", encoded, err)
 	}
-	after, ok := c.Lookup(k, s, Query{after: true, afterSeq: 1})
-	if !ok || len(after.tailBranches) != 1 || after.committedToSeq == nil || *after.committedToSeq != 9 {
+	after, ok := c.Lookup(k, s, Query{after: true, afterSeq: 2})
+	if !ok || len(after.tailBranches) != 1 || after.committedToSeq == nil || *after.committedToSeq != 1 {
 		t.Fatalf("after_seq metadata = %+v, committed=%v, ok=%v", after.tailBranches, after.committedToSeq, ok)
 	}
 	c.ApplyPush(k, s, Span{history: "h", fromSeq: ptr(2), toSeq: ptr(4)}, false, []proto.Item{userItem(3, "q2"), assistantItem(4, "a2")})
 	afterPush, ok := c.Lookup(k, s, Query{turns: 2})
-	if !ok || len(afterPush.tailBranches) != 1 || afterPush.tailBranches[0].Preview != "old" || afterPush.committedToSeq == nil || *afterPush.committedToSeq != 9 {
+	if !ok || len(afterPush.tailBranches) != 1 || afterPush.tailBranches[0].Preview != "old" || afterPush.committedToSeq == nil || *afterPush.committedToSeq != 1 {
 		t.Fatalf("metadata lost after push: %+v, %v, ok=%v", afterPush.tailBranches, afterPush.committedToSeq, ok)
 	}
 	committed2 := 12
@@ -744,6 +744,86 @@ func TestSafeCompleteRereadDropsProjectedTailAndClearsWatermark(t *testing.T) {
 	}
 	if len(e.items) != 7 {
 		t.Fatalf("settled items = %d, want 7", len(e.items))
+	}
+}
+
+func TestAfterSeqWatermarkRereadCursorsMissToAuthoritativeStore(t *testing.T) {
+	projected := func(seq int) proto.Item {
+		return proto.Item{ID: fmt.Sprintf("proj%d#0", seq), Seq: seq, Role: "assistant", Kind: proto.KindText, Text: fmt.Sprintf("optimistic %d", seq)}
+	}
+	persisted := func(seq int) proto.Item {
+		return proto.Item{ID: fmt.Sprintf("persisted%d#0", seq), Seq: seq, Role: "assistant", Kind: proto.KindText, Text: fmt.Sprintf("persisted %d", seq)}
+	}
+	var c Cache
+	k := keyOf("m", "s")
+	s := Session{listed: true, rev: 1}
+	items := []proto.Item{userItem(1, "q1"), assistantItem(2, "a1"), userItem(3, "q2"), projected(4), projected(5), projected(6), projected(7)}
+	page := latestPage("h", false, items...)
+	page.committedToSeq = ptr(3)
+	c.Store(k, s, Query{turns: 2}, page)
+
+	// Reread cursors at or below the watermark must miss the cache both online and offline.
+	for _, n := range []int{0, 3} {
+		if _, ok := c.Lookup(k, s, Query{after: true, afterSeq: n}); ok {
+			t.Fatalf("after_seq=%d at/below watermark hit fresh cache", n)
+		}
+		if _, ok := c.Stale(k, s, Query{after: true, afterSeq: n}); ok {
+			t.Fatalf("after_seq=%d at/below watermark hit stale cache", n)
+		}
+	}
+	// An after_seq cursor above the watermark is not a reread cursor and still hits.
+	if _, ok := c.Lookup(k, s, Query{after: true, afterSeq: 5}); !ok {
+		t.Fatal("after_seq above watermark missing without a reread in progress")
+	}
+	// After the miss, the authoritative response reaches Store and settles the watermark, dropping old projections.
+	c.Store(k, s, Query{after: true, afterSeq: 0}, Page{
+		items: []proto.Item{userItem(1, "q1"), assistantItem(2, "a1"), userItem(3, "q2"), persisted(4), persisted(5), persisted(6), persisted(7)},
+		span:  Span{history: "h", fromSeq: ptr(0), toSeq: ptr(7)},
+	})
+	e := c.entries[k]
+	if e == nil || e.committedToSeq != nil {
+		t.Fatalf("authoritative reread did not clear watermark: %+v", e)
+	}
+	for _, it := range e.items {
+		if strings.HasPrefix(it.ID, "proj") {
+			t.Fatalf("authoritative reread kept superseded projection %s", it.ID)
+		}
+	}
+	got, ok := c.Lookup(k, s, Query{turns: 2})
+	if !ok || len(got.Items()) != 7 || got.committedToSeq != nil {
+		t.Fatalf("settled cache lookup = %+v, ok=%v", got, ok)
+	}
+
+	// A capped reread tracks its continuation cursor, which must also miss until the authoritative page arrives.
+	var c2 Cache
+	k2 := keyOf("m", "s2")
+	page2 := latestPage("h", false, items...)
+	page2.committedToSeq = ptr(3)
+	c2.Store(k2, s, Query{turns: 2}, page2)
+	c2.Store(k2, s, Query{after: true, afterSeq: 0}, Page{
+		items:     []proto.Item{userItem(1, "q1"), assistantItem(2, "a1"), userItem(3, "q2"), persisted(4), persisted(5)},
+		moreAfter: true, span: Span{history: "h", fromSeq: ptr(0), toSeq: ptr(5)},
+	})
+	if e := c2.entries[k2]; e == nil || e.rereadThrough == nil || *e.rereadThrough != 5 || e.committedToSeq == nil || *e.committedToSeq != 3 {
+		t.Fatalf("capped reread state = %+v", e)
+	}
+	if _, ok := c2.Lookup(k2, s, Query{after: true, afterSeq: 5}); ok {
+		t.Fatal("capped reread continuation cursor hit fresh cache")
+	}
+	if _, ok := c2.Stale(k2, s, Query{after: true, afterSeq: 5}); ok {
+		t.Fatal("capped reread continuation cursor hit stale cache")
+	}
+	c2.Store(k2, s, Query{after: true, afterSeq: 5}, Page{
+		items: []proto.Item{persisted(6), persisted(7)}, span: Span{history: "h", fromSeq: ptr(5), toSeq: ptr(7)},
+	})
+	e2 := c2.entries[k2]
+	if e2 == nil || e2.committedToSeq != nil || e2.rereadThrough != nil || len(e2.items) != 7 {
+		t.Fatalf("continued authoritative reread state = %+v", e2)
+	}
+	for _, it := range e2.items {
+		if strings.HasPrefix(it.ID, "proj") {
+			t.Fatalf("continued authoritative reread kept superseded projection %s", it.ID)
+		}
 	}
 }
 

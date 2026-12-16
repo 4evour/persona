@@ -938,15 +938,16 @@ func filterBefore(items []proto.Item, before int) []proto.Item {
 }
 
 func serveAfterLocked(e *entry, q Query) (Page, bool) {
+	n := q.afterSeq
+	if e.committedToSeq != nil && n <= *e.committedToSeq || e.rereadThrough != nil && n == *e.rereadThrough {
+		// A projected-tail reread or its capped continuation must reach the authoritative source so Store can
+		// prune superseded projected items and settle the watermark.
+		return Page{}, false
+	}
 	if !e.atEnd {
 		return Page{}, false
 	}
-	n := q.afterSeq
 	if n < e.coveredFrom || n > e.coveredTo {
-		return Page{}, false
-	}
-	if e.committedToSeq != nil && *e.committedToSeq < e.coveredTo &&
-		(n <= *e.committedToSeq || e.rereadThrough != nil && *e.rereadThrough == n) {
 		return Page{}, false
 	}
 	all := make([]proto.Item, 0, len(e.items))
