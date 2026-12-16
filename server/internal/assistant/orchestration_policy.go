@@ -308,10 +308,6 @@ func (s *Service) noteAutonomySendTurn(machine, session, clientMsgID, text strin
 	}
 }
 
-func (s *Service) clearAutonomyExternalTurn(ctx context.Context, machine, session, clientMsgID string) {
-	s.autonomyEngine().ClearExternalDataTurnForMessage(ctx, s.canonical(machine), session, clientMsgID)
-}
-
 func (s *Service) tryAutonomousTaskPlan(ctx context.Context, machine, session string, outbound bool, step string, p *TaskPlan, eligible bool) bool {
 	return s.autonomyEngine().RecordPlan(ctx, s.store(), s.autonomousCaller(ctx, machine, session), outbound, step, eligible, p.ID, len(p.Tasks), slices.ContainsFunc(p.Tasks, func(t PlanTask) bool { return t.RequestGate != "" }))
 }

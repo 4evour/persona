@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/botcard"
@@ -59,4 +60,45 @@ func (h *Manager) handleMeetingProxyDM(api botport.Client, chatID, messageID, pa
 		h.botNoteIn(ctx, api, chatID, messageID, reply, false)
 	}
 	return true
+}
+
+var meetingProvenanceFallbackMu sync.Mutex
+
+type atomicSettingUpdater interface {
+	UpdateSetting(ctx context.Context, key string, fn func(json.RawMessage) (json.RawMessage, error)) (json.RawMessage, error)
+}
+
+// RecordMeetingMessage persists a Feishu message ID sent by meetingbot that carries meeting-derived
+// text so the lark module recognizes it by message ID on later quotes and forwards (even across
+// restarts or degraded Feishu read-back).
+func (a larkMeetingHost) RecordMeetingMessage(ctx context.Context, msgID, kind, recID, mentionID string) {
+	if a.h == nil || a.h.store == nil || strings.TrimSpace(msgID) == "" {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	now := time.Now().UTC()
+	edit := func(raw json.RawMessage) (json.RawMessage, error) {
+		return botcard.RecordMeetingMessageProvenance(raw, msgID, kind, recID, mentionID, now)
+	}
+	var err error
+	if updater, ok := a.h.store.(atomicSettingUpdater); ok {
+		_, err = updater.UpdateSetting(ctx, botcard.MeetingMessageProvenanceKey, edit)
+	} else {
+		meetingProvenanceFallbackMu.Lock()
+		defer meetingProvenanceFallbackMu.Unlock()
+		var raw json.RawMessage
+		_, err = a.h.store.Setting(ctx, botcard.MeetingMessageProvenanceKey, &raw)
+		if err == nil {
+			var next json.RawMessage
+			next, err = edit(raw)
+			if err == nil {
+				err = a.h.store.PutSetting(ctx, botcard.MeetingMessageProvenanceKey, next)
+			}
+		}
+	}
+	if err != nil {
+		a.h.logf("meetingbot: record meeting message provenance: %v", err)
+	}
 }

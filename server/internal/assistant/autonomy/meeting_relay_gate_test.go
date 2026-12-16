@@ -70,29 +70,51 @@ func TestHumanSendProtectsInTurnToolMarkAndPreviousTurnEndedPreservesFreshViaMar
 	eng := NewEngine().WithClock(func() time.Time { return now })
 
 	// 1. Owner message o1 accepted by SendParams clears old state and records o1 as handled.
-	eng.ClearExternalDataTurnForHumanSend("srv", "c-main", "o1", now)
+	eng.ClearExternalDataTurnForHumanSend("srv", "c-main", "o1", "What is going on?", now)
 	// Model calls meeting_live_state in that turn -> sets in-turn tool mark (no client_msg_id).
 	eng.MarkExternalDataTurn("srv", "c-main", "meeting_live_state", now.Add(time.Second))
 	// Late session.user_spoke for o1 arrives after the tool mark -> must NOT clear it.
-	eng.ClearExternalDataTurnForMessage(context.Background(), "srv", "c-main", "o1")
+	eng.ClearExternalDataTurnForUserSpoke(context.Background(), "srv", "c-main", "o1", "What is going on?")
 	if !eng.HasExternalDataTurn("srv", "c-main", now.Add(2*time.Second)) {
 		t.Fatal("late user_spoke for already-handled owner message o1 cleared in-turn tool mark")
 	}
 	// A genuinely new owner message o2 clears the tool mark normally.
-	eng.ClearExternalDataTurnForMessage(context.Background(), "srv", "c-main", "o2")
+	eng.ClearExternalDataTurnForUserSpoke(context.Background(), "srv", "c-main", "o2", "add y")
 	if eng.HasExternalDataTurn("srv", "c-main", now.Add(3*time.Second)) {
 		t.Fatal("new owner message o2 did not clear in-turn tool mark")
 	}
 
-	// 2. Fresh pre-delivery via mark survives the previous turn's TurnEnded until its own turn starts and ends.
-	eng.MarkExternalDataTurnForMessage("srv", "c-main", "voice-via-1", "external_share_via", now.Add(4*time.Second))
-	eng.ClearExternalDataTurnOnTurnEnded("srv", "c-main")
+	// 1b. Owner message with no client_msg_id is also protected by text digest against its own late user_spoke.
+	eng.ClearExternalDataTurnForHumanSend("srv", "c-main", "", "Check meeting status", now.Add(3*time.Second))
+	eng.MarkExternalDataTurn("srv", "c-main", "meeting_live_state", now.Add(4*time.Second))
+	eng.ClearExternalDataTurnForUserSpoke(context.Background(), "srv", "c-main", "", "Check meeting status")
 	if !eng.HasExternalDataTurn("srv", "c-main", now.Add(5*time.Second)) {
-		t.Fatal("previous turn's TurnEnded cleared fresh pre-delivery via mark before its own turn started")
+		t.Fatal("late id-less user_spoke for same owner message cleared in-turn tool mark")
 	}
-	eng.NoteExternalDataTurnStarted("srv", "c-main")
-	eng.ClearExternalDataTurnOnTurnEnded("srv", "c-main")
+	eng.ClearExternalDataTurnForUserSpoke(context.Background(), "srv", "c-main", "", "Different owner message")
 	if eng.HasExternalDataTurn("srv", "c-main", now.Add(6*time.Second)) {
-		t.Fatal("TurnEnded after NoteExternalDataTurnStarted did not clear via mark")
+		t.Fatal("different id-less owner message did not clear tool mark")
+	}
+
+	// 2. Fresh pre-delivery via mark (with clientMsgID) and meeting_transcript dispatch mark survive
+	// stale TurnEnded events until verified owner input arrives.
+	eng.MarkExternalDataTurnForMessage("srv", "c-main", "voice-via-1", "external_share_via", now.Add(7*time.Second))
+	eng.ClearExternalDataTurnOnTurnEnded("srv", "c-main")
+	if !eng.HasExternalDataTurn("srv", "c-main", now.Add(8*time.Second)) {
+		t.Fatal("stale TurnEnded cleared pre-delivery via mark")
+	}
+	eng.ClearExternalDataTurnForHumanSend("srv", "c-main", "owner-next", "ok", now.Add(9*time.Second))
+	if eng.HasExternalDataTurn("srv", "c-main", now.Add(10*time.Second)) {
+		t.Fatal("verified owner message did not clear via mark")
+	}
+
+	eng.MarkExternalDataTurn("srv", "c-main", "meeting_transcript", now.Add(11*time.Second))
+	eng.ClearExternalDataTurnOnTurnEnded("srv", "c-main")
+	if !eng.HasExternalDataTurn("srv", "c-main", now.Add(12*time.Second)) {
+		t.Fatal("stale TurnEnded cleared meeting_transcript dispatch mark")
+	}
+	eng.ClearExternalDataTurnForUserSpoke(context.Background(), "srv", "c-main", "owner-next-2", "done")
+	if eng.HasExternalDataTurn("srv", "c-main", now.Add(13*time.Second)) {
+		t.Fatal("verified owner user_spoke did not clear meeting_transcript mark")
 	}
 }

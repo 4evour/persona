@@ -2,6 +2,8 @@ package autonomy
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"strings"
 	"time"
 
@@ -33,27 +35,31 @@ type handledHumanMsgKey struct {
 }
 
 type externalDataMark struct {
-	reason      string
-	clientMsgID string
-	started     bool
-	at          time.Time
+	reason                string
+	clientMsgID           string
+	preserveAcrossTurnEnd bool
+	at                    time.Time
 }
 
 // MarkExternalDataTurn taints session on machine as currently processing untrusted external content
 // until a verified owner turn starts, TurnEnded fires, or ExternalDataTurnTTL elapses.
+// Meeting-transcript dispatch marks persist across stale TurnEnded events until verified owner input or TTL.
 func (e *Engine) MarkExternalDataTurn(machine, session, reason string, now time.Time) {
-	e.markExternalDataTurn(machine, session, "", reason, true, now)
+	preserve := strings.TrimSpace(reason) == "meeting_transcript"
+	e.markExternalDataTurn(machine, session, "", reason, preserve, now)
 }
 
 // MarkExternalDataTurnForMessage taints session on machine and associates the mark with clientMsgID
 // (when non-empty) so a concurrent or delayed session.user_spoke event for the same indirect message
-// does not clear the external-data mark. Marks set prior to turn start await NoteExternalDataTurnStarted
-// before TurnEnded may clear them, preventing a previous turn's TurnEnded from dropping a fresh mark.
+// does not clear the external-data mark. Marks associated with a clientMsgID (such as voice via
+// handovers) or meeting_transcript content persist across stale TurnEnded events until verified owner
+// input or ExternalDataTurnTTL.
 func (e *Engine) MarkExternalDataTurnForMessage(machine, session, clientMsgID, reason string, now time.Time) {
-	e.markExternalDataTurn(machine, session, clientMsgID, reason, false, now)
+	preserve := strings.TrimSpace(clientMsgID) != "" || strings.TrimSpace(reason) == "meeting_transcript"
+	e.markExternalDataTurn(machine, session, clientMsgID, reason, preserve, now)
 }
 
-func (e *Engine) markExternalDataTurn(machine, session, clientMsgID, reason string, started bool, now time.Time) {
+func (e *Engine) markExternalDataTurn(machine, session, clientMsgID, reason string, preserveAcrossTurnEnd bool, now time.Time) {
 	if e == nil {
 		return
 	}
@@ -76,46 +82,15 @@ func (e *Engine) markExternalDataTurn(machine, session, clientMsgID, reason stri
 		e.pruneExternalDataTurnsLocked(now)
 	}
 	e.extDataTurns[key] = externalDataMark{
-		reason:      strings.TrimSpace(reason),
-		clientMsgID: strings.TrimSpace(clientMsgID),
-		started:     started,
-		at:          now,
+		reason:                strings.TrimSpace(reason),
+		clientMsgID:           strings.TrimSpace(clientMsgID),
+		preserveAcrossTurnEnd: preserveAcrossTurnEnd,
+		at:                    now,
 	}
 }
 
-// NoteExternalDataTurnStarted marks active external-data-turn marks on session as running so the
-// turn's subsequent TurnEnded can clear them.
-func (e *Engine) NoteExternalDataTurnStarted(machine, session string) {
-	if e == nil {
-		return
-	}
-	session = strings.TrimSpace(session)
-	if session == "" {
-		return
-	}
-	machine = strings.TrimSpace(machine)
-	markStarted := func(k externalDataKey) {
-		if m, ok := e.extDataTurns[k]; ok && !m.started {
-			m.started = true
-			e.extDataTurns[k] = m
-		}
-	}
-	e.mu.Lock()
-	if machine == "" {
-		for k := range e.extDataTurns {
-			if k.session == session {
-				markStarted(k)
-			}
-		}
-	} else {
-		markStarted(externalDataKey{machine: machine, session: session})
-		markStarted(externalDataKey{machine: "", session: session})
-	}
-	e.mu.Unlock()
-}
-
-// ClearExternalDataTurnOnTurnEnded clears external-data-turn marks on session whose turn has started,
-// preserving fresh pre-delivery marks whose own turn has not started yet.
+// ClearExternalDataTurnOnTurnEnded clears external-data-turn marks on session unless the mark must
+// persist across stale TurnEnded events until verified owner input or ExternalDataTurnTTL.
 func (e *Engine) ClearExternalDataTurnOnTurnEnded(machine, session string) {
 	if e == nil {
 		return
@@ -125,8 +100,8 @@ func (e *Engine) ClearExternalDataTurnOnTurnEnded(machine, session string) {
 		return
 	}
 	machine = strings.TrimSpace(machine)
-	clearIfStarted := func(k externalDataKey) {
-		if m, ok := e.extDataTurns[k]; ok && m.started {
+	clearIfAllowed := func(k externalDataKey) {
+		if m, ok := e.extDataTurns[k]; ok && !m.preserveAcrossTurnEnd {
 			delete(e.extDataTurns, k)
 		}
 	}
@@ -134,12 +109,12 @@ func (e *Engine) ClearExternalDataTurnOnTurnEnded(machine, session string) {
 	if machine == "" {
 		for k := range e.extDataTurns {
 			if k.session == session {
-				clearIfStarted(k)
+				clearIfAllowed(k)
 			}
 		}
 	} else {
-		clearIfStarted(externalDataKey{machine: machine, session: session})
-		clearIfStarted(externalDataKey{machine: "", session: session})
+		clearIfAllowed(externalDataKey{machine: machine, session: session})
+		clearIfAllowed(externalDataKey{machine: "", session: session})
 	}
 	e.mu.Unlock()
 }
@@ -149,10 +124,22 @@ func (e *Engine) ClearExternalDataTurn(machine, session string) {
 	e.ClearExternalDataTurnForMessage(context.Background(), machine, session, "")
 }
 
+func handledHumanToken(clientMsgID, text string) string {
+	if id := strings.TrimSpace(clientMsgID); id != "" {
+		return "id:" + id
+	}
+	if clean := strings.TrimSpace(text); clean != "" {
+		sum := sha256.Sum256([]byte(clean))
+		return "text:" + hex.EncodeToString(sum[:16])
+	}
+	return ""
+}
+
 // ClearExternalDataTurnForHumanSend clears any active external-data-turn taint mark on session when
-// a verified owner message is accepted by SendParams, and records clientMsgID so a delayed
-// session.user_spoke for that same message cannot clear a tool-result mark set later in the turn.
-func (e *Engine) ClearExternalDataTurnForHumanSend(machine, session, clientMsgID string, now time.Time) {
+// a verified owner message is accepted by SendParams, and records clientMsgID (or a text digest when
+// no client_msg_id was provided) so a delayed session.user_spoke for that same message cannot clear
+// an in-turn tool mark set later in the turn.
+func (e *Engine) ClearExternalDataTurnForHumanSend(machine, session, clientMsgID, text string, now time.Time) {
 	if e == nil {
 		return
 	}
@@ -166,7 +153,7 @@ func (e *Engine) ClearExternalDataTurnForHumanSend(machine, session, clientMsgID
 		now = now.UTC()
 	}
 	machine = strings.TrimSpace(machine)
-	clientMsgID = strings.TrimSpace(clientMsgID)
+	token := handledHumanToken(clientMsgID, text)
 	e.mu.Lock()
 	if machine == "" {
 		for k := range e.extDataTurns {
@@ -178,11 +165,11 @@ func (e *Engine) ClearExternalDataTurnForHumanSend(machine, session, clientMsgID
 		delete(e.extDataTurns, externalDataKey{machine: machine, session: session})
 		delete(e.extDataTurns, externalDataKey{machine: "", session: session})
 	}
-	if clientMsgID != "" {
+	if token != "" {
 		if e.handledHumanMsgs == nil {
 			e.handledHumanMsgs = map[handledHumanMsgKey]time.Time{}
 		}
-		hk := handledHumanMsgKey{machine: machine, session: session, clientMsgID: clientMsgID}
+		hk := handledHumanMsgKey{machine: machine, session: session, clientMsgID: token}
 		if _, exists := e.handledHumanMsgs[hk]; !exists && len(e.handledHumanMsgs) >= maxExternalDataMarks {
 			e.pruneHandledHumanMsgsLocked(now)
 		}
@@ -203,6 +190,13 @@ func MarkIndirectCtx(ctx context.Context, indirect bool) context.Context {
 // marks an indirect event, clientMsgID was already handled by SendParams, or the active mark was
 // recorded for the same non-empty clientMsgID.
 func (e *Engine) ClearExternalDataTurnForMessage(ctx context.Context, machine, session, clientMsgID string) {
+	e.ClearExternalDataTurnForUserSpoke(ctx, machine, session, clientMsgID, "")
+}
+
+// ClearExternalDataTurnForUserSpoke clears active external-data-turn taint marks on session unless ctx
+// marks an indirect/non-person event, the message (by clientMsgID or id-less text digest) was already
+// handled by SendParams, or the active mark was recorded for the same non-empty clientMsgID.
+func (e *Engine) ClearExternalDataTurnForUserSpoke(ctx context.Context, machine, session, clientMsgID, text string) {
 	if e == nil || IsExternalDataTurnContext(ctx) {
 		return
 	}
@@ -212,10 +206,12 @@ func (e *Engine) ClearExternalDataTurnForMessage(ctx context.Context, machine, s
 	}
 	machine = strings.TrimSpace(machine)
 	clientMsgID = strings.TrimSpace(clientMsgID)
+	token := handledHumanToken(clientMsgID, text)
+	consume := clientMsgID == "" && token != ""
 	now := e.nowUTC()
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if clientMsgID != "" && e.isHandledHumanMsgLocked(machine, session, clientMsgID, now) {
+	if token != "" && e.isHandledHumanMsgLocked(machine, session, token, consume, now) {
 		return
 	}
 	clearIfAllowed := func(k externalDataKey) {
@@ -238,7 +234,7 @@ func (e *Engine) ClearExternalDataTurnForMessage(ctx context.Context, machine, s
 	}
 }
 
-func (e *Engine) isHandledHumanMsgLocked(machine, session, clientMsgID string, now time.Time) bool {
+func (e *Engine) isHandledHumanMsgLocked(machine, session, token string, consume bool, now time.Time) bool {
 	if len(e.handledHumanMsgs) == 0 {
 		return false
 	}
@@ -251,21 +247,27 @@ func (e *Engine) isHandledHumanMsgLocked(machine, session, clientMsgID string, n
 			delete(e.handledHumanMsgs, k)
 			return false
 		}
+		if consume {
+			delete(e.handledHumanMsgs, k)
+		}
 		return true
 	}
 	if machine != "" {
-		if check(handledHumanMsgKey{machine: machine, session: session, clientMsgID: clientMsgID}) {
+		if check(handledHumanMsgKey{machine: machine, session: session, clientMsgID: token}) {
 			return true
 		}
-		return check(handledHumanMsgKey{machine: "", session: session, clientMsgID: clientMsgID})
+		return check(handledHumanMsgKey{machine: "", session: session, clientMsgID: token})
 	}
 	for k, at := range e.handledHumanMsgs {
-		if k.session != session || k.clientMsgID != clientMsgID {
+		if k.session != session || k.clientMsgID != token {
 			continue
 		}
 		if now.Sub(at) > ExternalDataTurnTTL {
 			delete(e.handledHumanMsgs, k)
 			continue
+		}
+		if consume {
+			delete(e.handledHumanMsgs, k)
 		}
 		return true
 	}

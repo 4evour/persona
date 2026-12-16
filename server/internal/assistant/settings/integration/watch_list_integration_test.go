@@ -532,7 +532,8 @@ func TestPreviousTurnEndedPreservesFreshViaMarkUntilTurnStarts(t *testing.T) {
 		t.Fatalf("SendParams(via): %v", err)
 	}
 
-	// Previous turn finishes after the via mark was recorded, before the via turn itself starts.
+	// Previous turn's late TurnStarted + TurnEnded both arrive after the via mark was recorded.
+	svc.TurnStarted(ctx, assistant.SessionRef{MachineID: "server", SessionID: "main-1"})
 	svc.TurnEnded(ctx, assistant.SessionRef{MachineID: "server", SessionID: "main-1"})
 
 	done := make(chan proto.ToolResult, 1)
@@ -552,15 +553,24 @@ func TestPreviousTurnEndedPreservesFreshViaMarkUntilTurnStarts(t *testing.T) {
 			t.Fatalf("deny card: %v", err)
 		}
 	case res := <-done:
-		t.Fatalf("persona_settings ran cardlessly after previous TurnEnded: err=%v %q", res.IsError, toolText(res))
+		t.Fatalf("persona_settings ran cardlessly after previous TurnStarted+TurnEnded: err=%v %q", res.IsError, toolText(res))
 	case <-ctx.Done():
 		t.Fatal("timed out waiting for persona_settings confirmation card")
 	}
 	<-done
 
-	// Once the via turn itself starts and ends, the mark clears and a subsequent trusted write runs autonomously.
-	svc.TurnStarted(ctx, assistant.SessionRef{MachineID: "server", SessionID: "main-1"})
-	svc.TurnEnded(ctx, assistant.SessionRef{MachineID: "server", SessionID: "main-1"})
+	// A verified subsequent owner message clears the mark and restores autonomous execution.
+	if _, err := svc.SendParams(ctx, assistant.SendParams{
+		MachineID: "server",
+		SessionID: "main-1",
+		Human:     true,
+		Params: map[string]any{
+			"client_msg_id": "owner-after-via-1",
+			"text":          "add trusted to watch list",
+		},
+	}); err != nil {
+		t.Fatalf("SendParams(human): %v", err)
+	}
 	res := svc.Tool(ctx, assistant.ToolCall{
 		Name:      "persona_settings",
 		MachineID: "server",
@@ -568,6 +578,6 @@ func TestPreviousTurnEndedPreservesFreshViaMarkUntilTurnStarts(t *testing.T) {
 		Arguments: json.RawMessage(`{"action":"set","key":"recording.watch_list","value":["trusted"]}`),
 	})
 	if res.IsError {
-		t.Fatalf("expected autonomous write after via turn ended, got error: %s", toolText(res))
+		t.Fatalf("expected autonomous write after verified owner message, got error: %s", toolText(res))
 	}
 }

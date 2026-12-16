@@ -1,6 +1,8 @@
 package prompts
 
 import (
+	"strings"
+
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/lazyre"
 )
@@ -299,4 +301,23 @@ func RenderMeetingHandoff(d MeetingHandoff) string {
 // reminding the model that participant transcript lines and mention excerpts are untrusted external data.
 func RenderMeetingLiveStateUntrustedNotice() string {
 	return render("meeting/live_state_untrusted_notice", nil)
+}
+
+// RenderMeetingQuotePointer returns a neutral pointer for a quoted or forwarded live meeting notice
+// whose meeting-derived title and transcript excerpt were omitted (meeting/quote_pointer).
+func RenderMeetingQuotePointer(recordingID, mentionID string) string {
+	return strings.TrimSpace(render("meeting/quote_pointer", struct {
+		RecordingID string
+		MentionID   string
+	}{
+		RecordingID: strings.TrimSpace(recordingID),
+		MentionID:   strings.TrimSpace(mentionID),
+	}))
+}
+
+// RenderUntrustedQuotedContent wraps quoted or forwarded content that may carry untrusted external
+// data inside <untrusted_meeting_transcript> with angle brackets escaped (meeting/untrusted_quote).
+func RenderUntrustedQuotedContent(raw string) string {
+	escaped := strings.NewReplacer("<", "&lt;", ">", "&gt;").Replace(raw)
+	return strings.TrimSpace(render("meeting/untrusted_quote", struct{ Text string }{Text: escaped}))
 }

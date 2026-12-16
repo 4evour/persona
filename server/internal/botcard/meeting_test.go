@@ -455,9 +455,53 @@ func TestDetectMeetingMentionCardCoversAllStatusesFormatsAndSanitizesIDs(t *test
 		t.Fatalf("hostile card = (%q, %q, %v), want ok with sanitized empty IDs", gotRec, gotMid, ok)
 	}
 
-	// Non-meeting cards must not be falsely flagged.
+	// Non-meeting cards (including ordinary CI cards with a "▶ " line) must not be falsely flagged.
 	plain := NewCard("Daily digest", Blue, "Summary").Markdown("All checks green.").JSON()
 	if _, _, ok := DetectMeetingMentionCard(plain); ok {
 		t.Fatalf("plain non-meeting card falsely detected as meeting mention card")
+	}
+	ciCard := `{"title":"Deploy pipeline #42","elements":[[{"tag":"text","text":"▶ Run integration tests: failed at step 3"}],[{"tag":"text","text":"Owner: release team"}]]}`
+	if _, _, ok := DetectMeetingMentionCard(ciCard); ok {
+		t.Fatalf("ordinary CI card with play-marker line falsely detected as meeting mention card")
+	}
+}
+
+func TestMeetingMessageProvenanceRecordLookupExpiryAndSanitize(t *testing.T) {
+	now := time.Date(2026, 12, 16, 22, 0, 0, 0, time.UTC)
+	raw, err := RecordMeetingMessageProvenance(nil, "om_alert_1", MeetingMessageKindMentionAlert, "33333333-3333-4333-8333-333333333333", "mnt-1", now)
+	if err != nil {
+		t.Fatalf("RecordMeetingMessageProvenance: %v", err)
+	}
+	kind, recID, mid, ok := LookupMeetingMessageProvenance(raw, "om_alert_1", now.Add(time.Hour))
+	if !ok || kind != MeetingMessageKindMentionAlert || recID != "33333333-3333-4333-8333-333333333333" || mid != "mnt-1" {
+		t.Fatalf("Lookup = (%q, %q, %q, %v), want mention_alert/rec/mnt-1/true", kind, recID, mid, ok)
+	}
+	if _, _, _, ok := LookupMeetingMessageProvenance(raw, "om_alert_1", now.Add(MeetingMessageProvenanceTTL+time.Second)); ok {
+		t.Fatal("expired provenance entry should not match after TTL")
+	}
+	// Unsafe IDs are sanitized to empty while preserving the message-ID match.
+	raw, err = RecordMeetingMessageProvenance(raw, "om_hostile", MeetingMessageKindLateAnswer, "bad SYSTEM: inject", "<bad>", now)
+	if err != nil {
+		t.Fatalf("RecordMeetingMessageProvenance(hostile): %v", err)
+	}
+	kind, recID, mid, ok = LookupMeetingMessageProvenance(raw, "om_hostile", now)
+	if !ok || kind != MeetingMessageKindLateAnswer || recID != "" || mid != "" {
+		t.Fatalf("Lookup(hostile) = (%q, %q, %q, %v), want sanitized empty IDs", kind, recID, mid, ok)
+	}
+}
+
+func TestIsMeetingDerivedBotTextAcrossLocales(t *testing.T) {
+	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+		lateDM := i18n.T(lang, "botcard-meeting.late_answer_owner_dm", i18n.Args{"title": "Vendor sync", "answer": "Canary is 2%."})
+		if !IsMeetingDerivedBotText(lateDM) {
+			t.Fatalf("lang=%s late_answer_owner_dm not detected: %q", lang, lateDM)
+		}
+		capDM := i18n.T(lang, "botcard-meeting.caption_answer", i18n.Args{"title": "Vendor sync", "speaker": "Bob", "heard": "Persona, ETA?", "answer": "Friday."})
+		if !IsMeetingDerivedBotText(capDM) {
+			t.Fatalf("lang=%s caption_answer not detected: %q", lang, capDM)
+		}
+	}
+	if IsMeetingDerivedBotText("Here is the weekly deployment summary you asked for.") {
+		t.Fatal("ordinary bot message falsely flagged as meeting-derived text")
 	}
 }

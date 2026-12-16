@@ -329,10 +329,12 @@ func (sess *session) sendOwnerGrantCard(ctx context.Context, recordingID, link s
 		Note(i18n.T(lang, "botcard-meeting.owner_grant_note"))
 	sendCtx, cancel := context.WithTimeout(ctx, cardCallTimeout)
 	defer cancel()
-	if _, _, err := sess.client.SendUser(sendCtx, ownerOpenID, botcard.TypeInteractive, card.JSON(), ownerGrantUUID(recordingID)); err != nil {
+	msgID, _, err := sess.client.SendUser(sendCtx, ownerOpenID, botcard.TypeInteractive, card.JSON(), ownerGrantUUID(recordingID))
+	if err != nil {
 		sess.svc.logf("meetingbot: sending the owner's authorization card failed recording=%s: %s", recordingID, errCategory(err))
 		return
 	}
+	sess.svc.recordMeetingMessage(sendCtx, msgID, botcard.MeetingMessageKindOwnerGrant, recordingID, "")
 	sess.svc.logf("meetingbot: asked the owner to authorize realtime audio recording=%s", recordingID)
 }
 

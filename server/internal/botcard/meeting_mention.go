@@ -186,7 +186,7 @@ func DetectMeetingMentionCard(content string) (recordingID, mentionID string, ok
 	// Feishu's message read-back API flattens interactive cards into {"title","elements":[[...]]},
 	// stripping Card 2.0 callback values and header tags. Detect mention cards from rendered markers.
 	rendered := cardText(content, nil)
-	if matchesFlattenedMeetingMentionCard(rendered) {
+	if matchesFlattenedMeetingMentionCard(rendered, recordingID != "") {
 		return recordingID, mentionID, true
 	}
 	return "", "", false
@@ -226,19 +226,38 @@ func recordingIDFromCardURL(raw string) string {
 
 func meetingMentionCardTags() map[string]bool {
 	tags := map[string]bool{}
+	add := func(label string) {
+		if label = strings.TrimSpace(label); label != "" {
+			tags[label] = true
+			// Card.Tag clips tag labels at 12 runes (botcard/card_kit.go).
+			tags[clipRunes(label, 12)] = true
+		}
+	}
 	for _, l := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
-		tags[i18n.T(l, "botcard-meeting.mention_tag")] = true
-		tags[i18n.T(l, "botcard-meeting.mention_question_tag")] = true
-		tags[i18n.T(l, "botcard-meeting.mention_status_keep")] = true
-		tags[i18n.T(l, "botcard-meeting.mention_status_relayed")] = true
-		tags[i18n.T(l, "botcard-meeting.mention_status_joining")] = true
+		add(i18n.T(l, "botcard-meeting.mention_tag"))
+		add(i18n.T(l, "botcard-meeting.mention_question_tag"))
+		add(i18n.T(l, "botcard-meeting.mention_status_keep"))
+		add(i18n.T(l, "botcard-meeting.mention_status_relayed"))
+		add(i18n.T(l, "botcard-meeting.mention_status_joining"))
 	}
 	return tags
 }
 
-func matchesFlattenedMeetingMentionCard(rendered string) bool {
+func matchesFlattenedMeetingMentionCard(rendered string, hasRecordingURL bool) bool {
 	if rendered == "" {
 		return false
+	}
+	hasPlayLine := false
+	for _, line := range strings.Split(rendered, "\n") {
+		trimmed := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), cardLabel))
+		trimmed = strings.TrimLeft(trimmed, "*")
+		if strings.HasPrefix(trimmed, "▶ ") {
+			hasPlayLine = true
+			break
+		}
+	}
+	if hasPlayLine && hasRecordingURL {
+		return true
 	}
 	for _, l := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
 		if hint := i18n.T(l, "botcard-meeting.mention_reply_hint"); hint != "" && strings.Contains(rendered, hint) {
@@ -263,13 +282,90 @@ func matchesFlattenedMeetingMentionCard(rendered string) bool {
 				return true
 			}
 		}
+		if hasPlayLine {
+			subPrefix := strings.TrimSpace(i18n.T(l, "botcard-meeting.mention_matched_subtitle", i18n.Args{"matched": ""}))
+			if subPrefix != "" && strings.Contains(rendered, subPrefix) {
+				return true
+			}
+			// Match localized "{speaker} mentioned {matched}" subtitle alongside a mention trigger line.
+			spkSub := i18n.T(l, "botcard-meeting.mention_matched_speaker_subtitle", i18n.Args{"speaker": "\x00S\x00", "matched": "\x00M\x00"})
+			if _, afterS, okS := strings.Cut(spkSub, "\x00S\x00"); okS {
+				if mid, tail, okM := strings.Cut(afterS, "\x00M\x00"); okM {
+					if mid != "" && strings.Contains(rendered, mid) && (tail == "" || strings.Contains(rendered, tail)) {
+						return true
+					}
+				}
+			}
+		}
 	}
-	for _, line := range strings.Split(rendered, "\n") {
-		trimmed := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), cardLabel))
-		trimmed = strings.TrimLeft(trimmed, "*")
-		if strings.HasPrefix(trimmed, "▶ ") {
+	return false
+}
+
+// IsMeetingDerivedBotText reports whether a plain text message authored by the bot matches a
+// meeting-derived owner DM template (late_answer_owner_dm or caption_answer) in any supported locale.
+func IsMeetingDerivedBotText(text string) bool {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return false
+	}
+	for _, l := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+		if matchesTemplate2(text, i18n.T(l, "botcard-meeting.late_answer_owner_dm", i18n.Args{"title": "\x00A\x00", "answer": "\x00B\x00"})) {
+			return true
+		}
+		if matchesTemplate4(text, i18n.T(l, "botcard-meeting.caption_answer", i18n.Args{"title": "\x00A\x00", "speaker": "\x00B\x00", "heard": "\x00C\x00", "answer": "\x00D\x00"})) {
 			return true
 		}
 	}
 	return false
+}
+
+func matchesTemplate2(text, tmpl string) bool {
+	p0, rest, ok := strings.Cut(tmpl, "\x00A\x00")
+	if !ok {
+		return false
+	}
+	p1, p2, ok := strings.Cut(rest, "\x00B\x00")
+	if !ok || p1 == "" {
+		return false
+	}
+	if !strings.HasPrefix(text, p0) {
+		return false
+	}
+	rem := text[len(p0):]
+	idx := strings.Index(rem, p1)
+	if idx < 0 {
+		return false
+	}
+	return p2 == "" || strings.HasSuffix(rem[idx+len(p1):], p2)
+}
+
+func matchesTemplate4(text, tmpl string) bool {
+	p0, r1, ok := strings.Cut(tmpl, "\x00A\x00")
+	if !ok {
+		return false
+	}
+	p1, r2, ok := strings.Cut(r1, "\x00B\x00")
+	if !ok {
+		return false
+	}
+	p2, r3, ok := strings.Cut(r2, "\x00C\x00")
+	if !ok {
+		return false
+	}
+	p3, p4, ok := strings.Cut(r3, "\x00D\x00")
+	if !ok || p2 == "" || p3 == "" {
+		return false
+	}
+	if !strings.HasPrefix(text, p0) {
+		return false
+	}
+	rem := text[len(p0):]
+	for _, lit := range []string{p1, p2, p3} {
+		idx := strings.Index(rem, lit)
+		if idx < 0 {
+			return false
+		}
+		rem = rem[idx+len(lit):]
+	}
+	return p4 == "" || strings.HasSuffix(rem, p4)
 }

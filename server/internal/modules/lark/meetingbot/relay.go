@@ -43,6 +43,21 @@ type ownerAliasHost interface {
 	OwnerAliases(ctx context.Context) (ownerName string, aliases []string)
 }
 
+// meetingProvenanceHost is optionally implemented by MeetingHost to persist message IDs of bot messages
+// carrying meeting-derived text so quotes and forwards recognize them by ID across restarts.
+type meetingProvenanceHost interface {
+	RecordMeetingMessage(ctx context.Context, msgID, kind, recID, mentionID string)
+}
+
+func (s *Service) recordMeetingMessage(ctx context.Context, msgID, kind, recID, mentionID string) {
+	if s == nil || s.host == nil || strings.TrimSpace(msgID) == "" {
+		return
+	}
+	if ph, ok := s.host.(meetingProvenanceHost); ok {
+		ph.RecordMeetingMessage(ctx, msgID, kind, recID, mentionID)
+	}
+}
+
 // mentionActionSyncer is optionally implemented by recordingwire.Capture (recording capturePort) so Feishu
 // card/DM mention actions keep the recording module's live mention state in sync.
 type mentionActionSyncer interface {
@@ -568,6 +583,7 @@ func (s *Service) OnMentionAlert(ctx context.Context, mention recordingwire.Live
 		s.logf("meetingbot: mention card send failed recording=%s mention=%s: %s", mention.RecordingID, mention.ID, errCategory(err))
 		return
 	}
+	s.recordMeetingMessage(sendCtx, msgID, botcard.MeetingMessageKindMentionAlert, string(mention.RecordingID), string(mention.ID))
 	s.mu.Lock()
 	if s.mentionCardsByMsg == nil {
 		s.mentionCardsByMsg = map[string]*mentionCardRecord{}
@@ -1075,9 +1091,11 @@ func (sess *session) handleDeferredVoiceAnswer(ctx context.Context, answer strin
 	baseCtx, _ := sess.svc.relayBaseCtx()
 	sendCtx, cancel := context.WithTimeout(baseCtx, cardCallTimeout)
 	defer cancel()
-	if _, _, err := sess.client.SendUser(sendCtx, ownerOpenID, botcard.TypeText, botcard.TextContent(dmMsg), uuid); err != nil {
+	msgID, _, err := sess.client.SendUser(sendCtx, ownerOpenID, botcard.TypeText, botcard.TextContent(dmMsg), uuid)
+	if err != nil {
 		sess.svc.logf("meetingbot: late answer owner DM failed recording=%s: %s", recID, errCategory(err))
 		return
 	}
+	sess.svc.recordMeetingMessage(sendCtx, msgID, botcard.MeetingMessageKindLateAnswer, recID, "")
 	sess.svc.logf("meetingbot: late answer sent to owner DM recording=%s", recID)
 }

@@ -300,10 +300,12 @@ func (sess *session) askCaption(ctx context.Context, asker captionAsker, recordi
 	msg := i18n.T(lang, "botcard-meeting.caption_answer", i18n.Args{"title": title, "speaker": speaker, "heard": c.text, "answer": answer})
 	sendCtx, cancelSend := context.WithTimeout(ctx, cardCallTimeout)
 	defer cancelSend()
-	if _, _, err := sess.client.SendUser(sendCtx, ownerOpenID, botcard.TypeText, botcard.TextContent(msg), "cap-"+captionAskID(recordingID, c.key)[:32]); err != nil {
+	msgID, _, err := sess.client.SendUser(sendCtx, ownerOpenID, botcard.TypeText, botcard.TextContent(msg), "cap-"+captionAskID(recordingID, c.key)[:32])
+	if err != nil {
 		sess.svc.logf("meetingbot: sending a caption answer failed recording=%s: %s", recordingID, errCategory(err))
 		return
 	}
+	sess.svc.recordMeetingMessage(sendCtx, msgID, botcard.MeetingMessageKindCaptionAnswer, recordingID, "")
 	sess.svc.logf("meetingbot: answered a caption question recording=%s", recordingID)
 }
 

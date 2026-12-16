@@ -99,3 +99,24 @@ func TestMeetingProxyOnlyOwnerReachesRelayAndCardActions(t *testing.T) {
 		t.Fatalf("owner card press did not reach relay: %q", svc.cards)
 	}
 }
+
+func TestMeetingMessageProvenancePersistsInStore(t *testing.T) {
+	w := newBotWorld(t)
+	host := larkMeetingHost{h: w.h}
+	host.RecordMeetingMessage(w.ctx, "om_alert_persisted", botcard.MeetingMessageKindMentionAlert, "33333333-3333-4333-8333-333333333333", "mnt-persist")
+	host.RecordMeetingMessage(w.ctx, "om_late_persisted", botcard.MeetingMessageKindLateAnswer, "33333333-3333-4333-8333-333333333333", "")
+
+	var raw json.RawMessage
+	ok, err := w.st.Setting(w.ctx, botcard.MeetingMessageProvenanceKey, &raw)
+	if err != nil || !ok {
+		t.Fatalf("Setting(%s) = (ok=%v, err=%v)", botcard.MeetingMessageProvenanceKey, ok, err)
+	}
+	kind, recID, mid, found := botcard.LookupMeetingMessageProvenance(raw, "om_alert_persisted", time.Now().UTC())
+	if !found || kind != botcard.MeetingMessageKindMentionAlert || recID != "33333333-3333-4333-8333-333333333333" || mid != "mnt-persist" {
+		t.Fatalf("Lookup(om_alert_persisted) = (%q, %q, %q, %v)", kind, recID, mid, found)
+	}
+	kind, recID, mid, found = botcard.LookupMeetingMessageProvenance(raw, "om_late_persisted", time.Now().UTC())
+	if !found || kind != botcard.MeetingMessageKindLateAnswer || recID != "33333333-3333-4333-8333-333333333333" || mid != "" {
+		t.Fatalf("Lookup(om_late_persisted) = (%q, %q, %q, %v)", kind, recID, mid, found)
+	}
+}

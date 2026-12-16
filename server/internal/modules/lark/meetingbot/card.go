@@ -232,6 +232,7 @@ func (s *Service) deliverCardLocked(
 	rec.lastJSON = rawJSON
 
 	if created {
+		s.recordMeetingMessage(callCtx, rec.messageID, botcard.MeetingMessageKindLiveCard, recordingID, "")
 		if sess != nil {
 			sess.mu.Lock()
 			sess.cardMessageID = rec.messageID
