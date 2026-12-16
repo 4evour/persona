@@ -823,7 +823,7 @@ func TestBoundToTheMainConversation(t *testing.T) {
 	}
 	instructions := up.next("session.start")["session"].(map[string]any)["instructions"].(string)
 	for _, want := range []string{"Persona 主对话：在 hub 机器上运行的完整助手", "用户：明天有什么会", "（主对话用了 Bash）",
-		"主对话：明天下午三点有个评审会。", "- 提问：用哪个数据库？", "各台电脑上的 Agent：\n- web-api · 工作中"} {
+		"主对话：明天下午三点有个评审会。", "- 提问：用哪个数据库？", "各台电脑上的 Agent：\n- 工作站 · web-api · 工作中"} {
 		if !strings.Contains(instructions, want) {
 			t.Errorf("instructions lack %q: %s", want, instructions)
 		}

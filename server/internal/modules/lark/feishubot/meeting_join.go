@@ -132,6 +132,14 @@ func (c *Client) CalendarMeetingsAsUser(ctx context.Context, userToken, calendar
 				VCType     string `json:"vc_type"`
 				MeetingURL string `json:"meeting_url"`
 			} `json:"vchat"`
+			Location struct {
+				Name    string `json:"name"`
+				Address string `json:"address"`
+			} `json:"location"`
+			Attendees []struct {
+				Category    string `json:"type"`
+				DisplayName string `json:"display_name"`
+			} `json:"attendees"`
 		} `json:"items"`
 	}
 	if err := c.callAsUser(ctx, userToken, "calendar view", http.MethodGet, path, nil, &out); err != nil {
@@ -145,6 +153,15 @@ func (c *Client) CalendarMeetingsAsUser(ctx context.Context, userToken, calendar
 			continue
 		}
 		organizer := strings.TrimSpace(it.OrganizerCalendarID)
+		var attendees []string
+		for _, a := range it.Attendees {
+			if strings.EqualFold(strings.TrimSpace(a.Category), "resource") {
+				continue
+			}
+			if name := strings.TrimSpace(a.DisplayName); name != "" {
+				attendees = append(attendees, name)
+			}
+		}
 		meetings = append(meetings, larkmeetingwire.CalendarMeeting{
 			Event:         larkmeetingwire.LarkCalendarEventID(strings.TrimSpace(it.EventID)),
 			Title:         strings.TrimSpace(it.Summary),
@@ -155,9 +172,48 @@ func (c *Client) CalendarMeetingsAsUser(ctx context.Context, userToken, calendar
 			OwnOrganized:  organizer != "" && organizer == calendarID,
 			OrganizerName: strings.TrimSpace(it.EventOrganizer.DisplayName),
 			Private:       strings.EqualFold(strings.TrimSpace(it.Visibility), "private"),
+			Location:      firstNonEmptyString(it.Location.Name, it.Location.Address),
+			Attendees:     attendees,
 		})
 	}
 	return meetings, nil
+}
+
+// CalendarEventAttendeesAsUser lists non-resource attendee display names for one calendar event
+// (GET /open-apis/calendar/v4/calendars/:calendar_id/events/:event_id/attendees). Best-effort: callers
+// degrade gracefully when attendee scopes are unavailable.
+func (c *Client) CalendarEventAttendeesAsUser(ctx context.Context, userToken, calendarID, eventID string) ([]string, error) {
+	calendarID, eventID = strings.TrimSpace(calendarID), strings.TrimSpace(eventID)
+	if calendarID == "" || eventID == "" {
+		return nil, nil
+	}
+	path := "/open-apis/calendar/v4/calendars/" + url.PathEscape(calendarID) + "/events/" + url.PathEscape(eventID) + "/attendees?user_id_type=open_id&page_size=20"
+	var out struct {
+		Items []struct {
+			Category    string `json:"type"`
+			DisplayName string `json:"display_name"`
+		} `json:"items"`
+	}
+	if err := c.callAsUser(ctx, userToken, "calendar attendees", http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(out.Items))
+	seen := make(map[string]struct{}, len(out.Items))
+	for _, it := range out.Items {
+		if strings.EqualFold(strings.TrimSpace(it.Category), "resource") {
+			continue
+		}
+		name := strings.TrimSpace(it.DisplayName)
+		if name == "" {
+			continue
+		}
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		names = append(names, name)
+	}
+	return names, nil
 }
 
 // callAsUser is call with a user's access token handed in as it is (never refreshed here: the caller asks its grant for

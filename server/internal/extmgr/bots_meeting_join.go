@@ -122,9 +122,25 @@ func (h *Manager) getLarkMeetingJoin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, out)
 }
 
+// larkCalendarReadCaller allows the owner's own signed-in apps as well as the hub-local owner credential
+// (used by the built-in voice extension) to read upcoming calendar events (read-only).
+func larkCalendarReadCaller(w http.ResponseWriter, r *http.Request) bool {
+	p := principalOf(r.Context())
+	if (byOwnDevice(r.Context()) || (p.Owner && p.Role == roleFull && !p.Paired)) && p.Extension == "" {
+		return true
+	}
+	writeErrCode(w, http.StatusForbidden, codeLarkMeetingJoinForbidden, i18n.Err("hub-meeting_join.forbidden"))
+	return false
+}
+
 // getLarkMeetingsUpcoming is GET /api/v1/meetings/lark/upcoming.
 func (h *Manager) getLarkMeetingsUpcoming(w http.ResponseWriter, r *http.Request) {
-	if !larkMeetingCaller(w, r) {
+	includeAll := r.URL.Query().Get("include_all") == "1"
+	if includeAll {
+		if !larkCalendarReadCaller(w, r) {
+			return
+		}
+	} else if !larkMeetingCaller(w, r) {
 		return
 	}
 	if !h.larkMeetingJoinOn() {
@@ -133,6 +149,18 @@ func (h *Manager) getLarkMeetingsUpcoming(w http.ResponseWriter, r *http.Request
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), larkMeetingJoinRequestTimeout)
 	defer cancel()
+	if includeAll {
+		out, err := h.larkMeeting().UpcomingAll(ctx)
+		if err != nil {
+			if !errors.Is(err, larkmeetingwire.ErrJoinOff) {
+				h.logf("meetings: reading the owner's Feishu calendar: %v", err)
+			}
+			writeLarkMeetingJoinErr(w, err)
+			return
+		}
+		writeJSON(w, out)
+		return
+	}
 	out, err := h.larkMeeting().Upcoming(ctx)
 	if err != nil {
 		if !errors.Is(err, larkmeetingwire.ErrJoinOff) {

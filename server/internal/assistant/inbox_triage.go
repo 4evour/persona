@@ -524,8 +524,18 @@ func (s *Service) draftReplyVersionMode(ctx context.Context, id, instruction str
 	defer cancel()
 	// A draft that repeats a sentence an extension marked never to quote (what it keeps about people: evaluations,
 	// guesses) is written again once, told so; if that one repeats one too, there is no draft (extension_context.go).
+	publish, fallbackText := inboxcontext.DraftPublish(ctx)
 	for {
-		text, err := s.inboxModelComplete(cctx, purposeDraft, prompts.RenderInboxDraft(d), input, 4096)
+		var text string
+		var err error
+		if publish && trimmedInstruction == "" && fallbackText != "" && !d.Rewrite {
+			text = fallbackText
+		} else {
+			text, err = s.inboxModelComplete(cctx, purposeDraft, prompts.RenderInboxDraft(d), input, 4096)
+			if err != nil && publish && fallbackText != "" && modelUnconfigured(err) {
+				text, err = fallbackText, nil
+			}
+		}
 		if err != nil {
 			return "", err
 		}
@@ -640,7 +650,8 @@ func (s *Service) finishOnDemandDraft(ctx context.Context, id, text string, auth
 		return "", errCannotReply
 	}
 	applies := replyPolicyItemApplies(cfg.ReplyPolicy, it)
-	if !applies && !authorization.applied {
+	publish, _ := inboxcontext.DraftPublish(ctx)
+	if !applies && !authorization.applied && !publish {
 		// A legacy transient draft took no authorization snapshot. Unrelated triage/read updates during generation must
 		// not turn the old, policy-disabled endpoint into a stale-suggestion failure.
 		it.HandedDrafts, it.HandedCards = outboundvoice.HandDraftWith(it.HandedDrafts, it.HandedCards, text, authorization.card) // a "Send" of it is the model's in the ledger (#28305)
@@ -659,20 +670,19 @@ func (s *Service) finishOnDemandDraft(ctx context.Context, id, text string, auth
 		b.mu.Unlock()
 		return "", errReplyPolicyDenied
 	}
-	if !applies {
+	if !applies && !publish {
 		it.HandedDrafts, it.HandedCards = outboundvoice.HandDraftWith(it.HandedDrafts, it.HandedCards, text, authorization.card)
 		b.mu.Unlock()
 		s.saveInbox(ctx, []*InboxItem{it})
 		return text, nil
 	}
-	legacyPolicy := legacyReplyPolicyConfig(cfg.ReplyPolicy)
+	legacyPolicy := applies && legacyReplyPolicyConfig(cfg.ReplyPolicy)
 	if legacyPolicy && authorization.instruction != "" && !authorization.textAuthorized {
-		// The legacy policy came into scope while the model ran, so no generated-text classification was made under it.
 		b.mu.Unlock()
 		return "", errReplyPolicyDenied
 	}
 	compiledPolicy := compileReplyPolicy(cfg.ReplyPolicy)
-	if !legacyPolicy && compiledPolicy.enabled &&
+	if applies && !legacyPolicy && compiledPolicy.enabled &&
 		(authorization.textPolicy == nil || compiledPolicy.allowsOwnerDraft(authorization.textPolicy, replyPolicyContentVersion(it)) != nil) {
 		b.mu.Unlock()
 		return "", errReplyPolicyBlocked
@@ -711,8 +721,7 @@ func (s *Service) finishOnDemandDraft(ctx context.Context, id, text string, auth
 	}
 	if legacyPolicy {
 		snapshotReplyPolicy(g, it, cfg.ReplyPolicy)
-	} else {
-		// The compiled snapshot authorizes this exact generated text, not the item's earlier classification.
+	} else if applies {
 		g.ReplyPolicy = cloneReplyPolicySnapshot(authorization.textPolicy)
 		it.ReplyPolicy = cloneReplyPolicySnapshot(authorization.textPolicy)
 	}

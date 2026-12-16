@@ -7,6 +7,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/proto"
 	"slices"
 	"strings"
 	"sync"
@@ -157,9 +158,11 @@ type conversation struct {
 	keptDropped, keptBytes int
 	// askCur is the card the tracker asks by voice (asks.go), askTold whether the model was told it: from then on what
 	// it hands over is the card's answer. askGen is the upstream session (gen) it was last told it in.
+	// askSrc names the remote computer/agent when asking a cross-computer question card (nil for the bound conversation).
 	askCur  string
 	askTold bool
 	askGen  int
+	askSrc  *remoteAskSource
 	// stopAt is when "Stop:" began to interrupt the bound conversation (zero: it did not, or that failed): a card
 	// that goes from then on was closed by it (asks.go).
 	stopAt time.Time
@@ -230,6 +233,9 @@ type conversation struct {
 	// (the live dialect) gets the new snapshot with its next commentary.
 	snapTold snapTold
 	snapOwed bool
+	// lastFleetAgents and lastFleetCards hold the latest observed non-sensitive fleet snapshot for hang-up briefing memory.
+	lastFleetAgents []proto.Session
+	lastFleetCards  []proto.Interaction
 }
 
 type outFrame struct {
@@ -260,6 +266,7 @@ func (pl *Plugin) converse(ctx context.Context, app *websocket.Conn, role string
 	go func() { c.runs.loop(ctx); loopsDone <- struct{}{} }()
 	go func() { c.speaker(); loopsDone <- struct{}{} }()
 	defer func() {
+		c.recordHangup()
 		c.shutdown()
 		// What is queued for the app (a fatal error, its close) goes out before the socket is dropped.
 		select {

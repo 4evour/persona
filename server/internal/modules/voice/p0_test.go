@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -223,8 +224,11 @@ func TestBoundToolsDeclareTheQuickToolsAndControls(t *testing.T) {
 // hubServer answers the read-only tools' routes.
 func hubServer(t *testing.T, seen *[]string) *hubClient {
 	t.Helper()
+	var mu sync.Mutex
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
 		*seen = append(*seen, r.Method+" "+r.URL.RequestURI())
+		mu.Unlock()
 		switch {
 		case r.URL.Path == "/api/v1/kb-search":
 			_ = json.NewEncoder(w).Encode(map[string]any{"results": []map[string]any{{
@@ -286,11 +290,15 @@ func TestQuickReadTools(t *testing.T) {
 	if out := runTool(ctx, hub, i18n.En, "schedule_list", ``); !strings.Contains(out, "- Check the deploy · Thu 2026-12-17 15:00") {
 		t.Fatalf("schedule_list: %s", out)
 	}
-	want := []string{"GET /api/v1/kb-search?q=launch+owner&results=1", "GET /api/v1/kb/projects/launch", "GET /api/v1/kb/projects/gone",
-		"GET /api/v1/todos?closed_limit=1", "GET /api/v1/assistant",
-		"GET /api/v1/todos?closed_limit=1",
+	want := []string{"GET /api/v1/kb-search?q=launch+owner&results=1&tiered=1", "GET /api/v1/kb/projects/launch", "GET /api/v1/kb/projects/gone",
+		"GET /api/v1/todos?closed_limit=1", "GET /api/v1/interactions", "GET /api/v1/assistant",
+		"GET /api/v1/todos?closed_limit=1", "GET /api/v1/interactions",
 		"GET /api/v1/assistant/followups", "GET /api/v1/assistant"}
-	if !slices.Equal(seen, want) {
+	gotSorted := slices.Clone(seen)
+	wantSorted := slices.Clone(want)
+	slices.Sort(gotSorted)
+	slices.Sort(wantSorted)
+	if !slices.Equal(gotSorted, wantSorted) {
 		t.Fatalf("hub calls %q, want %q", seen, want)
 	}
 }

@@ -17,7 +17,7 @@ import { LocalBargeIn } from "./barge-in";
 import { INTERRUPT_FRAME, parseFrame, resendFrame, startFrame, textFrame } from "./frames";
 import {
   DEFAULT_INPUT_RATE, DEFAULT_OUTPUT_RATE, runOpen, SPEECH_GATE_FEATURE,
-  type VoiceFailure, type VoiceFrame, type VoiceLine, type VoiceLink, type VoiceReady, type VoiceRun, type VoiceStart, type VoiceTargetInfo,
+  type VoiceAskSource, type VoiceFailure, type VoiceFrame, type VoiceLine, type VoiceLink, type VoiceReady, type VoiceRun, type VoiceStart, type VoiceTargetInfo,
 } from "./wire";
 import { ownedSub } from "../../lib/manager-choice";
 import type { Session } from "../../lib/types";
@@ -86,6 +86,8 @@ export interface VoiceSnapshot {
   runs: readonly VoiceRun[];
   /** The card being asked about by voice (`ask` frame). */
   askingID: string | null;
+  /** Source computer/agent when `askingID` belongs to an agent on another computer (absent for bound conversation). */
+  askingRemote?: VoiceAskSource | null;
   target?: VoiceTargetInfo;
   features: readonly string[];
   /** The latest error that did not end the call (machine_offline, model_unavailable…). */
@@ -415,7 +417,7 @@ export class VoiceConversation {
     this.ready = false;
     this.playing = false;
     this.hearing = false;
-    this.set({ phase: { kind: "ended", end: reason }, tools: [], askingID: null, link: "live", mustTapToInterrupt: false, ...this.avatar.getSnapshot() });
+    this.set({ phase: { kind: "ended", end: reason }, tools: [], askingID: null, askingRemote: null, link: "live", mustTapToInterrupt: false, ...this.avatar.getSnapshot() });
   }
 
   // ── what the page does ──
@@ -560,7 +562,7 @@ export class VoiceConversation {
     const generation = ++this.generation;
     this.ready = false;
     // A new connection is a new conversation with the extension, which reports again what still holds.
-    this.set({ link: "live", askingID: null, notice: null, mustTapToInterrupt: false });
+    this.set({ link: "live", askingID: null, askingRemote: null, notice: null, mustTapToInterrupt: false });
     let opened = false;
     const sock = this.deps.openSocket(url);
     sock.binaryType = "arraybuffer";
@@ -704,8 +706,15 @@ export class VoiceConversation {
         return this.update(frame.run);
       case "ask": {
         const { ask } = frame;
-        if (ask.state === "asking") this.set({ askingID: ask.interactionID });
-        else if ((ask.state === "answered" || ask.state === "released") && this.snap.askingID === ask.interactionID) this.set({ askingID: null });
+        if (ask.state === "asking") {
+          const remote: VoiceAskSource | null =
+            ask.machineID || ask.machineName || ask.sessionTitle || ask.agentLabel
+              ? { machineID: ask.machineID, sessionID: ask.sessionID, machineName: ask.machineName, sessionTitle: ask.sessionTitle, agentLabel: ask.agentLabel }
+              : null;
+          this.set({ askingID: ask.interactionID, askingRemote: remote });
+        } else if ((ask.state === "answered" || ask.state === "released") && this.snap.askingID === ask.interactionID) {
+          this.set({ askingID: null, askingRemote: null });
+        }
         return;
       }
       case "link":

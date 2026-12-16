@@ -544,7 +544,7 @@ func TestAvatarLookToolOnlyWithLooks(t *testing.T) {
 	}
 	two := []string{"base", "glasses"}
 	pl.avatarLooks.Store(&two)
-	if got := c.withLookTool(boundTools); !slices.Contains(got, lookTool) || len(boundTools) != 9 {
+	if got := c.withLookTool(boundTools); !slices.Contains(got, lookTool) || len(got) != len(boundTools)+1 {
 		t.Fatalf("two looks: %v (bound tools %v)", got, boundTools)
 	}
 }

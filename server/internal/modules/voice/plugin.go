@@ -62,12 +62,15 @@ type Plugin struct {
 	avatarExpressions atomic.Pointer[[]string]
 	kept              sync.Mutex
 	keptNow           avatarKeptDeclared
+	// briefing remembers per-owner hang-up timestamps and non-sensitive fleet states for the next call's opening summary.
+	briefing *briefingMemory
 }
 
 func New(cfg Config, hubURL, hubToken string, logger *log.Logger) *Plugin {
 	c := cfg
 	pl := &Plugin{cfg: c, cat: &catalog{cfg: &c, now: time.Now}, hub: newHubClient(hubURL, hubToken), logger: logger,
 		stop: context.Background(), nonce: randomNonce(), avatarDial: dialLiveKitAvatar}
+	pl.briefing = newBriefingMemory(c.DataDir, pl.logf)
 	pl.link = newHubLink(pl.hub, pl.logf)
 	pl.link.endCalls = pl.endLiveCalls
 	pl.cat.logf = pl.logf

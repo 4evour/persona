@@ -28,6 +28,7 @@ type fakeMeetingService struct {
 	joinByNumber  func(context.Context, larkmeetingwire.LarkMeetingJoinRequest) (larkmeetingwire.LarkMeetingJoin, error)
 	joinStatus    func(context.Context, larkmeetingwire.LarkJoinRecordingID) (larkmeetingwire.LarkMeetingJoin, bool)
 	upcoming      func(context.Context) (larkmeetingwire.LarkUpcomingMeetings, error)
+	upcomingAll   func(context.Context) (larkmeetingwire.CalendarUpcomingEvents, error)
 	calendarGrant func(context.Context) (larkmeetingwire.LarkCalendarGrant, error)
 	forgotOwner   int
 }
@@ -59,6 +60,13 @@ func (f *fakeMeetingService) Upcoming(ctx context.Context) (larkmeetingwire.Lark
 		return f.upcoming(ctx)
 	}
 	return larkmeetingwire.LarkUpcomingMeetings{}, larkmeetingwire.ErrJoinOff
+}
+
+func (f *fakeMeetingService) UpcomingAll(ctx context.Context) (larkmeetingwire.CalendarUpcomingEvents, error) {
+	if f.upcomingAll != nil {
+		return f.upcomingAll(ctx)
+	}
+	return larkmeetingwire.CalendarUpcomingEvents{}, larkmeetingwire.ErrJoinOff
 }
 
 func (f *fakeMeetingService) AskCalendarGrant(ctx context.Context) (larkmeetingwire.LarkCalendarGrant, error) {

@@ -4,7 +4,7 @@ import { t } from "../../i18n";
 import { sessionCan } from "../../lib/format";
 import type { Interaction, Session } from "../../lib/types";
 import type { VoicePhase } from "./conversation";
-import { runOpen, stampDate, type VoiceFailure, type VoiceLink, type VoiceRun } from "./wire";
+import { runOpen, stampDate, type VoiceAskSource, type VoiceFailure, type VoiceLink, type VoiceRun } from "./wire";
 
 /** What the second line is about. A screen reader hears a change of it, not of its words (the time goes on). */
 export type BarLineKind =
@@ -64,6 +64,7 @@ export interface BarLineInput {
   cards: readonly Pick<Interaction, "id" | "kind">[];
   muted: boolean;
   asking?: string | null;
+  askingRemote?: VoiceAskSource | null;
   notice?: VoiceFailure | null;
   /** Who works in it: "Claude", "Codex", the persona's name for its own conversations. */
   label: string;
@@ -86,6 +87,11 @@ export function barLine(o: BarLineInput): BarLine {
   if (o.notice?.code === "machine_offline") return { kind: "offline", text: t("voice.line_offline"), actions: [] };
   if (o.notice?.code === "text_not_sent") return { kind: "notSent", text: t("voice.text_not_sent"), actions: [] };
   if (o.asking && cards.some((c) => c.id === o.asking)) return { kind: "asking", text: t("voice.line_asking", { name: label }), actions: [] };
+  if (o.asking && o.askingRemote) {
+    const parts = [o.askingRemote.agentLabel, o.askingRemote.machineName].filter((s): s is string => Boolean(s));
+    const who = parts.length ? parts.join(" · ") : o.askingRemote.sessionTitle || label;
+    return { kind: "asking", text: t("voice.line_asking", { name: who }), actions: [] };
+  }
   if (cards.length) return { kind: "needsTap", text: t("voice.line_needs_tap"), actions: [] };
   const working = session?.status === "working" || session?.state === "working";
   const open = live.filter((r) => runOpen(r.state));

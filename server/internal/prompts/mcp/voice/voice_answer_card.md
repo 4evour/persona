@@ -1,4 +1,4 @@
-Give the user's spoken answer to the question the conversation bound to this call asked them (a question card, or a question in its words). Put the user's answer in answer, as they said it. Approving a plan or allowing a tool is never done by voice: ask the user to tap the card on the screen instead.{{template "shared/mcp_language" .}}
+Give the user's spoken answer to the pending question card currently being asked (from this conversation or an agent on another computer). Put the user's answer in answer, as they said it. Approving a plan, allowing a tool, deleting, sending outward or deploying is never done by voice: ask the user to tap the card on their phone instead.{{template "shared/mcp_language" .}}
 
 ```json
 {

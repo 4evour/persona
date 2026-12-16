@@ -462,6 +462,21 @@ func (s *Component) routes() {
 			extGrant = s.host.ExtensionGrant(r.Context(), r.Header.Get(assistantwire.ExtensionHeader))
 		}
 		if r.URL.Query().Get("results") == "1" {
+			if r.URL.Query().Get("tiered") == "1" {
+				messages := r.URL.Query().Get("messages") != "0"
+				var skipPath func(rel string) bool
+				if isExt {
+					skipPath = DocSkipPath(e, func(sensitive bool, category string) bool {
+						return kbDocHiddenForGrant(extGrant, sensitive, category)
+					})
+				}
+				res := e.SearchTieredResults(q, kind, messages, 80, skipPath)
+				if res == nil {
+					res = []kb.Result{}
+				}
+				apierr.WriteJSON(w, map[string]any{"results": res})
+				return
+			}
 			var res []kb.Result
 			if kind == "" && !isExt {
 				res = e.Find(q, 80)

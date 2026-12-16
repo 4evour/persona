@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -67,20 +68,33 @@ const (
 	saidUnknown   = "unknown"
 )
 
+// remoteAskSource identifies an agent on another computer asking a question card in a main-conversation call.
+type remoteAskSource struct {
+	machineRef   string
+	sessionRef   string
+	machineName  string
+	sessionTitle string
+	agentLabel   string
+}
+
 // asker is a call's cards (owned by the tracker's goroutine).
 type asker struct {
 	t  *tracker
 	on bool // the caller answers cards (a full device)
 	// armed: the call is set up (arm), its protocol (v2: 2) known; nothing of the conversation is read before.
 	armed, v2 bool
+	// fleet: main-conversation protocol-2 non-meeting call may also ask voiceAnswerable question cards from agents on
+	// other computers (#33376), naming the computer and agent. High-risk/screen-only cards stay on the phone.
+	fleet bool
 	// target is the conversation the call is bound to (protocol 2), once bind went through.
-	target  linkKey
-	cur     *askState
-	queue   []proto.Interaction          // questions to ask after cur, oldest first
-	seen    map[string]bool              // cards asked, queued or said
-	pending map[string]proto.Interaction // the cards of the call's conversations, as last read
-	due     bool                         // the hub link said something changed
-	last    time.Time                    // the last read
+	target     linkKey
+	remoteMeta map[linkKey]remoteAskSource
+	cur        *askState
+	queue      []proto.Interaction          // questions to ask after cur, oldest first
+	seen       map[string]bool              // cards asked, queued or said
+	pending    map[string]proto.Interaction // the cards of the call's conversations, as last read
+	due        bool                         // the hub link said something changed
+	last       time.Time                    // the last read
 }
 
 // askState is the card being asked, with its answers so far.
@@ -96,7 +110,7 @@ type askState struct {
 }
 
 func newAsker(t *tracker, on bool) *asker {
-	return &asker{t: t, on: on, seen: map[string]bool{}, pending: map[string]proto.Interaction{}}
+	return &asker{t: t, on: on, remoteMeta: map[linkKey]remoteAskSource{}, seen: map[string]bool{}, pending: map[string]proto.Interaction{}}
 }
 
 func keyOf(ix proto.Interaction) linkKey { return linkKey{ix.MachineID, ix.SessionID} }
@@ -112,9 +126,20 @@ func (k *asker) inScope(key linkKey) bool {
 	return slices.ContainsFunc(k.t.runs, func(r *voiceRun) bool { return key == linkKey{r.MachineID, r.SessionID} })
 }
 
+// isRemoteVoiceCard reports whether ix is a voice-answerable question card from an agent on another computer
+// eligible to be asked during a main-conversation call (#33376). Non-question cards and screen-confirm cards
+// (permissions, plans, deletes, outbound sends, deploys) are always excluded.
+func (k *asker) isRemoteVoiceCard(ix proto.Interaction) bool {
+	if !k.fleet || !k.on || !k.armed {
+		return false
+	}
+	key := keyOf(ix)
+	return key != (linkKey{}) && key != k.target && voiceAnswerable(ix)
+}
+
 // event marks a look due when what the hub link said may concern the call's cards.
 func (k *asker) event(ev linkEvent) {
-	if ev.key == (linkKey{}) || k.inScope(ev.key) {
+	if ev.key == (linkKey{}) || k.inScope(ev.key) || k.fleet {
 		k.due = true
 	}
 }
@@ -160,9 +185,12 @@ func (k *asker) look(ctx context.Context) {
 	}
 	pending := map[string]proto.Interaction{}
 	var fresh []proto.Interaction
+	hasRemote := false
 	asking := func(id string) bool { return k.cur != nil && k.cur.ix.ID == id }
 	for _, ix := range ixs {
-		if !k.inScope(keyOf(ix)) {
+		local := k.inScope(keyOf(ix))
+		remote := !local && k.isRemoteVoiceCard(ix)
+		if !local && !remote {
 			continue
 		}
 		pending[ix.ID] = ix
@@ -170,7 +198,13 @@ func (k *asker) look(ctx context.Context) {
 		// docs/assistant/assistant.md "Assistant answers questions first"): it is asked once it is left to them.
 		if !k.seen[ix.ID] && !asking(ix.ID) && !ix.Delegating {
 			fresh = append(fresh, ix)
+			if remote {
+				hasRemote = true
+			}
 		}
+	}
+	if hasRemote {
+		k.refreshRemoteMeta(ctx)
 	}
 	k.pending = pending
 	still := func(id string) bool { _, ok := pending[id]; return ok }
@@ -179,10 +213,10 @@ func (k *asker) look(ctx context.Context) {
 	// went says how it ended.
 	if cur := k.cur; cur != nil && !cur.resolving && !still(cur.ix.ID) {
 		switch {
-		case k.t.c.stoppedSince(cur.at):
+		case k.t.c.stoppedSince(cur.at) && keyOf(cur.ix) == k.target:
 			k.end(askReleased, "", false) // the stop's Esc closed it: said by the stop
 		default:
-			k.end(askReleased, byElsewhere, k.inScope(keyOf(cur.ix))) // a run's conversation left the call: no word
+			k.end(askReleased, byElsewhere, k.inScope(keyOf(cur.ix)) || k.isRemoteVoiceCard(cur.ix))
 		}
 	}
 	k.queue = slices.DeleteFunc(k.queue, func(ix proto.Interaction) bool { return !still(ix.ID) })
@@ -191,7 +225,16 @@ func (k *asker) look(ctx context.Context) {
 			delete(k.seen, id)
 		}
 	}
-	slices.SortStableFunc(fresh, func(a, b proto.Interaction) int { return a.CreatedAt.Compare(b.CreatedAt) })
+	slices.SortStableFunc(fresh, func(a, b proto.Interaction) int {
+		aLocal, bLocal := keyOf(a) == k.target, keyOf(b) == k.target
+		if aLocal != bLocal {
+			if aLocal {
+				return -1
+			}
+			return 1
+		}
+		return a.CreatedAt.Compare(b.CreatedAt)
+	})
 	var screen []prompts.VoiceCard
 	var ids []string
 	outboundConfirm := false
@@ -230,6 +273,45 @@ func voiceAnswerable(ix proto.Interaction) bool {
 		!ix.HasQuestionBody() && !ix.HasOptionPreview() && !requiresScreenConfirm(ix) && !proto.HasDuplicateQuestionText(ix.Questions)
 }
 
+// refreshRemoteMeta loads computer names and session titles so cross-computer questions clearly name which
+// computer and agent is asking. Best-effort within ctx.
+func (k *asker) refreshRemoteMeta(ctx context.Context) {
+	hub := k.t.c.pl.hub
+	if hub == nil {
+		return
+	}
+	mlist, _ := hub.machines(ctx)
+	machines := machineNameMap(mlist)
+	agents, _ := hub.agents(ctx)
+	for _, a := range agents {
+		if a.MachineID == "" || a.SessionID == "" {
+			continue
+		}
+		k.remoteMeta[linkKey{a.MachineID, a.SessionID}] = remoteAskSource{
+			machineRef:   a.MachineID,
+			sessionRef:   a.SessionID,
+			machineName:  machineDisplayName(machines, a.MachineID),
+			sessionTitle: clipRunes(oneLine(firstNonEmpty(a.Title, path.Base(a.Cwd))), 60),
+			agentLabel:   agentLabel(&a),
+		}
+	}
+}
+
+func (k *asker) remoteSource(ix proto.Interaction) *remoteAskSource {
+	if !k.v2 || keyOf(ix) == k.target {
+		return nil
+	}
+	if src, ok := k.remoteMeta[keyOf(ix)]; ok {
+		cp := src
+		return &cp
+	}
+	return &remoteAskSource{
+		machineRef:  ix.MachineID,
+		sessionRef:  ix.SessionID,
+		machineName: clipRunes(oneLine(ix.MachineID), 40),
+	}
+}
+
 // next asks the next question waiting, when none is being asked.
 func (k *asker) next() {
 	if k.cur != nil || len(k.queue) == 0 {
@@ -239,7 +321,7 @@ func (k *asker) next() {
 	k.queue = k.queue[1:]
 	now := time.Now()
 	k.cur = &askState{ix: ix, a: channel.NewAsk("voice", ix, now), at: now}
-	k.t.c.startAsk(ix.ID)
+	k.t.c.startAsk(ix.ID, k.remoteSource(ix))
 	k.say(k.question(false), ix.ID, true)
 }
 
@@ -256,6 +338,23 @@ func (k *asker) to() string {
 	return ""
 }
 
+// toFor names who asks card ix: for a cross-computer agent card, includes its computer name and task title
+// so the user always knows which computer and agent is asking.
+func (k *asker) toFor(ix proto.Interaction) string {
+	src := k.remoteSource(ix)
+	if src == nil {
+		return k.to()
+	}
+	who := firstNonEmpty(src.agentLabel, "Agent")
+	if src.machineName != "" {
+		who += " on " + src.machineName
+	}
+	if src.sessionTitle != "" {
+		who += " (" + src.sessionTitle + ")"
+	}
+	return who
+}
+
 // question is the card's question now (its step) as the model is to ask it: from the card's data, made speakable;
 // its question and options are an agent's words (they close the user-speech gate).
 func (k *asker) question(again bool) words {
@@ -264,7 +363,7 @@ func (k *asker) question(again bool) words {
 	q := cur.a.Questions[min(cur.a.Step, len(cur.a.Questions)-1)]
 	spoken := func(s string, most int) string { return clipRunes(oneLine(speakable(l, s)), most) }
 	qText := questionVoiceText(cur.ix, q)
-	d := prompts.VoiceAsk{Lang: string(l), To: k.to(), Tool: c.handTool(), Bound: k.v2, Question: spoken(qText, questionMost),
+	d := prompts.VoiceAsk{Lang: string(l), To: k.toFor(cur.ix), Tool: c.handTool(), Bound: k.v2, Question: spoken(qText, questionMost),
 		Multi: q.MultiSelect, N: cur.a.Step + 1, Total: len(cur.a.Questions), Again: again}
 	if h := strings.TrimSpace(q.Header); h != "" && h != strings.TrimSpace(qText) {
 		d.Header = spoken(h, labelMost)
@@ -282,7 +381,13 @@ func (k *asker) question(again bool) words {
 func (k *asker) answered(by string) words { return k.answeredWith(prompts.VoiceAnswered{By: by}) }
 
 func (k *asker) answeredWith(d prompts.VoiceAnswered) words {
-	d.Lang, d.To, d.Here = string(k.t.c.language()), k.to(), k.v2
+	if d.To == "" {
+		d.To = k.to()
+		if k.cur != nil {
+			d.To = k.toFor(k.cur.ix)
+		}
+	}
+	d.Lang, d.Here = string(k.t.c.language()), k.v2
 	return plainWords(prompts.RenderVoiceAnswered(d))
 }
 
@@ -299,12 +404,12 @@ func (k *asker) answer(card, text, delegation string, gen int) {
 		reply(k.answered(saidLate), false, "") // it was answered elsewhere meanwhile
 		return
 	}
-	if cur.ix.Kind == proto.IxPermission || requiresScreenConfirm(cur.ix) {
+	if cur.ix.Kind != proto.IxQuestion || !voiceAnswerable(cur.ix) {
 		k.end(askReleased, "", false)
 		ref := prompts.VoiceRefused{
 			Lang: string(c.language()),
 			Task: clipRunes(strings.TrimSpace(text), taskMost),
-			To:   k.to(),
+			To:   k.toFor(cur.ix),
 		}
 		if requiresScreenConfirm(cur.ix) {
 			ref.Code = "failed"
@@ -361,7 +466,8 @@ func (k *asker) resolved(cur *askState, out resolveOutcome, delegation string, g
 	cur.resolving = false
 	held := cur.held
 	cur.held = nil
-	d := prompts.VoiceAnswered{By: out.said}
+	to := k.toFor(cur.ix)
+	d := prompts.VoiceAnswered{By: out.said, To: to}
 	state, by := askReleased, ""
 	switch out.said {
 	case saidVoice:
@@ -393,7 +499,7 @@ func (k *asker) resolved(cur *askState, out resolveOutcome, delegation string, g
 			Code:   "failed",
 			Task:   cur.lastText,
 			Reason: out.reason,
-			To:     k.to(),
+			To:     to,
 		}))
 	} else {
 		w = k.answeredWith(d)
@@ -523,6 +629,7 @@ func (t *tracker) arm() {
 func (t *tracker) bind() {
 	c := t.c
 	key := linkKey{c.target.MachineID, c.target.SessionID}
+	fleet := c.target.Kind == "main" && c.meeting == nil
 	go func() {
 		ctx, cancel := context.WithTimeout(c.ctx, askTimeout)
 		since, err := c.pl.hub.lastSeq(ctx, key.machine, key.session)
@@ -536,7 +643,7 @@ func (t *tracker) bind() {
 			if err == nil {
 				t.link.watch(key, since)
 			}
-			t.asks.target, t.asks.due = key, true
+			t.asks.target, t.asks.fleet, t.asks.due = key, fleet, true
 		}:
 		case <-c.ctx.Done():
 		}
@@ -598,9 +705,13 @@ func (c *conversation) handTool() string {
 }
 
 // startAsk: the tracker asks card now; the model asks it once what asks it is sent (sendNow, told).
-func (c *conversation) startAsk(card string) {
+func (c *conversation) startAsk(card string, src ...*remoteAskSource) {
+	var remote *remoteAskSource
+	if len(src) > 0 {
+		remote = src[0]
+	}
 	c.mu.Lock()
-	c.askCur, c.askTold = card, false
+	c.askCur, c.askTold, c.askSrc = card, false, remote
 	c.mu.Unlock()
 }
 
@@ -618,7 +729,7 @@ func (c *conversation) told(card string) {
 	c.count(func(l *callLog) { l.cards++ })
 	c.logf("card %s: asked by voice", card)
 	if c.version >= 2 {
-		c.sendApp(askFrame(card, askAsking, ""))
+		c.sendApp(askFrame(card, askAsking, "", c.askSrc))
 	}
 }
 
@@ -630,8 +741,8 @@ func (c *conversation) endAsk(card, state, by string) bool {
 	if c.askCur != card {
 		return false
 	}
-	told := c.askTold
-	c.askCur, c.askTold = "", false
+	told, src := c.askTold, c.askSrc
+	c.askCur, c.askTold, c.askSrc = "", false, nil
 	c.queue = slices.DeleteFunc(c.queue, func(s *sentWords) bool { return s.card == card && s.delegation == "" })
 	switch {
 	case !told:
@@ -642,7 +753,7 @@ func (c *conversation) endAsk(card, state, by string) bool {
 		c.logf("card %s: %s", card, state)
 	}
 	if told && c.version >= 2 {
-		c.sendApp(askFrame(card, state, by))
+		c.sendApp(askFrame(card, state, by, src))
 	}
 	return told
 }
@@ -696,10 +807,27 @@ func (c *conversation) askingCardLocked() string {
 	return ""
 }
 
-func askFrame(card, state, by string) map[string]any {
+func askFrame(card, state, by string, src *remoteAskSource) map[string]any {
 	f := map[string]any{"type": "ask", "interaction_id": card, "state": state}
 	if by != "" {
 		f["by"] = by
+	}
+	if src != nil {
+		if src.machineRef != "" {
+			f["machine_id"] = src.machineRef
+		}
+		if src.sessionRef != "" {
+			f["session_id"] = src.sessionRef
+		}
+		if src.machineName != "" {
+			f["machine_name"] = src.machineName
+		}
+		if src.sessionTitle != "" {
+			f["session_title"] = src.sessionTitle
+		}
+		if src.agentLabel != "" {
+			f["agent_label"] = src.agentLabel
+		}
 	}
 	return f
 }

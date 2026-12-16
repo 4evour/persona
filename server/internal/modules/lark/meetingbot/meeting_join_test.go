@@ -830,6 +830,46 @@ func TestUpcomingKeepsTheFiveNearest(t *testing.T) {
 	}
 }
 
+func TestUpcomingAllIncludesInPersonAndAttendees(t *testing.T) {
+	feishu := newJoinFeishu(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	vcEv := calendarEvent("ev_vc", "Architecture Sync", now.Add(time.Hour), now.Add(2*time.Hour), "vc",
+		"https://vc.feishu.cn/j/555666777", "cal_other", "Priya Nair", "default")
+	inPerson := calendarEvent("ev_room", "Coffee 1:1", now.Add(30*time.Minute), now.Add(time.Hour), "no_meeting",
+		"", "cal_owner", "Owner", "default")
+	inPerson["location"] = map[string]any{"name": "Building 4 Room 202"}
+	inPerson["attendees"] = []map[string]any{
+		{"type": "user", "display_name": "Jordan Chen"},
+		{"type": "resource", "display_name": "Room 202"},
+		{"type": "user", "display_name": "Marcus Lin"},
+	}
+	feishu.calendar = []map[string]any{vcEv, inPerson}
+	host := newJoinHost(t, feishu.fakeFeishuServer, newFakeCapturePort(true), t.Context())
+	host.calendarTok = "u-owner"
+	svc := joinService(t, host)
+
+	// Default Upcoming still returns only video meetings with a 9-digit meeting number.
+	vcOnly, err := svc.Upcoming(t.Context())
+	if err != nil || len(vcOnly.Events) != 1 || vcOnly.Events[0].EventID != "ev_vc" {
+		t.Fatalf("Upcoming (VC only) = %+v, %v", vcOnly, err)
+	}
+
+	// UpcomingAll includes both in-person and video events, location, and non-resource attendees.
+	all, err := svc.UpcomingAll(t.Context())
+	if err != nil || all.Calendar != larkmeetingwire.LarkCalendarAccessReady || len(all.Events) != 2 {
+		t.Fatalf("UpcomingAll = %+v, %v", all, err)
+	}
+	if all.Events[0].EventID != "ev_room" || all.Events[0].HasVideo || all.Events[0].Location != "Building 4 Room 202" {
+		t.Fatalf("in-person event = %+v", all.Events[0])
+	}
+	if !slices.Equal(all.Events[0].Attendees, []string{"Jordan Chen", "Marcus Lin"}) {
+		t.Fatalf("attendees = %v, want non-resource attendees only", all.Events[0].Attendees)
+	}
+	if all.Events[1].EventID != "ev_vc" || !all.Events[1].HasVideo || all.Events[1].MeetingNo != "555666777" {
+		t.Fatalf("video event = %+v", all.Events[1])
+	}
+}
+
 func TestAskCalendarGrant(t *testing.T) {
 	feishu := newJoinFeishu(t)
 	host := newJoinHost(t, feishu.fakeFeishuServer, newFakeCapturePort(true), t.Context())

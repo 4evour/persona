@@ -62,6 +62,8 @@ func buildBuiltinPolicies() map[string]ToolPolicy {
 		WithFormat(FormatPlain), WithVisibleTextFields([]string{"subject", "text", "html"})))
 	add(NewToolPolicy("message_send", AudienceHumanExternal,
 		WithFormat(FormatPlain), WithVisibleTextFields([]string{"text"})))
+	add(NewToolPolicy("voice_draft_reply", AudienceHumanExternal,
+		WithFormat(FormatPlain), WithVisibleTextFields([]string{"text"})))
 
 	// --- Built-in prompts.ToolNames(): AudienceReadOnly ---
 	addAll(AudienceReadOnly,
@@ -108,7 +110,7 @@ func buildBuiltinPolicies() map[string]ToolPolicy {
 		"task_get", "task_list",
 		"todo_decisions", "todo_get", "todo_list", "todo_repositories_get",
 		"list_agents", "search_knowledge",
-		"voice_get_status", "voice_kb_get", "voice_schedule_list", "voice_todo_list",
+		"voice_calendar_upcoming", "voice_get_status", "voice_inbox_list", "voice_kb_get", "voice_schedule_list", "voice_todo_list",
 	)
 
 	// --- Built-in prompts.ToolNames(): AudienceMachineOrAdmin ---

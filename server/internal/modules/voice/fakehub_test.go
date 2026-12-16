@@ -53,9 +53,10 @@ type fakeHub struct {
 	onLook, onRead func()
 	onPageSent     func(string, []proto.Item) // observes the after_seq response snapshot; called with mu held
 
-	cards      []proto.Interaction // GET /api/v1/interactions
-	interrupts []string            // the sessions POST …/interrupt stopped
-	offline    bool                // the machine is not connected
+	cards         []proto.Interaction // GET /api/v1/interactions
+	extraMachines []proto.Machine     // additional computers reported by GET /api/v1/machines
+	interrupts    []string            // the sessions POST …/interrupt stopped
+	offline       bool                // the machine is not connected
 	// resolved are the cards POST /api/v1/interactions/{id}/resolve answered; onResolve answers one instead (status
 	// 0: take it; below 0: the connection drops with no answer).
 	resolved  []resolvedCard
@@ -103,6 +104,7 @@ type resolvedCard struct {
 
 type fakeSession struct {
 	id         string
+	machine    string // defaults to "m"
 	assistant  bool
 	status     string
 	pending    int
@@ -253,8 +255,10 @@ func (h *fakeHub) server(t *testing.T) *httptest.Server {
 	mux.HandleFunc("GET /api/v1/machines", func(w http.ResponseWriter, r *http.Request) {
 		h.mu.Lock()
 		online := !h.offline
+		extra := slices.Clone(h.extraMachines)
 		h.mu.Unlock()
-		_ = json.NewEncoder(w).Encode(map[string]any{"machines": []proto.Machine{{ID: "m", Name: "工作站", Online: online}}})
+		list := append([]proto.Machine{{ID: "m", Name: "工作站", Online: online}}, extra...)
+		_ = json.NewEncoder(w).Encode(map[string]any{"machines": list})
 	})
 	mux.HandleFunc("GET /api/v1/channels", func(w http.ResponseWriter, r *http.Request) {
 		names := map[string]string{"app": "App", "voice": "语音", "wechat": "微信", "feishu": "飞书机器人"}
@@ -548,7 +552,8 @@ func (h *fakeHub) listLocked() []proto.Session {
 	sort.Strings(ids)
 	for _, id := range ids {
 		s := h.sessions[id]
-		ps := proto.Session{MachineID: "m", SessionID: s.id, Assistant: s.assistant, Status: s.status, State: s.status,
+		mid := firstNonEmpty(s.machine, "m")
+		ps := proto.Session{MachineID: mid, SessionID: s.id, Assistant: s.assistant, Status: s.status, State: s.status,
 			PendingInteractions: s.pending, TurnError: s.turnError, Rev: int64(len(s.items)), TurnErrorKind: s.errKind,
 			TurnErrorCode: s.errCode, Work: s.work, Activity: s.activity, UpdatedAt: s.updated, StateSince: s.since}
 		for range s.background {

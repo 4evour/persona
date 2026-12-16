@@ -106,20 +106,25 @@ func (c *conversation) runTool(gen int, e event) {
 	}
 	c.sendApp(map[string]any{"type": "tool", "id": e.callID, "label": label, "done": false})
 	delete(c.delegations, e.id) // its delegation is the tool's: the result answers it
+	began := time.Now()
+	callTag := firstNonEmpty(e.callID, "-")
 	answer := func(out string) {
 		// A tool's result goes on its call only (not said once that is gone: the model has moved on).
+		// Privacy: log only tool name, call id, and elapsed duration — never args, message text, titles, names, or links.
+		c.logf("call %s: tool %s finished in %v", callTag, e.name, logDur(time.Since(began)))
 		c.deliver(&sentWords{words: plainWords(out), delegation: e.id, gen: gen, onCall: true})
 		c.sendApp(map[string]any{"type": "tool", "id": e.callID, "done": true})
 	}
-	if e.name == "send_to_agent" {
+	if e.name == "send_to_agent" || e.name == "draft_reply" {
 		var in struct {
-			Text string `json:"text"`
+			Text        string `json:"text"`
+			Instruction string `json:"instruction"`
 		}
 		_ = json.Unmarshal([]byte(e.args), &in)
-		c.whenSpoken("call "+firstNonEmpty(e.callID, "-")+" (send_to_agent)", at, func(spoken bool) {
+		c.whenSpoken("call "+callTag+" ("+e.name+")", at, func(spoken bool) {
 			if !spoken {
 				answer(prompts.RenderVoiceRefused(prompts.VoiceRefused{Lang: string(c.language()), Code: "unprompted",
-					Task: clipRunes(in.Text, taskMost), Agent: true}))
+					Task: clipRunes(firstNonEmpty(in.Text, in.Instruction), taskMost), Agent: e.name == "send_to_agent"}))
 				return
 			}
 			answer(c.toolOutput(e))

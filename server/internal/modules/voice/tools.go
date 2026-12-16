@@ -6,50 +6,70 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"path"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/larkmeetingwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/voicelint"
 )
 
 // The function tools the voice model may call (live dialect with tools): what Persona knows and the agents on the
 // user's machines, through the hub's API. Their descriptions are prompts (prompts/mcp/voice), and so is what they
-// answer (prompts/voice/tool_result.md, prompts/voice/refused.md).
-var toolNames = []string{"search_knowledge", "kb_get", "todo_list", "schedule_list", "list_agents", "send_to_agent", "ask_persona"}
+// answer (prompts/voice/tool_result.md, prompts/voice/read_result.md, prompts/voice/refused.md).
+var toolNames = []string{"search_knowledge", "kb_get", "inbox_list", "todo_list", "calendar_upcoming", "schedule_list", "list_agents", "draft_reply", "send_to_agent", "ask_persona"}
 
-// readTools are the quick tools that only read (#33179): their result goes straight back to the model on its call, never
-// held to the user-speech gate (gate.go: reading is not gated) nor sent to a conversation.
-var readTools = []string{"search_knowledge", "kb_get", "todo_list", "schedule_list", "list_agents"}
+// readTools are the quick tools that only read (#33179, #33376): their result goes straight back to the model on its
+// call, never held to the user-speech gate (gate.go: reading is not gated) nor sent to a conversation.
+var readTools = []string{"search_knowledge", "kb_get", "inbox_list", "todo_list", "calendar_upcoming", "schedule_list", "list_agents"}
+
+// draftTools create a confirmation card on the phone without sending outward (#33376); held to the user-speech gate.
+var draftTools = []string{"draft_reply"}
 
 // controlTools are the bound conversation's controls (#33179), in place of the "Status:" / "Stop:" / "Answer:" marks a
 // delegation starts with (send.go, which still reads them): get_status reads its live state (not gated), stop_target
 // stops its turn and answer_card answers its question (both behind the gate, as their marks are).
 var controlTools = []string{"get_status", "stop_target", "answer_card"}
 
-// boundTools are a call bound to a conversation's (protocol 2): the quick tools that only read, the conversation's
-// controls, and delegate_task, which hands work to that conversation (docs/assistant/voice.md "Sending, gates, and 409").
-var boundTools = slices.Concat(readTools, controlTools, []string{"delegate_task"})
+// boundTools are a call bound to a conversation's (protocol 2): the quick tools that only read, reply drafting
+// (phone-confirmed only), the conversation's controls, and delegate_task, which hands work to that conversation
+// (docs/assistant/voice.md "Sending, gates, and 409").
+var boundTools = slices.Concat(readTools, draftTools, controlTools, []string{"delegate_task"})
 
 // toolPrompts are the prompts (mcp/voice/voice_*) of the tools declared under another name: kb_get and todo_list are
 // other scenes' tools too (mcp/kb, mcp/todo), and every prompt's name is reserved for extensions' MCP tools
 // (extmgr), so the generic names stay off that list.
-var toolPrompts = map[string]string{"kb_get": "voice_kb_get", "todo_list": "voice_todo_list", "schedule_list": "voice_schedule_list",
-	"get_status": "voice_get_status", "stop_target": "voice_stop_target", "answer_card": "voice_answer_card"}
+var toolPrompts = map[string]string{
+	"kb_get":            "voice_kb_get",
+	"inbox_list":        "voice_inbox_list",
+	"todo_list":         "voice_todo_list",
+	"calendar_upcoming": "voice_calendar_upcoming",
+	"schedule_list":     "voice_schedule_list",
+	"draft_reply":       "voice_draft_reply",
+	"get_status":        "voice_get_status",
+	"stop_target":       "voice_stop_target",
+	"answer_card":       "voice_answer_card",
+}
 
 // toolLabels are what the app shows while a tool runs.
 var toolLabels = map[string]string{
-	"search_knowledge": "查知识库",
-	"kb_get":           "读知识库",
-	"todo_list":        "看待办",
-	"schedule_list":    "看提醒",
-	"list_agents":      "看 Agents",
-	"send_to_agent":    "发给 Agent",
-	"ask_persona":      "交给 Persona",
-	"delegate_task":    "交给对话",
+	"search_knowledge":  "查知识库",
+	"kb_get":            "读知识库",
+	"inbox_list":        "看收件箱",
+	"todo_list":         "看待办",
+	"calendar_upcoming": "看日程",
+	"schedule_list":     "看提醒",
+	"list_agents":       "看 Agents",
+	"draft_reply":       "起草回复",
+	"send_to_agent":     "发给 Agent",
+	"ask_persona":       "交给 Persona",
+	"delegate_task":     "交给对话",
 }
 
 // toolDecls declares the named tools, in toolNames' order, then controlTools' (delegate_task, remain_silent,
@@ -76,15 +96,21 @@ func toolDecls(names []string, meeting bool, language ...string) []toolDecl {
 func runTool(ctx context.Context, hub *hubClient, l i18n.Lang, name, args string) string {
 	res := prompts.VoiceToolResult{Lang: string(l), Tool: name}
 	var in struct {
-		Query     string `json:"query"`
-		Kind      string `json:"kind"` // search_knowledge: one kind only, as kb_search takes it (recordings for meetings)
-		MachineID string `json:"machine_id"`
-		SessionID string `json:"session_id"`
-		Text      string `json:"text"`
-		ID        string `json:"id"`
+		Query       string `json:"query"`
+		Kind        string `json:"kind"` // search_knowledge: one kind only, as kb_search takes it (recordings for meetings)
+		MachineID   string `json:"machine_id"`
+		SessionID   string `json:"session_id"`
+		Text        string `json:"text"`
+		ID          string `json:"id"`
+		InboxID     string `json:"inbox_id"`
+		Instruction string `json:"instruction"`
+		Filter      string `json:"filter"`
+		Source      string `json:"source"`
+		Machine     string `json:"machine"`
+		State       string `json:"state"`
 	}
 	if strings.TrimSpace(args) != "" && json.Unmarshal([]byte(args), &in) != nil {
-		if slices.Contains([]string{"kb_get", "todo_list", "schedule_list"}, name) {
+		if slices.Contains([]string{"kb_get", "todo_list", "schedule_list", "inbox_list", "calendar_upcoming", "draft_reply"}, name) {
 			return prompts.RenderVoiceReadResult(prompts.VoiceReadResult{Tool: name, Code: "bad_args"})
 		}
 		res.Code = "bad_args"
@@ -92,7 +118,13 @@ func runTool(ctx context.Context, hub *hubClient, l i18n.Lang, name, args string
 	}
 	switch name {
 	case "kb_get", "todo_list", "schedule_list":
-		return readTool(ctx, hub, name, strings.TrimSpace(in.Kind), strings.TrimSpace(in.ID), strings.TrimSpace(in.Query))
+		return readTool(ctx, hub, l, name, strings.TrimSpace(in.Kind), strings.TrimSpace(in.ID), strings.TrimSpace(in.Query))
+	case "inbox_list":
+		return runInboxListTool(ctx, hub, strings.TrimSpace(in.Filter), strings.TrimSpace(in.Query), strings.TrimSpace(in.Source))
+	case "calendar_upcoming":
+		return runCalendarUpcomingTool(ctx, hub, strings.TrimSpace(in.Query))
+	case "draft_reply":
+		return runDraftReplyTool(ctx, hub, strings.TrimSpace(in.InboxID), strings.TrimSpace(in.Instruction), strings.TrimSpace(in.Text))
 	case "search_knowledge":
 		if strings.TrimSpace(in.Query) == "" {
 			res.Code = "bad_args"
@@ -110,18 +142,12 @@ func runTool(ctx context.Context, hub *hubClient, l i18n.Lang, name, args string
 			res.Hits = append(res.Hits, searchHit(r))
 		}
 	case "list_agents":
-		agents, err := hub.agents(ctx)
+		agents, machines, cards, err := fetchFleetState(ctx, hub)
 		if err != nil {
 			res.Code, res.Reason = "failed", hubReason(err)
 			break
 		}
-		for _, a := range agents {
-			if a.State == "offline" {
-				continue
-			}
-			res.Agents = append(res.Agents, prompts.VoiceAgent{ID: a.MachineID + "/" + a.SessionID, Title: firstNonEmpty(a.Title, a.Cwd),
-				State: a.State, Last: clipRunes(oneLine(a.LastText), 240)})
-		}
+		res.Agents = formatFleetAgents(l, agents, machines, cards, strings.TrimSpace(in.Machine), strings.TrimSpace(in.State), fleetMost)
 	case "send_to_agent":
 		task := clipRunes(in.Text, taskMost)
 		if in.MachineID == "" || in.SessionID == "" || strings.TrimSpace(in.Text) == "" {
@@ -168,10 +194,114 @@ const (
 	// searchMost is how many entries a search tells the model, each with at most hitLines of its lines.
 	searchMost = 8
 	hitLines   = 2
-	// readRunes is how much of an entry kb_get tells the model; listMost how many to-dos or follow-ups a list does.
-	readRunes = 2400
-	listMost  = 10
+	// readRunes is how much of an entry kb_get tells the model; listMost how many to-dos, inbox items or follow-ups a list does.
+	readRunes        = 2400
+	listMost         = 10
+	fleetMost        = 20
+	calendarNotesMax = 3
 )
+
+// fetchFleetState concurrently fetches active agent sessions, computer display names, and pending interaction cards.
+func fetchFleetState(ctx context.Context, hub *hubClient) ([]proto.Session, map[string]string, []proto.Interaction, error) {
+	var wg sync.WaitGroup
+	var agents []proto.Session
+	var aerr error
+	var mlist []proto.Machine
+	var cards []proto.Interaction
+	wg.Add(3)
+	go func() { defer wg.Done(); agents, aerr = hub.agents(ctx) }()
+	go func() { defer wg.Done(); mlist, _ = hub.machines(ctx) }()
+	go func() { defer wg.Done(); cards, _ = hub.interactions(ctx) }()
+	wg.Wait()
+	if aerr != nil {
+		return nil, nil, nil, aerr
+	}
+	return agents, machineNameMap(mlist), cards, nil
+}
+
+func machineNameMap(list []proto.Machine) map[string]string {
+	m := make(map[string]string, len(list))
+	for _, x := range list {
+		if x.ID != "" && strings.TrimSpace(x.Name) != "" {
+			m[x.ID] = strings.TrimSpace(x.Name)
+		}
+	}
+	return m
+}
+
+// formatFleetAgents builds a prioritized fleet view of up to limit agent sessions across computers,
+// including human-readable computer name, what each is doing, and where it is stuck.
+func formatFleetAgents(l i18n.Lang, agents []proto.Session, machines map[string]string, cards []proto.Interaction, machineFilter, stateFilter string, limit int) []prompts.VoiceAgent {
+	cardBySession := map[string]proto.Interaction{}
+	for _, ix := range cards {
+		k := ix.MachineID + "/" + ix.SessionID
+		if _, exists := cardBySession[k]; !exists {
+			cardBySession[k] = ix
+		}
+	}
+	rank := map[string]int{proto.StateNeedsYou: 0, proto.StateWorking: 1, proto.StateUnread: 2, proto.StateIdle: 3}
+	mf := strings.ToLower(machineFilter)
+	sf := strings.ToLower(stateFilter)
+	var filtered []proto.Session
+	for _, a := range agents {
+		if a.Assistant || a.State == proto.StatusOffline {
+			continue
+		}
+		mname := machineDisplayName(machines, a.MachineID)
+		if mf != "" && !strings.Contains(strings.ToLower(mname), mf) && !strings.Contains(strings.ToLower(a.MachineID), mf) {
+			continue
+		}
+		if sf != "" && sf != "all" && strings.ToLower(a.State) != sf {
+			continue
+		}
+		filtered = append(filtered, a)
+	}
+	slices.SortStableFunc(filtered, func(a, b proto.Session) int {
+		ra, okA := rank[a.State]
+		if !okA {
+			ra = 4
+		}
+		rb, okB := rank[b.State]
+		if !okB {
+			rb = 4
+		}
+		if ra != rb {
+			return ra - rb
+		}
+		return b.UpdatedAt.Compare(a.UpdatedAt)
+	})
+	out := make([]prompts.VoiceAgent, 0, min(len(filtered), limit))
+	for _, a := range filtered {
+		if len(out) >= limit {
+			break
+		}
+		key := a.MachineID + "/" + a.SessionID
+		v := prompts.VoiceAgent{
+			ID:      key,
+			Machine: machineDisplayName(machines, a.MachineID),
+			Title:   clipRunes(oneLine(firstNonEmpty(a.Title, path.Base(a.Cwd))), 80),
+			State:   a.State,
+		}
+		if atWork(&a) && a.Activity != "" {
+			v.Activity = activityIn(l, a.Activity)
+		}
+		if a.Work != nil && strings.TrimSpace(a.Work.Line) != "" {
+			v.Work = clipRunes(oneLine(a.Work.Line), 120)
+		}
+		if ix, hasCard := cardBySession[key]; hasCard {
+			v.Stuck = briefCardSummary(ix)
+		} else if a.TurnErrorCode != "" {
+			v.Stuck = a.TurnErrorCode
+		} else if a.Work != nil && a.Work.Phase == "blocked" && strings.TrimSpace(a.Work.Line) != "" {
+			v.Stuck = clipRunes(oneLine(a.Work.Line), 100)
+		}
+		if v.Work == "" && v.Stuck == "" && strings.TrimSpace(a.LastText) != "" {
+			v.Last = clipRunes(oneLine(a.LastText), 160)
+		}
+		out = append(out, v)
+	}
+	return out
+}
 
 // searchHit is an entry a search found as the model is told it: "kind/id name" (what kb_get takes) and its one line
 // and first lines; an older hub's line, by its path.
@@ -198,8 +328,8 @@ func searchHit(r kbResult) prompts.VoiceHit {
 }
 
 // readTool runs one of the quick tools that only read and are answered by voice/read_result (#33179): kb_get (kind,
-// id), todo_list (query: words a title has) and schedule_list.
-func readTool(ctx context.Context, hub *hubClient, name, kind, id, query string) string {
+// id), todo_list (query: words a title has; also includes waiting cards across computers) and schedule_list.
+func readTool(ctx context.Context, hub *hubClient, l i18n.Lang, name, kind, id, query string) string {
 	res := prompts.VoiceReadResult{Tool: name}
 	switch name {
 	case "kb_get":
@@ -219,10 +349,26 @@ func readTool(ctx context.Context, hub *hubClient, name, kind, id, query string)
 				Summary: clipRunes(oneLine(d.Summary), 600), Text: clipRunes(strings.TrimSpace(d.Recent), readRunes)}
 		}
 	case "todo_list":
-		todos, err := hub.openTodos(ctx)
-		if err != nil {
-			res.Code, res.Reason = "failed", hubReason(err)
+		var wg sync.WaitGroup
+		var todos []todoRow
+		var terr error
+		var cards []proto.Interaction
+		wg.Add(2)
+		go func() { defer wg.Done(); todos, terr = hub.openTodos(ctx) }()
+		go func() { defer wg.Done(); cards, _ = hub.interactions(ctx) }()
+		wg.Wait()
+		if terr != nil {
+			res.Code, res.Reason = "failed", hubReason(terr)
 			break
+		}
+		var mlist []proto.Machine
+		var agents []proto.Session
+		if len(cards) > 0 {
+			var mwg sync.WaitGroup
+			mwg.Add(2)
+			go func() { defer mwg.Done(); mlist, _ = hub.machines(ctx) }()
+			go func() { defer mwg.Done(); agents, _ = hub.agents(ctx) }()
+			mwg.Wait()
 		}
 		matched := filterVoiceTodos(todos, query, listMost)
 		var loc *time.Location
@@ -230,6 +376,7 @@ func readTool(ctx context.Context, hub *hubClient, name, kind, id, query string)
 			loc = hub.userLocation(ctx)
 		}
 		res.Todos = formatVoiceTodos(matched, loc)
+		res.Cards = formatPendingCards(cards, machineNameMap(mlist), agents, query, listMost)
 	case "schedule_list":
 		list, err := hub.followups(ctx)
 		if err != nil {
@@ -253,6 +400,355 @@ func readTool(ctx context.Context, hub *hubClient, name, kind, id, query string)
 		for _, f := range matched {
 			res.Followups = append(res.Followups, prompts.VoiceFollowup{Title: clipRunes(oneLine(f.Title), 120), At: spokenTime(f.At, loc)})
 		}
+	}
+	return prompts.RenderVoiceReadResult(res)
+}
+
+func formatPendingCards(cards []proto.Interaction, machines map[string]string, agents []proto.Session, query string, most int) []prompts.VoicePendingCard {
+	if len(cards) == 0 {
+		return nil
+	}
+	titleBySession := make(map[string]string, len(agents))
+	for _, a := range agents {
+		titleBySession[a.MachineID+"/"+a.SessionID] = clipRunes(oneLine(firstNonEmpty(a.Title, path.Base(a.Cwd))), 60)
+	}
+	words := strings.Fields(strings.ToLower(query))
+	out := make([]prompts.VoicePendingCard, 0, min(len(cards), most))
+	for _, ix := range cards {
+		if len(out) >= most || ix.Delegating {
+			continue
+		}
+		c := cardOf(ix)
+		mname := machineDisplayName(machines, ix.MachineID)
+		agentName := titleBySession[ix.MachineID+"/"+ix.SessionID]
+		if len(words) > 0 {
+			hay := strings.ToLower(mname + " " + agentName + " " + c.Text + " " + c.Kind)
+			if slices.ContainsFunc(words, func(w string) bool { return !strings.Contains(hay, w) }) {
+				continue
+			}
+		}
+		out = append(out, prompts.VoicePendingCard{
+			Machine:  mname,
+			Agent:    agentName,
+			Category: c.Kind,
+			Tool:     c.Tool,
+			Question: c.Text,
+		})
+	}
+	return out
+}
+
+func runInboxListTool(ctx context.Context, hub *hubClient, filter, query, source string) string {
+	res := prompts.VoiceReadResult{Tool: "inbox_list"}
+	var wg sync.WaitGroup
+	var items []voiceInboxRow
+	var ierr error
+	var loc *time.Location
+	wg.Add(2)
+	go func() { defer wg.Done(); items, ierr = hub.inboxItems(ctx) }()
+	go func() { defer wg.Done(); loc = hub.userLocation(ctx) }()
+	wg.Wait()
+	if ierr != nil {
+		res.Code, res.Reason = "failed", hubReason(ierr)
+		return prompts.RenderVoiceReadResult(res)
+	}
+	res.Inbox = formatVoiceInbox(items, filter, query, source, listMost, loc)
+	return prompts.RenderVoiceReadResult(res)
+}
+
+func formatVoiceInbox(items []voiceInboxRow, filter, query, source string, most int, loc *time.Location) []prompts.VoiceInboxItem {
+	f := strings.ToLower(strings.TrimSpace(filter))
+	if f == "" {
+		f = "needs_you"
+	}
+	src := strings.ToLower(strings.TrimSpace(source))
+	words := strings.Fields(strings.ToLower(query))
+
+	urgencyRank := func(it voiceInboxRow) int {
+		switch {
+		case it.Urgent:
+			return 0
+		case it.mentioned():
+			return 1
+		case it.Tier == "action":
+			return 2
+		case it.Tier == "fyi":
+			return 3
+		default:
+			return 4
+		}
+	}
+	urgencyWord := func(it voiceInboxRow) string {
+		switch {
+		case it.Urgent:
+			return "urgent"
+		case it.Tier == "action":
+			return "needs_you"
+		case it.Tier == "fyi":
+			return "fyi"
+		default:
+			return "open"
+		}
+	}
+
+	var matched []voiceInboxRow
+	for _, it := range items {
+		if !it.openVisible() {
+			continue
+		}
+		if src != "" && !strings.EqualFold(it.Source, src) && !strings.Contains(strings.ToLower(it.SourceLabel), src) {
+			continue
+		}
+		switch f {
+		case "mentions":
+			if !it.mentioned() {
+				continue
+			}
+		case "urgent":
+			if !it.Urgent {
+				continue
+			}
+		case "needs_you":
+			if !it.Urgent && !it.mentioned() && it.Tier != "action" {
+				continue
+			}
+		}
+		if len(words) > 0 {
+			hay := strings.ToLower(it.Title + " " + it.Sender + " " + it.Where + " " + it.Summary + " " + it.Recap + " " + it.Preview)
+			if slices.ContainsFunc(words, func(w string) bool { return !strings.Contains(hay, w) }) {
+				continue
+			}
+		}
+		matched = append(matched, it)
+	}
+	slices.SortStableFunc(matched, func(a, b voiceInboxRow) int {
+		if ra, rb := urgencyRank(a), urgencyRank(b); ra != rb {
+			return ra - rb
+		}
+		return b.UpdatedAt.Compare(a.UpdatedAt)
+	})
+	out := make([]prompts.VoiceInboxItem, 0, min(len(matched), most))
+	for _, it := range matched {
+		if len(out) >= most {
+			break
+		}
+		summary := firstNonEmpty(it.Summary, it.Recap, it.Preview)
+		out = append(out, prompts.VoiceInboxItem{
+			Ref:       it.Ref,
+			Source:    firstNonEmpty(it.SourceLabel, it.Source),
+			Urgency:   urgencyWord(it),
+			Sender:    clipRunes(oneLine(it.Sender), 40),
+			Where:     clipRunes(oneLine(it.Where), 50),
+			Title:     clipRunes(oneLine(it.Title), 70),
+			Summary:   clipRunes(oneLine(summary), 160),
+			At:        spokenTime(it.UpdatedAt, loc),
+			Mentioned: it.mentioned(),
+			HasDraft:  it.Suggestion != nil && strings.TrimSpace(it.Suggestion.Text) != "",
+		})
+	}
+	return out
+}
+
+func runCalendarUpcomingTool(ctx context.Context, hub *hubClient, query string) string {
+	res := prompts.VoiceReadResult{Tool: "calendar_upcoming"}
+	var wg sync.WaitGroup
+	var cal larkmeetingwire.CalendarUpcomingEvents
+	var cerr error
+	var loc *time.Location
+	wg.Add(2)
+	go func() { defer wg.Done(); cal, cerr = hub.upcomingCalendar(ctx) }()
+	go func() { defer wg.Done(); loc = hub.userLocation(ctx) }()
+	wg.Wait()
+	if cerr != nil {
+		var he *hubError
+		if errors.As(cerr, &he) && (he.Status == http.StatusConflict || he.Status == http.StatusNotFound) {
+			res.CalendarAccess = string(larkmeetingwire.LarkCalendarAccessUnavailable)
+			return prompts.RenderVoiceReadResult(res)
+		}
+		res.Code, res.Reason = "failed", hubReason(cerr)
+		return prompts.RenderVoiceReadResult(res)
+	}
+	res.CalendarAccess = string(cal.Calendar)
+	if cal.Calendar != larkmeetingwire.LarkCalendarAccessReady {
+		return prompts.RenderVoiceReadResult(res)
+	}
+	words := strings.Fields(strings.ToLower(query))
+	events := make([]larkmeetingwire.CalendarUpcomingEvent, 0, len(cal.Events))
+	for _, ev := range cal.Events {
+		if len(words) > 0 {
+			hay := strings.ToLower(ev.Title + " " + ev.Location + " " + ev.OrganizerName + " " + strings.Join(ev.Attendees, " "))
+			if slices.ContainsFunc(words, func(w string) bool { return !strings.Contains(hay, w) }) {
+				continue
+			}
+		}
+		events = append(events, ev)
+		if len(events) >= listMost {
+			break
+		}
+	}
+	// Look up what was said last time from past recordings for the top upcoming meetings (best-effort, concurrent).
+	notes := make([]string, len(events))
+	noteN := min(len(events), calendarNotesMax)
+	if noteN > 0 {
+		nctx, ncancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		var nwg sync.WaitGroup
+		for i := range noteN {
+			title := strings.TrimSpace(events[i].Title)
+			if title == "" {
+				continue
+			}
+			nwg.Add(1)
+			go func(idx int, q string) {
+				defer nwg.Done()
+				hits, err := hub.searchKnowledge(nctx, q, "recordings")
+				if err != nil || len(hits) == 0 {
+					return
+				}
+				if s := strings.TrimSpace(hits[0].Entry.OneLine); s != "" {
+					notes[idx] = clipRunes(oneLine(s), 160)
+					return
+				}
+				if hits[0].Entry.ID != "" {
+					if d, gerr := hub.kbGet(nctx, "recordings", hits[0].Entry.ID); gerr == nil {
+						if s := recordingBriefText(d); s != "" {
+							notes[idx] = clipRunes(oneLine(s), 160)
+							return
+						}
+					}
+				}
+				if s := strings.TrimSpace(searchHit(hits[0]).Line); s != "" {
+					notes[idx] = clipRunes(oneLine(s), 160)
+				}
+			}(i, title)
+		}
+		nwg.Wait()
+		ncancel()
+	}
+	for i, ev := range events {
+		endStr := ""
+		if !ev.End.IsZero() {
+			if loc != nil {
+				endStr = ev.End.In(loc).Format("15:04")
+			} else {
+				endStr = ev.End.UTC().Format("15:04 UTC")
+			}
+		}
+		res.Events = append(res.Events, prompts.VoiceCalendarEvent{
+			Title:       clipRunes(oneLine(ev.Title), 80),
+			Start:       spokenTime(ev.Start, loc),
+			End:         endStr,
+			Location:    clipRunes(oneLine(ev.Location), 60),
+			Organizer:   clipRunes(oneLine(ev.OrganizerName), 40),
+			Attendees:   clipList(ev.Attendees, 8, 32),
+			HasVideo:    ev.HasVideo,
+			InProgress:  ev.InProgress,
+			LastSummary: notes[i],
+		})
+	}
+	return prompts.RenderVoiceReadResult(res)
+}
+
+func clipList(items []string, most, maxRunes int) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]string, 0, min(len(items), most))
+	for _, s := range items {
+		if len(out) >= most {
+			break
+		}
+		if v := clipRunes(oneLine(s), maxRunes); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// recordingBriefText returns a concise speakable snippet from a recording entry (preferring its
+// summary or structured minutes summary/decisions, else skipping Markdown headings/metadata lines).
+func recordingBriefText(d kbEntry) string {
+	if s := strings.TrimSpace(d.Summary); s != "" {
+		return s
+	}
+	if d.Minutes != nil {
+		if s := strings.TrimSpace(d.Minutes.Summary); s != "" {
+			return s
+		}
+		var decs []string
+		for _, dec := range d.Minutes.Decisions {
+			if t := strings.TrimSpace(dec.Text); t != "" {
+				decs = append(decs, t)
+				if len(decs) == 2 {
+					break
+				}
+			}
+		}
+		if len(decs) > 0 {
+			return strings.Join(decs, "; ")
+		}
+	}
+	var kept []string
+	for _, raw := range strings.Split(d.Recent, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "{") {
+			continue
+		}
+		kept = append(kept, line)
+		if len(kept) == 2 {
+			break
+		}
+	}
+	return strings.Join(kept, " ")
+}
+
+func runDraftReplyTool(ctx context.Context, hub *hubClient, inboxRef, instruction, text string) string {
+	res := prompts.VoiceReadResult{Tool: "draft_reply"}
+	if inboxRef == "" || (instruction == "" && text == "") {
+		res.Code = "bad_args"
+		return prompts.RenderVoiceReadResult(res)
+	}
+	// Look up the item first through the AI-visible inbox list so recipient/where and visibility rules match main chat.
+	var recipient, where, original string
+	if items, err := hub.inboxItems(ctx); err == nil {
+		for _, it := range items {
+			if it.Ref == inboxRef {
+				recipient = clipRunes(oneLine(firstNonEmpty(it.Sender, it.Title)), 60)
+				where = clipRunes(oneLine(firstNonEmpty(it.Where, it.SourceLabel, it.Source)), 60)
+				original = firstNonEmpty(it.Summary, it.Preview, it.Title)
+				break
+			}
+		}
+	}
+	ans, err := hub.draftInboxReply(ctx, inboxRef, instruction, text)
+	var he *hubError
+	switch {
+	case errors.As(err, &he) && he.Status == http.StatusNotFound:
+		res.Code = "not_found"
+		return prompts.RenderVoiceReadResult(res)
+	case err != nil:
+		res.Code, res.Reason = "failed", hubReason(err)
+		return prompts.RenderVoiceReadResult(res)
+	}
+	var warnings []string
+	if original != "" {
+		report := voicelint.LintMessage(ans.Text,
+			voicelint.WithSource(strings.TrimSpace(original+"\n"+instruction)),
+			voicelint.WithSourceOnlyFacts(),
+			voicelint.WithHardBlocksOnly(),
+		)
+		for _, hb := range report.HardBlocks {
+			if m := strings.TrimSpace(hb.Msg); m != "" {
+				warnings = append(warnings, clipRunes(oneLine(m), 100))
+			}
+		}
+	}
+	res.Draft = &prompts.VoiceDraftResult{
+		Ref:       inboxRef,
+		Recipient: recipient,
+		Where:     where,
+		Draft:     clipRunes(oneLine(ans.Text), 400),
+		Warnings:  warnings,
+		Version:   ans.SuggestionVersion,
 	}
 	return prompts.RenderVoiceReadResult(res)
 }

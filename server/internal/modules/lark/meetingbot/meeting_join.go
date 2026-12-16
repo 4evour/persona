@@ -92,6 +92,11 @@ type calendarClient interface {
 	CalendarMeetingsAsUser(ctx context.Context, userToken, calendarID string, from, to time.Time) ([]larkmeetingwire.CalendarMeeting, error)
 }
 
+// calendarAttendeesClient is an optional extension of calendarClient that reads event attendees.
+type calendarAttendeesClient interface {
+	CalendarEventAttendeesAsUser(ctx context.Context, userToken, calendarID, eventID string) ([]string, error)
+}
+
 // joinStoreHost is where a host keeps the joins the owner picked (extmgr larkMeetingHost: the manager's settings in
 // Postgres) and seals their passwords. Without it a kept join lives in memory only.
 type joinStoreHost interface {
@@ -1175,6 +1180,124 @@ func (s *Service) Upcoming(ctx context.Context) (larkmeetingwire.LarkUpcomingMee
 	s.joins.forOwnerLocked(owner)
 	s.joins.events = events
 	s.joins.mu.Unlock()
+	return out, nil
+}
+
+// UpcomingAll returns all upcoming timed events in the owner's primary Feishu calendar (both video and in-person
+// meetings, with location and attendees when available), for GET /api/v1/meetings/lark/upcoming?include_all=1.
+func (s *Service) UpcomingAll(ctx context.Context) (larkmeetingwire.CalendarUpcomingEvents, error) {
+	none := larkmeetingwire.CalendarUpcomingEvents{Events: []larkmeetingwire.CalendarUpcomingEvent{}}
+	if !s.joinsOn() {
+		return none, larkmeetingwire.ErrJoinOff
+	}
+	client, owner, _, _, ok := s.host.BotClient()
+	if !ok || client == nil || owner == "" {
+		return none, larkmeetingwire.ErrJoinOff
+	}
+	cc, isCalendarClient := client.(calendarClient)
+	grants, hasGrants := s.host.(calendarGrantHost)
+	if !isCalendarClient || !hasGrants {
+		none.Calendar = larkmeetingwire.LarkCalendarAccessUnavailable
+		return none, nil
+	}
+	needsGrant := func() (larkmeetingwire.CalendarUpcomingEvents, error) {
+		none.Calendar = larkmeetingwire.LarkCalendarAccessUnavailable
+		if grants.CanAskOwnerCalendar(ctx) {
+			none.Calendar = larkmeetingwire.LarkCalendarAccessNeedsGrant
+			if link, open := grants.OwnerCalendarGrantLink(ctx); open && link != "" {
+				none.GrantPending, none.GrantLink = true, link
+			}
+		}
+		return none, nil
+	}
+	token, ok, err := grants.OwnerCalendarToken(ctx, "")
+	if err != nil {
+		return none, err
+	}
+	if !ok {
+		return needsGrant()
+	}
+	now := s.clock().UTC()
+	var meetings []larkmeetingwire.CalendarMeeting
+	for attempt := 0; ; attempt++ {
+		meetings, err = s.readCalendar(ctx, cc, owner, token, now)
+		if err == nil {
+			break
+		}
+		code := botcard.ErrorCode(err)
+		if attempt == 0 && userTokenGone(code) {
+			fresh, ok, terr := grants.OwnerCalendarToken(ctx, token)
+			if terr == nil && ok && fresh != token {
+				token = fresh
+				continue
+			}
+		}
+		if code == 99991679 || code == 99991672 || code == 191002 {
+			return needsGrant()
+		}
+		return none, err
+	}
+	out := larkmeetingwire.CalendarUpcomingEvents{Calendar: larkmeetingwire.LarkCalendarAccessReady, Events: []larkmeetingwire.CalendarUpcomingEvent{}}
+	horizon := now.Add(upcomingWindow)
+	for _, m := range meetings {
+		if !m.End.After(now) || !m.Start.Before(horizon) {
+			continue
+		}
+		no, hasNo := larkmeetingwire.MeetingNoFromURL(m.MeetingURL)
+		ev := larkmeetingwire.CalendarUpcomingEvent{
+			EventID:     m.Event,
+			Title:       m.Title,
+			Start:       m.Start,
+			End:         m.End,
+			HasVideo:    m.FeishuVideo || hasNo,
+			MeetingNo:   no,
+			Location:    m.Location,
+			IsOrganizer: m.OwnOrganized,
+			Attendees:   slices.Clone(m.Attendees),
+			InProgress:  !m.Start.After(now),
+			Private:     m.Private,
+		}
+		if !m.OwnOrganized {
+			ev.OrganizerName = m.OrganizerName
+		}
+		out.Events = append(out.Events, ev)
+	}
+	slices.SortStableFunc(out.Events, func(a, b larkmeetingwire.CalendarUpcomingEvent) int {
+		if a.InProgress != b.InProgress {
+			if a.InProgress {
+				return -1
+			}
+			return 1
+		}
+		return a.Start.Compare(b.Start)
+	})
+	if len(out.Events) > upcomingMax {
+		out.Events = out.Events[:upcomingMax]
+	}
+	// Best-effort attendee enrichment for the top upcoming events when instance_view did not include them.
+	if ac, ok := client.(calendarAttendeesClient); ok && len(out.Events) > 0 {
+		s.joins.mu.Lock()
+		calendarID := s.joins.calendar
+		s.joins.mu.Unlock()
+		if calendarID != "" {
+			attCtx, attCancel := context.WithTimeout(ctx, 2*time.Second)
+			var wg sync.WaitGroup
+			for i := range out.Events {
+				if len(out.Events[i].Attendees) > 0 || out.Events[i].EventID == "" {
+					continue
+				}
+				wg.Add(1)
+				go func(idx int, eventID string) {
+					defer wg.Done()
+					if names, aerr := ac.CalendarEventAttendeesAsUser(attCtx, token, calendarID, eventID); aerr == nil && len(names) > 0 {
+						out.Events[idx].Attendees = names
+					}
+				}(i, string(out.Events[i].EventID))
+			}
+			wg.Wait()
+			attCancel()
+		}
+	}
 	return out, nil
 }
 

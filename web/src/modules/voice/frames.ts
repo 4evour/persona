@@ -6,7 +6,7 @@ import { otherManager } from "../../lib/manager-choice";
 import { AVATAR_VIDEO_CALL_PARAM, type AvatarVideoSize } from "./avatar-wire";
 import {
   DEFAULT_INPUT_RATE, DEFAULT_OUTPUT_RATE,
-  type VoiceAvatarReady, type VoiceFrame, type VoiceStart, type VoiceTargetInfo,
+  type VoiceAsk, type VoiceAvatarReady, type VoiceFrame, type VoiceStart, type VoiceTargetInfo,
 } from "./wire";
 
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
@@ -121,7 +121,18 @@ export function parseFrame(text: string): VoiceFrame | null {
     case "ask": {
       const id = nonBlank(o.interaction_id);
       if (!id) return { type: "other", name: type };
-      return { type, ask: { interactionID: id, state: str(o.state) ?? "", by: str(o.by) } };
+      const ask: VoiceAsk = { interactionID: id, state: str(o.state) ?? "", by: str(o.by) };
+      const machineID = nonBlank(o.machine_id);
+      const sessionID = nonBlank(o.session_id);
+      const machineName = nonBlank(o.machine_name);
+      const sessionTitle = nonBlank(o.session_title);
+      const agentLabel = nonBlank(o.agent_label);
+      if (machineID) ask.machineID = machineID;
+      if (sessionID) ask.sessionID = sessionID;
+      if (machineName) ask.machineName = machineName;
+      if (sessionTitle) ask.sessionTitle = sessionTitle;
+      if (agentLabel) ask.agentLabel = agentLabel;
+      return { type, ask };
     }
     case "link":
       return { type, state: str(o.state) ?? "" };

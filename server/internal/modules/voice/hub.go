@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/larkmeetingwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -234,7 +235,7 @@ func (h *hubClient) searchKnowledge(ctx context.Context, query, kind string) ([]
 		Results []kbResult `json:"results"`
 		Hits    []kbHit    `json:"hits"`
 	}
-	q := url.Values{"q": {query}, "results": {"1"}}
+	q := url.Values{"q": {query}, "results": {"1"}, "tiered": {"1"}}
 	if kind != "" {
 		q.Set("kind", kind)
 	}
@@ -256,6 +257,12 @@ type kbEntry struct {
 	Meta    json.RawMessage `json:"meta"`
 	Summary string          `json:"summary"`
 	Recent  string          `json:"recent"`
+	Minutes *struct {
+		Summary   string `json:"summary"`
+		Decisions []struct {
+			Text string `json:"text"`
+		} `json:"decisions"`
+	} `json:"minutes"`
 }
 
 // kbGet reads one knowledge base entry (GET /api/v1/kb/{kind}/{id}, #33179).
@@ -423,20 +430,112 @@ func (h *hubClient) machineOnline(ctx context.Context, id string) (bool, error) 
 	return m != nil && m.Online, err
 }
 
-// machine is machine id as the hub lists it; nil when it does not know it.
-func (h *hubClient) machine(ctx context.Context, id string) (*proto.Machine, error) {
+// machines lists every computer registered with the hub.
+func (h *hubClient) machines(ctx context.Context) ([]proto.Machine, error) {
 	var out struct {
 		Machines []proto.Machine `json:"machines"`
 	}
 	if err := h.call(ctx, "GET", "/api/v1/machines", nil, &out); err != nil {
 		return nil, err
 	}
-	for i := range out.Machines {
-		if out.Machines[i].ID == id {
-			return &out.Machines[i], nil
+	return out.Machines, nil
+}
+
+// machine is machine id as the hub lists it; nil when it does not know it.
+func (h *hubClient) machine(ctx context.Context, id string) (*proto.Machine, error) {
+	list, err := h.machines(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range list {
+		if list[i].ID == id {
+			return &list[i], nil
 		}
 	}
 	return nil, nil
+}
+
+// voiceInboxRow is one open inbox item read from GET /api/v1/inbox?sources=all&folded=omit&chain=last&ai_visible=1.
+// Field names avoid wire-type ratchet triggers (*ID, *Kind, *State, *Status, *time.Time).
+type voiceInboxRow struct {
+	Ref         string    `json:"id"`
+	Source      string    `json:"source"`
+	SourceLabel string    `json:"source_label"`
+	Title       string    `json:"title"`
+	Sender      string    `json:"sender"`
+	Where       string    `json:"where"`
+	Preview     string    `json:"preview"`
+	Summary     string    `json:"summary"`
+	Recap       string    `json:"recap"`
+	Tier        string    `json:"tier"`
+	Urgent      bool      `json:"urgent"`
+	Done        string    `json:"done_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+	Excluded    bool      `json:"visibility_excluded"`
+	Lark        *struct {
+		AtMe            bool   `json:"at_me"`
+		AtAll           bool   `json:"at_all"`
+		MentionPosition string `json:"mention_position"`
+	} `json:"lark"`
+	Suggestion *struct {
+		Text    string `json:"text"`
+		Version int    `json:"version"`
+	} `json:"suggestion"`
+}
+
+func (r voiceInboxRow) mentioned() bool {
+	return r.Lark != nil && (r.Lark.AtMe || r.Lark.MentionPosition != "")
+}
+
+func (r voiceInboxRow) openVisible() bool {
+	return strings.TrimSpace(r.Done) == "" && !r.Excluded
+}
+
+// inboxItems reads open, AI-visible inbox items across sources.
+func (h *hubClient) inboxItems(ctx context.Context) ([]voiceInboxRow, error) {
+	var out struct {
+		Items []voiceInboxRow `json:"items"`
+	}
+	if err := h.call(ctx, "GET", "/api/v1/inbox?sources=all&folded=omit&chain=last&ai_visible=1", nil, &out); err != nil {
+		return nil, err
+	}
+	open := out.Items[:0]
+	for _, it := range out.Items {
+		if it.openVisible() {
+			open = append(open, it)
+		}
+	}
+	return open, nil
+}
+
+// voiceDraftAnswer is what POST /api/v1/inbox/{id}/draft returns when publish_suggestion is set.
+type voiceDraftAnswer struct {
+	Text              string `json:"text"`
+	SuggestionVersion int    `json:"suggestion_version"`
+}
+
+// draftInboxReply asks the hub to draft a reply and publish a confirmable suggestion card on the owner's phone.
+// It never sends the message itself.
+func (h *hubClient) draftInboxReply(ctx context.Context, inboxRef, instruction, draftText string) (voiceDraftAnswer, error) {
+	body := struct {
+		Instruction       string `json:"instruction,omitempty"`
+		Text              string `json:"text,omitempty"`
+		PublishSuggestion bool   `json:"publish_suggestion"`
+	}{
+		Instruction:       strings.TrimSpace(instruction),
+		Text:              strings.TrimSpace(draftText),
+		PublishSuggestion: true,
+	}
+	var out voiceDraftAnswer
+	err := h.call(ctx, "POST", "/api/v1/inbox/"+url.PathEscape(inboxRef)+"/draft", body, &out)
+	return out, err
+}
+
+// upcomingCalendar reads upcoming video and in-person calendar meetings (with location and attendees).
+func (h *hubClient) upcomingCalendar(ctx context.Context) (larkmeetingwire.CalendarUpcomingEvents, error) {
+	var out larkmeetingwire.CalendarUpcomingEvents
+	err := h.call(ctx, "GET", "/api/v1/meetings/lark/upcoming?include_all=1", nil, &out)
+	return out, err
 }
 
 // interactions are the cards waiting on the user, on every machine.

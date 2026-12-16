@@ -161,6 +161,31 @@ func TestLarkMeetingJoinRoutes(t *testing.T) {
 	if code, out := w.doAsCaller(t, ownApp, "GET", "/api/v1/meetings/lark/upcoming", ""); code != http.StatusBadGateway || out["code"] != codeLarkCalendarFailed {
 		t.Fatalf("calendar failing: %d %v", code, out)
 	}
+
+	// include_all=1 serves all upcoming events (including in-person) to own apps and hub-local owner credentials,
+	// while still refusing pairing, extension, watch, and non-owner bare callers.
+	svc.upcomingAll = func(context.Context) (larkmeetingwire.CalendarUpcomingEvents, error) {
+		return larkmeetingwire.CalendarUpcomingEvents{
+			Calendar: larkmeetingwire.LarkCalendarAccessReady,
+			Events: []larkmeetingwire.CalendarUpcomingEvent{{
+				EventID: "ev_inperson", Title: "Design Sync", Location: "Room 3B", Attendees: []string{"Jordan Chen"},
+			}},
+		}, nil
+	}
+	ownerTok := principal{Role: roleFull, Owner: true}
+	if code, out := w.doAsCaller(t, ownerTok, "GET", "/api/v1/meetings/lark/upcoming?include_all=1", ""); code != http.StatusOK || out["calendar"] != "ready" {
+		t.Fatalf("include_all owner token: %d %v", code, out)
+	}
+	for _, p := range []principal{
+		{Role: roleFull, ID: "dev_paired", Paired: true},
+		{Role: roleFull, ID: "dev_ext", Extension: "some.extension"},
+		{Role: roleAnswer, ID: "dev_watch"},
+		{Role: roleFull},
+	} {
+		if code, out := w.doAsCaller(t, p, "GET", "/api/v1/meetings/lark/upcoming?include_all=1", ""); code != http.StatusForbidden || out["code"] != codeLarkMeetingJoinForbidden {
+			t.Fatalf("include_all %+v: %d %v, want 403", p, code, out)
+		}
+	}
 }
 
 // The owner's calendar token is any grant that reads both the primary calendar and its events.

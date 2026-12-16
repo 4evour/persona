@@ -134,4 +134,34 @@ type CalendarMeeting struct {
 	OrganizerName string
 	// Private: the event is private in the owner's calendar (visibility "private").
 	Private bool
+	// Location is the in-person room or place name (location.name or location.address), when set.
+	Location string
+	// Attendees are display names of invited people (meeting room resources excluded), when available.
+	Attendees []string
+}
+
+// CalendarUpcomingEvent is one upcoming event in the owner's primary Feishu calendar returned by
+// GET /api/v1/meetings/lark/upcoming?include_all=1 (both video meetings and in-person meetings).
+type CalendarUpcomingEvent struct {
+	EventID       LarkCalendarEventID `json:"event_id"`
+	Title         string              `json:"title"`
+	Start         time.Time           `json:"start"`
+	End           time.Time           `json:"end"`
+	HasVideo      bool                `json:"has_video"`
+	MeetingNo     string              `json:"meeting_no,omitempty"`
+	Location      string              `json:"location,omitempty"`
+	IsOrganizer   bool                `json:"is_organizer"`
+	OrganizerName string              `json:"organizer_name,omitempty"`
+	Attendees     []string            `json:"attendees,omitempty"`
+	InProgress    bool                `json:"in_progress"`
+	Private       bool                `json:"private"`
+}
+
+// CalendarUpcomingEvents is GET /api/v1/meetings/lark/upcoming?include_all=1: upcoming calendar events
+// (video and in-person), going on now or starting within the upcoming window.
+type CalendarUpcomingEvents struct {
+	Calendar     LarkCalendarAccess      `json:"calendar"`
+	Events       []CalendarUpcomingEvent `json:"events"`
+	GrantPending bool                    `json:"grant_pending,omitempty"`
+	GrantLink    string                  `json:"grant_link,omitempty"`
 }

@@ -69,9 +69,21 @@ func (s *Service) inboxRoutes() {
 			return
 		}
 		omitFolded := q.Get("folded") == "omit"
-		if filtered {
+		aiVisible := q.Get("ai_visible") == "1"
+		if filtered || aiVisible {
+			var visCfg *assistantwire.InboxVisibilityConfig
+			if aiVisible {
+				cfg, err := s.inboxConfigFresh(r.Context())
+				if err != nil {
+					apierr.WriteCode(w, http.StatusServiceUnavailable, assistantwire.CodeInboxUnavailable, errInboxUnavailable)
+					return
+				}
+				visCfg = cfg.Visibility
+			}
 			items, asOf := s.inboxListWhere(all, func(it *InboxItem) bool {
-				return (!omitFolded || it.keepWithoutFoldedNoise()) && filter.Matches(it.Source, it.SourceLabel)
+				return (!omitFolded || it.keepWithoutFoldedNoise()) &&
+					(!filtered || filter.Matches(it.Source, it.SourceLabel)) &&
+					(!aiVisible || !inboxVisibilityWithMembersExcludedLocked(&s.inbox, it, visCfg))
 			})
 			if s.projectInboxItems(w, r, items) {
 				apierr.WriteJSON(w, inboxListResponse{AsOf: asOf, Items: items, Triage: s.inboxTriage()})
@@ -162,13 +174,17 @@ func (s *Service) inboxRoutes() {
 		if !s.inboxUp(w, r) {
 			return
 		}
-		var in struct {
-			Instruction string `json:"instruction"`
+		instruction, draftText, publish := inboxcontext.DecodeDraftRequest(r.Body)
+		dctx, ver := r.Context(), 0
+		if publish {
+			dctx = inboxcontext.WithDraftPublish(dctx, draftText)
 		}
-		_ = json.NewDecoder(r.Body).Decode(&in)
-		text, err := s.draftReply(r.Context(), r.PathValue("id"), in.Instruction)
+		text, err := s.draftReplyVersionMode(dctx, r.PathValue("id"), instruction, 0, false, &ver)
 		if err == nil {
-			apierr.WriteJSON(w, map[string]any{"text": text})
+			apierr.WriteJSON(w, struct {
+				Text              string `json:"text"`
+				SuggestionVersion int    `json:"suggestion_version,omitempty"`
+			}{Text: text, SuggestionVersion: ver})
 			return
 		}
 		status, code := inboxcontext.DraftQuickHTTPStatus(errors.Is(err, errNoInboxItem), errors.Is(err, errReplyPolicyDenied),

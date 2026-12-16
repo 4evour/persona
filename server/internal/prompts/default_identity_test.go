@@ -91,6 +91,8 @@ var identityAdded = []string{
 	// assistant.auto_memory: false (#31570) swaps the memory line; on, the instructions render as before.
 	"AssistantClaudeMD.AutoMemoryOff",
 	"VoiceMeeting.WakeNames", "VoiceMeeting.Artifacts",
+	"VoiceTarget.Inbox", "VoiceTarget.Briefing",
+	"VoiceAgent.Machine", "VoiceAgent.Activity", "VoiceAgent.Work", "VoiceAgent.Stuck",
 }
 
 // identityWords are the strings fillIdentity picks from: the values the prompts branch on, and text that tests escaping.

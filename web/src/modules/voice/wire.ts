@@ -120,8 +120,17 @@ export interface VoiceRun {
 
 export type VoiceAskState = "asking" | "answered" | "released" | (string & {});
 
+/** Source computer/agent of a cross-computer question card (`ask` frame). */
+export interface VoiceAskSource {
+  machineID?: string;
+  sessionID?: string;
+  machineName?: string;
+  sessionTitle?: string;
+  agentLabel?: string;
+}
+
 /** Which card the call is asking about by voice (`ask` frame). */
-export interface VoiceAsk {
+export interface VoiceAsk extends VoiceAskSource {
   interactionID: string;
   state: VoiceAskState;
   by?: string;

@@ -46,6 +46,10 @@ describe("voice frames from the extension", () => {
 
   it("reads ask, link, tool, clear and error frames", () => {
     expect(parseFrame('{"type":"ask","interaction_id":"ix1","state":"asking"}')).toEqual({ type: "ask", ask: { interactionID: "ix1", state: "asking", by: undefined } });
+    expect(parseFrame('{"type":"ask","interaction_id":"ix2","state":"asking","machine_id":"m2","session_id":"s2","machine_name":"Linux Box","session_title":"Fix auth","agent_label":"Claude Code"}')).toEqual({
+      type: "ask",
+      ask: { interactionID: "ix2", state: "asking", by: undefined, machineID: "m2", sessionID: "s2", machineName: "Linux Box", sessionTitle: "Fix auth", agentLabel: "Claude Code" },
+    });
     expect(parseFrame('{"type":"ask","interaction_id":"   ","state":"asking"}')).toEqual({ type: "other", name: "ask" });
     expect(parseFrame('{"type":"link","state":"paused"}')).toEqual({ type: "link", state: "paused" });
     expect(parseFrame('{"type":"tool","id":"t1","label":"Searching","done":false}')).toEqual({ type: "tool", id: "t1", label: "Searching", done: false });
