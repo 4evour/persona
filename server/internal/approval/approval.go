@@ -52,6 +52,14 @@ type Operation struct {
 	Durable *Durable
 }
 
+// InitialWaitOr returns InitialWait when positive and smaller than def, else def.
+func (o Operation) InitialWaitOr(def time.Duration) time.Duration {
+	if o.InitialWait > 0 && o.InitialWait < def {
+		return o.InitialWait
+	}
+	return def
+}
+
 // Outcome is what the original tool call returns. Clarifying is non-final: the
 // same card and prepared operation remain pending for a later genuine Allow or
 // Deny. Text is the tool result in either phase.
