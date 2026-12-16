@@ -1,5 +1,7 @@
 package assistantwire
 
+import "strings"
+
 // recordingStopRoutes: the owner's Stop of a meeting through the hub, from any device (#22551,
 // docs/assistant/meeting-minutes.md "Stopping a meeting from anywhere"), and Keep Recording after a reminder while it
 // records (#22603, "Reminders while a meeting records"); served by the recording module, full credentials only (not in
@@ -28,3 +30,22 @@ const (
 	MeetingMentionKeyPrefix  = "meeting-mention:"
 	MeetingMentionCategory   = "MEETING_MENTION"
 )
+
+// ApplyMeetingPushMeta sets the APNs category (and mention_id for live mention alerts) on a recording
+// push payload p according to relatedKey.
+func ApplyMeetingPushMeta(p map[string]any, relatedKey string) {
+	aps, ok := p["aps"].(map[string]any)
+	if !ok {
+		return
+	}
+	switch {
+	case strings.HasPrefix(relatedKey, MeetingReminderKeyPrefix):
+		aps["category"] = MeetingReminderCategory
+	case strings.HasPrefix(relatedKey, MeetingMentionKeyPrefix):
+		aps["category"] = MeetingMentionCategory
+		rest := strings.TrimPrefix(relatedKey, MeetingMentionKeyPrefix)
+		if _, mid, found := strings.Cut(rest, ":"); found && mid != "" {
+			p["mention_id"] = mid
+		}
+	}
+}
