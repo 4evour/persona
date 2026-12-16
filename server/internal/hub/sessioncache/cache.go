@@ -945,6 +945,10 @@ func serveAfterLocked(e *entry, q Query) (Page, bool) {
 	if n < e.coveredFrom || n > e.coveredTo {
 		return Page{}, false
 	}
+	if e.committedToSeq != nil && *e.committedToSeq < e.coveredTo &&
+		(n <= *e.committedToSeq || e.rereadThrough != nil && *e.rereadThrough == n) {
+		return Page{}, false
+	}
 	all := make([]proto.Item, 0, len(e.items))
 	for _, it := range e.items {
 		if it.Seq > n {
