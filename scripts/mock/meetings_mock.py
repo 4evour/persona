@@ -81,6 +81,7 @@ JOINS_NOW = {}  # join id -> {"state", "title", "give_up_at", "started", "record
 BOOKINGS = {}  # booking id -> booking
 MADE = []  # the recordings the joins made
 JOINED_EVENTS = {}  # event id -> the state of the join asked now for it (waiting, joined)
+GEN = [0]  # moves on with every reset: a join answered after a reset (its delay outlived it) changes nothing
 
 
 @functools.lru_cache(maxsize=None)
@@ -343,8 +344,11 @@ def join(h, req):
         mode, reason, delay = MODE["join"], MODE["reason"], MODE["delay"]
     if MODE["calendar"] in ("off", "forbidden"):
         return refuse(h, "meetings_off" if MODE["calendar"] == "off" else "forbidden")
+    gen = GEN[0]
     if delay:
         time.sleep(delay)
+    if gen != GEN[0]:
+        return refuse(h, "unavailable")  # the mock was reset meanwhile: this join is of a moment gone
     event = event_by_id(body.get("event_id") or "")
     if body.get("event_id") and not event:
         return refuse(h, "not_found")
@@ -574,6 +578,7 @@ def control(h, req):
 
 def reset():
     with LOCK:
+        GEN[0] += 1
         MODE.clear()
         MODE.update(defaults())
         ASKED.clear()
