@@ -44,6 +44,16 @@ value class MeetingJoinID(val raw: String) {
 }
 
 /**
+ * The recording a join writes: the meeting's recording, opened as any recording (GET /api/v1/kb/recordings/{id}).
+ * Opaque. It encodes as the bare string.
+ */
+@Serializable
+@JvmInline
+value class MeetingRecordingID(val raw: String) {
+    override fun toString(): String = raw
+}
+
+/**
  * One booking: a meeting, or every occurrence of a repeating one, the assistant joins when its time comes. Opaque. It
  * encodes as the bare string.
  */
@@ -290,7 +300,7 @@ data class MeetingJoin(
     val provider: MeetingProviderID = MeetingProviderID(""),
     @SerialName("join_id") val joinId: MeetingJoinID? = null,
     val state: MeetingJoinState = MeetingJoinState.Unknown(""),
-    @SerialName("recording_id") val recordingId: String? = null,
+    @SerialName("recording_id") val recordingId: MeetingRecordingID? = null,
     val reason: String? = null,
     val message: String? = null,
     @SerialName("give_up_at") val giveUpAt: String? = null,

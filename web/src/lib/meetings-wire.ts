@@ -31,6 +31,16 @@ export function meetingJoinID(raw: string): MeetingJoinID {
 }
 
 /**
+ * The recording a join writes: the meeting's recording, opened as any recording (GET /api/v1/kb/recordings/{id}).
+ * Opaque.
+ */
+export type MeetingRecordingID = string & { readonly __brand: "MeetingRecordingID" };
+/** A MeetingRecordingID from its raw string. */
+export function meetingRecordingID(raw: string): MeetingRecordingID {
+  return raw as MeetingRecordingID;
+}
+
+/**
  * One booking: a meeting, or every occurrence of a repeating one, the assistant joins when its time comes. Opaque.
  */
 export type MeetingBookingID = string & { readonly __brand: "MeetingBookingID" };
@@ -208,7 +218,7 @@ export interface MeetingJoin {
   provider: MeetingProviderID;
   join_id?: MeetingJoinID;
   state: MeetingJoinState;
-  recording_id?: string;
+  recording_id?: MeetingRecordingID;
   reason?: string;
   message?: string;
   give_up_at?: string;

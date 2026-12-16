@@ -125,7 +125,7 @@ func TestFeishuProviderCalendarSeriesAndJoin(t *testing.T) {
 	const id = meetingwire.MeetingJoinID("0b9c6a54-6f1a-4b8e-9d55-0d1f2e3a4b5c")
 	order := meetingwire.JoinOrder{Account: "ou_owner", JoinID: id, Meeting: "123456789", Passcode: "2468"}
 	j, err := p.Join(i18n.With(t.Context(), i18n.En), order)
-	if err != nil || j.State != meetingwire.MeetingJoinStateJoined || j.JoinID != id || j.RecordingID != string(id) || j.Provider != FeishuProvider {
+	if err != nil || j.State != meetingwire.MeetingJoinStateJoined || j.JoinID != id || string(j.RecordingID) != string(id) || j.Provider != FeishuProvider {
 		t.Fatalf("Join = %+v, %v", j, err)
 	}
 	if body := feishu.lastJoin(t); body["password"] != "2468" {

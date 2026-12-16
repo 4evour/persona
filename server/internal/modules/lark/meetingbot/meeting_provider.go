@@ -383,7 +383,7 @@ func meetingJoin(j larkmeetingwire.LarkMeetingJoin) meetingwire.MeetingJoin {
 		State: meetingwire.MeetingJoinState(j.State), Reason: string(j.Reason), Message: j.Message, GiveUpAt: j.GiveUpAt,
 		Retryable: j.Retryable, Action: meetingwire.MeetingJoinActionNone}
 	if j.State == larkmeetingwire.LarkMeetingJoinStateJoined {
-		out.RecordingID = string(j.RecordingID)
+		out.RecordingID = meetingwire.MeetingRecordingID(j.RecordingID)
 	}
 	switch j.Action {
 	case larkmeetingwire.LarkMeetingJoinActionPassword:

@@ -81,6 +81,32 @@ public nonisolated struct MeetingJoinID: RawRepresentable, Codable, Hashable, Se
     }
 }
 
+/// The recording a join writes: the meeting's recording, opened as any recording (GET /api/v1/kb/recordings/{id}).
+/// Opaque.
+/// It encodes as the bare string.
+public nonisolated struct MeetingRecordingID: RawRepresentable, Codable, Hashable, Sendable, CustomStringConvertible {
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public init(_ rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public var description: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
 /// One booking: a meeting, or every occurrence of a repeating one, the assistant joins when its time comes. Opaque.
 /// It encodes as the bare string.
 public nonisolated struct MeetingBookingID: RawRepresentable, Codable, Hashable, Sendable, CustomStringConvertible {
@@ -468,14 +494,14 @@ public nonisolated struct MeetingJoin: Codable, Hashable, Sendable {
     public var provider: MeetingProviderID
     public var joinId: MeetingJoinID?
     public var state: MeetingJoinState
-    public var recordingId: String?
+    public var recordingId: MeetingRecordingID?
     public var reason: String?
     public var message: String?
     public var giveUpAt: String?
     public var retryable: Bool?
     public var action: MeetingJoinAction?
 
-    public init(provider: MeetingProviderID = MeetingProviderID(""), joinId: MeetingJoinID? = nil, state: MeetingJoinState = .unknown(""), recordingId: String? = nil, reason: String? = nil, message: String? = nil, giveUpAt: String? = nil, retryable: Bool? = nil, action: MeetingJoinAction? = nil) {
+    public init(provider: MeetingProviderID = MeetingProviderID(""), joinId: MeetingJoinID? = nil, state: MeetingJoinState = .unknown(""), recordingId: MeetingRecordingID? = nil, reason: String? = nil, message: String? = nil, giveUpAt: String? = nil, retryable: Bool? = nil, action: MeetingJoinAction? = nil) {
         self.provider = provider
         self.joinId = joinId
         self.state = state
@@ -504,7 +530,7 @@ public nonisolated struct MeetingJoin: Codable, Hashable, Sendable {
         self.provider = (try? c.decodeIfPresent(MeetingProviderID.self, forKey: .provider)) ?? MeetingProviderID("")
         self.joinId = try? c.decodeIfPresent(MeetingJoinID.self, forKey: .joinId)
         self.state = (try? c.decodeIfPresent(MeetingJoinState.self, forKey: .state)) ?? .unknown("")
-        self.recordingId = try? c.decodeIfPresent(String.self, forKey: .recordingId)
+        self.recordingId = try? c.decodeIfPresent(MeetingRecordingID.self, forKey: .recordingId)
         self.reason = try? c.decodeIfPresent(String.self, forKey: .reason)
         self.message = try? c.decodeIfPresent(String.self, forKey: .message)
         self.giveUpAt = try? c.decodeIfPresent(String.self, forKey: .giveUpAt)

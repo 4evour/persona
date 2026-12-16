@@ -28,6 +28,11 @@
       "x-id": "MeetingJoinID",
       "description": "One join the hub follows: the assistant waiting for a meeting to start, in it, or failed. Opaque."
     },
+    "MeetingRecordingID": {
+      "type": "string",
+      "x-id": "MeetingRecordingID",
+      "description": "The recording a join writes: the meeting's recording, opened as any recording (GET /api/v1/kb/recordings/{id}). Opaque."
+    },
     "MeetingBookingID": {
       "type": "string",
       "x-id": "MeetingBookingID",
@@ -239,7 +244,7 @@
           "$ref": "#/$defs/MeetingJoinState"
         },
         "recording_id": {
-          "type": "string"
+          "$ref": "#/$defs/MeetingRecordingID"
         },
         "reason": {
           "type": "string"

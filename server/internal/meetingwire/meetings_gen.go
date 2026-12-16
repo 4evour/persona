@@ -28,6 +28,13 @@ type MeetingJoinID string
 // String returns the ID as it is on the wire.
 func (v MeetingJoinID) String() string { return string(v) }
 
+// MeetingRecordingID: the recording a join writes: the meeting's recording, opened as any recording (GET
+// /api/v1/kb/recordings/{id}). Opaque.
+type MeetingRecordingID string
+
+// String returns the ID as it is on the wire.
+func (v MeetingRecordingID) String() string { return string(v) }
+
 // MeetingBookingID: one booking: a meeting, or every occurrence of a repeating one, the assistant joins when its time
 // comes. Opaque.
 type MeetingBookingID string
@@ -193,15 +200,15 @@ func (v MeetingJoinAction) Valid() bool {
 // why it waits or failed: a client never maps it, it shows message (in the request's language) and offers what
 // retryable and action say. give_up_at: while waiting, when the hub stops waiting.
 type MeetingJoin struct {
-	Provider    MeetingProviderID `json:"provider"`
-	JoinID      MeetingJoinID     `json:"join_id,omitempty"`
-	State       MeetingJoinState  `json:"state"`
-	RecordingID string            `json:"recording_id,omitempty"`
-	Reason      string            `json:"reason,omitempty"`
-	Message     string            `json:"message,omitempty"`
-	GiveUpAt    time.Time         `json:"give_up_at,omitzero"`
-	Retryable   bool              `json:"retryable,omitempty"`
-	Action      MeetingJoinAction `json:"action,omitempty"`
+	Provider    MeetingProviderID  `json:"provider"`
+	JoinID      MeetingJoinID      `json:"join_id,omitempty"`
+	State       MeetingJoinState   `json:"state"`
+	RecordingID MeetingRecordingID `json:"recording_id,omitempty"`
+	Reason      string             `json:"reason,omitempty"`
+	Message     string             `json:"message,omitempty"`
+	GiveUpAt    time.Time          `json:"give_up_at,omitzero"`
+	Retryable   bool               `json:"retryable,omitempty"`
+	Action      MeetingJoinAction  `json:"action,omitempty"`
 }
 
 // MeetingBookingRepeat: what a booking covers. once: one meeting. series: every occurrence of the repeating event the
