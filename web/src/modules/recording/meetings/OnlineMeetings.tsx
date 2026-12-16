@@ -374,6 +374,12 @@ function MeetingRow({ e, s, labels }: { e: MeetingOccurrence; s: MeetingsState; 
               {t("recording.meetings_now")}
             </span>
           )}
+          {live === "now" && assistantHeld(s) && (
+            <span data-testid="meeting-row-held" className="flex min-w-0 items-start gap-1 text-orange">
+              <Icon name="clock" size={11} className="mt-0.5 shrink-0" />
+              {t("recording.meetings_join_held")}
+            </span>
+          )}
           {live === "waiting" && (
             <span data-testid="meeting-row-waiting" className="flex shrink-0 items-center gap-1 font-medium text-orange">
               <Icon name="clock" size={11} />

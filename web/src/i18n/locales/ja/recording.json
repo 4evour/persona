@@ -525,6 +525,7 @@
   "meetings_overlap_first": "{other}と重なっています。Persona はこちらに参加します。",
   "meetings_overlap_second": "{other}と重なっています。Persona はそちらに参加します。",
   "meetings_join_blocked": "Persona はすでに会議に参加しようとしています。別の会議に今すぐ参加するには、先にそれを取り消してください（事前の予約はできます）。",
+  "meetings_join_held": "Persona は別の会議に対応中です",
   "meetings_join_requested": "参加をリクエスト済み",
   "meetings_passcode_unreadable": "保存されたパスコードを読めません。パスコードを付けてもう一度予約してください。",
   "meetings_bookings_failed": "予約を読み込めませんでした。読み込めるまで取り消しはできません。",

@@ -534,6 +534,7 @@
   "meetings_overlap_first": "Overlaps {other}. Persona joins this one.",
   "meetings_overlap_second": "Overlaps {other}. Persona joins that one instead.",
   "meetings_join_blocked": "Persona is already joining a meeting. Cancel it to join another now (booking ahead still works).",
+  "meetings_join_held": "Persona is busy with another meeting",
   "meetings_join_requested": "Join requested",
   "meetings_passcode_unreadable": "The saved passcode can’t be read. Book it again with its passcode.",
   "meetings_bookings_failed": "Couldn’t load your bookings. Nothing can be cancelled until they’re loaded.",

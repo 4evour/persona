@@ -537,10 +537,17 @@ describe("one join at a time (P1-11)", () => {
     expect(q('[data-testid="meetings-join-blocked"]')).not.toBeNull();
   });
 
-  it("asks no join now while a booking's join waits", async () => {
+  it("asks no join now while a booking's join waits, and says why on the row", async () => {
     answer("GET /meetings/bookings", { bookings: [{ ...ONCE, overlaps: [], next: { start: at(3), join_id: "j9" as never, join_state: "waiting" as const } }] });
     await open();
     expect(row("ev_live").querySelector<HTMLButtonElement>('[data-testid="meeting-row-join"]')!.disabled).toBe(true);
+    expect(row("ev_live").querySelector('[data-testid="meeting-row-held"]')?.textContent).toBe(t("recording.meetings_join_held"));
+  });
+
+  it("says nothing of another meeting on a row while nothing holds the assistant", async () => {
+    await open();
+    expect(row("ev_live").querySelector('[data-testid="meeting-row-held"]')).toBeNull();
+    expect(row("ev_live").querySelector<HTMLButtonElement>('[data-testid="meeting-row-join"]')!.disabled).toBe(false);
   });
 
   it("keeps a failed join's card when a pasted meeting is refused", async () => {

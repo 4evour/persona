@@ -525,6 +525,7 @@
   "meetings_overlap_first": "与{other}时间重叠，Persona 会参加这一场。",
   "meetings_overlap_second": "与{other}时间重叠，Persona 会改为参加那一场。",
   "meetings_join_blocked": "Persona 正在加入一场会议。要立即加入另一场，请先取消它（提前预约仍然可以）。",
+  "meetings_join_held": "Persona 在忙另一场会议",
   "meetings_join_requested": "已发送加入请求",
   "meetings_passcode_unreadable": "保存的会议密码无法读取，请带上密码重新预约。",
   "meetings_bookings_failed": "没能读取你的预约。读取成功前无法取消任何预约。",
