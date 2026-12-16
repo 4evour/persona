@@ -19,18 +19,22 @@ import (
 )
 
 type relayFakeClient struct {
-	mu           sync.Mutex
-	chatMsgs     []string
-	userMsgs     []string
-	chatErr      error
-	nextMsgSeq   int
+	mu         sync.Mutex
+	chatMsgs   []string
+	userMsgs   []string
+	chatErr    error
+	nextMsgSeq int
 }
 
-func (c *relayFakeClient) AppID() string                                        { return "app-test" }
-func (c *relayFakeClient) Domain() string                                       { return "feishu.cn" }
-func (c *relayFakeClient) BotInfo(context.Context) (botcard.BotInfo, error)     { return botcard.BotInfo{Name: "Persona"}, nil }
-func (c *relayFakeClient) BotJoin(context.Context, string, string) (string, error) { return "mtg-1", nil }
-func (c *relayFakeClient) BotLeave(context.Context, string) error               { return nil }
+func (c *relayFakeClient) AppID() string  { return "app-test" }
+func (c *relayFakeClient) Domain() string { return "feishu.cn" }
+func (c *relayFakeClient) BotInfo(context.Context) (botcard.BotInfo, error) {
+	return botcard.BotInfo{Name: "Persona"}, nil
+}
+func (c *relayFakeClient) BotJoin(context.Context, string, string) (string, error) {
+	return "mtg-1", nil
+}
+func (c *relayFakeClient) BotLeave(context.Context, string) error { return nil }
 func (c *relayFakeClient) BotEvents(context.Context, string, string, int) (larkmeetingwire.EventsPage, error) {
 	return larkmeetingwire.EventsPage{}, nil
 }
@@ -69,12 +73,14 @@ func (c *relayFakeClient) BotMessage(_ context.Context, _, text, _ string) error
 }
 
 type relayFakeAudioConn struct {
-	mu      sync.Mutex
-	frames  []string
+	mu       sync.Mutex
+	frames   []string
 	pcmBytes int
 }
 
-func (c *relayFakeAudioConn) Read(context.Context) (bool, []byte, error) { return false, nil, errors.New("eof") }
+func (c *relayFakeAudioConn) Read(context.Context) (bool, []byte, error) {
+	return false, nil, errors.New("eof")
+}
 func (c *relayFakeAudioConn) WriteText(_ context.Context, data []byte) error {
 	c.mu.Lock()
 	c.frames = append(c.frames, string(data))
@@ -104,21 +110,27 @@ type relayFakeHost struct {
 func (h *relayFakeHost) BotClient() (meetingClient, string, string, string, bool) {
 	return h.client, "ou-owner", "oc-owner", "ou-bot", true
 }
-func (h *relayFakeHost) MeetingsEnabled() bool                                       { return true }
-func (h *relayFakeHost) Capture() recordingwire.Capture                              { return nil }
-func (h *relayFakeHost) HasMeetingAudio(string) bool                                 { return true }
-func (h *relayFakeHost) DialMeetingAudio(context.Context, string) (meetingAudioConn, error) { return nil, errors.New("unused") }
-func (h *relayFakeHost) DialVoice(context.Context) (meetingVoiceConn, error)         { return nil, errors.New("unused") }
-func (h *relayFakeHost) MeetingPreferences(context.Context) (string, string)         { return "hub", "listener" }
-func (h *relayFakeHost) RunContext() context.Context                                 { return context.Background() }
+func (h *relayFakeHost) MeetingsEnabled() bool          { return true }
+func (h *relayFakeHost) Capture() recordingwire.Capture { return nil }
+func (h *relayFakeHost) HasMeetingAudio(string) bool    { return true }
+func (h *relayFakeHost) DialMeetingAudio(context.Context, string) (meetingAudioConn, error) {
+	return nil, errors.New("unused")
+}
+func (h *relayFakeHost) DialVoice(context.Context) (meetingVoiceConn, error) {
+	return nil, errors.New("unused")
+}
+func (h *relayFakeHost) MeetingPreferences(context.Context) (string, string) {
+	return "hub", "listener"
+}
+func (h *relayFakeHost) RunContext() context.Context { return context.Background() }
 func (h *relayFakeHost) Logf(format string, args ...any) {
 	h.mu.Lock()
 	h.logs = append(h.logs, fmt.Sprintf(format, args...))
 	h.mu.Unlock()
 }
-func (h *relayFakeHost) UserLang() i18n.Lang             { return h.lang }
-func (h *relayFakeHost) UserLocation() *time.Location    { return time.UTC }
-func (h *relayFakeHost) WebBase() string                 { return "https://hub.example.test" }
+func (h *relayFakeHost) UserLang() i18n.Lang                                  { return h.lang }
+func (h *relayFakeHost) UserLocation() *time.Location                         { return time.UTC }
+func (h *relayFakeHost) WebBase() string                                      { return "https://hub.example.test" }
 func (h *relayFakeHost) DecorateOwnerCard(_ context.Context, c string) string { return c }
 func (h *relayFakeHost) Audit(context.Context, string, map[string]any)        {}
 func (h *relayFakeHost) IsMember() bool                                       { return false }
