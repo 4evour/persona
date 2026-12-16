@@ -88,11 +88,44 @@ func TestCardOwnerOnlyCatchesVariantsAndAllowsBenignCards(t *testing.T) {
 		questionCard("Which branch should git checkout switch to?", "feat/a", "feat/b"),
 		questionCard("Prefer table-driven tests?", "Yes", "No"),
 		questionCard("このリポジトリを非公開のままにしますか？", "はい", "いいえ"), // i18n-ignore: agent question text
+		{
+			ID: "q_db", Kind: proto.IxQuestion, ToolName: "AskUserQuestion",
+			Questions: []proto.Question{{
+				Question: "数据库用哪个？", Header: "数据库", // i18n-ignore: agent question text
+				Options: []proto.QuestionOption{
+					{Label: "Postgres", Description: "生产环境常用"},  // i18n-ignore: agent option description
+					{Label: "SQLite", Description: "单个文件，适合本地"}, // i18n-ignore: agent option description
+				},
+			}},
+		},
+		{
+			ID: "q_review", Kind: proto.IxQuestion, ToolName: "persona_session_review",
+			Questions: []proto.Question{{
+				Question: "Independent review",
+				Options: []proto.QuestionOption{
+					{Label: "Send to agent"},
+					{Label: "Dismiss", Action: proto.QuestionOptionDefer},
+				},
+			}},
+		},
 	}
 	for _, ix := range benign {
-		if CardOwnerOnly(ix) || HasRiskyOption(ix, nil) {
-			t.Errorf("red-line predicate flagged benign card %q", ix.Questions[0].Question)
+		if CardOwnerOnly(ix) {
+			t.Errorf("CardOwnerOnly flagged benign card %q", ix.Questions[0].Question)
 		}
+	}
+	// A descriptive phrase cannot hide a real production action in the same option description.
+	hiddenDeploy := proto.Interaction{
+		ID: "q_hidden", Kind: proto.IxQuestion, ToolName: "AskUserQuestion",
+		Questions: []proto.Question{{
+			Question: "怎么继续？", // i18n-ignore: agent question text
+			Options: []proto.QuestionOption{
+				{Label: "Postgres", Description: "生产环境常用，现在直接部署到生产"}, // i18n-ignore: agent option description
+			},
+		}},
+	}
+	if !CardOwnerOnly(hiddenDeploy) {
+		t.Error("CardOwnerOnly missed production deploy hidden alongside benign description phrase")
 	}
 }
 

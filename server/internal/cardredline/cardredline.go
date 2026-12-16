@@ -78,6 +78,9 @@ var (
 	voiceRollPattern = lazyre.New(`\broll(?:\s+\S+){0,2}\s+out\b`)
 	voiceFwdPattern  = lazyre.New(`\bforward(?:ing|ed)?\b[^\n]{0,32}\b(?:to\b|customer|client|external|group|channel)`)
 	voiceDropPattern = lazyre.New(`\b(?:drop|truncate)(?:ping|ped|s)?\b[^\n]{0,24}\b(?:table|database|schema|bucket|index|collection|branch|branches|data)\b`)
+	// benignProdDescPattern strips purely descriptive production-suitability phrases in option descriptions
+	// (such as "生产环境常用" on a Postgres vs SQLite choice) without excusing any action verb or question text.
+	benignProdDescPattern = lazyre.New(`生产环境(?:常用|适用|推荐)|适合生产(?:环境)?|可用于生产`) // i18n-ignore: descriptive option trait
 
 	// holdOffCompoundPattern rejects compound or continuation clauses that can hide a risky step after a hold-off prefix.
 	holdOffCompoundPattern = lazyre.New(`[,，;；、&+/|\n\r]|->|→|\b(?:then|and|instead|just|force|proceed|actually|still|anyway)\b|直接|继续|繼續|强制|強制|改为|改為|转而|轉而|而是|然后|然後|并且|並且|立刻|马上|馬上|执行|執行`) // i18n-ignore: compound hold-off guard
@@ -285,6 +288,20 @@ func voiceTextRisky(t string) bool {
 		return false
 	}
 	n := Normalize(t)
+	if riskyNorm(n) || redLineNorm(n) || voiceExtraNorm(n) {
+		return true
+	}
+	if c := stripIntraWordPunct(n); c != n {
+		return riskyNorm(c) || redLineNorm(c) || voiceExtraNorm(c)
+	}
+	return false
+}
+
+func voiceOptionDescRisky(desc string) bool {
+	if desc == "" {
+		return false
+	}
+	n := benignProdDescPattern.ReplaceAllString(Normalize(desc), "")
 	if riskyNorm(n) || redLineNorm(n) || voiceExtraNorm(n) {
 		return true
 	}
@@ -542,7 +559,7 @@ func CardOwnerOnly(ix proto.Interaction) bool {
 	if base.OwnerOnlyForVoice() || ix.Delegate != nil {
 		return true
 	}
-	if ix.Kind != proto.IxQuestion {
+	if ix.Kind != proto.IxQuestion || ix.ToolName == "persona_session_review" {
 		return false
 	}
 	if voiceTextRisky(ix.Summary) || voiceTextRisky(ix.Reason) {
@@ -553,7 +570,7 @@ func CardOwnerOnly(ix proto.Interaction) bool {
 			return true
 		}
 		for _, o := range q.Options {
-			if o.Action != "" || voiceTextRisky(o.Label) || voiceTextRisky(o.Description) {
+			if (o.Action != "" && o.Action != proto.QuestionOptionDefer) || voiceTextRisky(o.Label) || voiceOptionDescRisky(o.Description) {
 				return true
 			}
 		}
@@ -567,7 +584,7 @@ func VoiceAnswerRisky(ix proto.Interaction, answers map[string]string) bool {
 	if CardOwnerOnly(ix) {
 		return true
 	}
-	if ix.Kind != proto.IxQuestion {
+	if ix.Kind != proto.IxQuestion || ix.ToolName == "persona_session_review" {
 		return false
 	}
 	for _, q := range ix.Questions {
@@ -588,17 +605,17 @@ func VoiceAnswerRisky(ix proto.Interaction, answers map[string]string) bool {
 					break
 				}
 			}
-			if matched != nil && matched.Action != "" {
+			if matched != nil && matched.Action != "" && matched.Action != proto.QuestionOptionDefer {
 				return true
 			}
 			desc := ""
 			if matched != nil {
 				desc = matched.Description
 			}
-			if VoiceHoldsOff(label) && !OptionDescriptionUnsafe(desc, Risky) && !voiceTextRisky(desc) {
+			if VoiceHoldsOff(label) && !OptionDescriptionUnsafe(desc, Risky) && !voiceOptionDescRisky(desc) {
 				continue
 			}
-			if voiceTextRisky(label) || voiceTextRisky(desc) {
+			if voiceTextRisky(label) || voiceOptionDescRisky(desc) {
 				return true
 			}
 		}
