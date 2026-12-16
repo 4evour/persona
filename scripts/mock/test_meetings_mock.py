@@ -50,8 +50,10 @@ class MeetingsMockTests(Hub, unittest.TestCase):
         self.assertEqual((status, series["repeat"], series["source"]), (200, "series", "owner"))
         self.assertEqual(series["next"]["event_id"], review["event_id"])
         marked = {e["event_id"]: e for e in self.upcoming()["events"]}
-        self.assertTrue(all(e.get("booking_id") == series["id"] for e in marked.values() if e["title"] == "Design review"))
+        self.assertTrue(all(e.get("booking_id") == series["id"] and e.get("booking_repeat") == "series"
+                            for e in marked.values() if e["title"] == "Design review"))
         self.assertEqual(marked["vendor_demo_0"].get("overlaps"), [series["id"]])
+        self.assertFalse(marked["vendor_demo_0"].get("overlap_first"))
         status, once = self.call("POST", "/api/v1/meetings/bookings", {"provider": "feishu", "event_id": demo["event_id"]})
         self.assertEqual(once["overlaps"], [series["id"]])
         again = self.call("POST", "/api/v1/meetings/bookings", {"provider": "feishu", "event_id": demo["event_id"]})[1]
@@ -67,9 +69,13 @@ class MeetingsMockTests(Hub, unittest.TestCase):
         skipped = self.call("POST", "/api/v1/meetings/bookings/%s/skip" % booking["id"], {})[1]
         self.assertNotEqual(skipped["next"]["event_id"], first)
         self.assertNotIn("booking_id", next(e for e in self.upcoming()["events"] if e["event_id"] == first))
-        left = self.call("DELETE", "/api/v1/meetings/bookings/" + booking["id"])[1]
-        self.assertEqual(left, {"bookings": []})
+        status, out = self.call("DELETE", "/api/v1/meetings/bookings/" + booking["id"] + "?repeat=once")
+        self.assertEqual((status, out["code"]), (409, "booking_changed"))
         status, out = self.call("DELETE", "/api/v1/meetings/bookings/" + booking["id"])
+        self.assertEqual((status, out["code"]), (400, "invalid_request"))
+        left = self.call("DELETE", "/api/v1/meetings/bookings/" + booking["id"] + "?repeat=series")[1]
+        self.assertEqual(left, {"bookings": []})
+        status, out = self.call("DELETE", "/api/v1/meetings/bookings/" + booking["id"] + "?repeat=series")
         self.assertEqual((status, out["code"]), (404, "not_found"))
 
     def test_typed_meeting(self):
@@ -96,6 +102,11 @@ class MeetingsMockTests(Hub, unittest.TestCase):
         self.assertEqual(self.call("GET", "/api/v1/meetings/joins/" + wait["join_id"])[1]["state"], "joined")
         other = self.call("POST", "/api/v1/meetings/join", {"input": "123456789"})[1]
         self.assertEqual(self.call("DELETE", "/api/v1/meetings/joins/" + other["join_id"])[1]["state"], "cancelled")
+        self.mode("cancel=late")
+        late = self.call("POST", "/api/v1/meetings/join", {"input": "123456789"})[1]
+        out = self.call("DELETE", "/api/v1/meetings/joins/" + late["join_id"])[1]
+        self.assertEqual(out["state"], "joined")
+        self.assertTrue(out["recording_id"])
         self.mode("join=passcode")
         failed = self.call("POST", "/api/v1/meetings/join", {"input": "123456789"})[1]
         self.assertEqual((failed["state"], failed["retryable"], failed["action"]), ("failed", True, "passcode"))

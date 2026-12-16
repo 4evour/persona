@@ -6,13 +6,14 @@
 // overlaps, when the assistant joins, the words of a failure: the contract is schema/wire/meetings.schema.json); this
 // file keeps what the page shows: the meetings read so far, the bookings, the join asked for now and the hub's answer,
 // and a waiting join across a reload (localStorage). What a failed join offers is the hub's to say (`retryable`,
-// `action`): the page never reads it from the reason. Nothing here names a provider: a provider shows as its label.
+// `action`): the page never reads it from the reason. No flow here depends on a provider: providerName only maps a
+// provider's id to its display label (an unknown one shows as its id).
 import { api, ApiError } from "../../../lib/api";
 import { formatDate, t } from "../../../i18n";
 import { safeWebURL } from "../../../lib/format";
 import {
   parseMeetingCalendarAccess, parseMeetingJoinAction, parseMeetingJoinState, parseMeetingsErrorCode,
-  type MeetingBooking, type MeetingBookingID, type MeetingBookingRequest, type MeetingBookings, type MeetingCalendarAccess,
+  type MeetingBooking, type MeetingBookingID, type MeetingBookingRepeat, type MeetingBookingRequest, type MeetingBookings, type MeetingCalendarAccess,
   type MeetingCalendarGrant, type MeetingEventID, type MeetingJoin, type MeetingJoinAction, type MeetingJoinRequest,
   type MeetingOccurrence, type MeetingProviderID, type MeetingProviderStatus, type MeetingsErrorCode, type MeetingsUpcoming,
 } from "../../../lib/meetings-wire";
@@ -63,8 +64,9 @@ export interface JoinView {
   action: MeetingJoinAction;
   giveUpAt?: string;
   cancelling?: boolean;
-  /** The request was refused, not the join: the feature is off, this device may not, or no answer came. */
-  note?: "off" | "forbidden" | "request";
+  /** The request was refused, not the join: the feature is off, this device may not, or no answer came; late: a
+   *  cancel came after the meeting had started (the assistant is in it, and stays). */
+  note?: "off" | "forbidden" | "request" | "late";
   /** When the hub was last asked about it (ms); 0 for one restored after a reload. */
   readAt: number;
 }
@@ -75,12 +77,14 @@ export interface MeetingsState {
   upcoming: Upcoming;
   /** null until read. */
   bookings: MeetingBooking[] | null;
+  /** The last read of the bookings failed: the list is not shown as empty, and nothing in it may be cancelled. */
+  bookingsFailed: boolean;
   join: JoinView | null;
   /** What a request in flight acts on (bookKey, a booking's id): its button shows busy. */
   busy: Record<string, true>;
 }
 
-const fresh = (): MeetingsState => ({ off: false, upcoming: { state: "loading" }, bookings: null, join: restore(), busy: {} });
+const fresh = (): MeetingsState => ({ off: false, upcoming: { state: "loading" }, bookings: null, bookingsFailed: false, join: restore(), busy: {} });
 
 let state: MeetingsState = fresh();
 const listeners = new Set<() => void>();
@@ -281,10 +285,10 @@ function patchProvider(provider: string, patch: Partial<MeetingProviderStatus>) 
 export async function readBookings(): Promise<void> {
   try {
     const r = await api<MeetingBookings>("/meetings/bookings");
-    set({ bookings: Array.isArray(r?.bookings) ? r.bookings : [] });
+    set({ bookings: Array.isArray(r?.bookings) ? r.bookings : [], bookingsFailed: false });
   } catch (e) {
     if (goneOff(e)) return;
-    if (state.bookings === null) set({ bookings: [] });
+    set({ bookingsFailed: true }); // never shown as an empty list: what shows stays, and nothing in it may be cancelled
   }
 }
 
@@ -308,21 +312,32 @@ export async function book(request: MeetingBookingRequest, key: string): Promise
   }
 }
 
-/** DELETE …/bookings/{id}: a booking, a whole series for a series booking. False: refused or unanswered. */
-export async function cancelBooking(id: MeetingBookingID): Promise<boolean> {
+/** What a cancel came to: done, refused because the booking is not what was shown (it is read again), or failed. */
+export type CancelResult = "ok" | "changed" | "failed";
+
+/** DELETE …/bookings/{id}?repeat=: the booking as shown, one meeting (once) or a whole series: the hub refuses one
+ *  that is not that (booking_changed), never cancelling wider than the owner was shown. */
+export async function cancelBooking(id: MeetingBookingID, repeat: MeetingBookingRepeat): Promise<CancelResult> {
   busy(id, true);
   try {
-    const r = await api<MeetingBookings>(`/meetings/bookings/${encodeURIComponent(id)}`, { method: "DELETE" });
-    set({ bookings: Array.isArray(r?.bookings) ? r.bookings : (state.bookings ?? []).filter((b) => b.id !== id) });
+    const r = await api<MeetingBookings>(`/meetings/bookings/${encodeURIComponent(id)}?repeat=${encodeURIComponent(repeat)}`, { method: "DELETE" });
+    set({ bookings: Array.isArray(r?.bookings) ? r.bookings : (state.bookings ?? []).filter((b) => b.id !== id), bookingsFailed: false });
     void readUpcoming(true);
-    return true;
+    return "ok";
   } catch (e) {
-    if (refusal(e) === "not_found") {
+    const code = refusal(e);
+    if (code === "not_found") {
       set({ bookings: (state.bookings ?? []).filter((b) => b.id !== id) });
-      return true;
+      void readUpcoming(true);
+      return "ok";
+    }
+    if (code === "booking_changed") {
+      void readBookings();
+      void readUpcoming(true);
+      return "changed";
     }
     goneOff(e);
-    return false;
+    return "failed";
   } finally {
     busy(id, false);
   }
@@ -380,9 +395,17 @@ function refused(e: unknown) {
   });
 }
 
+/** A join that holds the assistant, or may (asked, waiting, in the meeting): no other is asked while it shows. */
+export function joinActive(join: JoinView | null): boolean {
+  return Boolean(join && (join.phase === "joining" || join.phase === "waiting" || join.phase === "joined"));
+}
+
 /** Asks the hub to send the assistant in; the card shows Joining at once, then the hub's answer. "input": the hub found
- *  no meeting in what was typed (the field says so, and no card shows). */
-export async function joinNow(request: MeetingJoinRequest, title: string, provider = ""): Promise<"input" | void> {
+ *  no meeting in what was typed (the field says so, and the card stays as it was); "busy": a join already holds the
+ *  assistant (asked, waiting or in), and nothing is asked. */
+export async function joinNow(request: MeetingJoinRequest, title: string, provider = ""): Promise<"input" | "busy" | void> {
+  if (joinActive(state.join)) return "busy";
+  const before = state.join;
   const mine = ++joinGen;
   set({ join: { phase: "joining", request, title, provider: request.provider ?? provider, message: "", retryable: false, action: "none", readAt: Date.now() } });
   try {
@@ -391,7 +414,7 @@ export async function joinNow(request: MeetingJoinRequest, title: string, provid
   } catch (e) {
     if (mine !== joinGen) return;
     if (refusal(e) === "invalid_request" && request.input) {
-      set({ join: null });
+      set({ join: before }); // the card as it was: a failed join's card comes back, never a wait lost
       return "input";
     }
     refused(e);
@@ -399,10 +422,11 @@ export async function joinNow(request: MeetingJoinRequest, title: string, provid
 }
 
 /** Asks again, with the passcode the owner typed for a meeting that asks for one. */
-export function retryJoin(passcode?: string): Promise<"input" | void> {
+export function retryJoin(passcode?: string): Promise<"input" | "busy" | void> {
   const cur = state.join;
   if (!cur) return Promise.resolve();
   const typed = passcode?.trim();
+  if (cur.phase === "failed") set({ join: null }); // Try again replaces the failed card
   return joinNow(typed ? { ...cur.request, passcode: typed } : cur.request, cur.title, cur.provider);
 }
 
@@ -422,7 +446,9 @@ export async function pollJoin(): Promise<void> {
   }
 }
 
-/** Stops a waiting join (DELETE …/joins/{id}). False: the hub refused or could not be reached, and the wait goes on. */
+/** Stops a waiting join (DELETE …/joins/{id}) and shows where it is then: gone when cancelled, joined (with a word that
+ *  the meeting had started first, and its notes) when it lost that race. False: the hub refused or could not be
+ *  reached, or still waits, and the card stays. */
 export async function cancelJoin(): Promise<boolean> {
   const cur = state.join;
   if (!cur) return true;
@@ -431,15 +457,27 @@ export async function cancelJoin(): Promise<boolean> {
     return true;
   }
   set({ join: { ...cur, cancelling: true } });
+  let answer: MeetingJoin | null = null;
   try {
-    await api<MeetingJoin>(`/meetings/joins/${encodeURIComponent(cur.joinId)}`, { method: "DELETE" });
+    answer = await api<MeetingJoin>(`/meetings/joins/${encodeURIComponent(cur.joinId)}`, { method: "DELETE" });
   } catch (e) {
     if (refusal(e) !== "not_found") {
       if (state.join?.joinId === cur.joinId) set({ join: { ...state.join, cancelling: false } });
       return false;
     }
   }
-  if (state.join?.joinId === cur.joinId) leaveJoin();
+  if (state.join?.joinId !== cur.joinId) return true;
+  const phase = answer ? parseMeetingJoinState(String(answer.state ?? "")) : "cancelled";
+  if (phase === "joined") {
+    take(answer, Date.now());
+    if (state.join) set({ join: { ...state.join, note: "late" } });
+    return true;
+  }
+  if (phase === "waiting") {
+    take(answer, Date.now());
+    return false;
+  }
+  leaveJoin();
   return true;
 }
 

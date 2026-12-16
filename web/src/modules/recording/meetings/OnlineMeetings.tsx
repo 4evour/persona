@@ -1,16 +1,21 @@
 // The Meetings page's online meetings (docs/web/web.md "Meetings", Online meetings; meeting-join.ts): on a hub that lists
-// `meetings_join`, one card with two views. Upcoming: the owner's online meetings by day (14 days, then 14 more on each
-// Show more), each with its times, title, organizer, a Repeats badge, its provider's small label and whether it is
-// booked, and one action: Join now while it goes on, Book before (for a repeating one, only this meeting or every meeting
-// in the series), or the booked meeting's own choices; a provider whose calendar Persona may not read yet offers its
-// one-tap authorization as a link; and a meeting link or number pasted with an optional start time (none: join now).
-// Booked: every booking by its next meeting, with its source, Skip (a series' next meeting) and Cancel. Over both, the
-// join asked for now: joining, in the meeting, waiting for it to start (Cancel), or failed in the hub's words with what
-// the hub says to offer. Overlaps show where they are; the hub's one rule decides which is joined. Pages outside Persona
-// are links the owner taps, never a tab opened after an answer comes: Safari and iOS block those.
-import { useEffect, useId, useState, useSyncExternalStore } from "react";
+// `meetings_join`, one card with two views. Upcoming: the owner's online meetings by day (14 days, then 14 more at a
+// time), each with its times, title (on two lines when long), organizer, one badge for what is booked of it (or that it
+// repeats), the provider's small label when there is more than one, and where the assistant is in it (the hub's
+// join_state, never the schedule), and one action: Join now while it goes on, Book before it (for a repeating one, only
+// this meeting or every meeting in the series), or Manage a booked one (the scope the hub says it covers). An overlap
+// names the other meeting and which of the two the assistant joins. A provider whose calendar Persona may not read yet
+// offers its one-tap authorization as a link; a meeting link or number is pasted with an optional start time (none:
+// join now), reached from the header's Use a link. Booked: every booking by its next meeting, with its source, the
+// assistant's join of it, Skip (a series' next meeting) and Cancel (the scope it was shown with); a list that could not
+// be read says so, and nothing in it is cancelled meanwhile. Over both, the join asked for now: joining, in the meeting,
+// waiting for it to start (Cancel, which shows where the join really is after), or failed in the hub's words with what
+// the hub says to offer. While one is under way no other join now is asked from anywhere on the page (booking ahead
+// still is). Pages outside Persona are links the owner taps, never a tab opened after an answer comes: Safari and iOS
+// block those.
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { formatDate, t } from "../../../i18n";
-import type { MeetingBooking, MeetingBookingSource, MeetingOccurrence, MeetingProviderStatus } from "../../../lib/meetings-wire";
+import type { MeetingBooking, MeetingBookingRepeat, MeetingBookingSource, MeetingOccurrence, MeetingProviderStatus } from "../../../lib/meetings-wire";
 import { navigate } from "../../../lib/router";
 import { integrationHref } from "../../../lib/settings-href";
 import { useStore } from "../../../lib/store";
@@ -19,9 +24,10 @@ import { DisclosureBody, DisclosureHeader } from "../../../ui/DisclosureSection"
 import { Icon } from "../../../ui/icons";
 import { Segmented } from "../../../views/assistant/parts";
 import {
-  askCalendarGrant, book, bookKey, byDay, cancelBooking, cancelJoin, dayTitle, hm, joinNow, leaveJoin, MAX_PAGES,
+  askCalendarGrant, book, bookKey, byDay, cancelBooking, cancelJoin, dayTitle, hm, joinActive, joinNow, leaveJoin, MAX_PAGES,
   MEETINGS_JOIN_FEATURE, meetingsState, PAGE_DAYS, PASSCODE_MAX, pollJoin, providerName, readBookings, readMore, readUpcoming,
-  retryJoin, skipBooking, subscribeMeetings, TYPED_KEY, typedStart, WAITING_POLL_MS, whenLabel, type JoinView, type MeetingsState,
+  retryJoin, skipBooking, subscribeMeetings, TYPED_KEY, typedStart, WAITING_POLL_MS, whenLabel, type CancelResult, type JoinView,
+  type MeetingsState,
 } from "./meeting-join";
 
 /** While the owner allows the calendar at the provider, the meetings are read again this often, for this long. */
@@ -30,7 +36,9 @@ const GRANT_WAIT_MS = 10 * 60_000;
 
 /** A meeting's passcode is a one-off secret, never offered to save or filled in. */
 const PASSCODE_FIELD = { type: "password", autoComplete: "off", spellCheck: false, maxLength: PASSCODE_MAX } as const;
-const FIELD = "h-9 rounded-control bg-field px-3 text-meta text-ink outline-none placeholder:text-ink-3";
+const FIELD = "h-9 rounded-control bg-field px-3 text-meta text-ink outline-none placeholder:text-ink-3 max-sm:h-11";
+/** A button's hit area on a phone: about 44 px tall. */
+const TOUCH = "max-sm:min-h-11";
 
 export function useMeetings(): MeetingsState {
   return useSyncExternalStore(subscribeMeetings, meetingsState, meetingsState);
@@ -54,6 +62,7 @@ function Section() {
   const s = useMeetings();
   const [view, setView] = useState<View>("upcoming");
   const headingId = useId();
+  const paste = useRef<HTMLInputElement>(null);
   useEffect(() => {
     void readUpcoming();
     void readBookings();
@@ -65,6 +74,13 @@ function Section() {
     document.addEventListener("visibilitychange", shown);
     return () => document.removeEventListener("visibilitychange", shown);
   }, []);
+  const toPaste = () => {
+    setView("upcoming");
+    requestAnimationFrame(() => {
+      paste.current?.scrollIntoView?.({ block: "center" });
+      paste.current?.focus();
+    });
+  };
   const count = s.bookings?.length ?? 0;
   return (
     <section data-testid="online-meetings" aria-labelledby={headingId} className="flex flex-col gap-3 rounded-card bg-surface p-4 shadow-card">
@@ -76,26 +92,30 @@ function Section() {
           <h2 id={headingId} className="text-card-title font-semibold text-ink">{t("recording.meetings_title")}</h2>
           <p className="text-label leading-snug text-ink-3">{t("recording.meetings_subtitle")}</p>
         </div>
+        <Button tone="secondary" size="sm" icon="link" testId="meetings-use-link" className={TOUCH} onClick={toPaste}>
+          {t("recording.meetings_use_link")}
+        </Button>
       </header>
-      {s.join && <JoinCard join={s.join} />}
+      {s.join && <JoinCard join={s.join} labels={s.upcoming.state === "ready" && new Set(s.upcoming.providers.map((p) => p.provider)).size > 1} />}
       <Segmented
         value={view}
         onChange={setView}
         label={t("recording.meetings_views")}
         testId="meetings-views"
+        tall
         options={[
           { v: "upcoming", label: t("recording.meetings_tab_upcoming"), testId: "meetings-tab-upcoming" },
           { v: "booked", label: count ? t("recording.meetings_tab_booked_count", { count }) : t("recording.meetings_tab_booked"), testId: "meetings-tab-booked" },
         ]}
       />
-      {view === "upcoming" ? <UpcomingView s={s} /> : <BookedView s={s} />}
+      {view === "upcoming" ? <UpcomingView s={s} paste={paste} /> : <BookedView s={s} />}
     </section>
   );
 }
 
 // ---- upcoming ----
 
-function UpcomingView({ s }: { s: MeetingsState }) {
+function UpcomingView({ s, paste }: { s: MeetingsState; paste: React.RefObject<HTMLInputElement | null> }) {
   const up = s.upcoming;
   return (
     <div data-testid="meetings-upcoming" data-state={up.state} className="flex flex-col gap-3">
@@ -108,7 +128,7 @@ function UpcomingView({ s }: { s: MeetingsState }) {
         <div data-testid="meetings-load-failed" className="flex items-center gap-2 rounded-control bg-orange-tint px-3 py-2.5">
           <Icon name="warning" size={15} className="shrink-0 text-orange" />
           <p className="min-w-0 flex-1 text-meta text-ink">{t("recording.meetings_load_failed")}</p>
-          <Button tone="secondary" size="sm" icon="retry" testId="meetings-retry" onClick={() => void readUpcoming()}>{t("recording.meetings_retry")}</Button>
+          <Button tone="secondary" size="sm" icon="retry" testId="meetings-retry" className={TOUCH} onClick={() => void readUpcoming()}>{t("recording.meetings_retry")}</Button>
         </div>
       ) : (
         <>
@@ -116,13 +136,11 @@ function UpcomingView({ s }: { s: MeetingsState }) {
           <Days s={s} />
         </>
       )}
-      <PasteMeeting s={s} />
+      <PasteMeeting s={s} field={paste} />
     </div>
   );
 }
 
-/** The providers whose calendar Persona may not read: the one-tap grant, or the words to paste a link instead. While a
- *  grant is open the meetings are read every 5 seconds, for up to 10 minutes from then or from the last tap. */
 function ProviderNotes({ providers }: { providers: MeetingProviderStatus[] }) {
   const [opened, setOpened] = useState(0);
   const pending = providers.some((p) => p.calendar === "needs_grant" && p.grant_pending);
@@ -185,15 +203,16 @@ function GrantRow({ p, onTap, tapped }: { p: MeetingProviderStatus; onTap: () =>
       </span>
       {pending && p.grant_link ? (
         // a link the owner taps: a tab opened once the hub answered is one Safari blocks
-        <Button tone={tapped ? "secondary" : "primary"} size="sm" icon="external" href={p.grant_link} testId="meetings-grant-open" onClick={onTap}>
+        <Button tone={tapped ? "secondary" : "primary"} size="sm" icon="external" href={p.grant_link} testId="meetings-grant-open" className={TOUCH} onClick={onTap}>
           {tapped ? t("recording.meetings_grant_open_again") : t("recording.meetings_grant_open", { provider: name })}
         </Button>
       ) : (
-        <Button tone="primary" size="sm" busy={asking} testId="meetings-grant-allow" onClick={() => void allow()}>{t("recording.meetings_grant_allow")}</Button>
+        <Button tone="primary" size="sm" busy={asking} testId="meetings-grant-allow" className={TOUCH} onClick={() => void allow()}>{t("recording.meetings_grant_allow")}</Button>
       )}
     </div>
   );
 }
+
 
 function Days({ s }: { s: MeetingsState }) {
   const up = s.upcoming;
@@ -203,6 +222,8 @@ function Days({ s }: { s: MeetingsState }) {
   const days = byDay(up.events);
   const shownDays = up.pages * PAGE_DAYS;
   const until = up.until ? new Date(up.until) : null;
+  // the provider's label only when the meetings come from more than one
+  const labels = new Set(up.providers.map((p) => p.provider)).size > 1;
   return (
     <div className="flex flex-col gap-3">
       {days.length === 0 ? (
@@ -223,7 +244,7 @@ function Days({ s }: { s: MeetingsState }) {
               <ul className="flex flex-col">
                 {d.events.map((e) => (
                   <li key={`${e.provider}:${e.event_id}`}>
-                    <MeetingRow e={e} s={s} />
+                    <MeetingRow e={e} s={s} labels={labels} />
                   </li>
                 ))}
               </ul>
@@ -242,6 +263,7 @@ function Days({ s }: { s: MeetingsState }) {
             icon="chevron-down"
             busy={up.more}
             testId="meetings-more"
+            className={TOUCH}
             onClick={() => void readMore().catch(() => toast(t("recording.meetings_load_failed"), "error"))}
           >
             {t("recording.meetings_show_next", { days: PAGE_DAYS })}
@@ -254,63 +276,132 @@ function Days({ s }: { s: MeetingsState }) {
 
 const titleOf = (e: Pick<MeetingOccurrence, "title">) => e.title.trim() || t("recording.meetings_untitled");
 
-function MeetingRow({ e, s }: { e: MeetingOccurrence; s: MeetingsState }) {
-  const booking = e.booking_id ? s.bookings?.find((b) => b.id === e.booking_id) : undefined;
+/** A meeting's title on up to two lines; tapped, the whole of it (two that start alike still read apart). */
+function TitleText({ text, testId }: { text: string; testId: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <button
+      type="button"
+      data-testid={testId}
+      aria-expanded={open}
+      title={text}
+      onClick={() => setOpen((o) => !o)}
+      className={cx("min-w-0 break-words text-left text-meta font-medium text-ink", !open && "line-clamp-2")}
+    >
+      {text}
+    </button>
+  );
+}
+
+/** A booking's name as the list shows it: its title, else its meeting's number. */
+function bookingName(b: MeetingBooking): string {
+  return b.title?.trim() || (b.meeting_display ? t("recording.meetings_typed_title", { meeting: b.meeting_display }) : t("recording.meetings_untitled"));
+}
+
+const spanOverlaps = (a: { start: string; end?: string }, b: { start: string; end?: string }) => {
+  const as = Date.parse(a.start), bs = Date.parse(b.start);
+  const ae = a.end ? Date.parse(a.end) : as + 3_600_000, be = b.end ? Date.parse(b.end) : bs + 3_600_000;
+  return as < be && bs < ae;
+};
+
+/** The first other meeting among bookings ids that overlaps span, named with its start ("“Design” at 10:00"); "" when
+ *  none of them is shown here. */
+function otherMeeting(ids: readonly string[] | undefined, s: MeetingsState, span: { start: string; end?: string }, self?: string): string {
+  const events = s.upcoming.state === "ready" ? s.upcoming.events : [];
+  for (const id of ids ?? []) {
+    const ev = events.find((x) => x.booking_id === id && x.event_id !== self && spanOverlaps(x, span));
+    if (ev) return t("recording.meetings_other", { title: titleOf(ev), time: hm(ev.start) });
+    const b = s.bookings?.find((x) => x.id === id);
+    if (b?.next) return t("recording.meetings_other", { title: bookingName(b), time: hm(b.next.start) });
+  }
+  return "";
+}
+
+/** What an overlap line says: the other meeting and which of the two the assistant joins (the hub's rule). */
+function overlapWords(ids: readonly string[] | undefined, firstOfThem: boolean | undefined, booked: boolean, s: MeetingsState,
+  span: { start: string; end?: string }, self?: string): string {
+  const other = otherMeeting(ids, s, span, self);
+  if (!other) return booked ? t("recording.meetings_overlaps_booked") : t("recording.meetings_overlaps_unbooked");
+  return firstOfThem ? t("recording.meetings_overlap_first", { other }) : t("recording.meetings_overlap_second", { other });
+}
+
+/** Where the assistant is in meeting e: the hub's join of it, or the join asked here for it. */
+function liveState(e: MeetingOccurrence, s: MeetingsState): "in" | "waiting" | "now" | null {
+  const mine = s.join && s.join.request.event_id === e.event_id && (!s.join.request.provider || s.join.request.provider === e.provider) ? s.join.phase : null;
+  if (e.join_state === "joined" || mine === "joined") return "in";
+  if (e.join_state === "waiting" || mine === "waiting" || mine === "joining") return "waiting";
+  return e.in_progress ? "now" : null;
+}
+
+function MeetingRow({ e, s, labels }: { e: MeetingOccurrence; s: MeetingsState; labels: boolean }) {
   const booked = Boolean(e.booking_id);
-  const series = booking?.repeat === "series";
+  const series = e.booking_repeat === "series";
   const organizer = !e.is_organizer && e.organizer_name?.trim() ? e.organizer_name.trim() : "";
   const overlaps = (e.overlaps?.length ?? 0) > 0;
+  const live = liveState(e, s);
+  // one badge for what is booked of it, or that it repeats
+  const badge = booked
+    ? series ? { tone: "green" as const, icon: "repeat", words: t("recording.meetings_booked_series") }
+      : { tone: "green" as const, icon: "check", words: e.repeating ? t("recording.meetings_booked_single") : t("recording.meetings_booked_once") }
+    : e.repeating ? { tone: undefined, icon: "repeat", words: t("recording.meetings_repeats") } : null;
   return (
     <div
       data-testid="meeting-row"
       data-event={e.event_id}
       data-booked={booked ? (series ? "series" : "once") : undefined}
       data-live={e.in_progress || undefined}
+      data-state={live ?? undefined}
       className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 rounded-control px-2 py-2"
     >
-      <span className="flex w-10 flex-col text-label leading-snug tabular-nums">
+      <span className="flex w-10 flex-col self-start pt-0.5 text-label leading-snug tabular-nums">
         <span className="text-ink">{hm(e.start)}</span>
         <span className="text-ink-3">{hm(e.end)}</span>
       </span>
       <span className="flex min-w-0 flex-col gap-0.5">
-        <span className="flex min-w-0 items-center gap-1.5">
-          <span className="truncate text-meta font-medium text-ink">{titleOf(e)}</span>
+        <span className="flex min-w-0 items-start gap-1.5">
+          <TitleText text={titleOf(e)} testId="meeting-row-title" />
           {e.private && (
-            <span role="img" aria-label={t("recording.meetings_private")} title={t("recording.meetings_private")} className="flex shrink-0 text-ink-3">
+            <span role="img" aria-label={t("recording.meetings_private")} title={t("recording.meetings_private")} className="mt-0.5 flex shrink-0 text-ink-3">
               <Icon name="lock" size={12} />
             </span>
           )}
         </span>
         <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-label text-ink-3">
-          {e.in_progress && (
+          {live === "now" && (
             <span data-testid="meeting-row-now" className="flex shrink-0 items-center gap-1 font-medium text-green">
               <span aria-hidden className="size-1.5 rounded-full bg-green" />
               {t("recording.meetings_now")}
             </span>
           )}
+          {live === "waiting" && (
+            <span data-testid="meeting-row-waiting" className="flex shrink-0 items-center gap-1 font-medium text-orange">
+              <Icon name="clock" size={11} />
+              {t("recording.meetings_live_waiting")}
+            </span>
+          )}
+          {live === "in" && (
+            <span data-testid="meeting-row-in" className="flex shrink-0 items-center gap-1 font-medium text-red">
+              <span aria-hidden className="size-1.5 rounded-full bg-red" />
+              {t("recording.meetings_live_in")}
+            </span>
+          )}
           {organizer && <span className="min-w-0 truncate">{t("recording.meetings_organizer", { name: organizer })}</span>}
-          {e.repeating && (
-            <Pill size="sm" data-testid="meeting-row-repeats">
-              <Icon name="repeat" size={11} className="mr-0.5" />
-              {t("recording.meetings_repeats")}
+          {badge && (
+            <Pill size="sm" tone={badge.tone} data-testid={booked ? "meeting-row-booked" : "meeting-row-repeats"}>
+              <Icon name={badge.icon} size={11} stroke={2.2} className="mr-0.5" />
+              {badge.words}
             </Pill>
           )}
-          <Pill size="sm" tone="outline" data-testid="meeting-row-provider">{providerName(e.provider)}</Pill>
-          {booked && (
-            <Pill size="sm" tone="green" data-testid="meeting-row-booked">
-              <Icon name="check" size={11} stroke={2.4} className="mr-0.5" />
-              {series ? t("recording.meetings_booked_series") : t("recording.meetings_booked_once")}
-            </Pill>
-          )}
+          {labels && <Pill size="sm" tone="outline" data-testid="meeting-row-provider">{providerName(e.provider)}</Pill>}
         </span>
         {overlaps && (
-          <span data-testid="meeting-row-overlap" className="flex items-center gap-1 text-label text-orange">
-            <Icon name="warning" size={12} className="shrink-0" />
-            {booked ? t("recording.meetings_overlaps_booked") : t("recording.meetings_overlaps_unbooked")}
+          <span data-testid="meeting-row-overlap" className="flex items-start gap-1 text-label text-orange">
+            <Icon name="warning" size={12} className="mt-0.5 shrink-0" />
+            <span className="min-w-0">{overlapWords(e.overlaps, e.overlap_first, booked, s, e, e.event_id)}</span>
           </span>
         )}
       </span>
-      <RowAction e={e} booking={booking} s={s} />
+      <RowAction e={e} s={s} />
     </div>
   );
 }
@@ -320,19 +411,21 @@ function bookedToast(b: MeetingBooking) {
   else toast(b.repeat === "series" ? t("recording.meetings_booked_series_toast") : t("recording.meetings_booked_toast"), "ok");
 }
 
+function cancelToast(r: CancelResult) {
+  if (r === "changed") toast(t("recording.meetings_booking_changed"), "error");
+  else if (r === "failed") toast(t("recording.meetings_cancel_failed"), "error");
+}
+
 /** One action per meeting: Join now while it goes on, Book before it (this one or the whole series for a repeating
- *  one), and a booked one's own choices. */
-function RowAction({ e, booking, s }: { e: MeetingOccurrence; booking?: MeetingBooking; s: MeetingsState }) {
+ *  one), and a booked one's own choices, by the scope the hub says its booking covers. */
+function RowAction({ e, s }: { e: MeetingOccurrence; s: MeetingsState }) {
   const menu = useMenu();
   const key = bookKey(e);
   const name = titleOf(e);
-  const doBook = async (repeat: "once" | "series") => {
+  const doBook = async (repeat: MeetingBookingRepeat) => {
     const r = await book({ provider: e.provider, event_id: e.event_id, repeat }, key);
     if (r.ok) bookedToast(r.booking);
     else toast(r.words || t("recording.meetings_book_failed"), "error");
-  };
-  const cancel = async (id: NonNullable<MeetingOccurrence["booking_id"]>) => {
-    if (!(await cancelBooking(id))) toast(t("recording.meetings_cancel_failed"), "error");
   };
   const skip = async (id: NonNullable<MeetingOccurrence["booking_id"]>) => {
     if (await skipBooking(id, e.event_id)) toast(t("recording.meetings_skipped_toast"), "ok");
@@ -340,22 +433,25 @@ function RowAction({ e, booking, s }: { e: MeetingOccurrence; booking?: MeetingB
   };
   if (e.booking_id) {
     const id = e.booking_id;
-    const series = booking?.repeat === "series";
-    const items: MenuItem[] = series
+    const repeat = e.booking_repeat;
+    const items: MenuItem[] = repeat === "series"
       ? [
         { key: "skip", label: t("recording.meetings_skip_this"), icon: "forward", onSelect: () => void skip(id) },
-        { key: "cancel", label: t("recording.meetings_cancel_series"), icon: "x", danger: true, divider: true, confirm: t("recording.meetings_cancel_series_confirm"), confirmDetail: t("recording.meetings_cancel_series_ask"), onSelect: () => void cancel(id) },
+        { key: "cancel", label: t("recording.meetings_cancel_series"), icon: "x", danger: true, divider: true, confirm: t("recording.meetings_cancel_series_confirm"), confirmDetail: t("recording.meetings_cancel_series_ask"), onSelect: () => void cancelBooking(id, "series").then(cancelToast) },
       ]
-      : [{ key: "cancel", label: t("recording.meetings_cancel_booking"), icon: "x", danger: true, onSelect: () => void cancel(id) }];
+      : [{ key: "cancel", label: t("recording.meetings_cancel_booking"), icon: "x", danger: true, onSelect: () => void cancelBooking(id, "once").then(cancelToast) }];
     return (
       <>
         <Button
           tone="secondary"
           size="sm"
           busy={Boolean(s.busy[id])}
+          // what the booking covers is not known (an older hub): nothing is offered that could cancel more than shown
+          disabled={repeat !== "series" && repeat !== "once"}
           testId="meeting-row-manage"
           aria-haspopup="menu"
           aria-label={t("recording.meetings_actions", { name })}
+          className={TOUCH}
           onClick={menu.open}
         >
           {t("recording.meetings_manage")}
@@ -366,8 +462,11 @@ function RowAction({ e, booking, s }: { e: MeetingOccurrence; booking?: MeetingB
     );
   }
   if (e.in_progress) {
+    const held = joinActive(s.join) || Boolean(e.join_state);
     return (
-      <Button tone="primary" size="sm" icon="video" testId="meeting-row-join" disabled={Boolean(s.join && s.join.phase !== "failed")} onClick={() => void joinNow({ provider: e.provider, event_id: e.event_id }, e.title.trim(), e.provider)}>
+      <Button tone="primary" size="sm" icon="video" testId="meeting-row-join" className={TOUCH} disabled={held}
+        title={held ? t("recording.meetings_join_blocked") : undefined}
+        onClick={() => void joinNow({ provider: e.provider, event_id: e.event_id }, e.title.trim(), e.provider)}>
         {t("recording.meetings_join_now")}
       </Button>
     );
@@ -379,7 +478,7 @@ function RowAction({ e, booking, s }: { e: MeetingOccurrence; booking?: MeetingB
     ];
     return (
       <>
-        <Button tone="secondary" size="sm" busy={Boolean(s.busy[key])} testId="meeting-row-book" aria-haspopup="menu" onClick={menu.open}>
+        <Button tone="secondary" size="sm" busy={Boolean(s.busy[key])} testId="meeting-row-book" aria-haspopup="menu" className={TOUCH} onClick={menu.open}>
           {t("recording.meetings_book")}
           <Icon name="chevron-down" size={12} stroke={2.2} className="-mr-0.5 text-ink-3" />
         </Button>
@@ -388,14 +487,15 @@ function RowAction({ e, booking, s }: { e: MeetingOccurrence; booking?: MeetingB
     );
   }
   return (
-    <Button tone="secondary" size="sm" busy={Boolean(s.busy[key])} testId="meeting-row-book" onClick={() => void doBook("once")}>
+    <Button tone="secondary" size="sm" busy={Boolean(s.busy[key])} testId="meeting-row-book" className={TOUCH} onClick={() => void doBook("once")}>
       {t("recording.meetings_book")}
     </Button>
   );
 }
 
-/** A meeting link or number pasted, with an optional start: none joins now, one books it for then. */
-function PasteMeeting({ s }: { s: MeetingsState }) {
+/** A meeting link or number pasted, with an optional start: none joins now (not while a join is under way), one books it
+ *  for then. */
+function PasteMeeting({ s, field }: { s: MeetingsState; field: React.RefObject<HTMLInputElement | null> }) {
   const [input, setInput] = useState("");
   const [when, setWhen] = useState("");
   const [passcode, setPasscode] = useState("");
@@ -404,9 +504,11 @@ function PasteMeeting({ s }: { s: MeetingsState }) {
   const fieldId = useId();
   const whenId = useId();
   const errorId = useId();
+  const blockedId = useId();
   const passcodeId = useId();
   const start = typedStart(when);
-  const ready = input.trim() !== "" && (when === "" || start !== null);
+  const blocked = !start && joinActive(s.join);
+  const ready = input.trim() !== "" && (when === "" || start !== null) && !blocked;
   const busy = Boolean(s.busy[TYPED_KEY]) || s.join?.phase === "joining";
   const clear = () => {
     setInput("");
@@ -420,7 +522,7 @@ function PasteMeeting({ s }: { s: MeetingsState }) {
     if (!start) {
       const r = await joinNow({ input: input.trim(), ...(code ? { passcode: code } : {}) }, "");
       if (r === "input") setWrong(true);
-      else clear();
+      else if (r !== "busy") clear();
       return;
     }
     const r = await book({ input: input.trim(), start, ...(code ? { passcode: code } : {}) }, TYPED_KEY);
@@ -434,6 +536,7 @@ function PasteMeeting({ s }: { s: MeetingsState }) {
     <section data-testid="meetings-paste" className="-mx-4 flex flex-col gap-2 border-t border-line px-4 pt-3">
       <label htmlFor={fieldId} className="px-1 text-label font-semibold text-ink-3">{t("recording.meetings_paste_label")}</label>
       <input
+        ref={field}
         id={fieldId}
         data-testid="meetings-input"
         value={input}
@@ -446,7 +549,7 @@ function PasteMeeting({ s }: { s: MeetingsState }) {
         autoComplete="off"
         spellCheck={false}
         aria-invalid={wrong || undefined}
-        aria-describedby={wrong ? errorId : undefined}
+        aria-describedby={wrong ? errorId : blocked ? blockedId : undefined}
         className={cx(FIELD, wrong && "ring-1 ring-orange")}
       />
       {wrong && <p id={errorId} role="alert" className="px-1 text-label text-orange">{t("recording.meetings_input_invalid")}</p>}
@@ -458,7 +561,7 @@ function PasteMeeting({ s }: { s: MeetingsState }) {
           data-testid="meetings-when"
           value={when}
           onChange={(ev) => setWhen(ev.target.value)}
-          className={cx(FIELD, "min-w-0 flex-1 basis-44 tabular-nums")}
+          className={cx(FIELD, "min-w-0 flex-1 tabular-nums max-sm:basis-full")}
         />
         <Button
           tone="primary"
@@ -467,18 +570,23 @@ function PasteMeeting({ s }: { s: MeetingsState }) {
           disabled={!ready}
           testId="meetings-paste-go"
           data-mode={start ? "book" : "join"}
+          className={cx(TOUCH, "max-sm:w-full")}
           onClick={() => void go()}
         >
           {start ? t("recording.meetings_book") : t("recording.meetings_join_now")}
         </Button>
       </div>
-      <p className="px-1 text-label text-ink-3">{t("recording.meetings_paste_when_hint")}</p>
+      {blocked ? (
+        <p id={blockedId} data-testid="meetings-join-blocked" className="px-1 text-label text-orange">{t("recording.meetings_join_blocked")}</p>
+      ) : (
+        <p className="px-1 text-label text-ink-3">{t("recording.meetings_paste_when_hint")}</p>
+      )}
       <DisclosureHeader
         open={passcodeOpen}
         onToggle={() => setPasscodeOpen((o) => !o)}
         controls={passcodeId}
         testId="meetings-passcode-toggle"
-        className="flex items-center gap-1.5 self-start rounded-control px-1 py-1 text-label text-ink-2 hover:text-ink"
+        className={cx("flex items-center gap-1.5 self-start rounded-control px-1 py-1 text-label text-ink-2 hover:text-ink", TOUCH)}
       >
         {t("recording.meetings_passcode_optional")}
       </DisclosureHeader>
@@ -507,15 +615,23 @@ const SOURCE_WORDS: Record<MeetingBookingSource, string> = {
 
 function BookedView({ s }: { s: MeetingsState }) {
   const list = s.bookings;
+  const failed = s.bookingsFailed;
+  const retry = (
+    <div data-testid="bookings-failed" className="flex items-center gap-2 rounded-control bg-orange-tint px-3 py-2.5">
+      <Icon name="warning" size={15} className="shrink-0 text-orange" />
+      <p className="min-w-0 flex-1 text-meta text-ink">{t("recording.meetings_bookings_failed")}</p>
+      <Button tone="secondary" size="sm" icon="retry" testId="bookings-retry" className={TOUCH} onClick={() => void readBookings()}>{t("recording.meetings_retry")}</Button>
+    </div>
+  );
   if (list === null) {
-    return (
+    return failed ? retry : (
       <p role="status" className="flex items-center gap-2 px-1 py-2 text-meta text-ink-3">
         <Spinner size={12} />
         {t("recording.meetings_loading")}
       </p>
     );
   }
-  if (!list.length) {
+  if (!list.length && !failed) {
     return (
       <div data-testid="bookings-empty" className="flex flex-col items-center gap-1 px-4 py-6 text-center">
         <Icon name="calendar" size={20} className="text-ink-3" />
@@ -526,9 +642,10 @@ function BookedView({ s }: { s: MeetingsState }) {
   }
   return (
     <div className="flex flex-col gap-2">
+      {failed && retry}
       <ul data-testid="bookings" className="flex flex-col gap-2">
         {list.map((b) => (
-          <BookingRow key={b.id} b={b} busy={Boolean(s.busy[b.id])} />
+          <BookingRow key={b.id} b={b} busy={Boolean(s.busy[b.id])} s={s} locked={failed} />
         ))}
       </ul>
       {list.some((b) => b.overlaps?.length) && <p className="px-1 text-label text-ink-3">{t("recording.meetings_overlap_rule")}</p>}
@@ -536,15 +653,24 @@ function BookedView({ s }: { s: MeetingsState }) {
   );
 }
 
-function BookingRow({ b, busy }: { b: MeetingBooking; busy: boolean }) {
+/** Where the assistant's join of a booking's next meeting is, in words: asked (its answer not in yet), waiting, in it. */
+function joinWords(b: MeetingBooking): string {
+  if (!b.next?.join_id) return "";
+  if (b.next.join_state === "joined") return t("recording.meetings_live_in");
+  if (b.next.join_state === "waiting") return t("recording.meetings_live_waiting");
+  return t("recording.meetings_join_requested");
+}
+
+function BookingRow({ b, busy, s, locked }: { b: MeetingBooking; busy: boolean; s: MeetingsState; locked: boolean }) {
   const [asking, setAsking] = useState(false);
   const series = b.repeat === "series";
-  const name = b.title?.trim() || (b.meeting_display ? t("recording.meetings_typed_title", { meeting: b.meeting_display }) : t("recording.meetings_untitled"));
+  const name = bookingName(b);
   const next = b.next ? whenLabel(b.next.start, b.next.end) : "";
   const source = SOURCE_WORDS[b.source] ? t(SOURCE_WORDS[b.source]) : "";
+  const joining = joinWords(b);
   const cancel = async () => {
     setAsking(false);
-    if (!(await cancelBooking(b.id))) toast(t("recording.meetings_cancel_failed"), "error");
+    cancelToast(await cancelBooking(b.id, b.repeat));
   };
   const skip = async () => {
     if (await skipBooking(b.id)) toast(t("recording.meetings_skipped_toast"), "ok");
@@ -557,10 +683,10 @@ function BookingRow({ b, busy }: { b: MeetingBooking; busy: boolean }) {
           <Icon name={series ? "repeat" : "calendar"} size={15} />
         </span>
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="flex min-w-0 items-center gap-1.5">
-            <span className="truncate text-meta font-medium text-ink">{name}</span>
+          <span className="flex min-w-0 items-start gap-1.5">
+            <TitleText text={name} testId="booking-title" />
             {b.private && (
-              <span role="img" aria-label={t("recording.meetings_private")} title={t("recording.meetings_private")} className="flex shrink-0 text-ink-3">
+              <span role="img" aria-label={t("recording.meetings_private")} title={t("recording.meetings_private")} className="mt-0.5 flex shrink-0 text-ink-3">
                 <Icon name="lock" size={12} />
               </span>
             )}
@@ -570,14 +696,19 @@ function BookingRow({ b, busy }: { b: MeetingBooking; busy: boolean }) {
           </span>
           <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-label text-ink-3">
             <Pill size="sm">{series ? t("recording.meetings_every") : t("recording.meetings_once")}</Pill>
-            <Pill size="sm" tone="outline">{providerName(b.provider)}</Pill>
-            {b.next?.join_id && <Pill size="sm" tone="green" data-testid="booking-joining">{t("recording.meetings_joining_soon")}</Pill>}
+            {joining && <Pill size="sm" tone={b.next?.join_state === "joined" ? "red" : "orange"} data-testid="booking-joining">{joining}</Pill>}
             {source && <span data-testid="booking-source">{source}</span>}
           </span>
-          {(b.overlaps?.length ?? 0) > 0 && (
-            <span data-testid="booking-overlap" className="mt-0.5 flex items-center gap-1 text-label text-orange">
-              <Icon name="warning" size={12} className="shrink-0" />
-              {t("recording.meetings_overlaps_booked")}
+          {b.passcode_unreadable && (
+            <span data-testid="booking-passcode" className="mt-0.5 flex items-start gap-1 text-label text-orange">
+              <Icon name="warning" size={12} className="mt-0.5 shrink-0" />
+              {t("recording.meetings_passcode_unreadable")}
+            </span>
+          )}
+          {(b.overlaps?.length ?? 0) > 0 && b.next && (
+            <span data-testid="booking-overlap" className="mt-0.5 flex items-start gap-1 text-label text-orange">
+              <Icon name="warning" size={12} className="mt-0.5 shrink-0" />
+              <span className="min-w-0">{overlapWords(b.overlaps, b.overlap_first, true, s, b.next, b.next.event_id)}</span>
             </span>
           )}
         </div>
@@ -585,17 +716,17 @@ function BookingRow({ b, busy }: { b: MeetingBooking; busy: boolean }) {
       {asking ? (
         <div role="group" className="flex flex-wrap items-center justify-end gap-2">
           <span className="min-w-0 flex-1 text-label text-ink-2">{t("recording.meetings_cancel_series_ask")}</span>
-          <Button tone="quiet" size="sm" testId="booking-keep" onClick={() => setAsking(false)}>{t("recording.meetings_keep")}</Button>
-          <Button tone="danger" size="sm" busy={busy} testId="booking-cancel-confirm" onClick={() => void cancel()}>{t("recording.meetings_cancel_series")}</Button>
+          <Button tone="quiet" size="sm" testId="booking-keep" className={TOUCH} onClick={() => setAsking(false)}>{t("recording.meetings_keep")}</Button>
+          <Button tone="danger" size="sm" busy={busy} disabled={locked} testId="booking-cancel-confirm" className={TOUCH} onClick={() => void cancel()}>{t("recording.meetings_cancel_series")}</Button>
         </div>
       ) : (
         <div className="flex flex-wrap justify-end gap-2">
           {series && (
-            <Button tone="quiet" size="sm" icon="forward" busy={busy} disabled={!b.next} testId="booking-skip" onClick={() => void skip()}>
+            <Button tone="quiet" size="sm" icon="forward" busy={busy} disabled={!b.next || locked} testId="booking-skip" className={TOUCH} onClick={() => void skip()}>
               {t("recording.meetings_skip_next")}
             </Button>
           )}
-          <Button tone="secondary" size="sm" busy={busy && !series} disabled={busy} testId="booking-cancel" onClick={() => (series ? setAsking(true) : void cancel())}>
+          <Button tone="secondary" size="sm" busy={busy && !series} disabled={busy || locked} testId="booking-cancel" className={TOUCH} onClick={() => (series ? setAsking(true) : void cancel())}>
             {series ? t("recording.meetings_cancel_series") : t("recording.meetings_cancel_booking")}
           </Button>
         </div>
@@ -606,8 +737,6 @@ function BookingRow({ b, busy }: { b: MeetingBooking; busy: boolean }) {
 
 // ---- the join asked for now ----
 
-/** Reads a waiting join again every 15 seconds while the page shows, and at once when it is shown again (or when it was
- *  restored after a reload and not read since). */
 function useWaitingPoll(join: JoinView) {
   const waiting = join.phase === "waiting" && Boolean(join.joinId);
   useEffect(() => {
@@ -628,12 +757,13 @@ function useWaitingPoll(join: JoinView) {
   }, [waiting, join.joinId]);
 }
 
-function JoinCard({ join }: { join: JoinView }) {
+function JoinCard({ join, labels }: { join: JoinView; labels: boolean }) {
   useWaitingPoll(join);
   const { phase } = join;
   const name = join.title.trim() || t("recording.meetings_typed_join_title");
   const words =
     phase === "joining" ? t("recording.meetings_joining")
+      : phase === "joined" && join.note === "late" ? t("recording.meetings_cancel_late")
       : phase === "joined" ? t("recording.meetings_joined")
         : phase === "waiting" ? join.message || t("recording.meetings_waiting")
           : t("recording.meetings_failed_title");
@@ -644,7 +774,7 @@ function JoinCard({ join }: { join: JoinView }) {
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-1.5">
             <span className="truncate text-meta font-semibold text-ink">{name}</span>
-            {join.provider && <Pill size="sm" tone="outline">{providerName(join.provider)}</Pill>}
+            {labels && join.provider && <Pill size="sm" tone="outline">{providerName(join.provider)}</Pill>}
           </div>
           <p role="status" className={cx("mt-0.5 text-label", phase === "failed" ? "font-medium text-orange" : "text-ink-2")}>{words}</p>
         </div>
@@ -654,7 +784,7 @@ function JoinCard({ join }: { join: JoinView }) {
       </div>
       {phase === "joined" && join.recordingId && (
         <div className="flex flex-wrap gap-2">
-          <Button tone="secondary" size="sm" icon="file-text" testId="meeting-join-open" onClick={() => {
+          <Button tone="secondary" size="sm" icon="file-text" testId="meeting-join-open" className={TOUCH} onClick={() => {
             const id = join.recordingId!;
             leaveJoin();
             navigate(`/kb/recordings/${id}`);
@@ -696,7 +826,7 @@ function Waiting({ join }: { join: JoinView }) {
         icon="x"
         busy={join.cancelling}
         testId="meeting-join-cancel"
-        className="ml-auto"
+        className={cx("ml-auto", TOUCH)}
         onClick={() => void cancelJoin().then((done) => done || toast(t("recording.meetings_cancel_failed"), "error"))}
       >
         {t("recording.meetings_cancel")}
@@ -731,12 +861,12 @@ function Failed({ join }: { join: JoinView }) {
       )}
       <div className="flex flex-wrap items-center gap-2">
         {join.retryable && (
-          <Button tone="primary" size="sm" icon="retry" testId="meeting-join-retry" disabled={asksPasscode && !passcode.trim()} onClick={again}>
+          <Button tone="primary" size="sm" icon="retry" testId="meeting-join-retry" className={TOUCH} disabled={asksPasscode && !passcode.trim()} onClick={again}>
             {t("recording.meetings_try_again")}
           </Button>
         )}
         {settings && (
-          <Button tone="secondary" size="sm" icon="external" testId="meeting-join-settings" onClick={() => navigate(integrationHref({ kind: "list" }))}>
+          <Button tone="secondary" size="sm" icon="external" testId="meeting-join-settings" className={TOUCH} onClick={() => navigate(integrationHref({ kind: "list" }))}>
             {t("recording.meetings_open_settings")}
           </Button>
         )}

@@ -498,7 +498,6 @@
   "meetings_source_owner": "あなたが予約",
   "meetings_source_chat": "チャットから予約",
   "meetings_source_rule": "ルールで予約",
-  "meetings_joining_soon": "参加中",
   "meetings_typed_title": "会議 {meeting}",
   "meetings_typed_join_title": "あなたの会議",
   "meetings_joining": "Persona が参加しています…",
@@ -516,5 +515,18 @@
   "meetings_cancel": "キャンセル",
   "meetings_provider_feishu": "Feishu",
   "meetings_manage": "管理",
-  "meetings_show_next": "次の {days} 日間を表示"
+  "meetings_show_next": "次の {days} 日間を表示",
+  "meetings_use_link": "リンクで",
+  "meetings_live_waiting": "開始待ち",
+  "meetings_live_in": "Persona が参加中",
+  "meetings_booked_single": "予約済み · この回",
+  "meetings_other": "{time} の「{title}」",
+  "meetings_overlap_first": "{other}と重なっています。Persona はこちらに参加します。",
+  "meetings_overlap_second": "{other}と重なっています。Persona はそちらに参加します。",
+  "meetings_join_blocked": "Persona はすでに会議に参加しようとしています。別の会議に今すぐ参加するには、先にそれを取り消してください（事前の予約はできます）。",
+  "meetings_join_requested": "参加をリクエスト済み",
+  "meetings_passcode_unreadable": "保存されたパスコードを読めません。パスコードを付けてもう一度予約してください。",
+  "meetings_bookings_failed": "予約を読み込めませんでした。読み込めるまで取り消しはできません。",
+  "meetings_booking_changed": "この予約は変わりました。もう一度確認してから取り消してください。",
+  "meetings_cancel_late": "会議はすでに始まっていたため、取り消せませんでした。Persona は参加中です。"
 }

@@ -20,8 +20,9 @@ export function Switch({ checked, onChange, label, disabled }: { checked: boolea
 }
 
 /** A row of mutually exclusive choices ("Once" / "Every day" / "Interval"). `compact`: tighter segments for a crowded bar; `dot` on an option: something there wants a look.
+ *  `tall`: segments a finger hits on a phone (about 44 px tall below `sm`).
  *  `testId` (the row's) and an option's `testId`: `data-testid` hooks for tests and screenshot scripts. */
-export function Segmented<T extends string>({ value, options, onChange, label, compact, wrap, disabled, testId }: { value: T; options: { v: T; label: string; dot?: boolean; swatch?: string; testId?: string }[]; onChange: (v: T) => void; label: string; compact?: boolean; wrap?: boolean; disabled?: boolean; testId?: string }) {
+export function Segmented<T extends string>({ value, options, onChange, label, compact, wrap, disabled, testId, tall }: { value: T; options: { v: T; label: string; dot?: boolean; swatch?: string; testId?: string }[]; onChange: (v: T) => void; label: string; compact?: boolean; wrap?: boolean; disabled?: boolean; testId?: string; tall?: boolean }) {
   return (
     <SegmentedTrack role="radiogroup" label={label} data-testid={testId} className={cx("flex gap-0.5 rounded-control p-0.5", wrap && "flex-wrap", disabled && "opacity-60")} thumbClassName="rounded-[6px]">
       {options.map((o, i) => (
@@ -40,6 +41,7 @@ export function Segmented<T extends string>({ value, options, onChange, label, c
             "relative z-[1] whitespace-nowrap rounded-[6px] text-[12.5px] transition-colors duration-150 disabled:cursor-default",
             o.swatch ? "inline-flex min-h-11 min-w-11 flex-auto items-center justify-center gap-1.5" : "min-h-7 flex-1 py-1",
             compact ? "px-2.5" : "px-3",
+            tall && "max-sm:min-h-11",
             value === o.v ? "font-medium text-ink" : "text-ink-3 hover:text-ink-2",
           )}
         >

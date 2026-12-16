@@ -1,9 +1,10 @@
 // The Meetings page's online meetings (docs/web/web.md "Meetings", Online meetings), as evidence for a reviewer: the
 // upcoming meetings by day, empty, with a series and a one-off booked and an overlap, the Book menu of a repeating
 // meeting, the bookings list, the join card joining, waiting, in the meeting and failed (in the hub's words, with what
-// the hub says to offer), the calendar grant and its wait as a link, a calendar that could not be read, and a pasted
-// link the hub finds no meeting in; at phone (390 px) and desktop (1280 px) width, light and dark. Each moment sets the
-// mock's mode first.
+// the hub says to offer), the calendar grant and its wait as a link, a calendar that could not be read, a pasted link
+// the hub finds no meeting in, Manage before the bookings' details came, long titles, a paste while a join waits, a
+// cancel that came too late and the header's Use a link; at phone (390 px) and desktop (1280 px) width, light and dark.
+// Each moment sets the mock's mode first.
 //
 //   PORT=18761 MOCK_MEETINGS=1 python3 scripts/mock/mock_hub.py
 //   (cd web && PERSONA_HUB_URL=http://127.0.0.1:18761 npx vite --host 127.0.0.1 --port 5174)
@@ -119,6 +120,47 @@ await moment("h-paste-book", "calendar=ready", {
     await page.locator('[data-testid="meetings-input"]').fill("https://meetings.example.com/j/123456789");
     await page.locator('[data-testid="meetings-when"]').fill("2030-01-02T09:30");
     await toTop(page, '[data-testid="meetings-paste"]');
+  },
+});
+// The bookings' details come late: Manage already offers exactly what the booking covers (the hub's booking_repeat).
+await moment("i-pending", "calendar=ready&bookings=overlap&bookings_delay=30", {
+  act: async (page) => {
+    const manage = page.locator('[data-testid="meeting-row"][data-booked="series"] [data-testid="meeting-row-manage"]').first();
+    await manage.scrollIntoViewIfNeeded();
+    await manage.click();
+    await page.locator('[role="menu"]').waitFor({ timeout: 10000 });
+  },
+});
+// Two long titles that start alike: two lines each, never cut to the same words.
+await moment("i-long", "calendar=ready&titles=long", {
+  act: async (page) => {
+    await page.locator('[data-testid="meeting-row"][data-event="long_a_0"]').waitFor({ timeout: 30000 });
+    await toTop(page, '[data-testid="meeting-row"][data-event="long_a_0"]');
+  },
+});
+// While a join waits, no other join now is asked (booking ahead still is).
+await moment("j-join-blocked", "join=waiting", {
+  act: async (page) => {
+    await liveJoin("waiting")(page);
+    await page.locator('[data-testid="meetings-input"]').fill("https://meetings.example.com/j/123456789");
+    await page.locator('[data-testid="meetings-join-blocked"]').waitFor({ timeout: 10000 });
+    await toTop(page, '[data-testid="meetings-paste"]');
+  },
+});
+// A cancel that came after the meeting began: shown as it is, in the meeting.
+await moment("j-cancel-late", "join=waiting&cancel=late", {
+  act: async (page) => {
+    await liveJoin("waiting")(page);
+    await page.locator('[data-testid="meeting-join-cancel"]').click();
+    await page.locator('[data-testid="meeting-join"][data-phase="joined"]').waitFor({ timeout: 30000 });
+    await toTop(page);
+  },
+});
+// The header's Use a link goes to the pasted meeting.
+await moment("k-use-link", "calendar=ready", {
+  act: async (page) => {
+    await page.locator('[data-testid="meetings-use-link"]').click();
+    await page.waitForTimeout(400);
   },
 });
 console.log(ok ? "SHOOT: OK" : "SHOOT: FAIL");

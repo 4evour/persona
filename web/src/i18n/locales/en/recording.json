@@ -507,7 +507,6 @@
   "meetings_source_owner": "Booked by you",
   "meetings_source_chat": "Booked from a chat",
   "meetings_source_rule": "Booked by a rule",
-  "meetings_joining_soon": "Joining",
   "meetings_typed_title": "Meeting {meeting}",
   "meetings_typed_join_title": "Your meeting",
   "meetings_joining": "Persona is joining…",
@@ -525,5 +524,18 @@
   "meetings_cancel": "Cancel",
   "meetings_provider_feishu": "Feishu",
   "meetings_manage": "Manage",
-  "meetings_show_next": "Show the next {days} days"
+  "meetings_show_next": "Show the next {days} days",
+  "meetings_use_link": "Use a link",
+  "meetings_live_waiting": "Waiting to start",
+  "meetings_live_in": "Persona is in it",
+  "meetings_booked_single": "Booked · this one",
+  "meetings_other": "“{title}” at {time}",
+  "meetings_overlap_first": "Overlaps {other}. Persona joins this one.",
+  "meetings_overlap_second": "Overlaps {other}. Persona joins that one instead.",
+  "meetings_join_blocked": "Persona is already joining a meeting. Cancel it to join another now (booking ahead still works).",
+  "meetings_join_requested": "Join requested",
+  "meetings_passcode_unreadable": "The saved passcode can’t be read. Book it again with its passcode.",
+  "meetings_bookings_failed": "Couldn’t load your bookings. Nothing can be cancelled until they’re loaded.",
+  "meetings_booking_changed": "This booking changed. Look at it again before cancelling.",
+  "meetings_cancel_late": "The meeting had already started, so Persona couldn’t cancel: it’s in the meeting."
 }

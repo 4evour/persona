@@ -8159,17 +8159,18 @@ When the list changes, WebSocket pushes `{"type":"inbox"}` (no content; the App 
 The assistant joins online meetings for the owner at any meeting provider the hub has (#33037): now, from the owner's
 calendar or a pasted link or number, or booked ahead, one meeting or every occurrence of a repeating one. It joins only
 a meeting the owner asked for or booked: never one because the owner is in it. The apps offer it while hello's
-features carry `meetings_join` (above).
+features carry `meetings_join` (above): while some provider can join, or cannot tell yet.
 
 **Layers.** The manager answers the routes (`server/internal/extmgr/meetings_api.go`). The provider-neutral meetings
 layer (`server/internal/meetings`) keeps the bookings and hands them over. Providers sit behind the core's seam,
-`meetingwire.Provider` (`server/internal/meetingwire/provider.go`): calendar reads, a series' occurrences, the calendar
-authorization, reading a link or number, joining, a join's state, stopping a wait, and telling the owner on the
-provider's own channel. The Feishu meeting bot is the first provider (`server/internal/modules/lark/meetingbot/meeting_provider.go`,
-through `botport.MeetingService.MeetingProvider`). A build without the lark module lists no provider and the routes
-answer `meetings_off`. Its join refusals and their words, its calendar authorization, the shape of its meeting numbers
-and links, and what a passcode may be stay inside the provider. The Feishu-only routes below ("Joining a Feishu meeting
-the owner picks") stay unchanged for older clients; both share the provider's joins and waits.
+`meetingwire.Provider` (`server/internal/meetingwire/provider.go`): their binding, calendar reads (the view, one event by
+its id, a series' occurrences), the calendar authorization, reading a link or number, joining, a join's state and hold,
+stopping a wait, and telling the owner on the provider's own channel. The Feishu meeting bot is the first provider
+(`server/internal/modules/lark/meetingbot/meeting_provider.go`, through `botport.MeetingService.MeetingProvider`). A build
+without the lark module lists no provider and the routes answer `meetings_off`. Its join refusals and their words, its
+calendar authorization, the shape of its meeting numbers and links, and what a passcode may be stay inside the provider.
+The Feishu-only routes below ("Joining a Feishu meeting the owner picks") stay unchanged for older clients; both share
+the provider's joins and waits.
 
 **Contract.** `schema/wire/meetings.schema.json` (samples in `spec/fixtures/meetings`), generated for Go
 (`meetingwire`), the web (`web/src/lib/meetings-wire.ts`), Swift and Kotlin. ArkTS is not generated yet.
@@ -8180,56 +8181,112 @@ the owner picks") stay unchanged for older clients; both share the provider's jo
 | POST | `/api/v1/meetings/calendar-grant` | `MeetingCalendarGrantRequest {provider}` → 200 `MeetingCalendarGrant {link}` |
 | POST | `/api/v1/meetings/join` | `MeetingJoinRequest {provider?, event_id?, input?, passcode?}` → 200 `MeetingJoin` |
 | GET | `/api/v1/meetings/joins/{id}` | 200 `MeetingJoin` |
-| DELETE | `/api/v1/meetings/joins/{id}` | 200 `MeetingJoin`: the wait stopped (`cancelled`) |
+| DELETE | `/api/v1/meetings/joins/{id}` | 200 `MeetingJoin`: where the join is then (`cancelled`, or `joined` when the meeting began first) |
 | GET | `/api/v1/meetings/bookings` | 200 `MeetingBookings {bookings}` |
 | POST | `/api/v1/meetings/bookings` | `MeetingBookingRequest {provider?, event_id?, repeat?, input?, start?, passcode?}` → 200 `MeetingBooking` |
-| DELETE | `/api/v1/meetings/bookings/{id}` | 200 `MeetingBookings`: what is left |
+| DELETE | `/api/v1/meetings/bookings/{id}?repeat=once\|series` | 200 `MeetingBookings`: what is left |
 | POST | `/api/v1/meetings/bookings/{id}/skip` | `MeetingBookingSkip {event_id?}` → 200 `MeetingBooking` |
 
-**Refusals.** `MeetingsError {error, code}`: `forbidden` (403: not one of the owner's own signed-in devices),
-`meetings_off` (409: no provider can join meetings here now), `invalid_request` (400), `not_found` (404: no such join,
-booking or calendar event), `calendar_failed` (502), `calendar_grant_unavailable` (503). A client hides the option on
-`forbidden` and `meetings_off`. A join's `reason` is the provider's own code: a client shows `message` (in the
-request's `Accept-Language`) and offers what `retryable` and `action` (`passcode`, `provider_settings`, `none`) say.
+**Refusals.** `MeetingsError {error, code}`:
+- `forbidden` (403): not one of the owner's own signed-in devices.
+- `meetings_off` (409): no provider can join meetings here now.
+- `invalid_request` (400), and `not_found` (404): no such join, booking or calendar event.
+- `calendar_failed` (502), `calendar_grant_unavailable` (503).
+- `unavailable` (503): the bookings cannot be read or kept now, or a provider cannot tell yet or its account is
+  changing. Nothing was changed; try again.
+- `booking_changed` (409): a cancel's `repeat` is not what the booking covers.
+- `limit_reached` (409): 100 bookings, or 200 skipped occurrences ahead of one series, are kept.
+
+A client hides the option on `forbidden` and `meetings_off`, and shows `unavailable` as a failure with a retry, never
+as an empty list. A join's `reason` is the provider's own code (`busy` is the layer's: the assistant waits for or is in
+another meeting): a client shows `message` (in the request's `Accept-Language`) and offers what `retryable` and `action`
+(`passcode`, `provider_settings`, `none`) say.
 
 **Upcoming.** Every online meeting of each provider whose calendar is `ready` that overlaps `from`..`from + days`
 (`days` 1 to 38, default 14; `from` default now, with the meetings going on then included), by start, at most 300.
-`until` is the end of the window read; ask again with `from=until` for more. Each meeting carries `repeating`, the
-`booking_id` that covers it and the other bookings it `overlaps`. `providers` gives each provider's calendar state; on
-`needs_grant` the owner allows it in one tap (`calendar-grant`, a link the owner taps; `grant_link` while
-`grant_pending`).
+`until` is the end of the window read; ask again with `from=until` for more. Each meeting carries:
+- `repeating`;
+- the `booking_id` that covers it and what that booking covers (`booking_repeat`: a client cancels exactly that);
+- the other bookings it `overlaps`, and `overlap_first` (this one is joined over them);
+- `join_state`, where the assistant's join of it is (waiting, joined). A client says where the assistant is from
+  `join_state`, never from `in_progress`.
+
+`providers` gives each provider's calendar state. On `needs_grant` the owner allows it in one tap (`calendar-grant`, a
+link the owner taps), and `grant_link` is given while `grant_pending`.
 
 **Booking.** A booking is `once` (a calendar occurrence, or `input` with its `start`) or `series` (every occurrence of
-the picked occurrence's repeating event). Booking what is booked already answers that booking; a series booking folds in
-the once bookings of its occurrences. Each booking has a `source`: `owner` from these routes; the assistant's chat tool
-(`chat`) and the owner's auto-join rules (`rule`) book through the same layer (`meetings.Booking`).
+the picked occurrence's repeating event). Booking what the same account booked already answers that booking (a typed
+meeting by its number and start as booked, even after its hand-over), with the passcode given now. A series booking
+folds in the once bookings of its occurrences. Each booking has a `source`: `owner` from these routes; the assistant's
+chat tool (`chat`) and the owner's auto-join rules (`rule`) book through the same layer (`meetings.Booking`).
 
-- Bookings are kept in the manager's settings (`meetings.bookings`, the passcode sealed with the manager's key, which a
-  key rotation re-seals) with the provider account that booked, and survive a restart.
-- Nothing happens until 5 minutes before a meeting starts. Then it is handed to the provider's join, the one `join`
-  uses: joined at once, or waiting until the meeting ends (2 hours for a typed meeting). A booking's `next.join_id` is
-  that join; a failure in the background is told to the owner on the provider's channel.
-- The calendar is read again every 15 minutes while calendar bookings are kept, and shortly before each is handed over:
-  a moved meeting is followed, the meeting number is the one the calendar gives then, and a meeting no longer in the
-  calendar ends its booking, which the owner is told. An occurrence the owner declined is not joined.
-- A series booking joins every occurrence not handed over or skipped. A moved occurrence keeps its id and is joined at
-  its new time; a cancelled one is passed. With none in the 38-day calendar view, the series' own occurrences (up to two
-  years ahead) say whether one is further ahead. None left, or the series deleted or no longer the owner's (they left
-  it), ends the booking and tells the owner. Declining one occurrence is not leaving the series.
-- A once booking leaves the list when its meeting ends or its join failed or was cancelled.
-- Cancelling a booking (a whole series) or skipping an occurrence stops a wait it was handed to; a meeting the assistant
-  is in goes on until its recording is stopped.
-- Overlaps: the assistant can be in one meeting at a time per provider. Bookings and upcoming meetings show the other
-  bookings they overlap. At run time the meeting that starts first wins; at the same start, the one booked first. When
-  the other's turn comes while the assistant still waits for or is in the first, the other is skipped and the owner is
-  told on the provider's channel.
-- A provider that turns joining off (for Feishu: Join online meetings off, unpairing) or whose account changes drops its
-  bookings without a word. A provider left out of the build or switched off keeps them untouched until it returns.
+- **The account.** Everything is for one account of a provider: the booking, the calendar read for it, its hand-over
+  and its notices carry the account, and the provider refuses one meant for another (`ErrAccountChanged`). A provider's
+  binding is `ready` (with its account), `off`, or `unknown`: its settings cannot be read, it restores its waits and
+  meetings after a start, or its bot is not connected yet. Unknown pauses everything of that provider, and is never
+  taken as off.
+- **Revocation.** Turning joining off (Feishu: Join online meetings, or the bot), the owner leaving (unpairing) or
+  changing revokes the provider's bookings at once and for good. Their waits are stopped, and turning joining on again
+  revives none (`Revoke`, kept as a count per provider). A revocation that cannot be written now stays pending: nothing
+  of that provider is booked or handed over until it is. A provider left out of the build keeps its bookings untouched
+  until it returns.
+- **What is kept.** The manager's settings key `meetings.bookings` holds one list of records, each with its `kind`:
+  - `meta`: the format, the bookings' order and the revocation counts;
+  - `booking`: one booking, its `passcode_enc` sealed with the manager's key, which a key rotation re-seals in place;
+  - `hold`: the one meeting that holds the assistant;
+  - `stop`: a wait to stop;
+  - `notice`: something to tell the owner.
+
+  Every change is made on a copy, sealed and written whole, and becomes the state, and the route's answer, only once
+  the write succeeded. A seal or a write that fails changes nothing and is refused (`unavailable`). Nothing is decided
+  before the first read of the list succeeded (or found none). Fields and records a newer build added are written back
+  as they were, and a list written by a newer format is never written over.
+- **Hand-over.** Nothing happens until 5 minutes before a meeting starts. Then the calendar is asked about that meeting
+  again (by its id, wherever it moved) unless it said it in the last 2 minutes. A moved meeting is joined at its new
+  time with the number the calendar gives then. One moved into the past, declined or cancelled is not joined: a
+  cancelled once meeting ends its booking, and the owner is told. The hold is kept first, with the join's id, and only
+  then is the provider's join asked: joined at once, or waiting until the meeting ends (2 hours for a typed meeting). An
+  answer a restart cut off is asked again with the same id, which finds the same join. A booking's `next.join_id` and
+  `join_state` are that join; a failure in the background is told to the owner on the provider's channel.
+- **The calendar.** It is read every 15 minutes while calendar bookings are kept. A once meeting missing from the
+  38-day view is asked by its id: moved anywhere, it is followed; gone, its booking ends and the owner is told; a read
+  that fails is asked again later.
+- **Series.** A series booking joins every occurrence not handed over or skipped. A moved occurrence keeps its id and
+  is joined at its new time; a cancelled or declined one is passed (declining one is not leaving the series). While a
+  wait for an occurrence goes on, a move, a new number, a decline or a cancel of it stops that wait, and a moved one is
+  joined at its new time. With none in the view, the series' own occurrences (up to two years ahead, read page after
+  page to one ahead or to the last page) say whether one is further ahead. None left, or the series deleted or no
+  longer the owner's (they left it), ends the booking and tells the owner. Skipped occurrences ahead are never
+  forgotten; past 200, a skip is refused.
+- **One meeting at a time.** The assistant is in one meeting at a time, at any provider: one hold. Its order is the
+  meeting's start, then the order bookings were made (kept, so a restart keeps it):
+  - Of overlapping booked meetings, the first in that order is joined. A later one whose turn comes while the first
+    holds the assistant is skipped.
+  - An earlier one booked later takes over a wait that has not started: the wait is stopped first, and must have let
+    go. A meeting the assistant is in is never taken over.
+  - A meeting right after another (they touch, not overlap) waits until the first lets the assistant go, and is then
+    joined late rather than skipped.
+  - The hold lasts as long as the provider says the join waits or is in its meeting, never an estimated length.
+  - Each skip is told to the owner once, on the provider's channel. The owner's join now is refused (`busy`) while
+    another holds the assistant.
+- **Cancel and skip.** Cancelling names what the client showed the booking covers (`repeat`): a booking that is not
+  that is refused (`booking_changed`), never cancelled wider than asked. Cancelling or skipping keeps the wait to stop
+  before stopping it, so a restart stops it too. A meeting the assistant is in goes on until its recording is stopped.
+- **Pace.** A provider that fails is asked again after a minute, then later and later, up to 15 minutes. A calendar the
+  owner has not allowed is asked again after 15 minutes. One sweep makes at most 8 calendar, event and series reads,
+  and holds no lock while it asks a provider, so a cancel never waits for a slow read. The loop looks at the clock at
+  least every minute, and asks a provider nothing unless something is due.
+- **Privacy.** A private event's title may name its recording, never a notice: the owner is told of it by the
+  meeting's number, as for a typed one. The logs name a booking by its id and never carry a title, a meeting number, a
+  link or a passcode.
+- **Keys during a rollback.** A build older than this layer does not know `meetings.bookings`, so its key rotation
+  leaves the passcodes there sealed with the old key. Do not rotate the manager's key while such a build may still run
+  against the same database, or keep the old key until the newer build has run again and re-sealed them. A passcode
+  that can no longer be opened is never silently dropped: the booking says so (`passcode_unreadable`), its meeting is
+  not joined without it (the owner is told), and booking it again with its passcode mends it.
 
 **Polling.** No event pushes these states: a client reads `joins/{id}` every 15 seconds while a join is on screen, and
 `upcoming` and `bookings` when the page shows and again when it comes back to the foreground.
-
-The logs name a booking by its id and never carry a title, a meeting number, a link or a passcode.
 
 ## Lark bot
 

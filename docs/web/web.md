@@ -4374,38 +4374,71 @@ the work; the page says so, and the first meeting on a computer asks once, `pers
 - **Online meetings** (on a hub that lists `meetings_join`; `meetings/meeting-join.ts`, `meetings/OnlineMeetings.tsx`; the
   contract is `schema/wire/meetings.schema.json`, the routes `docs/protocol/protocol.md` "Meetings: joining and booking
   ahead"): a card after the quick start where the assistant joins the owner's online meetings and this browser records
-  nothing. Nothing in it names a provider except each meeting's small provider label (`feishu` reads **Feishu**; any other
-  shows as the hub names it). **Upcoming** lists the owner's meetings at every provider whose calendar the hub can read
-  (`GET /api/v1/meetings/upcoming?days=14`), by day in this computer's time zone (**Today** and **Tomorrow** with their
-  dates, then the date; one going on now under today), each with its times, title, a lock when private, **Now** while it
-  goes on, the organizer when someone else organizes it, **Repeats** for one meeting of a series, the provider label,
-  **Booked** or **Booked · every meeting**, and an orange line when it overlaps a booking (`overlaps`). Each has one
-  action: **Join now** while it goes on (`POST …/join` with its `event_id`), **Book** before it (`POST …/bookings`; a
-  repeating one asks **Only this meeting** or **Every meeting in the series**, which follows moved and cancelled meetings
-  until the series ends), and on a booked one **Manage**, a menu with **Skip this one** and **Cancel series** (asked
-  again) or **Cancel booking**. A toast says when Persona joins, or that it overlaps another booking. **Show the next 14
-  days** reads them from where the shown ones end (`from=<until>`, up to 8 pages), a meeting on both pages once. A
-  provider whose calendar may not be read offers **Allow** (`POST …/calendar-grant`), then its page as a link to tap
-  (**Open Feishu**), waits while `grant_pending` (read every 5 seconds for up to 10 minutes, and the page never asks for
-  another), and one that can't be read says to paste a link. It also says loading, none in the next 14 days, and
-  couldn't load (`calendar_failed`) with **Retry**. **Join or book by link** takes a meeting link or number, an optional
-  **Starts** time (`datetime-local`, this computer's time zone) and **Passcode (optional)**: without a time **Join now**
-  (`input`), with one **Book** (`input` and `start`); the hub parses it at each provider, and one it finds no meeting in
-  (`invalid_request`) is said under the field. **Booked** (with its count) lists every booking by its next meeting
-  (`GET …/bookings`): its title (or **Meeting** and the number for a typed one), **Next:** date and times (or waiting for
-  the series' next meeting), **Every meeting** or **Once**, the provider, **Joining** once the hub handed it over, its
-  source (**Booked by you**, **from a chat**, **by a rule**) and an overlap line, with **Skip next** (`…/skip`) for a
-  series and **Cancel series** (asked again) or **Cancel booking** (`DELETE …/bookings/{id}`); under an overlap it states
-  the hub's rule (the one that starts first is joined and the owner is told in chat). A join asked here shows above the
-  views: **Persona is joining…**, **In the meeting · taking notes** with **Open notes** (`/kb/recordings/{id}`),
-  **waiting** in the hub's words with when it stops waiting, read every 15 seconds while the page shows (`GET
-  …/joins/{id}`; `not_found`: done) and kept across a reload (`persona.meetings.join`, never its passcode), with
-  **Cancel** (`DELETE …/joins/{id}`); or **Persona couldn't join** in the hub's words with only what the hub offers:
-  **Try again** when `retryable`, the passcode field for `passcode`, **Open settings** for `provider_settings`, and
-  dismiss. `meetings_off` or `forbidden` takes the card away until the page loads again. On such a hub **Sound** no
-  longer offers the Feishu meeting below. Mock: `MOCK_MEETINGS=1` (`scripts/mock/meetings_mock.py`; `GET
-  /mock/meetings?calendar=&join=&reason=&bookings=none|series|overlap` sets the states); light and dark shots of each at
-  390 and 1280 px: `node web/e2e/meetings-join.mjs <web origin> <mock hub origin> <out directory> [en|zh-Hans|ja]`.
+  nothing. Its header's **Use a link** goes to the pasted meeting.
+  - **Upcoming** (`GET /api/v1/meetings/upcoming?days=14`) lists the owner's meetings at every provider whose calendar
+    the hub can read, by day in this computer's time zone: **Today** and **Tomorrow** with their dates, then the date;
+    one going on now is under today. Each row shows:
+    - its times, and its title (up to two lines, the whole of it on hover), with a lock when private;
+    - where the assistant is in it, from the hub's `join_state`: **Waiting to start** or **Persona is in it**, and
+      **Now** only when there is no join of it. A wait and **Now** never show together.
+    - the organizer when someone else organizes it;
+    - one badge for what is booked of it: **Booked · every meeting**, **Booked · this one** (one meeting of a series)
+      or **Booked**, else **Repeats** for a repeating one;
+    - the provider's small label only when the meetings come from more than one (`feishu` reads **Feishu**; any other
+      shows as the hub names it);
+    - an orange line when it overlaps a booking. The line names the other meeting and its start, and says which of the
+      two Persona joins (`overlap_first`).
+  - Each meeting has one action:
+    - **Join now** while it goes on (`POST …/join` with its `event_id`);
+    - **Book** before it (`POST …/bookings`). A repeating one asks **Only this meeting** or **Every meeting in the
+      series**, which follows moved and cancelled meetings until the series ends.
+    - **Manage** on a booked one. Its menu follows what the hub says the booking covers (`booking_repeat`), even
+      before the bookings list arrives: **Skip this one** and **Cancel series** (asked again) for a series, **Cancel
+      booking** for one meeting. A booking whose scope the hub does not say offers nothing.
+  - A toast says when Persona joins, or that it overlaps another booking. **Show the next 14 days** reads them from
+    where the shown ones end (`from=<until>`, up to 8 pages), a meeting on both pages once.
+  - A provider whose calendar may not be read offers **Allow** (`POST …/calendar-grant`), then its page as a link to tap
+    (**Open Feishu**). While `grant_pending` it waits, reading every 5 seconds for up to 10 minutes, and never asks for
+    another. One that can't be read says to paste a link. It also says loading, none in the next 14 days, and couldn't
+    load (`calendar_failed`) with **Retry**.
+  - **Join or book by link** takes a meeting link or number, an optional **Starts** time (`datetime-local`, this
+    computer's time zone; on a phone it has a row of its own) and **Passcode (optional)**:
+    - without a time, **Join now** (`input`);
+    - with one, **Book** (`input` and `start`).
+
+    The hub parses it at each provider, and one it finds no meeting in (`invalid_request`) is said under the field.
+- **Booked** (with its count) lists every booking by its next meeting (`GET …/bookings`):
+  - its title (or **Meeting** and the number for a typed one), **Next:** date and times (or waiting for the series'
+    next meeting), and **Every meeting** or **Once**;
+  - where its join is (**Join requested** before the hub has the answer, **Waiting to start**, **In the meeting**);
+  - its source (**Booked by you**, **from a chat**, **by a rule**);
+  - a line when its saved passcode can no longer be read (`passcode_unreadable`: book it again with its passcode);
+  - an overlap line naming the other meeting and who goes first;
+  - **Skip next** (`…/skip`) for a series, and **Cancel series** (asked again) or **Cancel booking**.
+
+  A cancel always sends what was shown (`DELETE …/bookings/{id}?repeat=`). When the hub answers that the booking
+  changed (`booking_changed`), the page says so and reads it again. A list that could not be read says so with
+  **Retry**, never as an empty list, and nothing in it can be cancelled until it is read again. Under an overlap the
+  card states the hub's rule: the one that starts first is joined, and the owner is told in chat.
+- **The join asked here** shows above the views:
+  - **Persona is joining…**;
+  - **In the meeting · taking notes**, with **Open notes** (`/kb/recordings/{id}`);
+  - **waiting**, in the hub's words with when it stops waiting. It is read every 15 seconds while the page shows
+    (`GET …/joins/{id}`; `not_found` means done) and kept across a reload (`persona.meetings.join`, never its
+    passcode). **Cancel** (`DELETE …/joins/{id}`) then shows where the join really is: gone, or, when the meeting began
+    first, in the meeting with a line saying it could not cancel, and its notes.
+  - **Persona couldn't join**, in the hub's words, with only what the hub offers: **Try again** when `retryable`, the
+    passcode field for `passcode`, **Open settings** for `provider_settings`, and dismiss.
+
+  While a join is asked, waits or is in its meeting, no other join now is asked from anywhere on the page: **Join now**
+  is off on every row, and a pasted meeting without a time says why. Booking ahead still works. A pasted meeting the
+  hub refuses leaves the card as it was.
+- **On a phone** the card's buttons and segments are about 44 px tall. `meetings_off` or `forbidden` takes the card
+  away until the page loads again. On such a hub, **Sound** no longer offers the Feishu meeting below.
+- **Mock and screenshots.** Mock: `MOCK_MEETINGS=1` (`scripts/mock/meetings_mock.py`). `GET
+  /mock/meetings?calendar=&join=&reason=&bookings=none|series|overlap&bookings_delay=&titles=long&cancel=late` sets the
+  states. Light and dark shots of each at 390 and 1280 px: `node web/e2e/meetings-join.mjs <web origin> <mock hub
+  origin> <out directory> [en|zh-Hans|ja]`.
 - **A Feishu meeting** (on an older hub that lists `lark_meeting_join` but not `meetings_join`; `meetings/lark-join.ts`,
   `meetings/LarkJoin.tsx`; the contract is `schema/wire/lark-meeting-join.schema.json`): **Sound** also offers **Feishu meeting** (remembered as `lark`
   in `persona.meetings.source`; a hub without the feature, or one that refuses with `lark_meeting_join_off` or

@@ -16,15 +16,19 @@ value names the join mode to start with (MOCK_MEETINGS=waiting). Off, the hub an
                                                  device), waiting, failed (`reason`, in the request's language, with the
                                                  hub's retryable and action), passcode (2468 joins)
   GET    /api/v1/meetings/joins/{id}            the join as it is now; 404 not_found for one the hub does not follow
-  DELETE /api/v1/meetings/joins/{id}            stops a wait (state cancelled)
-  GET    /api/v1/meetings/bookings              the bookings by their next meeting
+  DELETE /api/v1/meetings/joins/{id}            stops a wait (state cancelled; joined with cancel=late: the meeting began first)
+  GET    /api/v1/meetings/bookings              the bookings by their next meeting (after bookings_delay seconds)
   POST   /api/v1/meetings/bookings              books an event (repeat once or series) or a typed meeting at `start`
-  DELETE /api/v1/meetings/bookings/{id}         cancels a booking (a series' every meeting): the bookings left
+  DELETE /api/v1/meetings/bookings/{id}?repeat=  cancels a booking that covers what repeat says (else 409
+                                                 booking_changed; none: 400): the bookings left
   POST   /api/v1/meetings/bookings/{id}/skip    skips a series' next meeting (or the one event_id names)
 
 GET /mock/meetings?calendar=…&join=…&reason=…&delay=<s>&grant_after=<s>&feature=0|1&bookings=none|series|overlap&start=1
-sets the mode (bookings=series books the standup series; overlap adds a booked one-off that overlaps a booked series
-meeting; start=1 starts every waiting meeting) and answers it with what was asked so far. /mock/reset puts the defaults
+&bookings_delay=<s>&titles=long&cancel=late sets the mode (bookings=series books the standup series; overlap adds a
+booked one-off that overlaps a booked series meeting; start=1 starts every waiting meeting; titles=long gives two
+meetings long titles that start alike) and answers it with what was asked so far. Each meeting carries the scope of the
+booking that covers it (booking_repeat), whether it is first of its overlaps (overlap_first) and the assistant's join of
+it (join_state: waiting from 5 minutes before a booked one starts; joined for one joined now). /mock/reset puts the defaults
 back. Every refusal has the hub's body, {"error": <its words in the request's language>, "code": <MeetingsErrorCode>}.
 """
 import functools
@@ -57,6 +61,7 @@ OFFERS = {
 }
 REFUSALS = {
     "invalid_request": (400, "err_input"), "forbidden": (403, "forbidden"), "meetings_off": (409, "err_off"),
+    "booking_changed": (409, "err_changed"), "unavailable": (503, "err_unavailable"),
     "not_found": (404, "err_not_found"), "calendar_failed": (502, "err_calendar"),
     "calendar_grant_unavailable": (503, "err_grant_unavailable"),
 }
@@ -66,7 +71,8 @@ CATALOG = Path(__file__).resolve().parents[2] / "server" / "internal" / "i18n" /
 
 def defaults():
     return {"feature": True, "calendar": "ready", "join": ENV if ENV in JOINS else "joined", "reason": "agents_not_allowed",
-            "delay": 0.0, "grant_after": 3.0, "granted_at": 0.0, "grant_open": False}
+            "delay": 0.0, "grant_after": 3.0, "granted_at": 0.0, "grant_open": False, "bookings_delay": 0.0,
+            "titles": "", "cancel": ""}
 
 
 MODE = defaults()
@@ -74,6 +80,7 @@ ASKED = []  # join and booking requests, in order
 JOINS_NOW = {}  # join id -> {"state", "title", "give_up_at", "started", "recording"}
 BOOKINGS = {}  # booking id -> booking
 MADE = []  # the recordings the joins made
+JOINED_EVENTS = {}  # event id -> the state of the join asked now for it (waiting, joined)
 
 
 @functools.lru_cache(maxsize=None)
@@ -131,6 +138,12 @@ def calendar(horizon_days=120):
                 "organizer_name": "Sam Park", "series": "", "display": "567 891 234"})
     out.append({"event_id": "quarterly_planning_0", "title": "Quarterly planning", "start": local_day(9, 13),
                 "end": local_day(9, 15), "is_organizer": True, "series": "", "display": "678 912 345"})
+    if MODE.get("titles") == "long":
+        prefix = "Cross-team planning review for the spring release and the partner launch"
+        out.append({"event_id": "long_a_0", "title": prefix + ": mobile", "start": local_day(1, 11), "end": local_day(1, 12),
+                    "organizer_name": "Riley Chen", "series": "", "display": "789 123 456"})
+        out.append({"event_id": "long_b_0", "title": prefix + ": web", "start": local_day(1, 12), "end": local_day(1, 13),
+                    "organizer_name": "Riley Chen", "series": "", "display": "891 234 567"})
     return sorted(out, key=lambda e: (e["start"], e["event_id"]))
 
 
@@ -174,10 +187,12 @@ def booking_view(b, now):
         out["next"] = {"start": iso(nxt[0]), "end": iso(nxt[1]), **({"event_id": nxt[2]} if nxt[2] else {})}
         if nxt[0] - timedelta(minutes=5) <= now:
             out["next"]["join_id"] = "join-" + b["id"]
+            out["next"]["join_state"] = "waiting"
         others = [o for o in BOOKINGS.values() if o["id"] != b["id"]]
-        lap = [o["id"] for o in others if (n := next_of(o, now)) and n[0] < nxt[1] and nxt[0] < n[1]]
+        lap = [(o["id"], n) for o in others if (n := next_of(o, now)) and n[0] < nxt[1] and nxt[0] < n[1]]
         if lap:
-            out["overlaps"] = lap
+            out["overlaps"] = [i for i, _ in lap]
+            out["overlap_first"] = all((nxt[0], b["seq"]) < (n[0], BOOKINGS[i]["seq"]) for i, n in lap)
     return out
 
 
@@ -201,15 +216,23 @@ def occurrence(e, now, booked):
     if e["series"]:
         out["repeating"] = True
     own = covering(e)
+    seq = own["seq"] if own else 1 + max([o["seq"] for o in BOOKINGS.values()] or [0])
     if own:
         out["booking_id"] = own["id"]
-    lap = []
+        out["booking_repeat"] = own["repeat"]
+        if e["start"] - timedelta(minutes=5) <= now < e["end"]:
+            out["join_state"] = "waiting"
+    if JOINED_EVENTS.get(e["event_id"]):
+        out["join_state"] = JOINED_EVENTS[e["event_id"]]
+    lap, first = [], True
     for other, by in booked:
         if other["event_id"] != e["event_id"] and (not own or by != own["id"]) and other["start"] < e["end"] \
                 and e["start"] < other["end"] and by not in lap:
             lap.append(by)
+            first = first and (e["start"], seq) < (other["start"], BOOKINGS[by]["seq"])
     if lap:
         out["overlaps"] = lap
+        out["overlap_first"] = first
     return out
 
 
@@ -344,12 +367,17 @@ def join(h, req):
     if mode == "waiting":
         give_up = event["end"] if event else datetime.now().astimezone() + timedelta(hours=2)
         with LOCK:
-            JOINS_NOW[jid] = {"state": "waiting", "title": title, "give_up_at": iso(give_up), "started": False}
+            JOINS_NOW[jid] = {"state": "waiting", "title": title, "give_up_at": iso(give_up), "started": False,
+                              "event": event["event_id"] if event else ""}
+            if event:
+                JOINED_EVENTS[event["event_id"]] = "waiting"
         return h.send_json({"provider": PROVIDER, "join_id": jid, "state": "waiting", "reason": "not_started",
                             "message": reason_words(h, "not_started"), "give_up_at": iso(give_up)}) or True
     rid = make_recording(title)
     with LOCK:
-        JOINS_NOW[jid] = {"state": "joined", "title": title, "recording": rid}
+        JOINS_NOW[jid] = {"state": "joined", "title": title, "recording": rid, "event": event["event_id"] if event else ""}
+        if event:
+            JOINED_EVENTS[event["event_id"]] = "joined"
     return h.send_json({"provider": PROVIDER, "join_id": jid, "state": "joined", "recording_id": rid}) or True
 
 
@@ -378,8 +406,18 @@ def stop_join(h, req):
         j = JOINS_NOW.get(jid)
         if not j:
             return refuse(h, "not_found")
+        late = MODE["cancel"] == "late" and j["state"] == "waiting"
+    if late:  # the meeting began just before the cancel: the assistant is in it
+        rid = make_recording(j["title"])
+        with LOCK:
+            j.update(state="joined", recording=rid)
+            if j.get("event"):
+                JOINED_EVENTS[j["event"]] = "joined"
+        return h.send_json({"provider": PROVIDER, "join_id": jid, "state": "joined", "recording_id": rid}) or True
+    with LOCK:
         if j["state"] == "waiting":
             j["state"] = "cancelled"
+            JOINED_EVENTS.pop(j.get("event", ""), None)
         state = j["state"]
     return h.send_json({"provider": PROVIDER, "join_id": jid, "state": state}) or True
 
@@ -392,7 +430,8 @@ def add_booking(event=None, repeat="once", source="owner", typed=None, start=Non
         if event and ((repeat == "series" and b["repeat"] == "series" and b.get("series") == event["series"])
                       or (repeat == "once" and covering(event) is b)):
             return b
-    b = {"id": "bk_" + uuid.uuid4().hex[:10], "repeat": repeat, "source": source, "created": now, "skipped": set()}
+    b = {"id": "bk_" + uuid.uuid4().hex[:10], "repeat": repeat, "source": source, "created": now, "skipped": set(),
+         "seq": 1 + max([o["seq"] for o in BOOKINGS.values()] or [0])}
     if event:
         b.update(title=event["title"], meeting_display=event["display"], private=event.get("private", False))
         if repeat == "series":
@@ -441,14 +480,23 @@ def post_booking(h, req):
 def get_bookings(h, req):
     if MODE["calendar"] in ("off", "forbidden"):
         return refuse(h, "meetings_off" if MODE["calendar"] == "off" else "forbidden")
+    if MODE["bookings_delay"]:
+        time.sleep(MODE["bookings_delay"])
     with LOCK:
         return h.send_json({"bookings": bookings_view()}) or True
 
 
 def delete_booking(h, req):
+    repeat = (req.query.get("repeat") or [""])[-1]
+    if repeat not in ("once", "series"):
+        return refuse(h, "invalid_request")
     with LOCK:
-        if not BOOKINGS.pop(req.match["id"], None):
+        b = BOOKINGS.get(req.match["id"])
+        if not b:
             return refuse(h, "not_found")
+        if b["repeat"] != repeat:
+            return refuse(h, "booking_changed")
+        del BOOKINGS[b["id"]]
         return h.send_json({"bookings": bookings_view()}) or True
 
 
@@ -492,7 +540,13 @@ def control(h, req):
                     MODE[key] = q[key]
                 else:
                     problems.append("%s must be one of %s" % (key, ", ".join(allowed)))
-        for key, most in (("delay", 30.0), ("grant_after", 3600.0)):
+        for key, allowed in (("titles", ("", "long")), ("cancel", ("", "late"))):
+            if key in q:
+                if q[key] in allowed:
+                    MODE[key] = q[key]
+                else:
+                    problems.append("%s must be one of %s" % (key, ", ".join(a or "''" for a in allowed)))
+        for key, most in (("delay", 30.0), ("grant_after", 3600.0), ("bookings_delay", 60.0)):
             if key in q:
                 try:
                     MODE[key] = max(0.0, min(most, float(q[key])))
@@ -524,6 +578,7 @@ def reset():
         MODE.update(defaults())
         ASKED.clear()
         JOINS_NOW.clear()
+        JOINED_EVENTS.clear()
         BOOKINGS.clear()
         made, MADE[:] = list(MADE), []
     with HUB.RECORDINGS_LOCK:
