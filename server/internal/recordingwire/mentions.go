@@ -9,6 +9,9 @@ import (
 // PartMentions is the GET …/live?parts=mentions part name and revs key for live owner/watch-list mentions.
 const PartMentions = "mentions"
 
+// WatchListSettingKey is the settings key storing the owner's meeting watch list terms.
+const WatchListSettingKey = "recording.watch_list"
+
 // MentionID identifies one detected mention alert in a live meeting.
 type MentionID string
 

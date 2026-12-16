@@ -135,6 +135,7 @@ var catalog = sync.OnceValue(func() assistantwire.SettingsMetadataCatalog {
 	assistant(experimental, low, off, "sidebar_derived_nav")
 	assistant(basic, medium, "choice:off", "meeting_attendance_default")
 	assistant(basic, high, "choice:device", "meeting_transcription_default")
+	add(account, basic, low, "empty:list", settings.RecordingWatchListKey)
 	add(account, advanced, high, "choice:merged", settings.DeliveryGateKey)
 	assistant(advanced, medium, "int:100", "review_sample_percent")
 	assistant(advanced, medium, "empty:list", "leaders", "limit_fallbacks", "rulebooks")

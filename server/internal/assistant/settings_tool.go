@@ -462,6 +462,7 @@ func (s *Service) allOwnSettings() []ownSetting {
 			set: s.setMeetingAttendanceDefault},
 		{Setting: settings.ManagerEntry("assistant.meeting_transcription_default", getSet),
 			get: s.getMeetingTranscriptionDefault, set: s.setMeetingTranscriptionDefault},
+		s.storedSetting(settings.RecordingWatchListKey, settings.BindWatchList(func() settings.WatchListStore { return s.store() })),
 		{Setting: settings.ManagerEntry(settings.DeliveryGateKey, getSet),
 			get: func(ctx context.Context) (string, error) { return s.deliveryGate(ctx), nil },
 			set: s.setDeliveryGate},
@@ -759,12 +760,10 @@ func (s *Service) prepareLabsChange(lab settings.LabChange[Settings]) (*ownChang
 	return change, nil
 }
 
-func (s *Service) webFontSetting(role string) ownSetting {
-	key := "web.fonts." + role
-	return ownSetting{Setting: settings.ManagerEntry(key, []string{"get", "set"}),
-		get: func(ctx context.Context) (string, error) { return webfonts.Current(ctx, s.store(), key) },
+func (s *Service) storedSetting(key string, bound settings.StoredSetting) ownSetting {
+	return ownSetting{Setting: settings.ManagerEntry(key, []string{"get", "set"}), get: bound.Get,
 		set: func(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
-			before, after, apply, err := webfonts.Prepare(ctx, func() webfonts.Store { return s.store() }, role, raw)
+			before, after, apply, err := bound.Prepare(ctx, raw)
 			if err != nil {
 				return nil, err
 			}
@@ -777,6 +776,10 @@ func (s *Service) webFontSetting(role string) ownSetting {
 				},
 				preview: &settingChangePreview{before: before, after: after}}, nil
 		}}
+}
+
+func (s *Service) webFontSetting(role string) ownSetting {
+	return s.storedSetting("web.fonts."+role, webfonts.Bind(func() webfonts.Store { return s.store() }, role))
 }
 
 func (s *Service) managedOwnSettings(ctx context.Context) []ownSetting {

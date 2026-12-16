@@ -14,6 +14,7 @@ import (
 )
 
 const (
+	RecordingWatchListKey      = "recording.watch_list"
 	AutoFreshSegmentKey        = "assistant.auto_fresh_segment"
 	DiscoveredOptInKey         = "execution.discovered_opt_in"
 	PromptWorkerSlimKey        = "assistant.prompt_worker_slim"
@@ -517,6 +518,11 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_meeting_transcription_default"),
 			About: prompts.RenderMeetingTranscriptionSetting(),
 			Value: "device or hub",
+		},
+		RecordingWatchListKey: {
+			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_recording_watch_list"),
+			About: "Service or topic names to watch in live meeting transcripts and alert the owner (empty by default).",
+			Value: `JSON array of strings, e.g. ["IndexService"] (empty [] by default)`,
 		},
 		DeliveryGateKey: {
 			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_delivery_gate"),
@@ -1232,6 +1238,7 @@ var CardTitleKeys = map[string]string{
 	"assistant.tool_folding_sensitive":              "title_tool_folding_sensitive",
 	"assistant.meeting_transcription_default":       "title_meeting_transcription_default",
 	"assistant.meeting_attendance_default":          "title_meeting_attendance_default",
+	RecordingWatchListKey:                           "title_recording_watch_list",
 	"assistant.minutes_days":                        "title_minutes_days",
 	"assistant.kb_topics":                           "title_kb_topics",
 	"assistant.main_background_folded":              "title_main_background_folded",

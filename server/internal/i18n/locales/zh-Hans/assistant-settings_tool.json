@@ -274,6 +274,7 @@
   "title_review_sample_percent": "抽查验收的比例",
   "change_review_sample_percent": "抽查验收的比例：{before}% → {after}%",
   "title_meeting_attendance_default": "录音会议里的 Persona",
+  "title_recording_watch_list": "会议关注词",
   "change_meeting_attendance_default": "录音会议里的 Persona：{before} → {after}",
   "meeting_role_off": "不参加",
   "meeting_role_listener": "旁听",

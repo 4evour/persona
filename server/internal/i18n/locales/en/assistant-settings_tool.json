@@ -274,6 +274,7 @@
   "title_review_sample_percent": "Share of finished tasks to spot-check",
   "change_review_sample_percent": "Share of finished tasks to spot-check: {before}% → {after}%",
   "title_meeting_attendance_default": "Persona in recorded meetings",
+  "title_recording_watch_list": "Meeting watch list",
   "change_meeting_attendance_default": "Persona in recorded meetings: {before} → {after}",
   "meeting_role_off": "Off",
   "meeting_role_listener": "Listener",

@@ -6,8 +6,20 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
+
+// Bind returns the manager catalog StoredSetting binding for web.fonts.<role>.
+func Bind(store func() Store, role string) settings.StoredSetting {
+	key := "web.fonts." + role
+	return settings.NewStoredSetting(
+		func(ctx context.Context) (string, error) { return Current(ctx, store(), key) },
+		func(ctx context.Context, raw json.RawMessage) (string, string, func(context.Context) (string, error), error) {
+			return Prepare(ctx, store, role, raw)
+		},
+	)
+}
 
 func readChoice(ctx context.Context, st Store, key string) (webFontChoice, error) {
 	v := webFontChoice{Preset: "default"}

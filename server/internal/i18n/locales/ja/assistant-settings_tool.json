@@ -274,6 +274,7 @@
   "title_review_sample_percent": "抜き取りで確認する完了タスクの割合",
   "change_review_sample_percent": "抜き取りで確認する完了タスクの割合：{before}% → {after}%",
   "title_meeting_attendance_default": "録音する会議での Persona",
+  "title_recording_watch_list": "会議のウォッチリスト",
   "change_meeting_attendance_default": "録音する会議での Persona：{before} → {after}",
   "meeting_role_off": "出席しない",
   "meeting_role_listener": "聞き手",

@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	watchListSettingKey = "recording.watch_list"
+	watchListSettingKey = recordingwire.WatchListSettingKey
 	assistantSettingKey = "assistant"
 
 	defaultMentionAfterWindow   = 30 * time.Second
