@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -213,13 +214,18 @@ func classifyCallApproval(ix proto.Interaction) int {
 }
 
 func isOwnerOnlyVoiceTool(tool string) bool {
-	for _, p := range []string{"mcp__persona__", "mcp__jarvis__", "persona.", "jarvis."} {
-		if strings.HasPrefix(tool, p) {
-			tool = strings.TrimPrefix(tool, p)
-			break
+	tool = strings.ToLower(strings.TrimSpace(tool))
+	if inner, ok := compat.PersonaMCPTool(tool); ok {
+		tool = strings.ToLower(strings.TrimSpace(inner))
+	} else {
+		for _, p := range []string{"persona.", compat.MCPServer + "."} {
+			if rest, ok := strings.CutPrefix(tool, p); ok {
+				tool = strings.TrimSpace(rest)
+				break
+			}
 		}
 	}
-	return tool == "meeting_relay"
+	return strings.EqualFold(strings.TrimSpace(compat.MCPToolIdentity(tool)), "meeting_relay")
 }
 
 func extractToolInputField(raw json.RawMessage, keys ...string) string {

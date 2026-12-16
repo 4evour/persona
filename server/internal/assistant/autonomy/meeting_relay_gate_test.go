@@ -64,3 +64,35 @@ func TestExternalDataTurnForMessageSurvivesMatchingUserSpokeAndIndirectCtx(t *te
 		t.Fatal("subsequent genuine owner message did not clear external-data mark")
 	}
 }
+
+func TestHumanSendProtectsInTurnToolMarkAndPreviousTurnEndedPreservesFreshViaMark(t *testing.T) {
+	now := time.Date(2026, 12, 16, 20, 0, 0, 0, time.UTC)
+	eng := NewEngine().WithClock(func() time.Time { return now })
+
+	// 1. Owner message o1 accepted by SendParams clears old state and records o1 as handled.
+	eng.ClearExternalDataTurnForHumanSend("srv", "c-main", "o1", now)
+	// Model calls meeting_live_state in that turn -> sets in-turn tool mark (no client_msg_id).
+	eng.MarkExternalDataTurn("srv", "c-main", "meeting_live_state", now.Add(time.Second))
+	// Late session.user_spoke for o1 arrives after the tool mark -> must NOT clear it.
+	eng.ClearExternalDataTurnForMessage(context.Background(), "srv", "c-main", "o1")
+	if !eng.HasExternalDataTurn("srv", "c-main", now.Add(2*time.Second)) {
+		t.Fatal("late user_spoke for already-handled owner message o1 cleared in-turn tool mark")
+	}
+	// A genuinely new owner message o2 clears the tool mark normally.
+	eng.ClearExternalDataTurnForMessage(context.Background(), "srv", "c-main", "o2")
+	if eng.HasExternalDataTurn("srv", "c-main", now.Add(3*time.Second)) {
+		t.Fatal("new owner message o2 did not clear in-turn tool mark")
+	}
+
+	// 2. Fresh pre-delivery via mark survives the previous turn's TurnEnded until its own turn starts and ends.
+	eng.MarkExternalDataTurnForMessage("srv", "c-main", "voice-via-1", "external_share_via", now.Add(4*time.Second))
+	eng.ClearExternalDataTurnOnTurnEnded("srv", "c-main")
+	if !eng.HasExternalDataTurn("srv", "c-main", now.Add(5*time.Second)) {
+		t.Fatal("previous turn's TurnEnded cleared fresh pre-delivery via mark before its own turn started")
+	}
+	eng.NoteExternalDataTurnStarted("srv", "c-main")
+	eng.ClearExternalDataTurnOnTurnEnded("srv", "c-main")
+	if eng.HasExternalDataTurn("srv", "c-main", now.Add(6*time.Second)) {
+		t.Fatal("TurnEnded after NoteExternalDataTurnStarted did not clear via mark")
+	}
+}

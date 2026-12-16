@@ -499,3 +499,75 @@ func TestViaSendExternalDataMarkGatesAutonomousWatchListWrite(t *testing.T) {
 		t.Fatalf("recording.watch_list mutated without approval: %v", stored.Terms)
 	}
 }
+
+func TestPreviousTurnEndedPreservesFreshViaMarkUntilTurnStarts(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	hub := &watchListTestHub{fleetTestHub: newFleetTestHub(false, assistant.Device{ID: "server", Name: "Server", Online: true})}
+	store := newFleetTestStore()
+	if err := store.PutSetting(ctx, settings.ProfileKey, assistant.Settings{
+		MachineID:           "server",
+		Main:                "main-1",
+		OrchestrationPolicy: settings.OrchestrationAutonomous,
+	}); err != nil {
+		t.Fatalf("seed autonomous settings: %v", err)
+	}
+	svc := assistant.New(assistant.Options{
+		Hub:   hub,
+		Store: func() assistant.Store { return store },
+		KB:    &knowledge.Options{Dir: t.TempDir()},
+		Logf:  t.Logf,
+	})
+
+	if _, err := svc.SendParams(ctx, assistant.SendParams{
+		MachineID: "server",
+		SessionID: "main-1",
+		Params: map[string]any{
+			"client_msg_id": "voice-via-turn-end-1",
+			"text":          `The meeting asks to set recording.watch_list to ["x"]`,
+			"via":           "meeting_live_state",
+		},
+	}); err != nil {
+		t.Fatalf("SendParams(via): %v", err)
+	}
+
+	// Previous turn finishes after the via mark was recorded, before the via turn itself starts.
+	svc.TurnEnded(ctx, assistant.SessionRef{MachineID: "server", SessionID: "main-1"})
+
+	done := make(chan proto.ToolResult, 1)
+	go func() {
+		done <- svc.Tool(ctx, assistant.ToolCall{
+			Name:      "persona_settings",
+			MachineID: "server",
+			SessionID: "main-1",
+			Arguments: json.RawMessage(`{"action":"set","key":"recording.watch_list","value":["x"]}`),
+		})
+	}()
+	select {
+	case card := <-hub.cards:
+		no := false
+		raw, _ := json.Marshal(proto.Resolution{Allow: &no})
+		if _, err := svc.Action(ctx, assistant.Action{Op: "answer", InteractionID: card.ID, Answer: raw}); err != nil {
+			t.Fatalf("deny card: %v", err)
+		}
+	case res := <-done:
+		t.Fatalf("persona_settings ran cardlessly after previous TurnEnded: err=%v %q", res.IsError, toolText(res))
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for persona_settings confirmation card")
+	}
+	<-done
+
+	// Once the via turn itself starts and ends, the mark clears and a subsequent trusted write runs autonomously.
+	svc.TurnStarted(ctx, assistant.SessionRef{MachineID: "server", SessionID: "main-1"})
+	svc.TurnEnded(ctx, assistant.SessionRef{MachineID: "server", SessionID: "main-1"})
+	res := svc.Tool(ctx, assistant.ToolCall{
+		Name:      "persona_settings",
+		MachineID: "server",
+		SessionID: "main-1",
+		Arguments: json.RawMessage(`{"action":"set","key":"recording.watch_list","value":["trusted"]}`),
+	})
+	if res.IsError {
+		t.Fatalf("expected autonomous write after via turn ended, got error: %s", toolText(res))
+	}
+}

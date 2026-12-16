@@ -599,6 +599,40 @@ func TestReplyToAlertCardWithAdvisedRelayCommandExecutesNewSentence(t *testing.T
 	})
 }
 
+func TestReplyToInFlightAlertCardWithAdvisedRelayCommandExecutesNewSentence(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc, sess, host, aconn := newRelayTestEnv(t, true)
+		host.speakPCM = makeSpeechPCM(24000, 2*time.Second, 1500)
+		runCtx, stop := context.WithCancel(context.Background())
+		defer stop()
+		svc.mu.Lock()
+		svc.runCtx = runCtx
+		svc.mentionCardsByMsg = map[string]*mentionCardRecord{
+			"om-alert-inflight": {msgID: "om-alert-inflight", mention: recordingwire.LiveMention{ID: "mnt-inflight-reply", RecordingID: recordingwire.ID(sess.recordingID)}},
+		}
+		svc.mu.Unlock()
+		sess.observeDownlinkPCM(makeSpeechPCM(16000, 40*time.Millisecond, 4000))
+
+		cb := context.Background()
+		if _, err := svc.HandleMentionCardAction(cb, sess.recordingID, "mnt-inflight-reply", string(recordingwire.MentionActionRelay), "Ship plan B."); err != nil {
+			t.Fatal(err)
+		}
+		warn, err := svc.HandleMentionCardAction(cb, sess.recordingID, "mnt-inflight-reply", string(recordingwire.MentionActionRelay), "Ship plan C.")
+		if err != nil || warn == nil || warn.Toast == nil || warn.Toast.Type != "warning" {
+			t.Fatalf("different wording while in-flight = (%+v, %v), want warning toast", warn, err)
+		}
+
+		// Following the warning advice by replying to the alert card while the first relay is still in flight
+		// queues and speaks the second sentence after the first completes.
+		reply, handled := svc.HandleOwnerProxyDM(cb, "om-alert-inflight", "in the meeting say: Ship plan C.")
+		svc.wg.Wait()
+		single := len(host.speakPCM)
+		if !handled || aconn.pcmBytes <= single {
+			t.Fatalf("in-flight reply with advised command = (handled=%v reply=%q bytes=%d single=%d), want both sentences spoken", handled, reply, aconn.pcmBytes, single)
+		}
+	})
+}
+
 type failWriteAudioConn struct{ relayFakeAudioConn }
 
 func (*failWriteAudioConn) WriteBinary(context.Context, []byte) error {

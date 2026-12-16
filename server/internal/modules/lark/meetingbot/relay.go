@@ -363,9 +363,12 @@ func (s *Service) RelayMessage(ctx context.Context, req recordingwire.CaptureRel
 	}
 
 	// Serialize concurrent relays BEFORE waiting for a silence gap so a second relay re-checks silence
-	// after the first finishes (nit 2).
-	sess.relaySpeakMu.Lock()
-	defer sess.relaySpeakMu.Unlock()
+	// after the first finishes (nit 2). Uses a 1-buffered channel so queued relays honor ctx cancellation.
+	releaseSpeak, acquired := sess.acquireRelaySpeak(ctx)
+	if !acquired {
+		return recordingwire.CaptureRelayResult{}, true, ctx.Err()
+	}
+	defer releaseSpeak()
 
 	gapOK, waited := sess.waitForSilenceGap(ctx, cfg.silenceGap, cfg.maxGapWait, cfg.pollStep)
 	if !gapOK {
@@ -476,7 +479,23 @@ func (s *Service) synthesizeRelaySpeech(ctx context.Context, text, lang string, 
 	}
 }
 
-// speakRelayPCMLocked streams pcm to audioUplink while sess.relaySpeakMu is held.
+func (s *session) acquireRelaySpeak(ctx context.Context) (func(), bool) {
+	s.mu.Lock()
+	ch := s.relaySpeakSem
+	if ch == nil {
+		ch = make(chan struct{}, 1)
+		s.relaySpeakSem = ch
+	}
+	s.mu.Unlock()
+	select {
+	case ch <- struct{}{}:
+		return func() { <-ch }, true
+	case <-ctx.Done():
+		return nil, false
+	}
+}
+
+// speakRelayPCMLocked streams pcm to audioUplink while the session relay speak slot is held.
 // started is true once SpeakStart has succeeded so callers never fall back to chat mid-utterance.
 func (sess *session) speakRelayPCMLocked(ctx context.Context, up *audioUplink, relayID, text string, pcm []byte, sampleRate int, maxDur time.Duration, pace bool) (started bool, err error) {
 	maxBytes := int(int64(sampleRate) * int64(maxDur) / int64(time.Second) * 2)
@@ -867,13 +886,17 @@ func (s *Service) HandleOwnerProxyDM(ctx context.Context, parentMessageID, rawTe
 			}
 			targetMentionID := string(mid)
 			if action == recordingwire.MentionActionRelay && mid != "" {
+				key := mentionRelayedKey(recID, mid)
 				s.mu.Lock()
-				prevText, done := s.mentionRelayedText[mentionRelayedKey(recID, mid)]
+				prevText, hasPrev := s.mentionRelayedText[key]
+				if !hasPrev {
+					prevText, hasPrev = s.mentionInFlightText[key]
+				}
 				s.mu.Unlock()
-				if done && normalizeRelayActionText(prevText) != normalizeRelayActionText(payload) {
+				if hasPrev && normalizeRelayActionText(prevText) != normalizeRelayActionText(payload) {
 					// Owner explicitly replied with a relay prefix and a new sentence after an earlier
-					// relay on this alert: treat it as a fresh relay to the same meeting instead of
-					// repeating the already-relayed warning.
+					// or in-flight relay on this alert: treat it as a fresh relay to the same meeting
+					// instead of repeating the already-relayed or in-progress warning.
 					targetMentionID = ""
 				}
 			}

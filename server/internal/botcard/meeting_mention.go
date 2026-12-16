@@ -1,6 +1,8 @@
 package botcard
 
 import (
+	"encoding/json"
+	"net/url"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -115,4 +117,159 @@ func formatMentionCardLine(l recordingwire.MentionLine) string {
 		return spk + ": " + txt
 	}
 	return txt
+}
+
+// DetectMeetingMentionCard reports whether interactive card JSON represents a live meeting mention
+// alert card (Card JSON 2.0 or Feishu's flattened read-back representation) and returns its
+// validated recording_id and mention_id when available.
+func DetectMeetingMentionCard(content string) (recordingID, mentionID string, ok bool) {
+	var v any
+	if json.Unmarshal([]byte(content), &v) != nil {
+		return "", "", false
+	}
+	found := false
+	mentionTags := meetingMentionCardTags()
+	var walk func(any)
+	walk = func(x any) {
+		switch t := x.(type) {
+		case map[string]any:
+			if act, _ := t["a"].(string); act == "meeting_mention_action" {
+				found = true
+				if rec, _ := t["rec"].(string); recordingID == "" && isSafeCardRefID(rec) {
+					recordingID = rec
+				}
+				if mid, _ := t["mid"].(string); mentionID == "" && isSafeCardRefID(mid) {
+					mentionID = mid
+				}
+			}
+			if name, _ := t["name"].(string); name != "" {
+				for _, prefix := range []string{"mention_relay_", "submit_relay_"} {
+					if rest, cut := strings.CutPrefix(name, prefix); cut {
+						found = true
+						if mentionID == "" && isSafeCardRefID(rest) {
+							mentionID = rest
+						}
+					}
+				}
+			}
+			if tags, isList := t["text_tag_list"].([]any); isList {
+				for _, rawTag := range tags {
+					if m, isMap := rawTag.(map[string]any); isMap {
+						if txt, isTxt := m["text"].(map[string]any); isTxt {
+							if s, _ := txt["content"].(string); mentionTags[strings.TrimSpace(s)] {
+								found = true
+							}
+						}
+					}
+				}
+			}
+			for _, k := range []string{"url", "href", "default_url", "pc_url"} {
+				if rawURL, _ := t[k].(string); rawURL != "" && recordingID == "" {
+					if rec := recordingIDFromCardURL(rawURL); rec != "" {
+						recordingID = rec
+					}
+				}
+			}
+			for _, sub := range t {
+				walk(sub)
+			}
+		case []any:
+			for _, sub := range t {
+				walk(sub)
+			}
+		}
+	}
+	walk(v)
+	if found {
+		return recordingID, mentionID, true
+	}
+	// Feishu's message read-back API flattens interactive cards into {"title","elements":[[...]]},
+	// stripping Card 2.0 callback values and header tags. Detect mention cards from rendered markers.
+	rendered := cardText(content, nil)
+	if matchesFlattenedMeetingMentionCard(rendered) {
+		return recordingID, mentionID, true
+	}
+	return "", "", false
+}
+
+func isSafeCardRefID(s string) bool {
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func recordingIDFromCardURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return ""
+	}
+	idx := strings.Index(u.Path, "/recordings/")
+	if idx < 0 {
+		return ""
+	}
+	rest := u.Path[idx+len("/recordings/"):]
+	if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+		rest = rest[:slash]
+	}
+	if isSafeCardRefID(rest) {
+		return rest
+	}
+	return ""
+}
+
+func meetingMentionCardTags() map[string]bool {
+	tags := map[string]bool{}
+	for _, l := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+		tags[i18n.T(l, "botcard-meeting.mention_tag")] = true
+		tags[i18n.T(l, "botcard-meeting.mention_question_tag")] = true
+		tags[i18n.T(l, "botcard-meeting.mention_status_keep")] = true
+		tags[i18n.T(l, "botcard-meeting.mention_status_relayed")] = true
+		tags[i18n.T(l, "botcard-meeting.mention_status_joining")] = true
+	}
+	return tags
+}
+
+func matchesFlattenedMeetingMentionCard(rendered string) bool {
+	if rendered == "" {
+		return false
+	}
+	for _, l := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+		if hint := i18n.T(l, "botcard-meeting.mention_reply_hint"); hint != "" && strings.Contains(rendered, hint) {
+			return true
+		}
+		if before := i18n.T(l, "botcard-meeting.mention_before_label"); before != "" && strings.Contains(rendered, before) {
+			return true
+		}
+		if after := i18n.T(l, "botcard-meeting.mention_after_label"); after != "" && strings.Contains(rendered, after) {
+			return true
+		}
+		keep := i18n.T(l, "botcard-meeting.mention_btn_keep")
+		joining := i18n.T(l, "botcard-meeting.mention_btn_joining")
+		if keep != "" && joining != "" && strings.Contains(rendered, keep) && strings.Contains(rendered, joining) {
+			return true
+		}
+		for _, prefix := range []string{
+			strings.TrimSuffix(i18n.T(l, "botcard-meeting.mention_relayed_spoken_note", i18n.Args{"text": ""}), " "),
+			strings.TrimSuffix(i18n.T(l, "botcard-meeting.mention_relayed_chat_note", i18n.Args{"text": ""}), " "),
+		} {
+			if prefix != "" && strings.Contains(rendered, prefix) {
+				return true
+			}
+		}
+	}
+	for _, line := range strings.Split(rendered, "\n") {
+		trimmed := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), cardLabel))
+		trimmed = strings.TrimLeft(trimmed, "*")
+		if strings.HasPrefix(trimmed, "▶ ") {
+			return true
+		}
+	}
+	return false
 }

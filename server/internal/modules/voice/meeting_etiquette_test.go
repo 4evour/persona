@@ -12,6 +12,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -383,7 +384,19 @@ func TestMeetingLiveStateVoiceTopicsAndTitleOnlyTaintsCallAndHandover(t *testing
 }
 
 func TestOutboundCallClassifiesMeetingRelayAsTierHighEvenIfReadOnlyFlagged(t *testing.T) {
-	for _, name := range []string{"meeting_relay", "MEETING_RELAY", "persona.meeting_relay", "mcp__persona__meeting_relay", "mcp__jarvis__meeting_relay"} {
+	for _, name := range []string{
+		"meeting_relay",
+		"MEETING_RELAY",
+		" meeting_relay ",
+		"persona.meeting_relay",
+		compat.MCPServer + ".meeting_relay",
+		"mcp__persona__meeting_relay",
+		"MCP__PERSONA__MEETING_RELAY",
+		"mcp__" + compat.MCPServer + "__meeting_relay",
+		"mcp_persona_meeting_relay",
+		"mcp_persona_0a1b2c3d_meeting_relay",
+		"mcp_" + compat.MCPServer + "_meeting_relay",
+	} {
 		ix := proto.Interaction{
 			ID:              "ix-relay-ro",
 			Kind:            proto.IxPermission,
@@ -393,6 +406,15 @@ func TestOutboundCallClassifiesMeetingRelayAsTierHighEvenIfReadOnlyFlagged(t *te
 		if got := classifyCallApproval(ix); got != tierHigh {
 			t.Fatalf("classifyCallApproval(%q, ReadOnlyCommand=true) = %d, want tierHigh (%d)", name, got, tierHigh)
 		}
+	}
+	if got := classifyCallApproval(proto.Interaction{
+		ID:              "ix-bash-ro",
+		Kind:            proto.IxPermission,
+		ToolName:        "Bash",
+		ToolInput:       []byte(`{"command":"ls"}`),
+		ReadOnlyCommand: true,
+	}); got != tierLow {
+		t.Fatalf("control read-only Bash classified %d, want tierLow (%d)", got, tierLow)
 	}
 }
 

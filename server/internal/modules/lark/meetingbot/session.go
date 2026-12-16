@@ -105,8 +105,8 @@ type session struct {
 	audioCancel context.CancelFunc
 	audioWG     sync.WaitGroup
 
-	activity     roomActivity
-	relaySpeakMu sync.Mutex
+	activity      roomActivity
+	relaySpeakSem chan struct{}
 
 	voiceMu        sync.Mutex
 	voiceParentCtx context.Context

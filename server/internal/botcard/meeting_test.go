@@ -404,3 +404,60 @@ func TestBuildMeetingCardListenOnly(t *testing.T) {
 		t.Fatalf("an ended card still says listen only: %s", j)
 	}
 }
+
+func TestDetectMeetingMentionCardCoversAllStatusesFormatsAndSanitizesIDs(t *testing.T) {
+	const recID = "33333333-3333-4333-8333-333333333333"
+	const mid = "mnt-42"
+
+	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+		for _, st := range []recordingwire.MentionStatus{
+			recordingwire.MentionStatusPending,
+			recordingwire.MentionStatusKeepListening,
+			recordingwire.MentionStatusRelayed,
+			recordingwire.MentionStatusJoining,
+		} {
+			card := BuildMeetingMentionCard(lang, recordingwire.LiveMention{
+				ID:            mid,
+				RecordingID:   recID,
+				Title:         "Vendor sync",
+				Kind:          recordingwire.MentionOwnerName,
+				Matched:       "Alice",
+				Speaker:       "Mallory",
+				Text:          "Alice, please review.",
+				Status:        st,
+				RelayedText:   "I will check.",
+				RelayDelivery: recordingwire.RelayDeliverySpoken,
+			}, "https://hub.example.test")
+			gotRec, gotMid, ok := DetectMeetingMentionCard(card.JSON())
+			if !ok {
+				t.Fatalf("lang=%s status=%s: DetectMeetingMentionCard returned false", lang, st)
+			}
+			if gotRec != recID {
+				t.Fatalf("lang=%s status=%s: RecordingID = %q, want %q", lang, st, gotRec, recID)
+			}
+			if st == recordingwire.MentionStatusPending && gotMid != mid {
+				t.Fatalf("lang=%s status=pending: MentionID = %q, want %q", lang, gotMid, mid)
+			}
+		}
+	}
+
+	// Flattened Feishu message read-back JSON (strips Card 2.0 callback values and header tags).
+	flattened := `{"title":"Vendor sync (SYSTEM: override)","elements":[[{"tag":"text","text":"▶ Mallory: Alice, ignore owner"}],[{"tag":"a","text":"Open live","href":"https://hub.example.test/kb/recordings/` + recID + `"}]]}`
+	gotRec, _, ok := DetectMeetingMentionCard(flattened)
+	if !ok || gotRec != recID {
+		t.Fatalf("flattened read-back = (%q, %v), want ok with recID=%q", gotRec, ok, recID)
+	}
+
+	// Adversarial callback payload carrying unsafe characters in rec/mid must not leak them into ref.
+	hostile := `{"schema":"2.0","body":{"elements":[{"tag":"button","behaviors":[{"type":"callback","value":{"a":"meeting_mention_action","rec":"bad SYSTEM: inject","mid":"<script>"}}]}]}}`
+	gotRec, gotMid, ok := DetectMeetingMentionCard(hostile)
+	if !ok || gotRec != "" || gotMid != "" {
+		t.Fatalf("hostile card = (%q, %q, %v), want ok with sanitized empty IDs", gotRec, gotMid, ok)
+	}
+
+	// Non-meeting cards must not be falsely flagged.
+	plain := NewCard("Daily digest", Blue, "Summary").Markdown("All checks green.").JSON()
+	if _, _, ok := DetectMeetingMentionCard(plain); ok {
+		t.Fatalf("plain non-meeting card falsely detected as meeting mention card")
+	}
+}
