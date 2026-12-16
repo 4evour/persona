@@ -43,15 +43,14 @@ var toolPrompts = map[string]string{"kb_get": "voice_kb_get", "todo_list": "voic
 
 // toolLabels are what the app shows while a tool runs.
 var toolLabels = map[string]string{
-	"search_knowledge":   "查知识库",
-	"kb_get":             "读知识库",
-	"todo_list":          "看待办",
-	"schedule_list":      "看提醒",
-	"meeting_live_state": "看会议进展",
-	"list_agents":        "看 Agents",
-	"send_to_agent":      "发给 Agent",
-	"ask_persona":        "交给 Persona",
-	"delegate_task":      "交给对话",
+	"search_knowledge": "查知识库",
+	"kb_get":           "读知识库",
+	"todo_list":        "看待办",
+	"schedule_list":    "看提醒",
+	"list_agents":      "看 Agents",
+	"send_to_agent":    "发给 Agent",
+	"ask_persona":      "交给 Persona",
+	"delegate_task":    "交给对话",
 }
 
 // toolDecls declares the named tools, in toolNames' order, then controlTools' (delegate_task, remain_silent,

@@ -80,7 +80,7 @@ func BuildMeetingMentionCard(lang i18n.Lang, m recordingwire.LiveMention, webBas
 	}
 
 	if u := meetingRecordingURL(webBase, string(m.RecordingID)); u != "" {
-		card.PageLink(i18n.T(resolved, "botcard-meeting.open_in_persona"), u)
+		card.PageLink(i18n.T(resolved, "botcard-meeting.open_live"), u)
 	}
 	return card
 }

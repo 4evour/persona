@@ -351,7 +351,14 @@ func (sess *session) buildVoiceWakeNames(ctx context.Context) []string {
 	if name == "" {
 		return nil
 	}
-	return []string{name}
+	names := []string{name}
+	if setter, ok := sess.capture.(botNameSetter); ok {
+		sess.mu.Lock()
+		recID := sess.recordingID
+		sess.mu.Unlock()
+		setter.SetBotDisplayNames(recID, names)
+	}
+	return names
 }
 
 func (sess *session) setVoiceContextSink(fn func(raw []byte)) {

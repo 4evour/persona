@@ -120,10 +120,11 @@ type Service struct {
 	joins joinBook
 
 	// relay & mention alerts (relay.go).
-	relayCfg          relayConfig
-	relayCfgSet       bool
-	mentionCardsByMsg map[string]*mentionCardRecord
-	mentionCardsByID  map[recordingwire.MentionID]*mentionCardRecord
+	relayCfg             relayConfig
+	relayCfgSet          bool
+	mentionCardsByMsg    map[string]*mentionCardRecord
+	mentionCardsByID     map[recordingwire.MentionID]*mentionCardRecord
+	mentionActionResults map[string]*botcard.CardResponse
 
 	startOnce sync.Once
 	wg        sync.WaitGroup

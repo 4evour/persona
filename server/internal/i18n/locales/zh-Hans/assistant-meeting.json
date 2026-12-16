@@ -67,5 +67,9 @@
   "phone_confirm_sent": "已发到主人手机等确认，继续会议即可，不用等待或重复提交。",
   "mention_default_title": "进行中的会议",
   "mention_push_title": "{title} 提到了：{matched}",
-  "mention_question_push_title": "{title} 里有人向你提问"
+  "mention_question_push_title": "{title} 里有人向你提问",
+  "relay_confirm_sent": "已发到手机确认，点确认就说。",
+  "relay_card_summary": "在「{title}」中转达：\n{text}",
+  "relay_frame_named": "{owner}让我转达一下：{text}",
+  "relay_frame_unnamed": "替主人转达一下：{text}"
 }

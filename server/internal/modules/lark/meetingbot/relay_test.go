@@ -362,10 +362,48 @@ func TestMentionCardDMReplyAndDeferredLateAnswer(t *testing.T) {
 		t.Fatalf("HandleOwnerProxyDM explicit command: handled=%v reply=%q", handled2, reply2)
 	}
 
+	// Free-form questions replying to a mention card and ambiguous "帮我说：" DMs must NOT broadcast into the meeting (S4, S5).
+	if _, h := svc.HandleOwnerProxyDM(context.Background(), "om-user-1", "who is Bob? do I even work with him?"); h {
+		t.Fatal("free-form question replying to mention card must be handed to Persona, not broadcast")
+	}
+	if _, h := svc.HandleOwnerProxyDM(context.Background(), "", "帮我说：怎么婉拒这个邀请"); h {
+		t.Fatal("ambiguous '帮我说：' DM must not be intercepted as a meeting relay")
+	}
+
+	// Replayed card action for the same mention must execute at most once (M2).
+	sess.setSpeakUnavailable(recordingwire.SpeakRealtimeRefused)
+	for range 2 {
+		if _, err := svc.HandleMentionCardAction(context.Background(), sess.recordingID, "mnt-replay", string(recordingwire.MentionActionRelay), "Ship plan B."); err != nil {
+			t.Fatal(err)
+		}
+	}
+	host.client.mu.Lock()
+	replayedChats := len(host.client.chatMsgs)
+	host.client.mu.Unlock()
+	if replayedChats != 1 {
+		t.Fatalf("replayed card action posted %d times, want 1", replayedChats)
+	}
+
+	// Multiple active sessions in DM must say multiple meetings are active rather than "No active meeting" (nit 3).
+	sess2 := newSession(svc, host.client, nil, "987654321", "mtg-2", "Second Review")
+	svc.mu.Lock()
+	svc.byMeetingID["mtg-2"] = sess2
+	svc.mu.Unlock()
+	multiReply, multiHandled := svc.HandleOwnerProxyDM(context.Background(), "", "in the meeting say: hi")
+	if !multiHandled || !strings.Contains(multiReply, "Multiple meetings") {
+		t.Fatalf("expected multiple-meetings message, got handled=%v reply=%q", multiHandled, multiReply)
+	}
+	svc.mu.Lock()
+	delete(svc.byMeetingID, "mtg-2")
+	svc.mu.Unlock()
+
 	// 2. Late answer routing: posts to meeting chat when allowed, falls back to owner DM when chat fails.
+	host.client.mu.Lock()
+	beforeLateChat := len(host.client.chatMsgs)
+	host.client.mu.Unlock()
 	sess.handleDeferredVoiceAnswer(context.Background(), "The canary threshold is 2 percent.")
 	host.client.mu.Lock()
-	chatCount := len(host.client.chatMsgs)
+	chatCount := len(host.client.chatMsgs) - beforeLateChat
 	host.client.chatErr = errors.New("chat write denied")
 	beforeDM := len(host.client.userMsgs)
 	host.client.mu.Unlock()
@@ -380,4 +418,95 @@ func TestMentionCardDMReplyAndDeferredLateAnswer(t *testing.T) {
 	if afterDM != beforeDM+1 {
 		t.Fatalf("expected late answer fallback to owner DM, before=%d after=%d", beforeDM, afterDM)
 	}
+}
+
+func TestRelayMidSpeechFailureDoesNotRepostToChat(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc, sess, host, _ := newRelayTestEnv(t, true)
+		failConn := &failWriteAudioConn{}
+		var writeMu sync.Mutex
+		sess.audioUplink = newAudioUplink(failConn, &writeMu, nil, extwire.MeetingAudioFrame{
+			Type: extwire.MAFReady, Protocol: extwire.MeetingAudioProtocolV2, SampleRate: 24000,
+		})
+		res, ok, err := svc.RelayMessage(context.Background(), recordingwire.CaptureRelayRequest{
+			RecordingID: recordingwire.ID(sess.recordingID),
+			RelayID:     "rly-partial",
+			OwnerName:   "Alice",
+			Text:        "Ship plan B.",
+		})
+		if err != nil || !ok {
+			t.Fatalf("RelayMessage: ok=%v err=%v", ok, err)
+		}
+		if res.Delivery != recordingwire.RelayDeliveryFailed || res.Reason != recordingwire.RelayReasonPartialSpeech {
+			t.Fatalf("expected partial_speech failure without chat repost, got %+v", res)
+		}
+		host.client.mu.Lock()
+		chats := len(host.client.chatMsgs)
+		host.client.mu.Unlock()
+		if chats != 0 {
+			t.Fatalf("must not repost to meeting chat after SpeakStart succeeded, got %d chat posts", chats)
+		}
+	})
+}
+
+type failWriteAudioConn struct{ relayFakeAudioConn }
+
+func (*failWriteAudioConn) WriteBinary(context.Context, []byte) error {
+	return errors.New("uplink stream broken")
+}
+
+func TestAsyncCardRelayReturnsImmediatelyAndUpdatesCard(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc, sess, host, aconn := newRelayTestEnv(t, true)
+		host.speakPCM = makeSpeechPCM(24000, 6*time.Second, 1500)
+		svc.SetRelayPacing(true)
+		svc.mu.Lock()
+		svc.runCtx = t.Context()
+		svc.mu.Unlock()
+
+		// Pre-populate card record so UpdateCard runs on completion.
+		svc.OnMentionAlert(context.Background(), recordingwire.LiveMention{
+			ID: "mnt-async", RecordingID: recordingwire.ID(sess.recordingID),
+			Kind: recordingwire.MentionOwnerQuestion, Matched: "Alice", Text: "Alice, ETA?", AfterReady: true,
+			Status: recordingwire.MentionStatusPending,
+		})
+		sess.observeDownlinkPCM(makeSpeechPCM(16000, 40*time.Millisecond, 4000))
+
+		cbCtx, cbCancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+		defer cbCancel()
+		start := time.Now()
+		resp, err := svc.HandleMentionCardAction(cbCtx, sess.recordingID, "mnt-async", string(recordingwire.MentionActionRelay), "ETA is Friday.")
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatalf("HandleMentionCardAction: %v", err)
+		}
+		if elapsed >= 2500*time.Millisecond {
+			t.Fatalf("async card callback blocked for %v (>= 2.5s budget)", elapsed)
+		}
+		if resp == nil || resp.Toast == nil || !strings.Contains(resp.Toast.Content, "Relaying") {
+			t.Fatalf("expected immediate relaying toast, got %+v", resp)
+		}
+
+		// Replaying the same card action while in flight or after completion must not relay twice.
+		if _, err := svc.HandleMentionCardAction(cbCtx, sess.recordingID, "mnt-async", string(recordingwire.MentionActionRelay), "ETA is Friday."); err != nil {
+			t.Fatalf("replay HandleMentionCardAction: %v", err)
+		}
+
+		// Wait for the background relay goroutine to finish on synctest's virtual clock.
+		svc.wg.Wait()
+
+		wantBytes := len(host.speakPCM)
+		aconn.mu.Lock()
+		gotBytes := aconn.pcmBytes
+		aconn.mu.Unlock()
+		if gotBytes != wantBytes {
+			t.Fatalf("expected full 6s relay audio (%d bytes), got %d", wantBytes, gotBytes)
+		}
+		host.client.mu.Lock()
+		userMsgs := append([]string(nil), host.client.userMsgs...)
+		host.client.mu.Unlock()
+		if len(userMsgs) < 2 || !strings.Contains(userMsgs[len(userMsgs)-1], "Spoken in the meeting") {
+			t.Fatalf("expected owner DM confirmation after async relay, got %q", userMsgs)
+		}
+	})
 }

@@ -117,6 +117,7 @@ const (
 	RelayReasonNoSilenceGap      RelayReason = "no_silence_gap"
 	RelayReasonTTSUnavailable    RelayReason = "tts_unavailable"
 	RelayReasonTooLongForVoice   RelayReason = "too_long_for_voice"
+	RelayReasonPartialSpeech     RelayReason = "partial_speech"
 	RelayReasonChatUnavailable   RelayReason = "chat_unavailable"
 	RelayReasonSessionNotFound   RelayReason = "session_not_found"
 )
@@ -125,7 +126,8 @@ const (
 func (r RelayReason) Valid() bool {
 	switch r {
 	case RelayReasonNone, RelayReasonNoAudioPermission, RelayReasonNoSilenceGap,
-		RelayReasonTTSUnavailable, RelayReasonTooLongForVoice, RelayReasonChatUnavailable, RelayReasonSessionNotFound:
+		RelayReasonTTSUnavailable, RelayReasonTooLongForVoice, RelayReasonPartialSpeech,
+		RelayReasonChatUnavailable, RelayReasonSessionNotFound:
 		return true
 	}
 	return false

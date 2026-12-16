@@ -67,5 +67,9 @@
   "phone_confirm_sent": "オーナーのスマートフォンに確認を送りました。待たずに会議を続けてください（再送信しないでください）。",
   "mention_default_title": "進行中の会議",
   "mention_push_title": "{title} で言及されました：{matched}",
-  "mention_question_push_title": "{title} であなたへの質問があります"
+  "mention_question_push_title": "{title} であなたへの質問があります",
+  "relay_confirm_sent": "スマートフォンに確認を送りました。承認すると会議で伝えます。",
+  "relay_card_summary": "「{title}」で伝達：\n{text}",
+  "relay_frame_named": "{owner}からの伝言です：{text}",
+  "relay_frame_unnamed": "オーナーからの伝言です：{text}"
 }

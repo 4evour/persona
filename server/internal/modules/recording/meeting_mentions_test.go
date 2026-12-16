@@ -15,7 +15,7 @@ import (
 )
 
 func TestMatchMentionNamesAliasesWatchListAndBoundaries(t *testing.T) {
-	owners := []string{"Alice", "Al", "小爱"}
+	owners := []string{"Alice", "Al", "小爱", "王伟"}
 	watch := []string{"IndexService", "流量网关"}
 
 	cases := []struct {
@@ -29,6 +29,8 @@ func TestMatchMentionNamesAliasesWatchListAndBoundaries(t *testing.T) {
 		{"owner passing mention", "Bob", "We should sync with Alice tomorrow.", true, recordingwire.MentionOwnerName, "Alice"},
 		{"owner direct question EN", "Bob", "Alice, can you check the latency spike?", true, recordingwire.MentionOwnerQuestion, "Alice"},
 		{"owner direct question ZH", "Bob", "小爱你怎么看这个扩容方案？", true, recordingwire.MentionOwnerQuestion, "小爱"},
+		{"owner CJK colleague prefix ignored", "Bob", "王伟东，你那边的压测什么时候能好？", false, "", ""},
+		{"owner CJK exact name with pronoun", "Bob", "这个问题王伟你怎么看？", true, recordingwire.MentionOwnerQuestion, "王伟"},
 		{"owner alias word boundary hit", "Bob", "Let's ask Al about the rollout.", true, recordingwire.MentionOwnerName, "Al"},
 		{"owner alias substring ignored", "Bob", "We also need to check alerts.", false, "", ""},
 		{"watch list service EN", "Bob", "IndexService p99 jumped after the deploy.", true, recordingwire.MentionWatchTerm, "IndexService"},
@@ -229,16 +231,17 @@ func TestMentionAlertBeforeAfterCaptionsPathActionsAndLiveTool(t *testing.T) {
 			t.Fatalf("owner tool %s must never appear in RoomTools()", rt.Name)
 		}
 	}
-	liveRes, ok := m.s.AssistantToolCall(context.Background(), toolMeetingLiveState, json.RawMessage(`{}`))
+	liveRes, ok := m.s.AssistantToolCall(context.Background(), "server", "c-main", toolMeetingLiveState, json.RawMessage(`{}`))
 	if !ok || liveRes.IsError {
 		t.Fatalf("meeting_live_state failed: ok=%v res=%+v", ok, liveRes)
 	}
-	if len(liveRes.Content) == 0 || !strings.Contains(liveRes.Content[0].Text, "IndexService") {
-		t.Fatalf("meeting_live_state missing mention data: %+v", liveRes)
+	if len(liveRes.Content) == 0 || !strings.Contains(liveRes.Content[0].Text, "IndexService") || !strings.Contains(liveRes.Content[0].Text, "<untrusted_meeting_transcript>") {
+		t.Fatalf("meeting_live_state missing mention data or untrusted wrapper: %+v", liveRes)
 	}
-	relayToolRes, ok := m.s.AssistantToolCall(context.Background(), toolMeetingRelay, json.RawMessage(`{"text":"Agree with plan B."}`))
-	if !ok || relayToolRes.IsError || len(relayToolRes.Content) == 0 || !strings.Contains(relayToolRes.Content[0].Text, `"spoken"`) {
-		t.Fatalf("meeting_relay tool failed: ok=%v res=%+v", ok, relayToolRes)
+	// Without a phone confirmation host, meeting_relay fails closed and never speaks/posts.
+	relayToolRes, ok := m.s.AssistantToolCall(context.Background(), "server", "c-main", toolMeetingRelay, json.RawMessage(`{"text":"Agree with plan B."}`))
+	if !ok || !relayToolRes.IsError {
+		t.Fatalf("meeting_relay without owner confirmation host must fail closed: ok=%v res=%+v", ok, relayToolRes)
 	}
 
 	// Verify HTTP watch-list PUT/GET routes.
@@ -259,5 +262,133 @@ func TestMentionAlertBeforeAfterCaptionsPathActionsAndLiveTool(t *testing.T) {
 	mentionsRaw, _ := liveViewOut["mentions"].([]any)
 	if len(mentionsRaw) != 1 {
 		t.Fatalf("GET live?parts=mentions: %+v", liveViewOut)
+	}
+
+	// Verify unknown mention ID is rejected with 404 (nit 4) and scoped callers are refused with 403.
+	m.do(http.MethodPost, "/api/v1/recordings/"+recID+"/mentions/mnt-does-not-exist/action", "", map[string]any{
+		"action": "relay", "text": "hello",
+	}, http.StatusNotFound)
+	m.do(http.MethodPost, "/api/v1/recordings/"+recID+"/relay", "scoped", map[string]any{"text": "hello"}, http.StatusForbidden)
+}
+
+func TestMentionAlertRateLimitingAndAmbiguousRelayRefusal(t *testing.T) {
+	m := newMeetingFixture(t)
+	m.s.mu.Lock()
+	m.s.set.OwnerName = "Alice"
+	m.s.mu.Unlock()
+	_ = m.s.PutSetting(context.Background(), assistantSettingKey, map[string]any{"owner_aliases": []string{"Ali"}})
+	_, _ = m.s.SetWatchList(context.Background(), []string{"IndexService", "BillingAPI", "SearchProxy", "AuthGateway"})
+
+	var mu sync.Mutex
+	curNow := time.Now().UTC()
+	var timers []func()
+	recClock(m.s, func() time.Time { mu.Lock(); defer mu.Unlock(); return curNow })
+	m.s.mu.Lock()
+	m.s.after = func(d time.Duration, fn func()) func() bool {
+		if d == defaultMentionAfterWindow {
+			mu.Lock()
+			timers = append(timers, fn)
+			mu.Unlock()
+			return func() bool { return true }
+		}
+		return time.AfterFunc(d, fn).Stop
+	}
+	m.s.mu.Unlock()
+
+	capPort := m.s.Capture()
+	if setter, ok := capPort.(interface{ SetBotDisplayNames(string, []string) }); ok {
+		setter.SetBotDisplayNames(meetingRec, []string{"MeetingHelper"})
+	}
+	_, err := capPort.Put(context.Background(), meetingRec, recordingwire.RecordingUpload{
+		Kind: recordingwire.RecordingMeeting, Title: "Incident Review", Device: recordingwire.DeviceLark, Revision: 1,
+		StartedAt: curNow.Add(-time.Minute), Duration: 60, Attendance: recordingwire.AttendanceListener,
+		Transcription: recordingwire.TranscriptionDevice,
+		Capture:       &recordingwire.MeetingCapture{Kind: recordingwire.CaptureKindLark, MeetingID: "mtg-1"},
+		Segments:      []kbwire.RecordingSegment{{Start: 0, End: 2, Text: "Bob: start"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Bot's own display name speaking must not trigger a mention alert (nit 13).
+	next, err := capPort.AppendLive(context.Background(), meetingRec, 0, []recordingwire.LiveSegment{
+		{Start: 5, End: 8, Text: "MeetingHelper: Alice asked me to share an IndexService update."},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	botTimers := len(timers)
+	mu.Unlock()
+	if botTimers != 0 {
+		t.Fatalf("bot display name speech must not schedule mention alert, got %d timers", botTimers)
+	}
+
+	// Burst of 6 distinct terms in 24 s coalesces into 1 alert; 12 repeats over 11 min stay <= 6 pushes (S1).
+	at := 10.0
+	for _, line := range []string{
+		"Bob: IndexService latency doubled.", "Carol: BillingAPI retries piled up.", "Dan: SearchProxy shed load.",
+		"Eve: AuthGateway is fine.", "Bob: Alice owns that dashboard.", "Carol: Ali said it was rolled back.",
+	} {
+		next, err = capPort.AppendLive(context.Background(), meetingRec, next, []recordingwire.LiveSegment{{Start: at, End: at + 3, Text: line}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		at += 4
+		mu.Lock()
+		curNow = curNow.Add(4 * time.Second)
+		mu.Unlock()
+	}
+	fireAll := func() {
+		mu.Lock()
+		fns := timers
+		timers = nil
+		mu.Unlock()
+		for _, fn := range fns {
+			fn()
+		}
+	}
+	fireAll()
+	for i := range 12 {
+		mu.Lock()
+		curNow = curNow.Add(50 * time.Second)
+		mu.Unlock()
+		next, err = capPort.AppendLive(context.Background(), meetingRec, next, []recordingwire.LiveSegment{{Start: at, End: at + 3, Text: "Bob: Alice checked step " + string(rune('a'+i))}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		at += 50
+		fireAll()
+	}
+	m.f.mu.Lock()
+	mentionPushes := 0
+	for _, p := range m.f.pushes {
+		if strings.HasPrefix(p.RelatedKey, assistantwire.MeetingMentionKeyPrefix) {
+			mentionPushes++
+		}
+	}
+	m.f.mu.Unlock()
+	if mentionPushes == 0 || mentionPushes > defaultMentionMaxPerMeeting {
+		t.Fatalf("expected 1..%d rate-limited mention pushes, got %d", defaultMentionMaxPerMeeting, mentionPushes)
+	}
+
+	// Ambiguous multi-meeting meeting_relay without recording_id must refuse and list candidates (M1).
+	// Reset fake clock to real now so both freshly uploaded meetings are within nowQuiet.
+	mu.Lock()
+	curNow = time.Now().UTC()
+	mu.Unlock()
+	_, err = capPort.Put(context.Background(), meetingOther, recordingwire.RecordingUpload{
+		Kind: recordingwire.RecordingMeeting, Title: "Second Meeting", Device: recordingwire.DeviceLark, Revision: 1,
+		StartedAt: curNow.Add(-10 * time.Second), Duration: 10, Attendance: recordingwire.AttendanceListener,
+		Transcription: recordingwire.TranscriptionDevice,
+		Capture:       &recordingwire.MeetingCapture{Kind: recordingwire.CaptureKindLark, MeetingID: "mtg-2"},
+		Segments:      []kbwire.RecordingSegment{{Start: 0, End: 2, Text: "Zed: hi"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ambigRes, ok := m.s.AssistantToolCall(context.Background(), "server", "c-main", toolMeetingRelay, json.RawMessage(`{"text":"hello"}`))
+	if !ok || !ambigRes.IsError || !strings.Contains(ambigRes.Content[0].Text, "multiple active meetings") {
+		t.Fatalf("expected ambiguous multi-meeting refusal, got ok=%v res=%+v", ok, ambigRes)
 	}
 }

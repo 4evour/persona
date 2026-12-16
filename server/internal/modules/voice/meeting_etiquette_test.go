@@ -16,7 +16,7 @@ import (
 )
 
 func TestAddressesOwnerNotBot(t *testing.T) {
-	owners := []string{"Alice", "Al", "小爱"}
+	owners := []string{"Alice", "Al", "小爱", "王伟"}
 	bots := []string{"Persona", "MeetingBot"}
 
 	cases := []struct {
@@ -24,7 +24,10 @@ func TestAddressesOwnerNotBot(t *testing.T) {
 		want bool
 	}{
 		{"Alice, what is the rollout ETA?", true},
+		{"Alice, can you approve the budget today? Persona, take a note.", true},
+		{"小爱，这个预算你能批吗？Persona 记一下。", true}, // i18n-ignore: transcript fixture
 		{"小爱你怎么看这个方案？", true},
+		{"王伟东，你那边的压测什么时候能好？", false}, // i18n-ignore: colleague 王伟东, not owner 王伟
 		{"Can Al confirm the quota?", true},
 		{"We also need to check metrics.", false},
 		{"Persona, what did Alice decide last week?", false},
@@ -35,6 +38,20 @@ func TestAddressesOwnerNotBot(t *testing.T) {
 		if got := addressesOwnerNotBot(tc.text, owners, bots); got != tc.want {
 			t.Fatalf("addressesOwnerNotBot(%q) = %v, want %v", tc.text, got, tc.want)
 		}
+	}
+}
+
+func TestLateAnswerAnchorNotResetByLaterRoomTurn(t *testing.T) {
+	t0 := time.Now()
+	c := &conversation{
+		meeting: &meetingCall{
+			continuous:    true,
+			questionEndAt: t0.Add(8 * time.Second), // pushed forward by a later room turn
+		},
+	}
+	tooLate, elapsed, _ := c.meetingAnswerTooLateLocked(t0.Add(12*time.Second), t0)
+	if !tooLate || elapsed < 12*time.Second {
+		t.Fatalf("expected 12 s late answer to be suppressed even after later room turn, tooLate=%v elapsed=%v", tooLate, elapsed)
 	}
 }
 

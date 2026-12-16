@@ -148,8 +148,11 @@ func (s *Service) moduleTools(ctx context.Context) []proto.Tool {
 	return append(out, s.origins.publishing.Tools(ctx)...)
 }
 
+// runModuleTool dispatches a loaded module's tool; ok is false for an off, unavailable, or unknown tool. The caller's bare machine
+// and session strings become the contract's ID types here, once, and the module's result becomes the text every
+// tool returns.
 func (s *Service) runModuleTool(ctx context.Context, machine, self, name string, args json.RawMessage) (out string, err error, ok bool) {
-	if out, err, ran := recordinghost.CallAssistantTool(ctx, s.rec, name, args); ran {
+	if out, err, ran := recordinghost.CallAssistantTool(ctx, s.rec, machine, self, name, args); ran {
 		tooltelemetry.RecognizeTool(ctx, name)
 		return out, err, true
 	}

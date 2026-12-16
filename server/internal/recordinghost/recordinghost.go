@@ -229,7 +229,7 @@ func CaptureOf(l Layer) Capture {
 // (meeting_live_state, meeting_relay) to the main conversation without breaking existing Layer mocks.
 type assistantToolProvider interface {
 	AssistantTools() []proto.Tool
-	AssistantToolCall(ctx context.Context, name string, args json.RawMessage) (proto.ToolResult, bool)
+	AssistantToolCall(ctx context.Context, machine, session, name string, args json.RawMessage) (proto.ToolResult, bool)
 }
 
 // AssistantToolsOf returns l's owner-facing meeting MCP tools, or nil when l is nil or provides none.
@@ -241,12 +241,12 @@ func AssistantToolsOf(l Layer) []proto.Tool {
 }
 
 // CallAssistantTool dispatches an owner-facing meeting MCP tool on l; ok is false when l does not own name.
-func CallAssistantTool(ctx context.Context, l Layer, name string, args json.RawMessage) (string, error, bool) {
+func CallAssistantTool(ctx context.Context, l Layer, machine, session, name string, args json.RawMessage) (string, error, bool) {
 	p, ok := l.(assistantToolProvider)
 	if !ok || l == nil {
 		return "", nil, false
 	}
-	res, ran := p.AssistantToolCall(ctx, name, args)
+	res, ran := p.AssistantToolCall(ctx, machine, session, name, args)
 	if !ran {
 		return "", nil, false
 	}

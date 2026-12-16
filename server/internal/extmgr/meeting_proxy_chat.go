@@ -49,7 +49,7 @@ func (h *Manager) handleMeetingProxyDM(api botport.Client, chatID, messageID, pa
 	if !ok {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	reply, handled := proxy.HandleOwnerProxyDM(ctx, parentID, text)
 	if !handled {

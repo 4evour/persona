@@ -50,15 +50,16 @@ func (c *conversation) meetingTopicMovedLocked(anchor time.Time) bool {
 }
 
 // meetingAnswerTooLateLocked reports whether a continuous meeting's delegated answer is too late to speak
-// aloud (> meetingLateAnswerAfter since questionEndAt / runStart), along with elapsed time and whether the
-// room already moved on (mu held).
+// aloud (> meetingLateAnswerAfter since this run's question ended), along with elapsed time and whether the
+// room already moved on (mu held). Uses the earlier of m.questionEndAt and runStart so a later room turn
+// advancing m.questionEndAt can never reset an older run's elapsed clock (nit 1).
 func (c *conversation) meetingAnswerTooLateLocked(now, runStart time.Time) (tooLate bool, elapsed time.Duration, topicMoved bool) {
 	m := c.meeting
 	if m == nil || !m.continuous || meetingLateAnswerAfter <= 0 {
 		return false, 0, false
 	}
 	anchor := m.questionEndAt
-	if anchor.IsZero() {
+	if anchor.IsZero() || (!runStart.IsZero() && runStart.Before(anchor)) {
 		anchor = runStart
 	}
 	if anchor.IsZero() {
@@ -293,6 +294,11 @@ func interruptedAnswerStillRelevant(question, fullAnswer string, intervening []s
 	if len(intervening) >= 2 || len(words) > 12 || utf8.RuneCountInString(joined) > 60 {
 		return sharesTopicTokens(question+" "+fullAnswer, joined)
 	}
+	// A short unrelated question/request aimed elsewhere (e.g. "Bob, can you share your screen?") also drops
+	// unless it shares topic keywords with the interrupted Q&A (nit 7).
+	if strings.ContainsAny(joined, "?？") || strings.Contains(joined, "can you") || strings.Contains(joined, "could you") || strings.Contains(joined, "share your screen") { // i18n-ignore: spoken question punctuation
+		return sharesTopicTokens(question+" "+fullAnswer, joined)
+	}
 	return true
 }
 
@@ -322,28 +328,40 @@ func sharesTopicTokens(ref, candidate string) bool {
 	return false
 }
 
-// latestUserCaptionLocked returns the most recent room utterance text (open caption or latest user history) (mu held).
-func (c *conversation) latestUserCaptionLocked() string {
+// recentUserCaptionsLocked returns up to the last 3 user utterances within 10 s of the latest utterance,
+// newest first (mu held), so a trailing filler line after a question for the owner does not hide it (S3).
+func (c *conversation) recentUserCaptionsLocked() []string {
+	var out []string
+	var latestAt time.Time
 	if c.user != nil && strings.TrimSpace(c.user.text) != "" {
-		return strings.TrimSpace(c.user.text)
+		out = append(out, strings.TrimSpace(c.user.text))
+		latestAt = c.userAt
 	}
-	for i := len(c.history) - 1; i >= 0; i-- {
-		if c.history[i].Role == "user" && strings.TrimSpace(c.history[i].Text) != "" {
-			return strings.TrimSpace(c.history[i].Text)
+	for i := len(c.history) - 1; i >= 0 && len(out) < 3; i-- {
+		h := c.history[i]
+		if h.Role != "user" || strings.TrimSpace(h.Text) == "" {
+			continue
 		}
+		if !latestAt.IsZero() && !h.at.IsZero() && latestAt.Sub(h.at) > 10*time.Second {
+			break
+		}
+		if latestAt.IsZero() {
+			latestAt = h.at
+		}
+		out = append(out, strings.TrimSpace(h.Text))
 	}
-	return ""
+	return out
 }
 
-// shouldSuppressOwnerAskedDelegationLocked reports whether the latest room utterance addressed the owner
-// (by name or alias) rather than the bot, so the bot must not answer for the owner (mu held).
+// shouldSuppressOwnerAskedDelegationLocked reports whether the triggering room utterance addressed the owner
+// (by name or alias) rather than the bot, so the bot must not answer for the owner (mu held, S3).
 func (c *conversation) shouldSuppressOwnerAskedDelegationLocked() bool {
 	m := c.meeting
 	if m == nil || !m.continuous || len(m.ownerNames) == 0 {
 		return false
 	}
-	caption := c.latestUserCaptionLocked()
-	if caption == "" {
+	captions := c.recentUserCaptionsLocked()
+	if len(captions) == 0 {
 		return false
 	}
 	asstName := strings.TrimSpace(m.toldIn.Assistant)
@@ -354,26 +372,110 @@ func (c *conversation) shouldSuppressOwnerAskedDelegationLocked() bool {
 			botNames = append(botNames, asstName)
 		}
 	}
-	return addressesOwnerNotBot(caption, m.ownerNames, botNames)
-}
-
-// addressesOwnerNotBot returns true when text contains one of ownerNames (with word boundaries for Latin)
-// and does NOT contain any of botNames (so questions aimed at the owner are never answered by the bot).
-func addressesOwnerNotBot(text string, ownerNames, botNames []string) bool {
-	if strings.TrimSpace(text) == "" || len(ownerNames) == 0 {
-		return false
-	}
-	for _, b := range botNames {
-		if voiceContainsName(text, b) {
+	for _, capText := range captions {
+		if addressesOwnerNotBot(capText, m.ownerNames, botNames) {
+			return true
+		}
+		// If this utterance explicitly starts by calling the bot, stop scanning older lines.
+		if startsWithAnyName(capText, botNames) {
 			return false
 		}
 	}
-	for _, o := range ownerNames {
-		if voiceContainsName(text, o) {
+	return false
+}
+
+// addressesOwnerNotBot returns true when text contains a clause addressing or asking one of ownerNames
+// (without that clause starting by calling one of botNames). Naming the bot in a later clause (e.g.
+// "Alice, can you approve the budget? Persona, take a note.") still suppresses answering for Alice (S3).
+func addressesOwnerNotBot(text string, ownerNames, botNames []string) bool {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" || len(ownerNames) == 0 {
+		return false
+	}
+	clauses := splitSpeechClauses(trimmed)
+	for _, clause := range clauses {
+		if startsWithAnyName(clause, botNames) {
+			continue
+		}
+		for _, o := range ownerNames {
+			if voiceContainsName(clause, o) {
+				if startsWithAnyName(clause, []string{o}) || !containsAnyName(clause, botNames) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func splitSpeechClauses(s string) []string {
+	var out []string
+	var cur strings.Builder
+	for _, r := range s {
+		cur.WriteRune(r)
+		if strings.ContainsRune("?？!！.。", r) { // i18n-ignore: sentence clause splitters
+			if part := strings.TrimSpace(cur.String()); part != "" {
+				out = append(out, part)
+			}
+			cur.Reset()
+		}
+	}
+	if part := strings.TrimSpace(cur.String()); part != "" {
+		out = append(out, part)
+	}
+	if len(out) == 0 {
+		return []string{s}
+	}
+	return out
+}
+
+var voiceLeadGreetings = []string{"hey ", "hi ", "hello ", "ok ", "okay ", "so ", "uh ", "um ", "嘿", "嗨", "请问", "那"} // i18n-ignore: spoken greeting prefixes
+
+func startsWithAnyName(clause string, names []string) bool {
+	s := strings.ToLower(strings.TrimSpace(clause))
+	for _, g := range voiceLeadGreetings {
+		if strings.HasPrefix(s, g) {
+			s = strings.TrimLeft(s[len(g):], " ,，、:：") // i18n-ignore: punctuation after greeting
+			break
+		}
+	}
+	for _, n := range names {
+		needle := strings.ToLower(strings.TrimSpace(n))
+		if needle == "" || !strings.HasPrefix(s, needle) {
+			continue
+		}
+		rest := s[len(needle):]
+		if rest == "" {
+			return true
+		}
+		r, _ := utf8.DecodeRuneInString(rest)
+		if !isVoiceLatinWordRune(r) && voiceCJKBoundaryAfter(r) {
 			return true
 		}
 	}
 	return false
+}
+
+func containsAnyName(text string, names []string) bool {
+	for _, n := range names {
+		if voiceContainsName(text, n) {
+			return true
+		}
+	}
+	return false
+}
+
+const voiceCJKBoundaryAfterRunes = "你您我他她的了是在有能可会要就也都还把被跟和对向给请帮说问看觉怎什哪刚已没不吗呢吧啊呀哦嗯总哥姐老同先女" // i18n-ignore: CJK grammatical boundaries after names
+
+func voiceCJKBoundaryAfter(r rune) bool {
+	if !unicode.Is(unicode.Han, r) {
+		return true
+	}
+	return strings.ContainsRune(voiceCJKBoundaryAfterRunes, r)
+}
+
+func isVoiceLatinWordRune(r rune) bool {
+	return r < 0x2E80 && (unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_')
 }
 
 func voiceContainsName(text, name string) bool {
@@ -398,17 +500,25 @@ func voiceContainsName(text, name string) bool {
 		start := offset + idx
 		end := start + len(needle)
 		if !latin && utf8.RuneCountInString(needle) > 1 {
-			return true
+			if end >= len(hay) {
+				return true
+			}
+			nextRune, _ := utf8.DecodeRuneInString(hay[end:])
+			if voiceCJKBoundaryAfter(nextRune) {
+				return true
+			}
+			offset = start + 1
+			continue
 		}
 		beforeOK := start == 0
 		if !beforeOK {
 			r, _ := utf8.DecodeLastRuneInString(hay[:start])
-			beforeOK = !(r < 0x2E80 && (unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_'))
+			beforeOK = !isVoiceLatinWordRune(r)
 		}
 		afterOK := end >= len(hay)
 		if !afterOK {
 			r, _ := utf8.DecodeRuneInString(hay[end:])
-			afterOK = !(r < 0x2E80 && (unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_'))
+			afterOK = !isVoiceLatinWordRune(r)
 		}
 		if beforeOK && afterOK {
 			return true

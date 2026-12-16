@@ -69,5 +69,9 @@
   "phone_confirm_sent": "Sent to the owner’s phone for confirmation. Continue the meeting without waiting or retrying.",
   "mention_default_title": "Live meeting",
   "mention_push_title": "Mentioned in {title}: {matched}",
-  "mention_question_push_title": "Question for you in {title}"
+  "mention_question_push_title": "Question for you in {title}",
+  "relay_confirm_sent": "Sent to your phone for confirmation — approve on screen to say it in the meeting.",
+  "relay_card_summary": "Relay in “{title}”:\n{text}",
+  "relay_frame_named": "{owner} asked me to share: {text}",
+  "relay_frame_unnamed": "Relaying a message for the owner: {text}"
 }

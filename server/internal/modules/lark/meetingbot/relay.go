@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +20,8 @@ const (
 	defaultRelayMaxGapWait       = 8 * time.Second
 	defaultRelayPollStep         = 100 * time.Millisecond
 	defaultRelayMaxSpeakDuration = 10 * time.Second
+	// relayTotalBudget covers TTS synthesis + max silence-gap wait + 10 s playback + chat fallback timeout.
+	relayTotalBudget = 45 * time.Second
 
 	// Downlink PCM energy VAD thresholds matching voice/gate.go.
 	relayVoiceRMS     = 300.0
@@ -28,8 +29,8 @@ const (
 	relayFloorSeconds = 6
 )
 
-// voiceSpeaker is optionally implemented by MeetingHost (extmgr larkMeetingHost) to synthesize one-shot
-// PCM16LE speech via the active voice extension's POST /speak endpoint.
+// voiceSpeaker is optionally implemented by MeetingHost (or test fakes) to synthesize one-shot
+// PCM16LE speech. When absent, meetingbot uses its existing DialVoice WebSocket with mode:"speak".
 type voiceSpeaker interface {
 	VoiceSpeak(ctx context.Context, text, lang string) (pcm []byte, sampleRate int, err error)
 }
@@ -44,6 +45,12 @@ type ownerAliasHost interface {
 // card/DM mention actions keep the recording module's live mention state in sync.
 type mentionActionSyncer interface {
 	SyncMentionStatus(recID string, mentionID recordingwire.MentionID, action recordingwire.MentionAction, text string, delivery recordingwire.RelayDelivery)
+}
+
+// botNameSetter is optionally implemented by recordingwire.Capture (recording capturePort) so the bot's
+// own display name in the meeting is ignored by mention detection (nit 13).
+type botNameSetter interface {
+	SetBotDisplayNames(recID string, names []string)
 }
 
 type relayConfig struct {
@@ -112,6 +119,18 @@ func (s *Service) relayTimings() relayConfig {
 		cfg.paceAudio = true
 	}
 	return cfg
+}
+
+// relayBaseCtx returns the service-owned base context (derived from s.runCtx when started, else Background)
+// so relays and chat fallbacks are never killed mid-flight by Feishu's 2.5 s card callback deadline.
+func (s *Service) relayBaseCtx() (context.Context, bool) {
+	s.mu.Lock()
+	rctx := s.runCtx
+	s.mu.Unlock()
+	if rctx != nil {
+		return rctx, true
+	}
+	return context.Background(), false
 }
 
 // roomActivity tracks recent room speech energy from downlink 16 kHz mono PCM16LE frames so relay speech
@@ -240,16 +259,17 @@ func (sess *session) waitForSilenceGap(ctx context.Context, gap, maxWait, step t
 	}
 }
 
-func (s *Service) onlyActiveSession() *session {
+func (s *Service) onlyActiveSession() (*session, int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.byMeetingID) != 1 {
-		return nil
+	count := len(s.byMeetingID)
+	if count != 1 {
+		return nil, count
 	}
 	for _, sess := range s.byMeetingID {
-		return sess
+		return sess, 1
 	}
-	return nil
+	return nil, 0
 }
 
 func formatRelayText(lang i18n.Lang, ownerName, text string) string {
@@ -272,14 +292,18 @@ func (sess *session) postMeetingChat(ctx context.Context, text, uuid string) err
 	if meetingID == "" {
 		return errors.New("meeting id unavailable")
 	}
-	cctx, cancel := context.WithTimeout(ctx, meetingCallTimeout)
+	// Always give the chat fallback its own fresh timeout derived from the service context so a
+	// short or expired caller deadline never aborts fallback delivery.
+	baseCtx, _ := sess.svc.relayBaseCtx()
+	cctx, cancel := context.WithTimeout(baseCtx, meetingCallTimeout)
 	defer cancel()
 	return mc.BotMessage(cctx, meetingID, text, uuid)
 }
 
 // RelayMessage executes an owner-directed relay into an active Feishu meeting: frames text as relaying
-// for the owner, waits for a silence gap, speaks within <=10 s when audio uplink and TTS are available,
-// and falls back to meeting chat when audio is unavailable, TTS fails, text exceeds 10 s, or no gap opens.
+// for the owner, serializes concurrent relays before waiting for a silence gap, speaks within <=10 s
+// when audio uplink and TTS are available, and falls back to meeting chat only BEFORE SpeakStart.
+// Once SpeakStart is emitted, a mid-stream failure reports RelayReasonPartialSpeech without reposting to chat.
 func (s *Service) RelayMessage(ctx context.Context, req recordingwire.CaptureRelayRequest) (recordingwire.CaptureRelayResult, bool, error) {
 	sess := s.sessionByRecordingID(string(req.RecordingID))
 	if sess == nil {
@@ -336,6 +360,11 @@ func (s *Service) RelayMessage(ctx context.Context, req recordingwire.CaptureRel
 		return fallbackChat(recordingwire.RelayReasonTooLongForVoice, 0)
 	}
 
+	// Serialize concurrent relays BEFORE waiting for a silence gap so a second relay re-checks silence
+	// after the first finishes (nit 2).
+	sess.relaySpeakMu.Lock()
+	defer sess.relaySpeakMu.Unlock()
+
 	gapOK, waited := sess.waitForSilenceGap(ctx, cfg.silenceGap, cfg.maxGapWait, cfg.pollStep)
 	if !gapOK {
 		return fallbackChat(recordingwire.RelayReasonNoSilenceGap, waited)
@@ -347,7 +376,19 @@ func (s *Service) RelayMessage(ctx context.Context, req recordingwire.CaptureRel
 		return fallbackChat(recordingwire.RelayReasonNoAudioPermission, waited)
 	}
 
-	if err := sess.speakRelayPCM(ctx, up, string(req.RelayID), framed, pcm, rate, cfg.maxSpeakDur, cfg.paceAudio); err != nil {
+	started, serr := sess.speakRelayPCMLocked(ctx, up, string(req.RelayID), framed, pcm, rate, cfg.maxSpeakDur, cfg.paceAudio)
+	if serr != nil {
+		if started {
+			// SpeakStart already went out: never repost the full text to chat; report honest partial failure (M2).
+			s.logf("meetingbot: relay partial speech failed recording=%s relay=%s waited_ms=%d", req.RecordingID, req.RelayID, waited.Milliseconds())
+			return recordingwire.CaptureRelayResult{
+				RelayID:    req.RelayID,
+				Delivery:   recordingwire.RelayDeliveryFailed,
+				Reason:     recordingwire.RelayReasonPartialSpeech,
+				FramedText: framed,
+				WaitedMS:   waited.Milliseconds(),
+			}, true, nil
+		}
 		return fallbackChat(recordingwire.RelayReasonNoAudioPermission, waited)
 	}
 	s.logf("meetingbot: relay spoken recording=%s relay=%s dur_ms=%d waited_ms=%d", req.RecordingID, req.RelayID, dur.Milliseconds(), waited.Milliseconds())
@@ -433,21 +474,21 @@ func (s *Service) synthesizeRelaySpeech(ctx context.Context, text, lang string, 
 	}
 }
 
-func (sess *session) speakRelayPCM(ctx context.Context, up *audioUplink, relayID, text string, pcm []byte, sampleRate int, maxDur time.Duration, pace bool) error {
-	sess.relaySpeakMu.Lock()
-	defer sess.relaySpeakMu.Unlock()
-
+// speakRelayPCMLocked streams pcm to audioUplink while sess.relaySpeakMu is held.
+// started is true once SpeakStart has succeeded so callers never fall back to chat mid-utterance.
+func (sess *session) speakRelayPCMLocked(ctx context.Context, up *audioUplink, relayID, text string, pcm []byte, sampleRate int, maxDur time.Duration, pace bool) (started bool, err error) {
 	maxBytes := int(int64(sampleRate) * int64(maxDur) / int64(time.Second) * 2)
 	if maxBytes > 0 && len(pcm) > maxBytes {
 		pcm = pcm[:maxBytes-(maxBytes%2)]
 	}
 	uttID := "relay-" + relayID
 	sctx, scancel := context.WithTimeout(ctx, voiceWriteTimeout)
-	err := up.SpeakStart(sctx, uttID, sampleRate, text)
+	err = up.SpeakStart(sctx, uttID, sampleRate, text)
 	scancel()
 	if err != nil {
-		return err
+		return false, err
 	}
+	started = true
 
 	frameBytes := (sampleRate * defaultUplinkFrameMs / 1000) * 2
 	if frameBytes < 2 {
@@ -462,7 +503,7 @@ func (sess *session) speakRelayPCM(ctx context.Context, up *audioUplink, relayID
 			cctx, ccancel := context.WithTimeout(context.Background(), voiceClearTimeout)
 			_ = up.Clear(cctx, uttID, "")
 			ccancel()
-			return werr
+			return true, werr
 		}
 		if pace && end < len(pcm) {
 			t := time.NewTimer(time.Duration(defaultUplinkFrameMs) * time.Millisecond)
@@ -472,7 +513,7 @@ func (sess *session) speakRelayPCM(ctx context.Context, up *audioUplink, relayID
 				cctx, ccancel := context.WithTimeout(context.Background(), voiceClearTimeout)
 				_ = up.Clear(cctx, uttID, "")
 				ccancel()
-				return ctx.Err()
+				return true, ctx.Err()
 			case <-t.C:
 			}
 		}
@@ -480,7 +521,7 @@ func (sess *session) speakRelayPCM(ctx context.Context, up *audioUplink, relayID
 	ectx, ecancel := context.WithTimeout(ctx, voiceClearTimeout)
 	_ = up.SpeakEnd(ectx, uttID, text)
 	ecancel()
-	return nil
+	return true, nil
 }
 
 // OnMentionAlert delivers a finalized live mention alert to the owner as a Feishu DM interactive card.
@@ -522,13 +563,92 @@ func (s *Service) OnMentionAlert(ctx context.Context, mention recordingwire.Live
 	s.logf("meetingbot: mention card sent recording=%s mention=%s", mention.RecordingID, mention.ID)
 }
 
+func (s *Service) finishMentionCardAction(
+	ctx context.Context,
+	recID string,
+	mentionID recordingwire.MentionID,
+	action recordingwire.MentionAction,
+	cleanText string,
+	delivery recordingwire.RelayDelivery,
+	toastMsg string,
+	updateRemoteCard bool,
+) *botcard.CardResponse {
+	lang := s.host.UserLang()
+	if syncer, ok := s.host.Capture().(mentionActionSyncer); ok {
+		syncer.SyncMentionStatus(recID, mentionID, action, cleanText, delivery)
+	}
+
+	var updatedCard *botcard.Card
+	var msgID string
+	s.mu.Lock()
+	if rec := s.mentionCardsByID[mentionID]; rec != nil {
+		switch action {
+		case recordingwire.MentionActionKeepListening:
+			rec.mention.Status = recordingwire.MentionStatusKeepListening
+		case recordingwire.MentionActionJoining:
+			rec.mention.Status = recordingwire.MentionStatusJoining
+		case recordingwire.MentionActionRelay:
+			if delivery != recordingwire.RelayDeliveryFailed {
+				rec.mention.Status = recordingwire.MentionStatusRelayed
+				rec.mention.RelayedText = cleanText
+				rec.mention.RelayDelivery = delivery
+			}
+		}
+		updatedCard = botcard.BuildMeetingMentionCard(lang, rec.mention, s.host.WebBase())
+		msgID = rec.msgID
+	}
+	resp := &botcard.CardResponse{
+		Toast: &botcard.Toast{Type: "success", Content: toastMsg},
+	}
+	if delivery == recordingwire.RelayDeliveryFailed {
+		resp.Toast.Type = "error"
+	}
+	if updatedCard != nil {
+		resp.Card = updatedCard.Raw()
+	}
+	if s.mentionActionResults == nil {
+		s.mentionActionResults = map[string]*botcard.CardResponse{}
+	}
+	if mentionID != "" {
+		s.mentionActionResults[mentionActionKey(recID, mentionID, action)] = resp
+	}
+	s.mu.Unlock()
+
+	if updateRemoteCard {
+		client, ownerOpenID, _, _, ok := s.host.BotClient()
+		if ok && client != nil {
+			if msgID != "" && updatedCard != nil {
+				uctx, ucancel := context.WithTimeout(ctx, cardCallTimeout)
+				_ = client.UpdateCard(uctx, msgID, s.host.DecorateOwnerCard(uctx, updatedCard.JSON()))
+				ucancel()
+			}
+			if ownerOpenID != "" && strings.TrimSpace(toastMsg) != "" {
+				nctx, ncancel := context.WithTimeout(ctx, cardCallTimeout)
+				uuid := fmt.Sprintf("rlyres-%s-%s", mentionID, action)
+				if len(uuid) > 50 {
+					uuid = uuid[:50]
+				}
+				_, _, _ = client.SendUser(nctx, ownerOpenID, botcard.TypeText, botcard.TextContent(toastMsg), uuid)
+				ncancel()
+			}
+		}
+	}
+	return resp
+}
+
+func mentionActionKey(recID string, mentionID recordingwire.MentionID, action recordingwire.MentionAction) string {
+	return recID + "|" + string(mentionID) + "|" + string(action)
+}
+
 // HandleMentionCardAction handles Feishu card button/form callbacks on a live meeting mention card.
+// Actions are idempotent per (recID, mentionID, action). Relay runs on a detached 45 s service context
+// (asynchronously when the service is running so Feishu's 2.5 s callback returns immediately).
 func (s *Service) HandleMentionCardAction(ctx context.Context, recID, rawMentionID, rawAction, text string) (*botcard.CardResponse, error) {
-	mentionID := recordingwire.MentionID(strings.TrimSpace(rawMentionID))
-	action := recordingwire.MentionAction(strings.TrimSpace(rawAction))
 	if s == nil || s.host == nil {
 		return nil, nil
 	}
+	mentionID := recordingwire.MentionID(strings.TrimSpace(rawMentionID))
+	action := recordingwire.MentionAction(strings.TrimSpace(rawAction))
 	lang := s.host.UserLang()
 	if !action.Valid() {
 		return nil, errors.New("unsupported mention action")
@@ -540,65 +660,81 @@ func (s *Service) HandleMentionCardAction(ctx context.Context, recID, rawMention
 		}, nil
 	}
 
-	var toastMsg string
-	var delivery recordingwire.RelayDelivery
+	// Idempotency: repeated presses or Feishu callback replays for the same (recID, mentionID, action)
+	// return the cached result without executing a second relay (M2).
+	key := mentionActionKey(recID, mentionID, action)
+	if mentionID != "" {
+		s.mu.Lock()
+		if prev, exists := s.mentionActionResults[key]; exists {
+			s.mu.Unlock()
+			return prev, nil
+		}
+		if s.mentionActionResults == nil {
+			s.mentionActionResults = map[string]*botcard.CardResponse{}
+		}
+		inProgress := &botcard.CardResponse{
+			Toast: &botcard.Toast{Type: "info", Content: i18n.T(lang, "botcard-meeting.relay_in_progress")},
+		}
+		s.mentionActionResults[key] = inProgress
+		s.mu.Unlock()
+	}
+
 	switch action {
 	case recordingwire.MentionActionKeepListening:
-		toastMsg = i18n.T(lang, "botcard-meeting.mention_toast_keep")
+		return s.finishMentionCardAction(ctx, recID, mentionID, action, "", "", i18n.T(lang, "botcard-meeting.mention_toast_keep"), false), nil
 	case recordingwire.MentionActionJoining:
-		toastMsg = i18n.T(lang, "botcard-meeting.mention_toast_joining")
+		return s.finishMentionCardAction(ctx, recID, mentionID, action, "", "", i18n.T(lang, "botcard-meeting.mention_toast_joining"), false), nil
 	case recordingwire.MentionActionRelay:
+		baseCtx, hasRunCtx := s.relayBaseCtx()
 		req := recordingwire.CaptureRelayRequest{
 			RecordingID: recordingwire.ID(recID),
-			RelayID:     recordingwire.RelayID(fmt.Sprintf("card-%d", s.clock().UTC().UnixNano())),
+			RelayID:     recordingwire.RelayID("card-" + string(mentionID)),
 			MentionID:   mentionID,
 			Text:        cleanText,
 		}
-		res, ok, err := s.RelayMessage(ctx, req)
-		if err != nil {
-			return nil, err
+		if req.RelayID == "card-" {
+			req.RelayID = recordingwire.RelayID(fmt.Sprintf("card-%d", s.clock().UTC().UnixNano()))
 		}
-		if !ok {
+		runRelay := func(updateRemote bool) (*botcard.CardResponse, error) {
+			rctx, cancel := context.WithTimeout(baseCtx, relayTotalBudget)
+			defer cancel()
+			res, ok, err := s.RelayMessage(rctx, req)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				resp := &botcard.CardResponse{
+					Toast: &botcard.Toast{Type: "error", Content: i18n.T(lang, "botcard-meeting.relay_failed_no_meeting")},
+				}
+				if mentionID != "" {
+					s.mu.Lock()
+					s.mentionActionResults[key] = resp
+					s.mu.Unlock()
+				}
+				return resp, nil
+			}
+			toastMsg := formatRelayOwnerFeedback(lang, res, cleanText)
+			return s.finishMentionCardAction(rctx, recID, mentionID, action, cleanText, res.Delivery, toastMsg, updateRemote), nil
+		}
+		if hasRunCtx {
+			// Live service: return within Feishu's 2.5 s callback limit and update card + DM asynchronously.
+			s.wg.Add(1)
+			go func() {
+				defer s.wg.Done()
+				_, _ = runRelay(true)
+			}()
 			return &botcard.CardResponse{
-				Toast: &botcard.Toast{Type: "error", Content: i18n.T(lang, "botcard-meeting.relay_failed_no_meeting")},
+				Toast: &botcard.Toast{Type: "info", Content: i18n.T(lang, "botcard-meeting.relay_in_progress")},
 			}, nil
 		}
-		delivery = res.Delivery
-		toastMsg = formatRelayOwnerFeedback(lang, res, cleanText)
+		return runRelay(false)
 	}
-
-	if syncer, ok := s.host.Capture().(mentionActionSyncer); ok {
-		syncer.SyncMentionStatus(recID, mentionID, action, cleanText, delivery)
-	}
-
-	var updatedCard *botcard.Card
-	s.mu.Lock()
-	if rec := s.mentionCardsByID[mentionID]; rec != nil {
-		switch action {
-		case recordingwire.MentionActionKeepListening:
-			rec.mention.Status = recordingwire.MentionStatusKeepListening
-		case recordingwire.MentionActionJoining:
-			rec.mention.Status = recordingwire.MentionStatusJoining
-		case recordingwire.MentionActionRelay:
-			rec.mention.Status = recordingwire.MentionStatusRelayed
-			rec.mention.RelayedText = cleanText
-			rec.mention.RelayDelivery = delivery
-		}
-		updatedCard = botcard.BuildMeetingMentionCard(lang, rec.mention, s.host.WebBase())
-	}
-	s.mu.Unlock()
-
-	resp := &botcard.CardResponse{
-		Toast: &botcard.Toast{Type: "success", Content: toastMsg},
-	}
-	if updatedCard != nil {
-		resp.Card = updatedCard.Raw()
-	}
-	return resp, nil
+	return nil, errors.New("unsupported mention action")
 }
 
-// HandleOwnerProxyDM intercepts owner Feishu DMs replying to a mention alert card or explicitly requesting
-// a meeting relay ("in the meeting say: ...", "answer for me: ...").
+// HandleOwnerProxyDM intercepts owner Feishu DMs that explicitly reply to a mention alert card or
+// send an unambiguous relay command ("in the meeting say: ...", "answer for me: ..."). Free-form
+// questions or ambiguous text return handled=false so they go privately to the assistant (S4, S5).
 func (s *Service) HandleOwnerProxyDM(ctx context.Context, parentMessageID, rawText string) (string, bool) {
 	if s == nil || s.host == nil {
 		return "", false
@@ -609,7 +745,8 @@ func (s *Service) HandleOwnerProxyDM(ctx context.Context, parentMessageID, rawTe
 	}
 	lang := s.host.UserLang()
 
-	// 1. Direct reply to a mention alert card.
+	// 1. Reply to a mention alert card: only explicit quick replies or unambiguous relay prefixes
+	// trigger a meeting action; other text (e.g. questions for the assistant) returns handled=false (S4).
 	if parentMessageID != "" {
 		s.mu.Lock()
 		rec := s.mentionCardsByMsg[parentMessageID]
@@ -621,7 +758,10 @@ func (s *Service) HandleOwnerProxyDM(ctx context.Context, parentMessageID, rawTe
 		}
 		s.mu.Unlock()
 		if rec != nil {
-			action, payload := parseMentionDMReply(text)
+			action, payload, ok := parseMentionDMReply(text)
+			if !ok {
+				return "", false
+			}
 			resp, err := s.HandleMentionCardAction(ctx, recID, string(mid), string(action), payload)
 			if err != nil {
 				return err.Error(), true
@@ -633,23 +773,61 @@ func (s *Service) HandleOwnerProxyDM(ctx context.Context, parentMessageID, rawTe
 		}
 	}
 
-	// 2. Explicit relay command in Feishu DM ("in the meeting say: ...", "answer for me: ...").
+	// 2. Explicit unambiguous relay command in Feishu DM ("in the meeting say: ...", "answer for me: ...").
 	relayText, ok := parseRelayCommand(text)
 	if !ok {
 		return "", false
 	}
-	sess := s.onlyActiveSession()
+	sess, count := s.onlyActiveSession()
+	if count > 1 {
+		return i18n.T(lang, "botcard-meeting.relay_failed_multiple_meetings"), true
+	}
 	if sess == nil {
 		return i18n.T(lang, "botcard-meeting.relay_failed_no_meeting"), true
 	}
 	sess.mu.Lock()
 	recID := sess.recordingID
 	sess.mu.Unlock()
-	res, found, err := s.RelayMessage(ctx, recordingwire.CaptureRelayRequest{
+
+	baseCtx, hasRunCtx := s.relayBaseCtx()
+	req := recordingwire.CaptureRelayRequest{
 		RecordingID: recordingwire.ID(recID),
 		RelayID:     recordingwire.RelayID(fmt.Sprintf("dm-%d", s.clock().UTC().UnixNano())),
 		Text:        relayText,
-	})
+	}
+	if hasRunCtx {
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			rctx, cancel := context.WithTimeout(baseCtx, relayTotalBudget)
+			defer cancel()
+			res, found, err := s.RelayMessage(rctx, req)
+			var msg string
+			switch {
+			case err != nil:
+				msg = err.Error()
+			case !found:
+				msg = i18n.T(lang, "botcard-meeting.relay_failed_no_meeting")
+			default:
+				msg = formatRelayOwnerFeedback(lang, res, relayText)
+			}
+			client, ownerOpenID, _, _, ok := s.host.BotClient()
+			if ok && client != nil && ownerOpenID != "" {
+				nctx, ncancel := context.WithTimeout(rctx, cardCallTimeout)
+				uuid := "dmres-" + string(req.RelayID)
+				if len(uuid) > 50 {
+					uuid = uuid[:50]
+				}
+				_, _, _ = client.SendUser(nctx, ownerOpenID, botcard.TypeText, botcard.TextContent(msg), uuid)
+				ncancel()
+			}
+		}()
+		return i18n.T(lang, "botcard-meeting.relay_in_progress"), true
+	}
+
+	rctx, cancel := context.WithTimeout(baseCtx, relayTotalBudget)
+	defer cancel()
+	res, found, err := s.RelayMessage(rctx, req)
 	if err != nil {
 		return err.Error(), true
 	}
@@ -676,20 +854,25 @@ func formatRelayOwnerFeedback(lang i18n.Lang, res recordingwire.CaptureRelayResu
 			return i18n.T(lang, "botcard-meeting.relay_done_chat_tts", args)
 		}
 	default:
-		if res.Reason == recordingwire.RelayReasonSessionNotFound {
+		switch res.Reason {
+		case recordingwire.RelayReasonSessionNotFound:
 			return i18n.T(lang, "botcard-meeting.relay_failed_no_meeting")
+		case recordingwire.RelayReasonPartialSpeech:
+			return i18n.T(lang, "botcard-meeting.relay_failed_partial")
+		default:
+			return i18n.T(lang, "botcard-meeting.relay_failed_chat")
 		}
-		return i18n.T(lang, "botcard-meeting.relay_failed_chat")
 	}
 }
 
+// Unambiguous owner relay command prefixes (ambiguous phrases like "帮我说：" are intentionally excluded, S5).
 var relayCommandPrefixes = []string{
 	"in the meeting say:", "in the meeting say：", // i18n-ignore: owner relay command triggers
 	"say in the meeting:", "say in meeting:",
 	"say this for me:", "say this for me：", // i18n-ignore: owner relay command triggers
 	"answer for me:", "answer for me：", // i18n-ignore: owner relay command triggers
 	"在会里说：", "在会里说:", "会里说：", "会里说:", "帮我在会里说：", "帮我在会里说:", // i18n-ignore: owner relay command triggers
-	"替我说：", "替我说:", "替我答：", "替我答:", "帮我说：", "帮我说:", // i18n-ignore: owner relay command triggers
+	"替我说：", "替我说:", "替我答：", "替我答:", // i18n-ignore: owner relay command triggers
 	"会議で言って：", "会議で言って:", "代わりに伝えて：", "代わりに伝えて:", // i18n-ignore: owner relay command triggers
 }
 
@@ -707,19 +890,21 @@ func parseRelayCommand(raw string) (string, bool) {
 	return "", false
 }
 
-func parseMentionDMReply(raw string) (recordingwire.MentionAction, string) {
+// parseMentionDMReply parses replies to a mention alert card: only explicit quick replies or
+// unambiguous relay prefixes are handled; free-form text/questions return ok=false so they go to Persona (S4).
+func parseMentionDMReply(raw string) (recordingwire.MentionAction, string, bool) {
 	trimmed := strings.TrimSpace(raw)
 	lower := strings.ToLower(trimmed)
 	switch lower {
 	case "keep listening", "keep", "继续听", "继续旁听", "このまま聴く": // i18n-ignore: owner DM quick replies
-		return recordingwire.MentionActionKeepListening, ""
+		return recordingwire.MentionActionKeepListening, "", true
 	case "i am joining now", "i'm joining now", "i am joining", "i'm joining", "joining now", "joining", "我马上进来", "马上进来", "我进来", "すぐ参加します", "すぐ参加": // i18n-ignore: owner DM quick replies
-		return recordingwire.MentionActionJoining, ""
+		return recordingwire.MentionActionJoining, "", true
 	}
 	if body, ok := parseRelayCommand(trimmed); ok {
-		return recordingwire.MentionActionRelay, body
+		return recordingwire.MentionActionRelay, body, true
 	}
-	return recordingwire.MentionActionRelay, trimmed
+	return "", "", false
 }
 
 // handleDeferredVoiceAnswer routes an answer that voice suppressed because it arrived too late (>~8 s)
@@ -748,7 +933,8 @@ func (sess *session) handleDeferredVoiceAnswer(ctx context.Context, answer strin
 		return
 	}
 	dmMsg := i18n.T(lang, "botcard-meeting.late_answer_owner_dm", i18n.Args{"title": title, "answer": clean})
-	sendCtx, cancel := context.WithTimeout(ctx, cardCallTimeout)
+	baseCtx, _ := sess.svc.relayBaseCtx()
+	sendCtx, cancel := context.WithTimeout(baseCtx, cardCallTimeout)
 	defer cancel()
 	if _, _, err := sess.client.SendUser(sendCtx, ownerOpenID, botcard.TypeText, botcard.TextContent(dmMsg), uuid); err != nil {
 		sess.svc.logf("meetingbot: late answer owner DM failed recording=%s: %s", recID, errCategory(err))
@@ -756,6 +942,3 @@ func (sess *session) handleDeferredVoiceAnswer(ctx context.Context, answer strin
 	}
 	sess.svc.logf("meetingbot: late answer sent to owner DM recording=%s", recID)
 }
-
-// unused helper guard (keep math import used cleanly if needed)
-var _ = math.Abs

@@ -60,6 +60,8 @@ func buildBuiltinPolicies() map[string]ToolPolicy {
 		WithFormat(FormatPlain), WithVisibleTextFields([]string{"text", "changes[].value"})))
 	add(NewToolPolicy("mail_send", AudienceHumanExternal,
 		WithFormat(FormatPlain), WithVisibleTextFields([]string{"subject", "text", "html"})))
+	add(NewToolPolicy("meeting_relay", AudienceHumanExternal,
+		WithFormat(FormatPlain), WithVisibleTextFields([]string{"text"})))
 	add(NewToolPolicy("message_send", AudienceHumanExternal,
 		WithFormat(FormatPlain), WithVisibleTextFields([]string{"text"})))
 
@@ -70,7 +72,7 @@ func buildBuiltinPolicies() map[string]ToolPolicy {
 		"agent_autoname_receipt", "agent_read", "agents_list", "machines_list", "task_start_screen",
 		// assistant
 		"conversation_read", "conversations_list", "expand_event", "extension_discover",
-		"external_sources_read", "model_profile_get", "model_profiles_list", "owner_messages",
+		"external_sources_read", "meeting_live_state", "model_profile_get", "model_profiles_list", "owner_messages",
 		"repositories_list", "repository_get", "view_get",
 		// browser, cloud, computer, dispatch, entries, fold
 		"browser_fetch_download", "browser_look",

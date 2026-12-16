@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"slices"
 	"strings"
@@ -31,6 +32,9 @@ func (c *conversation) runTool(gen int, e event) {
 	}
 	at, reply := c.gate.agent, c.reply
 	label := toolLabels[e.name]
+	if e.name == "meeting_live_state" {
+		label = i18n.T(c.language(), "voice-session.tool_meeting_live_state")
+	}
 	if label == "" {
 		label = e.name
 	}

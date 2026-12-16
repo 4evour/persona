@@ -1,6 +1,6 @@
 {
   "name": "meeting_relay",
-  "description": "Relay a short owner message in an active meeting (max 10s in gap, else chat).",
+  "description": "Relay a short owner message in a live meeting (max 10s, else chat). Requires owner phone confirmation; set recording_id if multiple.",
   "input_schema": {
     "type": "object",
     "properties": {

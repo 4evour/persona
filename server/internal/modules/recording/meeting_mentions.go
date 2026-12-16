@@ -23,15 +23,17 @@ const (
 	watchListSettingKey = "recording.watch_list"
 	assistantSettingKey = "assistant"
 
-	defaultMentionAfterWindow = 30 * time.Second
-	defaultMentionCooldown    = 45 * time.Second
-	mentionBeforeSec          = 30.0
-	mentionAfterSec           = 30.0
-	mentionExcerptMaxLines    = 16
-	mentionExcerptMaxRunes    = 1200
-	mentionMaxStored          = 40
-	maxWatchListBody          = 16 << 10
-	maxMentionActionBody      = 16 << 10
+	defaultMentionAfterWindow   = 30 * time.Second
+	defaultMentionCooldown      = 45 * time.Second
+	defaultMentionMeetingWindow = 2 * time.Minute
+	defaultMentionMaxPerMeeting = 6
+	mentionBeforeSec            = 30.0
+	mentionAfterSec             = 30.0
+	mentionExcerptMaxLines      = 16
+	mentionExcerptMaxRunes      = 1200
+	mentionMaxStored            = 40
+	maxWatchListBody            = 16 << 10
+	maxMentionActionBody        = 16 << 10
 )
 
 // mentionBook tracks live mention alerts per recording, their before/after collection timers, and owner action state.
@@ -44,13 +46,18 @@ type mentionBook struct {
 }
 
 type recordingMentions struct {
-	checked int
-	muted   bool
-	rev     int64
-	lastHit map[string]time.Time
-	items   []recordingwire.LiveMention
-	timers  map[recordingwire.MentionID]func() bool
-	idxByID map[recordingwire.MentionID]int
+	checked           int
+	muted             bool
+	rev               int64
+	lastHit           map[string]time.Time
+	lastAlertAt       time.Time
+	questionBurstUsed bool
+	alertsPushed      int
+	pendingID         recordingwire.MentionID
+	botNames          []string
+	items             []recordingwire.LiveMention
+	timers            map[recordingwire.MentionID]func() bool
+	idxByID           map[recordingwire.MentionID]int
 }
 
 // SetMentionTimings overrides the after-context collection window and per-term debounce cooldown (for tests).
@@ -246,7 +253,7 @@ func (s *Recordings) scanMentions(id string) {
 	for i := from; i < len(l.Segments); i++ {
 		seg := l.Segments[i]
 		speaker, body := splitSegmentSpeaker(seg.Text)
-		kind, matched, ok := matchMention(body, speaker, profile.ownerNames, profile.watchTerms)
+		kind, matched, ok := matchMentionWithBots(body, speaker, profile.ownerNames, profile.watchTerms, rm.botNames)
 		if !ok {
 			continue
 		}
@@ -255,6 +262,23 @@ func (s *Recordings) scanMentions(id string) {
 			continue
 		}
 		rm.lastHit[coolKey] = now
+
+		// Coalesce burst mentions while an alert is already collecting its 30 s after-window (S1),
+		// unless a direct owner question arrives when the pending item was only a passing/watch hit.
+		if rm.pendingID != "" {
+			if pidx, exists := rm.idxByID[rm.pendingID]; exists && pidx < len(rm.items) && !rm.items[pidx].AfterReady {
+				if kind == recordingwire.MentionOwnerQuestion && rm.items[pidx].Kind != recordingwire.MentionOwnerQuestion {
+					rm.items[pidx].Kind = recordingwire.MentionOwnerQuestion
+				}
+				if !strings.Contains(strings.ToLower(rm.items[pidx].Matched), coolKey) {
+					rm.items[pidx].Matched = clipMentionRunes(rm.items[pidx].Matched+", "+matched, 80)
+				}
+				rm.items[pidx].UpdatedAt = now
+				rm.rev++
+				continue
+			}
+			rm.pendingID = ""
+		}
 
 		mid := newMentionID()
 		before := collectBeforeLines(l.Segments, i, seg.Start-mentionBeforeSec)
@@ -280,6 +304,7 @@ func (s *Recordings) scanMentions(id string) {
 		for idx, it := range rm.items {
 			rm.idxByID[it.ID] = idx
 		}
+		rm.pendingID = mid
 		rm.rev++
 		newlyScheduled = append(newlyScheduled, mid)
 
@@ -359,18 +384,45 @@ func (s *Recordings) finalizeMention(recID string, mentionID recordingwire.Menti
 	}
 	item.After = collectAfterLines(segs, item.At, item.At+mentionAfterSec)
 	item.AfterReady = true
-	item.UpdatedAt = s.hostNow()
+	now := s.hostNow()
+	item.UpdatedAt = now
 	if item.Title == "" && rec.ID != "" {
 		item.Title = liveMeetingTitle(rec)
 	}
 	rm.items[idx] = item
+	if rm.pendingID == mentionID {
+		rm.pendingID = ""
+	}
 	rm.rev++
 	muted := rm.muted
+	meetingEnded := rec.ID != "" && (rec.Complete || rec.EndedAt != nil || rec.Stopped())
+
+	// Per-meeting alert rate limit & hard cap (S1): at most 1 push per 2-minute window (a direct
+	// owner question may break the window once), capped at defaultMentionMaxPerMeeting per meeting.
+	rateLimited := false
+	if !muted && !meetingEnded {
+		switch {
+		case rm.alertsPushed >= defaultMentionMaxPerMeeting:
+			rateLimited = true
+		case !rm.lastAlertAt.IsZero() && now.Sub(rm.lastAlertAt) < defaultMentionMeetingWindow:
+			if item.Kind == recordingwire.MentionOwnerQuestion && !rm.questionBurstUsed {
+				rm.questionBurstUsed = true
+				rm.alertsPushed++
+			} else {
+				rateLimited = true
+			}
+		default:
+			rm.lastAlertAt = now
+			rm.questionBurstUsed = false
+			rm.alertsPushed++
+		}
+	}
 	s.mentions.mu.Unlock()
 
 	s.meetingLiveChanged(recID, []string{recordingwire.PartMentions})
-	if muted {
-		s.h.Logf("recording: mention alert muted recording=%s mention=%s kind=%s", recID, mentionID, item.Kind)
+	if muted || meetingEnded || rateLimited {
+		s.h.Logf("recording: mention alert suppressed recording=%s mention=%s kind=%s muted=%v ended=%v limited=%v",
+			recID, mentionID, item.Kind, muted, meetingEnded, rateLimited)
 		return
 	}
 
@@ -441,6 +493,20 @@ func (s *Recordings) HandleMentionAction(ctx context.Context, recID string, ment
 		return recordingwire.LiveMention{}, nil, errEmptyRelayText
 	}
 
+	s.mentions.mu.Lock()
+	rmCheck := s.mentions.byRec[recID]
+	_, exists := func() (int, bool) {
+		if rmCheck == nil {
+			return 0, false
+		}
+		idx, ok := rmCheck.idxByID[mentionID]
+		return idx, ok && idx < len(rmCheck.items)
+	}()
+	s.mentions.mu.Unlock()
+	if !exists {
+		return recordingwire.LiveMention{}, nil, errMentionNotFound
+	}
+
 	var relayRes *recordingwire.CaptureRelayResult
 	if action == recordingwire.MentionActionRelay {
 		res, err := s.RelayToMeeting(ctx, recID, mentionID, cleanText)
@@ -454,15 +520,11 @@ func (s *Recordings) HandleMentionAction(ctx context.Context, recID string, ment
 	s.mentions.mu.Lock()
 	rm := s.recordingMentionsLocked(recID)
 	idx, ok := rm.idxByID[mentionID]
-	var updated recordingwire.LiveMention
-	if ok && idx < len(rm.items) {
-		updated = rm.items[idx]
-	} else {
-		updated = recordingwire.LiveMention{
-			ID:          mentionID,
-			RecordingID: recordingwire.ID(recID),
-		}
+	if !ok || idx >= len(rm.items) {
+		s.mentions.mu.Unlock()
+		return recordingwire.LiveMention{}, relayRes, errMentionNotFound
 	}
+	updated := rm.items[idx]
 	switch action {
 	case recordingwire.MentionActionKeepListening:
 		updated.Status = recordingwire.MentionStatusKeepListening
@@ -470,16 +532,14 @@ func (s *Recordings) HandleMentionAction(ctx context.Context, recID string, ment
 		updated.Status = recordingwire.MentionStatusJoining
 		rm.muted = true
 	case recordingwire.MentionActionRelay:
-		updated.Status = recordingwire.MentionStatusRelayed
-		updated.RelayedText = cleanText
-		if relayRes != nil {
+		if relayRes != nil && relayRes.Delivery != recordingwire.RelayDeliveryFailed {
+			updated.Status = recordingwire.MentionStatusRelayed
+			updated.RelayedText = cleanText
 			updated.RelayDelivery = relayRes.Delivery
 		}
 	}
 	updated.UpdatedAt = now
-	if ok && idx < len(rm.items) {
-		rm.items[idx] = updated
-	}
+	rm.items[idx] = updated
 	rm.rev++
 	s.mentions.mu.Unlock()
 
@@ -564,7 +624,11 @@ func (s *Recordings) mentionRoutes() {
 		}
 		mention, relayRes, err := s.HandleMentionAction(r.Context(), r.PathValue("id"), recordingwire.MentionID(r.PathValue("mention_id")), in.Action, in.Text)
 		if err != nil {
-			apierr.Write(w, http.StatusBadRequest, err)
+			status := http.StatusBadRequest
+			if err == errMentionNotFound {
+				status = http.StatusNotFound
+			}
+			apierr.Write(w, status, err)
 			return
 		}
 		out := map[string]any{"mention": mention}
@@ -638,11 +702,15 @@ func splitSegmentSpeaker(raw string) (speaker, text string) {
 }
 
 func matchMention(text, speaker string, ownerNames, watchTerms []string) (recordingwire.MentionKind, string, bool) {
+	return matchMentionWithBots(text, speaker, ownerNames, watchTerms, nil)
+}
+
+func matchMentionWithBots(text, speaker string, ownerNames, watchTerms, botNames []string) (recordingwire.MentionKind, string, bool) {
 	body := strings.TrimSpace(text)
 	if body == "" {
 		return "", "", false
 	}
-	if isSelfOrBotSpeaker(speaker, ownerNames) {
+	if isSelfOrBotSpeaker(speaker, ownerNames, botNames) {
 		return "", "", false
 	}
 	for _, name := range ownerNames {
@@ -661,7 +729,7 @@ func matchMention(text, speaker string, ownerNames, watchTerms []string) (record
 	return "", "", false
 }
 
-func isSelfOrBotSpeaker(speaker string, ownerNames []string) bool {
+func isSelfOrBotSpeaker(speaker string, ownerNames, botNames []string) bool {
 	s := strings.ToLower(strings.TrimSpace(speaker))
 	if s == "" {
 		return false
@@ -674,11 +742,27 @@ func isSelfOrBotSpeaker(speaker string, ownerNames []string) bool {
 			return true
 		}
 	}
+	for _, name := range botNames {
+		if strings.EqualFold(strings.TrimSpace(name), s) {
+			return true
+		}
+	}
 	return false
 }
 
+// isCJKBoundaryAfter returns true when r following a CJK name/term is a grammatical particle, pronoun,
+// punctuation, whitespace, or non-Han rune — preventing "王伟" from matching a colleague named "王伟东" (S2).
+const cjkBoundaryAfterRunes = "你您我他她的了是在有能可会要就也都还把被跟和对向给请帮说问看觉怎什哪刚已没不吗呢吧啊呀哦嗯总哥姐老同先女" // i18n-ignore: CJK grammatical boundaries after names in transcripts
+
+func isCJKBoundaryAfter(r rune) bool {
+	if !unicode.Is(unicode.Han, r) {
+		return true
+	}
+	return strings.ContainsRune(cjkBoundaryAfterRunes, r)
+}
+
 // containsTerm matches term case-insensitively with word boundaries for Latin/ASCII terms
-// and substring matching for multi-rune CJK/non-Latin terms.
+// and trailing-rune CJK boundary checks so multi-char Chinese names do not match longer colleague names.
 func containsTerm(text, term string) bool {
 	needle := strings.ToLower(strings.TrimSpace(term))
 	if needle == "" {
@@ -696,7 +780,15 @@ func containsTerm(text, term string) bool {
 		start := offset + idx
 		end := start + len(needle)
 		if !latin && !singleRune {
-			return true
+			if end >= len(hay) {
+				return true
+			}
+			nextRune, _ := utf8.DecodeRuneInString(hay[end:])
+			if isCJKBoundaryAfter(nextRune) {
+				return true
+			}
+			offset = start + 1
+			continue
 		}
 		beforeOK := start == 0
 		if !beforeOK {

@@ -15,6 +15,7 @@ const maxRelayTextRunes = 500
 
 var (
 	errBadMentionAction = errors.New("mention action must be keep_listening, relay, or joining")
+	errMentionNotFound  = errors.New("mention not found")
 	errEmptyRelayText   = errors.New("relay text is required")
 	errRelayTextTooLong = errors.New("relay text is too long")
 )
@@ -140,6 +141,19 @@ func (s *Recordings) RelayToMeeting(ctx context.Context, recID string, mentionID
 	}, nil
 }
 
+// SetBotDisplayNames records the meeting bot's display names for recID so its own relayed speech is
+// never re-detected as a mention of the owner (nit 13).
+func (c capturePort) SetBotDisplayNames(recID string, names []string) {
+	if c.s == nil || strings.TrimSpace(recID) == "" {
+		return
+	}
+	clean := recordingwire.NormalizeWatchTerms(names)
+	c.s.mentions.mu.Lock()
+	rm := c.s.recordingMentionsLocked(recID)
+	rm.botNames = clean
+	c.s.mentions.mu.Unlock()
+}
+
 func (c capturePort) SyncMentionStatus(recID string, mentionID recordingwire.MentionID, action recordingwire.MentionAction, text string, delivery recordingwire.RelayDelivery) {
 	if c.s == nil {
 		return
@@ -155,9 +169,11 @@ func (c capturePort) SyncMentionStatus(recID string, mentionID recordingwire.Men
 			rm.items[idx].Status = recordingwire.MentionStatusJoining
 			rm.muted = true
 		case recordingwire.MentionActionRelay:
-			rm.items[idx].Status = recordingwire.MentionStatusRelayed
-			rm.items[idx].RelayedText = text
-			rm.items[idx].RelayDelivery = delivery
+			if delivery != recordingwire.RelayDeliveryFailed {
+				rm.items[idx].Status = recordingwire.MentionStatusRelayed
+				rm.items[idx].RelayedText = text
+				rm.items[idx].RelayDelivery = delivery
+			}
 		}
 		rm.items[idx].UpdatedAt = now
 		rm.rev++
