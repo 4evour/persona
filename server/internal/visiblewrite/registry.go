@@ -108,7 +108,7 @@ func buildBuiltinPolicies() map[string]ToolPolicy {
 		"task_get", "task_list",
 		"todo_decisions", "todo_get", "todo_list", "todo_repositories_get",
 		"list_agents", "search_knowledge",
-		"voice_get_status", "voice_kb_get", "voice_schedule_list", "voice_todo_list",
+		"voice_get_status", "voice_kb_get", "voice_meeting_live_state", "voice_schedule_list", "voice_todo_list",
 	)
 
 	// --- Built-in prompts.ToolNames(): AudienceMachineOrAdmin ---

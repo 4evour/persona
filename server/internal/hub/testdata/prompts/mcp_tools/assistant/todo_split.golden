@@ -1,6 +1,6 @@
 {
   "name": "todo_split",
-  "description": "Split an open to-do atomically. Children inherit direction_id and project and record split_from. Use only for an explicit split.",
+  "description": "Atomically split an open to-do. Children inherit direction_id/project and set split_from. Explicit splits only.",
   "input_schema": {
     "type": "object",
     "required": [
@@ -9,8 +9,7 @@
     ],
     "properties": {
       "id": {
-        "type": "string",
-        "description": "Open source to-do ID."
+        "type": "string"
       },
       "children": {
         "type": "array",
@@ -23,12 +22,10 @@
           ],
           "properties": {
             "title": {
-              "type": "string",
-              "description": "Short child title."
+              "type": "string"
             },
             "notes": {
-              "type": "string",
-              "description": "Optional details."
+              "type": "string"
             },
             "priority": {
               "type": "string",
@@ -36,8 +33,7 @@
                 "high",
                 "normal",
                 "low"
-              ],
-              "description": "normal when omitted."
+              ]
             },
             "after_indices": {
               "type": "array",
@@ -45,25 +41,23 @@
                 "type": "integer",
                 "minimum": 0
               },
-              "description": "Zero-based indices of prerequisite children in this batch. No cycles."
+              "description": "0-based batch prereqs (no cycles)"
             },
             "after": {
               "type": "array",
               "items": {
                 "type": "string"
               },
-              "description": "IDs of existing prerequisite siblings."
+              "description": "sibling prereq IDs"
             },
             "move_blocker_ids": {
               "type": "array",
               "items": {
                 "type": "string"
-              },
-              "description": "Move these active blockers from the source."
+              }
             },
             "copy_repo_links": {
-              "type": "boolean",
-              "description": "Copy source repository links as references."
+              "type": "boolean"
             }
           },
           "additionalProperties": false

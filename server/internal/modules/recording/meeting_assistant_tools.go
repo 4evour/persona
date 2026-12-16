@@ -27,12 +27,12 @@ func (s *Recordings) AssistantTools() []proto.Tool {
 	return []proto.Tool{
 		{
 			Name:        toolMeetingLiveState,
-			Description: "Read active meetings' topic, highlights, and recent owner mentions. Answer in 2-3 short sentences.",
+			Description: "Read active meetings' topic, highlights, and owner mentions (answer in 2-3 sentences).",
 			InputSchema: meetingLiveStateSchema,
 		},
 		{
 			Name:        toolMeetingRelay,
-			Description: "Relay one short owner message in an active meeting (<=10s in a silence gap, else meeting chat).",
+			Description: "Relay a short owner message in an active meeting (<=10s in gap, else chat).",
 			InputSchema: meetingRelaySchema,
 		},
 	}

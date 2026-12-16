@@ -1,6 +1,6 @@
 {
   "name": "meeting_live_state",
-  "description": "Read active meetings' topic, highlights, and recent owner mentions. Answer in 2-3 short sentences.",
+  "description": "Read active meetings' topic, highlights, and owner mentions (answer in 2-3 sentences).",
   "input_schema": {
     "type": "object",
     "properties": {

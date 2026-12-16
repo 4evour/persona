@@ -88,7 +88,7 @@
   {
     "type": "function",
     "name": "meeting_live_state",
-    "description": "Read the live state of ongoing meetings (current topic, highlights, and whether the owner or watched topics were recently mentioned). Use this when the user asks how a meeting is going or whether they were mentioned, and answer in two or three short spoken sentences.",
+    "description": "Read the live state of ongoing meetings (current topic, highlights, and whether the owner or watched topics were recently mentioned). Use this when the user asks how a meeting is going or whether they were mentioned, and answer in two or three short spoken sentences.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "parameters": {
       "type": "object",
       "properties": {

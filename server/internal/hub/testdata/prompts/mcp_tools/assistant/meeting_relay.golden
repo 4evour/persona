@@ -1,6 +1,6 @@
 {
   "name": "meeting_relay",
-  "description": "Relay one short owner message in an active meeting (\u003c=10s in a silence gap, else meeting chat).",
+  "description": "Relay a short owner message in an active meeting (\u003c=10s in gap, else chat).",
   "input_schema": {
     "type": "object",
     "properties": {

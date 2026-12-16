@@ -102,7 +102,7 @@ func TestAvatarExpressionToolOnlyWithExpressions(t *testing.T) {
 		t.Fatalf("none declared: %v", got)
 	}
 	pl.avatarExpressions.Store(&avatar2dExpressions)
-	if got := c.withExpressionTool(boundTools); !slices.Contains(got, expressionTool) || len(boundTools) != 9 {
+	if got := c.withExpressionTool(boundTools); !slices.Contains(got, expressionTool) || len(boundTools) != 10 {
 		t.Fatalf("declared: %v (bound tools %v)", got, boundTools)
 	}
 	two := []string{"base", "glasses"}
