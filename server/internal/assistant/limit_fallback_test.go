@@ -124,15 +124,13 @@ func clearLimitHealth(s *Service, launcher string) {
 // forceLimitRestoreDue moves fallback batch id's restore time into the past, as the reset passing would.
 func forceLimitRestoreDue(t *testing.T, s *Service, id string) {
 	t.Helper()
-	s.convswitch().Lock()
-	defer s.convswitch().Unlock()
 	state := limitFallbackState(t, s)
 	for i := range state.Batches {
 		if state.Batches[i].ID == id {
 			state.Batches[i].Fallback.RestoreAt = time.Now().Add(-time.Minute)
 		}
 	}
-	mustDo(t, s.convswitch().Save(context.Background(), state))
+	mustDo(t, s.store().PutSetting(context.Background(), convswitch.SwitchesKey, state))
 }
 
 // limitFallbackBatches are the fallback batches, and the restores, in state.
@@ -733,11 +731,9 @@ func TestLimitFallbackQueuedPastItsResetIsCalledOff(t *testing.T) {
 		t.Fatalf("a busy conversation's fallback should wait: %+v", fallbacks)
 	}
 	// Its work outlasted the limit.
-	r.s.convswitch().Lock()
 	state := limitFallbackState(t, r.s)
 	state.Batches[len(state.Batches)-1].Fallback.ResetsAt = time.Now().Add(-time.Minute)
-	mustDo(t, r.s.convswitch().Save(ctx, state))
-	r.s.convswitch().Unlock()
+	mustDo(t, r.d.PutSetting(ctx, convswitch.SwitchesKey, state))
 	report := conversationSwitchTestStatus(t, r.s, fallbacks[0].ID)
 	if item := conversationSwitchTestItemFor(t, report, "main-chat"); item.Outcome != convswitch.Refused {
 		t.Fatalf("not called off: %+v", item)

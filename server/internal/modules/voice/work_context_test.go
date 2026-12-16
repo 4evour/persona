@@ -397,7 +397,7 @@ func TestVoiceToolLogsCarryNoTextTitlesNamesOrLinks(t *testing.T) {
 			u.send(c, map[string]any{"type": "session.started", "session": map[string]any{}})
 		}
 	})), hub.server(t))
-	pl.logger.SetOutput(&lockedWriter{mu: &mu, b: &logBuf})
+	pl.logger.SetOutput(&workContextLogWriter{mu: &mu, b: &logBuf})
 
 	c := &conversation{pl: pl, ctx: t.Context(), out: make(chan outFrame, 16), delegations: map[string]int{}, unacked: map[string]*sentWords{}, p: &Provider{Dialect: DialectLive}, w: liveWire{}, version: 2}
 	c.log.id = 1
@@ -432,12 +432,12 @@ func TestVoiceToolLogsCarryNoTextTitlesNamesOrLinks(t *testing.T) {
 	}
 }
 
-type lockedWriter struct {
+type workContextLogWriter struct {
 	mu *sync.Mutex
 	b  *strings.Builder
 }
 
-func (w *lockedWriter) Write(p []byte) (int, error) {
+func (w *workContextLogWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.b.Write(p)

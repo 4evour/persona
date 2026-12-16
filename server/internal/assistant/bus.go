@@ -270,6 +270,9 @@ func NewBusHub(o BusOptions) *BusHub {
 		if svc == nil {
 			return views.WithPages(caps, id, nil), nil
 		}
+		if svc.fleetOn() {
+			caps = append(caps, assistantwire.CapabilitySessionHandoff, assistantwire.CapabilityAgentStartResults)
+		}
 		caps = navprefshttp.WithSidebarVisibility(caps, svc.store())
 		if svc.uiPlacementsStore() != nil {
 			caps = append(caps, assistantwire.CapabilityUIPlacementsV1, assistantwire.CapabilityUIPlacementsEntryPresentationV1)
@@ -389,8 +392,7 @@ func (b *BusHub) IssueSharePlanGrants(ctx context.Context, p assistantwire.Share
 	return buswire.Call(ctx, b.client, assistantwire.ShareIssuePlanGrantsMethod, p)
 }
 
-// onHello keeps the hub's answer to manager.hello. A new connection: the hub shows nothing of the assistant until it
-// reports the whole of it again.
+// onHello keeps the hub's answer to manager.hello and restores the full snapshot on each connection.
 func (b *BusHub) onHello(conn uint64, res json.RawMessage) error {
 	b.sourceMu.Lock()
 	defer b.sourceMu.Unlock()
@@ -471,13 +473,10 @@ func (b *BusHub) onHello(conn uint64, res json.RawMessage) error {
 	}
 	if svc != nil {
 		svc.workReconnected() // turns that ended while it was away are looked for at the next tick (agents_work.go)
-		// The whole snapshot goes once the connection counts as up (after this returns): before that it is offline,
-		// and the hub would show nothing of the assistant until its next change.
+		// Only the current peer may wake consumers and resync, once the handshake has completed.
 		go func() {
 			if b.client.Wait(ctx) == nil && conn == b.conns.Load() {
-				if changes.View() {
-					broadcastSettingsChanged(ctx, svc)
-				}
+				applySourceChanges(ctx, svc, changes)
 				svc.Resync(context.WithoutCancel(ctx))
 				svc.replayPendingDecisionAnswers(context.WithoutCancel(ctx), 24*time.Hour) // and the answers settled while the hub was away (#25289)
 			}
@@ -511,8 +510,18 @@ func (b *BusHub) Wait(ctx context.Context) error { return b.client.Wait(ctx) }
 // Client is the bus connection (for the devices: their calls and events to the hub).
 func (b *BusHub) Client() *bus.Client { return b.client }
 
-func (b *BusHub) markHelloed() {
-	b.helloOnce.Do(func() { close(b.helloed) })
+func (b *BusHub) markHelloed() { b.helloOnce.Do(func() { close(b.helloed) }) }
+
+func applySourceChanges(ctx context.Context, s *Service, changes settings.SourceChanges) {
+	if changes.SetupRelays() {
+		s.resumeSetupRelays(ctx, "", "", false)
+	}
+	if changes.SupervisionPin() {
+		s.rescheduleSupervision()
+	}
+	if changes.View() {
+		broadcastSettingsChanged(ctx, s)
+	}
 }
 
 // sourceMu orders the merge and its consumers. Keep the old inputs before
@@ -533,10 +542,13 @@ func (b *BusHub) mergeHello(ctx context.Context, s *Service, h Hello, reconnect 
 	if reconnect && b.keptConn == 0 {
 		s.prefs.profile.Invalidate(nil)
 	} else {
-		changes = s.prefs.profile.RefreshSources(ctx, oldInputs, newInputs, s.store, withProfileDigest, s.logf,
-			func(record storedSettings) settings.SavedDefaults { return record.Value().sourceDefaults() })
+		changes = s.prefs.profile.RefreshSources(ctx, oldInputs, newInputs, s.store, withProfileDigest, s.logf, func(record storedSettings) settings.SavedDefaults {
+			v := record.Value()
+			return settings.Saved(v.MachineID, v.Launcher, v.Notes, v.OutboundVoiceGate).
+				WithMain(v.Main, v.MainMachineID, v.Timezone).WithPreferences(v.MemoryDreaming, v.SupervisionBatchMinutes)
+		})
 	}
-	s.refreshToolVisibility(ctx, reconnect, keep)
+	s.refreshToolVisibility(ctx, reconnect, changes.MCP(), keep)
 	if reconnect || changes.Inventory() {
 		s.invalidateDevicesList()
 	}
@@ -1396,9 +1408,7 @@ func (b *BusHub) event(ctx context.Context, ev busEvent) error {
 			s.ownershipMayHaveChanged()
 			s.trustChanged(ctx, before, h.Assistant.Machines)
 		}
-		if changes.View() {
-			broadcastSettingsChanged(ctx, s)
-		}
+		applySourceChanges(ctx, s, changes)
 		if changes.Profile() {
 			s.publishSnapshot(ctx, false)
 		}

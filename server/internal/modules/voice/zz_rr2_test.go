@@ -52,7 +52,7 @@ func TestRR2RemoteRedLineIsNotAnsweredByVoice(t *testing.T) {
 			pl := testPlugin(t, liveProvider(up), hub.server(t))
 			var logBuf strings.Builder
 			var mu sync.Mutex
-			pl.logger.SetOutput(&lockedWriter{mu: &mu, b: &logBuf})
+			pl.logger.SetOutput(&workContextLogWriter{mu: &mu, b: &logBuf})
 			a := dialApp(t, pl, boundStart("main1", nil))
 			a.until(ofType("ready"))
 			// Remote cards are asked oldest first: the red-line card (older) comes first if it is asked at all.

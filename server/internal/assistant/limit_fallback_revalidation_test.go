@@ -30,16 +30,14 @@ func TestLimitFallbackExpiredOnFirstIdlePass(t *testing.T) {
 	batch := batches[0]
 	// Between passes the quota resets, then the background task finishes.
 	reset := time.Now().Add(-time.Second)
-	r.s.convswitch().Lock()
 	state := limitFallbackState(t, r.s)
 	state.Batches[0].Fallback.ResetsAt = reset
 	state.Batches[0].Fallback.RestoreAt = reset.Add(time.Minute)
-	err := r.s.convswitch().Save(ctx, state)
+	err := r.d.PutSetting(ctx, convswitch.SwitchesKey, state)
 	limitRow(r, id, func(row *proto.Session) {
 		row.Background = nil
 		row.TurnErrorResetsAt = &reset
 	})
-	r.s.convswitch().Unlock()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +119,6 @@ func TestLimitFallbackExpiredReplayKeepsBegunOperation(t *testing.T) {
 	r.s.limitFallbackTurnSettled(ctx, "server", id)
 
 	// Simulate a restart after the operation began and before its updated batch was saved.
-	r.s.convswitch().Lock()
 	state := limitFallbackState(t, r.s)
 	batch := &state.Batches[0]
 	item := &batch.Items[0]
@@ -130,9 +127,8 @@ func TestLimitFallbackExpiredReplayKeepsBegunOperation(t *testing.T) {
 		item.Outcome = convswitch.Queued
 		batch.Fallback.ResetsAt = time.Now().Add(-time.Second)
 		batch.Fallback.RestoreAt = time.Now().Add(time.Minute)
-		err = r.s.convswitch().Save(ctx, state)
+		err = r.d.PutSetting(ctx, convswitch.SwitchesKey, state)
 	}
-	r.s.convswitch().Unlock()
 	if err != nil || op == nil {
 		t.Fatalf("expected a durable operation: %+v %v", op, err)
 	}

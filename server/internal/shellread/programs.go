@@ -256,9 +256,9 @@ var (
 		"--hidden": true, "--no-hidden": true, "--no-ignore": true, "--no-ignore-vcs": true,
 		"--no-ignore-parent": true, "--no-ignore-dot": true, "--no-ignore-global": true,
 		"--no-require-git": true, "--unrestricted": true, "--case-sensitive": true,
-		"--ignore-case": true, "--glob": true, "--fixed-strings": true, "--absolute-path": true,
+		"--ignore-case": true, "--glob": true, "--regex": true, "--fixed-strings": true, "--absolute-path": true,
 		"--list-details": true, "--follow": true, "--no-follow": true, "--full-path": true,
-		"--print0": true, "--quiet": true, "--prune": true, "--strip-cwd-prefix": true,
+		"--print0": true, "--quiet": true, "--prune": true,
 		"--one-file-system": true, "--show-errors": true,
 	}
 	fdLongValued = map[string]bool{
@@ -266,6 +266,7 @@ var (
 		"--extension": true, "--exclude": true, "--size": true, "--changed-within": true,
 		"--changed-after": true, "--changed-before": true, "--color": true, "--threads": true,
 		"--max-results": true, "--format": true, "--path-separator": true, "--ignore-file": true,
+		"--ignore-contain": true, "--max-buffer-time": true,
 		"--search-path": true, "--base-directory": true, "--and": true,
 	}
 )
@@ -281,6 +282,12 @@ func FdReads(args []string) bool {
 		}
 		if strings.HasPrefix(a, "--") {
 			flag, val, inline := strings.Cut(a, "=")
+			if flag == "--strip-cwd-prefix" {
+				if inline && val != "auto" && val != "always" && val != "never" {
+					return false
+				}
+				continue
+			}
 			if fdLongBool[flag] {
 				if inline {
 					return false
@@ -410,6 +417,15 @@ func dateReads(args []string) bool {
 		switch {
 		case strings.HasPrefix(a, "+"), a == "-u", a == "-R", a == "--utc", a == "--universal", a == "--rfc-email", a == "--rfc-2822",
 			strings.HasPrefix(a, "-I"), strings.HasPrefix(a, "--iso-8601"), strings.HasPrefix(a, "--rfc-3339="):
+		case a == "--date":
+			if i+1 >= len(args) || args[i+1] == "" {
+				return false
+			}
+			i++
+		case strings.HasPrefix(a, "--date="):
+			if strings.TrimPrefix(a, "--date=") == "" {
+				return false
+			}
 		case a == "--rfc-3339":
 			if i+1 >= len(args) {
 				return false

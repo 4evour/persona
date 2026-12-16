@@ -14,6 +14,8 @@ const AssistantID = "assistant"
 
 // Capabilities a manager names in manager.hello's capabilities (stable names: never renamed or reused).
 const (
+	// CapabilitySessionHandoff prepares a side conversation from its source on the owning manager.
+	CapabilitySessionHandoff = "session_handoff"
 	// CapabilityBusLanes: the manager can switch the bus to RPC lanes after the hub confirms it.
 	CapabilityBusLanes = "bus_lanes"
 	// CapabilityConfigOwn: the manager reads its own sections of the configuration from its manager.json (owner,
@@ -317,8 +319,8 @@ const (
 	EventUpdated             = "manager.updated" // Hello again: hub.json's assistant section or the machines changed
 	EventResync              = "manager.resync"  // {}: report the whole snapshot again
 
-	// EventStartEnded (StartEnded): how an app's start the node ran before answering went (POST /api/v1/sessions), and
-	// the session it made in Claude's desktop app, to name.
+	// EventStartEnded carries an app start reply, including a background
+	// acknowledgement when the manager advertises CapabilityAgentStartResults.
 	EventStartEnded = "session.start_ended"
 
 	// EventConversationSent (ConversationSent): how an app's message to one of the assistant's conversations went, as
@@ -394,6 +396,7 @@ type HTTPRequest struct {
 	Caller                  *devicewire.Caller                  `json:"caller,omitempty"`
 	ShareAuthority          *devicewire.ShareAuthority          `json:"share_authority,omitempty"`
 	AssistantShareAuthority *devicewire.AssistantShareAuthority `json:"assistant_share_authority,omitempty"`
+	SessionHandoff          *SessionHandoff                     `json:"session_handoff,omitempty"`
 	HandoffApprover         *HandoffApprover                    `json:"handoff_approver,omitempty"`
 	// ClarificationProof is the hub-issued opaque, one-time proof for this exact
 	// authenticated question. Older managers ignore it and keep unmarked delivery.
@@ -444,6 +447,9 @@ func (p HTTPRequest) WithContext(ctx context.Context) context.Context {
 	}
 	if p.HandoffApprover != nil {
 		ctx = WithHandoffApprover(ctx, *p.HandoffApprover)
+	}
+	if p.SessionHandoff != nil {
+		return WithSessionHandoff(ctx, p.SessionHandoff)
 	}
 	if p.Human {
 		ctx = WithHumanStart(ctx)
