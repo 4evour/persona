@@ -4434,8 +4434,9 @@ the work; the page says so, and the first meeting on a computer asks once, `pers
 
   While a join is asked, waits or is in its meeting, no other join now is asked from anywhere on the page: **Join now**
   is off on every row, and a pasted meeting without a time says why. That holds for a join the hub reports on any
-  meeting or booking (`join_state`: asked on another device, or a booking's), not only the one asked here. Booking ahead still works. A pasted meeting the
-  hub refuses leaves the card as it was.
+  meeting or booking (`join_state`: asked on another device, or a booking's), not only the one asked here; a meeting
+  going on then says **Persona is busy with another meeting** under its title, so a phone shows why without a hover.
+  Booking ahead still works. A pasted meeting the hub refuses leaves the card as it was.
 - **On a phone** the card's buttons and segments are about 44 px tall. `meetings_off` or `forbidden` takes the card
   away until the page loads again. On such a hub, **Sound** no longer offers the Feishu meeting below.
 - **Mock and screenshots.** Mock: `MOCK_MEETINGS=1` (`scripts/mock/meetings_mock.py`). `GET
