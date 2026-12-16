@@ -265,25 +265,27 @@ func (c clearFloor) ptr() *int {
 }
 
 type entry struct {
-	key            Key
-	history        string
-	rev            int64
-	clear          clearFloor
-	items          []proto.Item
-	coveredFrom    int
-	coveredTo      int
-	older          bool // there is transcript content before the cached window
-	atEnd          bool // coveredTo is the transcript's current end
-	imagesLazy     bool // items may carry image placeholders without the full bytes
-	folded         bool // items came from a node fold_work response
-	foldTurns      int  // the folded request's turn count (0 for a limit page)
-	foldLimit      int  // the folded request's normalized limit
-	rereadThrough  *int // end of the last capped page of a safe projected-tail reread
-	rereadFloor    int  // original watermark lower bound of the capped reread in progress
-	tailBranches   []proto.BranchSummary
-	committedToSeq *int
-	bytes          int
-	lastUsed       time.Time
+	key                   Key
+	history               string
+	rev                   int64
+	clear                 clearFloor
+	items                 []proto.Item
+	coveredFrom           int
+	coveredTo             int
+	older                 bool // there is transcript content before the cached window
+	atEnd                 bool // coveredTo is the transcript's current end
+	imagesLazy            bool // items may carry image placeholders without the full bytes
+	folded                bool // items came from a node fold_work response
+	foldTurns             int  // the folded request's turn count (0 for a limit page)
+	foldLimit             int  // the folded request's normalized limit
+	rereadThrough         *int // end of the last capped page of a safe projected-tail reread
+	rereadFloor           int  // original watermark lower bound of the capped reread in progress
+	projectionFrontier    int  // cache-owned seq through which projected items are replaced; valid when set
+	projectionFrontierSet bool // whether projectionFrontier tracks unreplaced projections
+	tailBranches          []proto.BranchSummary
+	committedToSeq        *int
+	bytes                 int
+	lastUsed              time.Time
 }
 
 // Cache is the hub's hot-tail session message cache. Its zero value is ready to use.
@@ -484,18 +486,21 @@ func trimLocked(e *entry) {
 	}
 }
 
-// insertLocked puts e into the cache, evicting least recently used conversations to stay within bounds.
+// insertLocked puts e into the cache (handling both new inserts and in-place updates of an
+// existing entry pointer), trimming e, updating total byte accounting, and evicting least
+// recently used conversations to stay within bounds.
 func (c *Cache) insertLocked(e *entry) {
 	if c.entries == nil {
 		c.entries = map[Key]*entry{}
+	}
+	if old, ok := c.entries[e.key]; ok {
+		c.total -= old.bytes
+		delete(c.entries, e.key)
 	}
 	trimLocked(e)
 	e.imagesLazy = !imagesComplete(e.items)
 	if e.bytes > MaxBytes {
 		return
-	}
-	if old, ok := c.entries[e.key]; ok {
-		c.total -= old.bytes
 	}
 	e.lastUsed = c.stampLocked()
 	c.entries[e.key] = e
@@ -630,6 +635,9 @@ func (c *Cache) storeLatestLocked(key Key, session Session, q Query, p Page, ite
 		tailBranches: cloneBranches(p.tailBranches), committedToSeq: cloneInt(p.committedToSeq),
 		imagesLazy: !imagesComplete(items),
 	}
+	if p.committedToSeq != nil {
+		next.projectionFrontier, next.projectionFrontierSet = *p.committedToSeq, true
+	}
 	if e := c.entries[key]; e != nil {
 		if e.history != next.history || e.rev != next.rev || !e.clear.same(next.clear) {
 			c.deleteLocked(key)
@@ -654,8 +662,7 @@ func (c *Cache) storeLatestLocked(key Key, session Session, q Query, p Page, ite
 			}
 			e.older = e.older || older
 			sortItems(e.items)
-			trimLocked(e)
-			c.replaceLocked(e)
+			c.insertLocked(e)
 			return
 		} else if e.coveredTo >= next.coveredFrom {
 			// Overlapping coverage: keep the older cached items the new page did not carry and extend.
@@ -677,33 +684,62 @@ func (c *Cache) storeLatestLocked(key Key, session Session, q Query, p Page, ite
 	c.insertLocked(next)
 }
 
-// startAfterReread decides whether a nonempty after_seq response safely rereads the projected tail from the
-// previous committed watermark (or continues such a capped reread). It returns the floor above which superseded
-// projected items must be dropped and the original reread base retained across capped pages. stop reports a
-// complete answer that ends below the cached tip, which cannot settle the watermark. An empty answer or a read
-// starting above the watermark changes nothing.
-func startAfterReread(e *entry, p Page, from, to int) (reread bool, floor, base int, stop bool) {
+func unreplacedFrontier(e *entry) int {
+	if e.projectionFrontierSet {
+		return e.projectionFrontier
+	}
+	if e.committedToSeq != nil {
+		return *e.committedToSeq
+	}
+	return 0
+}
+
+// startAfterReread decides whether a nonempty after_seq response can reread the projected tail from the
+// cache-owned unreplaced frontier (or continues an unfinished anchored reread). It returns the floor above which
+// superseded projected items must be dropped and the original reread base retained across capped pages. stop
+// reports a response that must leave the cached state unchanged: a complete answer ending below the cached tip,
+// a request that starts above the unreplaced frontier, or a non-reread response that raises the server watermark
+// above the cache frontier (raisedWatermark then carries the new metadata-only watermark).
+func startAfterReread(e *entry, p Page, from, to int) (reread bool, floor, base int, stop bool, raisedWatermark *int) {
 	if e.committedToSeq == nil {
-		return false, 0, 0, false
+		return false, 0, 0, false, nil
 	}
 	committed := *e.committedToSeq
-	continuation := e.rereadThrough != nil && *e.rereadThrough == from
-	tip := max(e.coveredTo, committed)
-	if (from <= committed || continuation) && !p.moreAfter && to < tip {
-		return false, 0, 0, true
+	frontier := unreplacedFrontier(e)
+	active := e.rereadThrough != nil
+	if active || frontier < committed {
+		if from > frontier {
+			return false, 0, 0, true, nil
+		}
+		if !p.moreAfter && to < max(e.coveredTo, committed) {
+			return false, 0, 0, true, nil
+		}
+		if len(p.items) == 0 {
+			return false, 0, 0, false, nil
+		}
+		if active {
+			base = e.rereadFloor
+		} else {
+			base = frontier
+		}
+		return true, max(base, from), base, false, nil
+	}
+	if from > committed {
+		if p.committedToSeq != nil && *p.committedToSeq > frontier && from > frontier {
+			// A non-reread page may report a newer server watermark, but the cache's unreplaced projection
+			// frontier stays where it was and its uncropped rows are not merged.
+			return false, 0, 0, true, p.committedToSeq
+		}
+		return false, 0, 0, false, nil
+	}
+	if !p.moreAfter && to < max(e.coveredTo, committed) {
+		return false, 0, 0, true, nil
 	}
 	if len(p.items) == 0 {
-		return false, 0, 0, false
+		return false, 0, 0, false, nil
 	}
-	switch {
-	case continuation:
-		base = e.rereadFloor
-	case from <= committed:
-		base = committed
-	default:
-		return false, 0, 0, false
-	}
-	return true, max(base, from), base, false
+	base = frontier
+	return true, max(base, from), base, false, nil
 }
 
 func dropProjectedTail(items []proto.Item, floor, through int) []proto.Item {
@@ -711,9 +747,15 @@ func dropProjectedTail(items []proto.Item, floor, through int) []proto.Item {
 }
 
 func finishAfterReread(e *entry, p Page, reread bool, to, oldCoveredTo, base int) {
+	frontier := unreplacedFrontier(e)
 	if reread {
+		if to > frontier {
+			frontier = to
+		}
+		e.projectionFrontier, e.projectionFrontierSet = frontier, true
 		if p.moreAfter {
-			e.rereadThrough = &to
+			value := frontier
+			e.rereadThrough = &value
 			e.rereadFloor = base
 		} else {
 			e.rereadThrough = nil
@@ -722,12 +764,16 @@ func finishAfterReread(e *entry, p Page, reread bool, to, oldCoveredTo, base int
 	}
 	if p.committedToSeq != nil {
 		e.committedToSeq = cloneInt(p.committedToSeq)
+		if !e.projectionFrontierSet {
+			e.projectionFrontier, e.projectionFrontierSet = *p.committedToSeq, true
+		}
 	} else if reread && !p.moreAfter && to >= oldCoveredTo && (e.committedToSeq == nil || to >= *e.committedToSeq) {
 		e.committedToSeq = nil
 	}
 	if e.committedToSeq == nil {
 		e.rereadThrough = nil
 		e.rereadFloor = 0
+		e.projectionFrontier, e.projectionFrontierSet = 0, false
 	}
 }
 
@@ -746,8 +792,14 @@ func (c *Cache) storeAfterLocked(key Key, session Session, q Query, p Page, item
 			c.deleteLocked(key)
 		} else if from >= e.coveredFrom && from <= e.coveredTo {
 			oldCoveredTo := e.coveredTo
-			reread, floor, base, stop := startAfterReread(e, p, from, to)
+			reread, floor, base, stop, raised := startAfterReread(e, p, from, to)
 			if stop {
+				if raised != nil {
+					e.committedToSeq = cloneInt(raised)
+					if p.tailBranches != nil {
+						e.tailBranches = cloneBranches(p.tailBranches)
+					}
+				}
 				return
 			}
 			if reread {
@@ -767,8 +819,7 @@ func (c *Cache) storeAfterLocked(key Key, session Session, q Query, p Page, item
 			}
 			finishAfterReread(e, p, reread, to, oldCoveredTo, base)
 			sortItems(e.items)
-			trimLocked(e)
-			c.replaceLocked(e)
+			c.insertLocked(e)
 			return
 		} else if from > e.coveredTo {
 			c.deleteLocked(key)
@@ -776,8 +827,14 @@ func (c *Cache) storeAfterLocked(key Key, session Session, q Query, p Page, item
 			// A capped reread page before the cached window still advances the continuation cursor so the page
 			// that later reaches the cached tail can prune superseded projections and settle the watermark.
 			oldCoveredTo := e.coveredTo
-			reread, _, base, stop := startAfterReread(e, p, from, to)
+			reread, _, base, stop, raised := startAfterReread(e, p, from, to)
 			if stop {
+				if raised != nil {
+					e.committedToSeq = cloneInt(raised)
+					if p.tailBranches != nil {
+						e.tailBranches = cloneBranches(p.tailBranches)
+					}
+				}
 				return
 			}
 			if reread {
@@ -787,8 +844,14 @@ func (c *Cache) storeAfterLocked(key Key, session Session, q Query, p Page, item
 		} else {
 			// The read starts before the cached window and reaches into it: absorb the newer tail.
 			oldCoveredTo := e.coveredTo
-			reread, floor, base, stop := startAfterReread(e, p, from, to)
+			reread, floor, base, stop, raised := startAfterReread(e, p, from, to)
 			if stop {
+				if raised != nil {
+					e.committedToSeq = cloneInt(raised)
+					if p.tailBranches != nil {
+						e.tailBranches = cloneBranches(p.tailBranches)
+					}
+				}
 				return
 			}
 			if reread {
@@ -806,30 +869,20 @@ func (c *Cache) storeAfterLocked(key Key, session Session, q Query, p Page, item
 			}
 			finishAfterReread(e, p, reread, to, oldCoveredTo, base)
 			sortItems(e.items)
-			trimLocked(e)
-			c.replaceLocked(e)
+			c.insertLocked(e)
 			return
 		}
 	}
-	c.insertLocked(&entry{
+	created := &entry{
 		key: key, history: p.span.history, rev: session.rev, clear: clear,
 		items: items, coveredFrom: from, coveredTo: to, older: older, atEnd: atEnd,
 		tailBranches: cloneBranches(p.tailBranches), committedToSeq: cloneInt(p.committedToSeq),
 		imagesLazy: !imagesComplete(items),
-	})
-}
-
-func (c *Cache) replaceLocked(e *entry) {
-	old, ok := c.entries[e.key]
-	if ok {
-		c.total -= old.bytes
-		e.bytes = sumItems(e.items) + 256
-		e.imagesLazy = !imagesComplete(e.items)
-		c.total += e.bytes
-		c.entries[e.key] = e
-		return
 	}
-	c.insertLocked(e)
+	if p.committedToSeq != nil {
+		created.projectionFrontier, created.projectionFrontierSet = *p.committedToSeq, true
+	}
+	c.insertLocked(created)
 }
 
 // ApplyPush writes a live session.items push frame through to the cache. A changed history or clear floor, a
@@ -903,8 +956,7 @@ func (c *Cache) ApplyPush(key Key, session Session, span Span, moreAfter bool, i
 	}
 	e.older = e.older || e.coveredFrom > 0
 	sortItems(e.items)
-	trimLocked(e)
-	c.replaceLocked(e)
+	c.insertLocked(e)
 }
 
 func sliceItems(items []proto.Item) []proto.Item {
@@ -961,10 +1013,15 @@ func filterBefore(items []proto.Item, before int) []proto.Item {
 
 func serveAfterLocked(e *entry, q Query) (Page, bool) {
 	n := q.afterSeq
-	if e.committedToSeq != nil && n <= *e.committedToSeq || e.rereadThrough != nil && n == *e.rereadThrough {
-		// A projected-tail reread or its capped continuation must reach the authoritative source so Store can
-		// prune superseded projected items and settle the watermark.
-		return Page{}, false
+	if e.committedToSeq != nil {
+		if n <= *e.committedToSeq {
+			return Page{}, false
+		}
+		if e.rereadThrough != nil || unreplacedFrontier(e) < *e.committedToSeq {
+			// An unfinished projected-tail reread or a server watermark above the cache frontier must reach
+			// the authoritative source so Store can prune superseded items and settle the watermark.
+			return Page{}, false
+		}
 	}
 	if !e.atEnd {
 		return Page{}, false
@@ -972,17 +1029,17 @@ func serveAfterLocked(e *entry, q Query) (Page, bool) {
 	if n < e.coveredFrom || n > e.coveredTo {
 		return Page{}, false
 	}
+	if e.folded {
+		for _, it := range e.items {
+			if it.Kind == proto.KindFold && (it.Seq > n || it.Fold != nil && it.Fold.ThroughSeq > n) {
+				return Page{}, false
+			}
+		}
+	}
 	all := make([]proto.Item, 0, len(e.items))
 	for _, it := range e.items {
 		if it.Seq > n {
 			all = append(all, it)
-		}
-	}
-	if e.folded {
-		for _, it := range all {
-			if it.Kind == proto.KindFold && it.Fold != nil && it.Fold.ThroughSeq > n {
-				return Page{}, false
-			}
 		}
 	}
 	moreAfter := false
