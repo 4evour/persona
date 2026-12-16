@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/node/larkgateport"
 	"github.com/nwverse/persona/server/internal/node/readonlyguard"
+	"github.com/nwverse/persona/server/internal/node/turnresume"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -149,6 +150,9 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, attach
 		n.notifyHookEvent(ctx, req, in, stopSig)
 	}
 	if in.HookEventName == "PreToolUse" {
+		if reason, deny := turnresume.PreToolDeny(n, sid); deny {
+			return preToolDecision("deny", reason), nil
+		}
 		if name, ok := compat.PersonaMCPTool(in.ToolName); ok {
 			session := n.canonicalAssistantSession(sid)
 			if !n.localToolVisibleThrough(ctx, session, name, toolfold.SOTAAuthority(name)) {
@@ -398,6 +402,8 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, attach
 		foldMeta := compat.IsFoldMetaTool(in.ToolName)
 		foldInner, foldArgs, foldOK := compat.FoldInnerCall(in.ToolName, toolInput)
 		ix.Kind, ix.Summary = proto.IxPermission, toolSummary(in.ToolName, toolInput)
+		ix.LoopPathsVerified = !foldMeta && ix.Cwd == in.Cwd && readonlyguard.LoopPaths(in.ToolName, toolInput, in.Cwd)
+		ix.WorkspaceWriteVerified = !foldMeta && ix.Cwd == in.Cwd && readonlyguard.WorkspaceWrite(in.PermissionMode, in.ToolName, toolInput, in.Cwd)
 		if foldOK {
 			ix.ToolName = compat.FoldCanonicalName(in.ToolName, toolInput)
 			ix.ToolInput = foldArgs

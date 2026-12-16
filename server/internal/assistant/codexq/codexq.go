@@ -38,9 +38,16 @@ func ParseSyncPayload(params json.RawMessage) (proto.CodexInteractions, bool) {
 
 // StripNodeOwnedFields clears manager-owned display/policy fields on a node-reported Codex card.
 func StripNodeOwnedFields(ix proto.Interaction) proto.Interaction {
+	ix.AnswerState = proto.AnswerDelivery{}
+	ix.LintReport, ix.DraftSHA256 = nil, ""
+	return StripCardFields(ix)
+}
+
+// StripCardFields discards policy and display metadata before a card is routed.
+func StripCardFields(ix proto.Interaction) proto.Interaction {
+	ix.LoopPathsVerified, ix.WorkspaceWriteVerified = false, false
 	ix.MirrorOf, ix.MirrorMain = "", false
 	ix.TodoID = ""
-	ix.AnswerState = proto.AnswerDelivery{}
 	ix.Delegating, ix.Delegate, ix.PushLevel = false, nil, ""
 	ix.ApprovalBatchID, ix.ApprovalItemID = "", ""
 	ix.OwnerProposal, ix.NoExpiry = false, false
@@ -50,10 +57,9 @@ func StripNodeOwnedFields(ix proto.Interaction) proto.Interaction {
 	if ix.Kind != proto.IxPermission {
 		ix.GatedCommand, ix.MessagePreview = nil, nil
 	}
-	ix.DecisionClass, ix.ContextView, ix.ReadOnlyCommand = "", nil, false
+	ix.DecisionClass, ix.ContextView, ix.ReadOnlyCommand, ix.OwnerOnly = "", nil, false, false
 	ix = ix.WithoutQuestionBodies()
 	ix.SenderOptions, ix.DefaultSender = nil, ""
-	ix.LintReport, ix.DraftSHA256 = nil, ""
 	return ix
 }
 
