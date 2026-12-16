@@ -119,6 +119,107 @@ checked:
 	}
 }
 
+// joinedAgain reports whether the bot asked to join meeting no more than asked times within a second.
+func joinedAgain(world *joinE2EWorld, no string, asked int) bool {
+	deadline := time.NewTimer(time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-deadline.C:
+			return false
+		case <-tick.C:
+			if len(world.meetings.joinsOf(no)) > asked {
+				return true
+			}
+		}
+	}
+}
+
+// Joining turned off and on again while Feishu is still being asked about a pick: the pick keeps nothing, and the
+// meeting starting later is not joined.
+func TestJoiningTurnedOffWhileAPickIsAskedKeepsNothing(t *testing.T) {
+	world := newJoinE2EWorld(t)
+	hub := newJoinE2EHub(t, world.database, world.dir, world.api, world.layer, true)
+	tuner, _ := hub.w.h.larkMeeting().(interface{ SetJoinRetry(time.Duration) })
+	tuner.SetJoinRetry(400 * time.Millisecond)
+	gate, asked := make(chan struct{}), make(chan struct{})
+	world.meetings.mu.Lock()
+	world.meetings.gate, world.meetings.asked = gate, asked
+	world.meetings.mu.Unlock()
+	answered := make(chan map[string]any, 1)
+	go func() {
+		_, out := hub.do(t, "POST", "/api/v1/meetings/lark/join", `{"meeting_no":"123 456 789"}`)
+		answered <- out
+	}()
+	<-asked // Feishu is being asked
+	if code, out := hub.w.do(t, "PUT", "/api/v1/bots/feishu", `{"features":{"meetings":false}}`); code != http.StatusOK {
+		t.Fatalf("joining off: %d %v", code, out)
+	}
+	if code, out := hub.w.do(t, "PUT", "/api/v1/bots/feishu", `{"features":{"meetings":true}}`); code != http.StatusOK {
+		t.Fatalf("joining on: %d %v", code, out)
+	}
+	close(gate) // the meeting has not started
+	out := <-answered
+	world.meetings.start("123456789")
+	zombie := joinedAgain(world, "123456789", 1)
+	if kept := keptJoinsRaw(t, world.database); out["state"] == "waiting" || len(kept) != 0 || zombie {
+		t.Fatalf("a pick asked while joining was turned off outlived it: answer=%v kept=%v, joined later: %v", out, kept, zombie)
+	}
+}
+
+// Joining turned off and on again after a start that could not read the bot's settings, before the waits kept were
+// restored: none of them is restored, and the meeting starting later is not joined.
+func TestJoiningTurnedOffBeforeTheRestoreRevivesNothing(t *testing.T) {
+	world := newJoinE2EWorld(t)
+	first := newJoinE2EHub(t, world.database, world.dir, world.api, world.layer, true)
+	code, out := first.do(t, "POST", "/api/v1/meetings/lark/join", `{"meeting_no":"123 456 789"}`)
+	if code != http.StatusOK || out["state"] != "waiting" {
+		t.Fatalf("join: %d %v", code, out)
+	}
+	first.stop()
+	asked := len(world.meetings.joinsOf("123456789"))
+
+	h := newTestManager(t)
+	h.cfg.dir, h.opts.Dir = world.dir, world.dir
+	h.secret = secretkey.NewWithFallback(filepath.Join(world.dir, "secret.key"))
+	store := &unreadBotSettings{DB: world.database}
+	store.fail.Store(true)
+	h.store = store
+	h.opts.RecordingCapture = world.layer.Capture
+	withAssistant(h)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	h.startBots(ctx)
+	h.larkMeetingStart(ctx)
+	tuner, _ := h.larkMeeting().(interface{ SetJoinRetry(time.Duration) })
+	tuner.SetJoinRetry(400 * time.Millisecond)
+	mux := http.NewServeMux()
+	h.botRoutes(mux)
+	w := &botWorld{h: h, mux: mux}
+
+	store.fail.Store(false)
+	h.bots.mu.Lock()
+	h.bots.loadAfter = time.Time{}
+	h.bots.mu.Unlock()
+	if code, out := w.do(t, "PUT", "/api/v1/bots/feishu", `{"features":{"meetings":false}}`); code != http.StatusOK {
+		t.Fatalf("joining off: %d %v", code, out)
+	}
+	if code, out := w.do(t, "PUT", "/api/v1/bots/feishu", `{"features":{"meetings":true}}`); code != http.StatusOK {
+		t.Fatalf("joining on: %d %v", code, out)
+	}
+	p := h.larkMeeting().MeetingProvider()
+	eventually(t, 10*time.Second, "the restore once the settings could be read", func() bool {
+		return p.Binding().State == meetingwire.BindingReady
+	})
+	world.meetings.start("123456789")
+	zombie := joinedAgain(world, "123456789", asked)
+	if kept := keptJoinsRaw(t, world.database); len(kept) != 0 || zombie {
+		t.Fatalf("a wait revoked before the restore came back: kept=%v, joined: %v", kept, zombie)
+	}
+}
+
 // unreadBotSettings is the manager's store with the bot's settings unreadable while fail is set.
 type unreadBotSettings struct {
 	*db.DB

@@ -984,6 +984,229 @@ func TestAWaitSlowToLetGoStillJoinsItsMovedMeeting(t *testing.T) {
 	}
 }
 
+// A wait at a provider switched off is asked to stop, and its stop is kept until the provider says it let go: turned on
+// again, the wait is stopped then, never left waiting with nothing of it kept.
+func TestAStopAtAProviderSwitchedOffIsKeptUntilTheWaitLetsGo(t *testing.T) {
+	r := newRig(t)
+	start := base.Add(time.Hour)
+	r.p.set(func(p *fakeProvider) { p.joinState = meetingwire.MeetingJoinStateWaiting })
+	r.book(t, meetingwire.MeetingBookingRequest{Input: "111111111", Start: start})
+	r.at(start.Add(-5 * time.Minute))
+	join := r.p.joined()[0].JoinID
+	r.p.set(func(p *fakeProvider) { p.state, p.slowStops = meetingwire.BindingOff, 1 })
+	r.at(start.Add(-4 * time.Minute)) // revoked: asked to stop once, and it has not let go yet
+	r.p.set(func(p *fakeProvider) { p.state = meetingwire.BindingReady })
+	r.at(start.Add(10 * time.Minute))
+	r.p.mu.Lock()
+	held := r.p.holds[join]
+	r.p.mu.Unlock()
+	if held != meetingwire.HoldNone {
+		t.Fatalf("the wait still holds after joining was turned on again (stopped %v): %s", r.p.stops(), held)
+	}
+}
+
+// Every meeting queued behind one that overruns is told when it is missed, not only the first of them.
+func TestEveryMeetingQueuedBehindAnOverrunIsTold(t *testing.T) {
+	r := newRig(t)
+	a := base.Add(time.Hour) // 09:00 – 10:00, overruns to 10:25
+	r.setCalendar(occ("a", "", "A", a, time.Hour, "111111111"), occ("b", "", "B", a.Add(time.Hour), 30*time.Minute, "222222222"),
+		occ("c", "", "C", a.Add(65*time.Minute), 15*time.Minute, "333333333"))
+	for _, id := range []meetingwire.MeetingEventID{"a", "b", "c"} {
+		r.book(t, meetingwire.MeetingBookingRequest{Provider: "fake", EventID: id})
+	}
+	r.at(a.Add(-4 * time.Minute))
+	first := r.p.joined()[0].JoinID
+	r.at(a.Add(56 * time.Minute)) // b's turn: it waits behind a
+	r.at(a.Add(62 * time.Minute)) // c's turn: it waits too
+	r.p.set(func(p *fakeProvider) { p.holds[first] = meetingwire.HoldNone })
+	r.at(a.Add(86 * time.Minute)) // a let go at 10:25: b is joined late; c ended at 10:20
+	want := i18n.T(i18n.En, "hub-meetings.booking_skipped_busy", i18n.Args{"meeting": "“C”", "other": "“A”"})
+	if n := r.p.notices(); len(n) != 1 || n[0] != want {
+		t.Fatalf("notices = %q, want %q", n, want)
+	}
+	if j := r.p.joined(); len(j) != 2 || j[1].Event != "b" {
+		t.Fatalf("joins = %+v, want b joined late", j)
+	}
+}
+
+// A meeting whose turn came while the hold's provider could not tell where it was (after a restart) is told when it
+// was missed, once that provider can tell again.
+func TestAMeetingMissedWhileTheHoldCouldNotBeToldIsTold(t *testing.T) {
+	r := newRig(t)
+	other := newFakeProvider()
+	other.id = "other"
+	r.host.mu.Lock()
+	r.host.providers = append(r.host.providers, other)
+	r.host.mu.Unlock()
+	a := base.Add(time.Hour) // 09:00 – 10:00 at fake, overrunning
+	r.setCalendar(occ("a", "", "A", a, time.Hour, "111111111"))
+	r.book(t, meetingwire.MeetingBookingRequest{Provider: "fake", EventID: "a"})
+	r.book(t, meetingwire.MeetingBookingRequest{Provider: "other", Input: "222222222", Start: a.Add(time.Hour)}) // 10:00
+	r.at(a.Add(-4 * time.Minute))
+	first := r.p.joined()[0].JoinID
+	r.p.set(func(p *fakeProvider) { p.state = meetingwire.BindingUnknown })
+	r.svc = r.restart()
+	r.at(a.Add(56 * time.Minute)) // other's turn, while fake cannot tell
+	r.at(a.Add(2*time.Hour + 5*time.Minute))
+	r.p.set(func(p *fakeProvider) { p.state, p.holds[first] = meetingwire.BindingReady, meetingwire.HoldNone })
+	r.at(a.Add(2*time.Hour + 10*time.Minute))
+	if n := other.notices(); len(n) != 1 || !strings.Contains(n[0], "“A”") {
+		t.Fatalf("the meeting missed behind a hold that could not be told was not told: %q", n)
+	}
+	if len(other.joined()) != 0 {
+		t.Fatalf("joined after it ended: %+v", other.joined())
+	}
+}
+
+// A wait that never lets go keeps the hold; a meeting missed behind it meanwhile is told once it does, and the
+// stopped meeting itself is never told as missed behind its own wait.
+func TestAMeetingMissedBehindAWaitThatWouldNotStopIsTold(t *testing.T) {
+	r := newRig(t)
+	x := base.Add(time.Hour) // 09:00 – 10:00
+	r.p.set(func(p *fakeProvider) { p.joinState = meetingwire.MeetingJoinStateWaiting })
+	r.setCalendar(occ("x", "", "Stuck", x, time.Hour, "111111111"), occ("y", "", "Y", x.Add(time.Hour), 30*time.Minute, "222222222"))
+	r.book(t, meetingwire.MeetingBookingRequest{Provider: "fake", EventID: "x"})
+	r.book(t, meetingwire.MeetingBookingRequest{Provider: "fake", EventID: "y"})
+	r.at(x.Add(-5 * time.Minute))
+	r.p.set(func(p *fakeProvider) {
+		p.calendar[0] = occ("x", "", "Stuck", x, time.Hour, "999999999")
+		p.slowStops = 1 << 20
+	})
+	for _, m := range []time.Duration{-4, 12, 30, 56, 62, 75, 91} {
+		r.at(x.Add(m * time.Minute))
+	}
+	r.p.set(func(p *fakeProvider) { p.slowStops = 0 })
+	r.at(x.Add(92 * time.Minute))
+	r.at(x.Add(93 * time.Minute))
+	want := i18n.T(i18n.En, "hub-meetings.booking_skipped_busy", i18n.Args{"meeting": "“Y”", "other": "“Stuck”"})
+	if n := r.p.notices(); len(n) != 1 || n[0] != want {
+		t.Fatalf("notices = %q, want only %q", n, want)
+	}
+}
+
+// A series occurrence whose turn came behind another meeting, and that the calendar says ended when it is asked
+// about again, is told as missed.
+func TestASeriesOccurrenceThatEndedBehindAnotherMeetingIsTold(t *testing.T) {
+	r := newRig(t)
+	a := base.Add(time.Hour) // 09:00 – 10:00, overrunning
+	s1 := a.Add(time.Hour)   // 10:00 – 11:00, shortened to 10:00 – 10:03
+	r.setCalendar(occ("a", "", "A", a, time.Hour, "111111111"), occ("s1", "s", "Standup", s1, time.Hour, "222222222"),
+		occ("s2", "s", "Standup", s1.Add(24*time.Hour), time.Hour, "222222222"))
+	r.book(t, meetingwire.MeetingBookingRequest{Provider: "fake", EventID: "a"})
+	r.book(t, series(meetingwire.MeetingBookingRequest{Provider: "fake", EventID: "s1"}))
+	r.at(a.Add(-4 * time.Minute))
+	r.at(a.Add(50 * time.Minute))
+	r.at(a.Add(56 * time.Minute)) // s1's turn: it waits behind a
+	r.p.set(func(p *fakeProvider) { p.calendar[1].End = s1.Add(3 * time.Minute) })
+	r.at(a.Add(64 * time.Minute)) // asked again before its hand-over: it is over
+	want := i18n.T(i18n.En, "hub-meetings.booking_skipped_busy", i18n.Args{"meeting": "“Standup”", "other": "“A”"})
+	if n := r.p.notices(); len(n) != 1 || n[0] != want {
+		t.Fatalf("notices = %q, want %q", n, want)
+	}
+}
+
+// A series' renumbered occurrence stays its next while its old wait is being stopped, even when the calendar is read
+// meanwhile, and is joined with its new number once the wait let go.
+func TestAStoppingWaitKeepsItsSeriesOccurrenceNext(t *testing.T) {
+	r := newRig(t)
+	s1 := base.Add(time.Hour)
+	r.p.set(func(p *fakeProvider) { p.joinState = meetingwire.MeetingJoinStateWaiting })
+	r.setCalendar(occ("s1", "s", "Standup", s1, time.Hour, "111111111"), occ("s2", "s", "Standup", s1.Add(24*time.Hour), time.Hour, "999999999"))
+	r.book(t, series(meetingwire.MeetingBookingRequest{Provider: "fake", EventID: "s1"}))
+	r.at(s1.Add(-5 * time.Minute))
+	r.p.set(func(p *fakeProvider) {
+		p.calendar[0] = occ("s1", "s", "Standup", s1, time.Hour, "222222222")
+		p.slowStops = 1 << 20
+	})
+	r.at(s1.Add(10 * time.Minute)) // the calendar read says it was renumbered: its wait is stopping
+	r.at(s1.Add(25 * time.Minute)) // the calendar is read again while it is still stopping
+	r.p.set(func(p *fakeProvider) { p.slowStops = 0 })
+	r.at(s1.Add(26 * time.Minute))
+	r.at(s1.Add(27 * time.Minute))
+	if j := r.p.joined(); len(j) != 2 || j[1].Event != "s1" || j[1].Meeting != "222222222" {
+		t.Fatalf("joins = %+v, want s1 again with its new number", j)
+	}
+}
+
+// An old wait that gets into its meeting while it is being stopped stays in it: nothing is told as an overlap with
+// itself, and the booking is kept.
+func TestAStoppingWaitThatGotInIsNotAnOverlapWithItself(t *testing.T) {
+	r := newRig(t)
+	start := base.Add(time.Hour)
+	r.p.set(func(p *fakeProvider) { p.joinState = meetingwire.MeetingJoinStateWaiting })
+	r.setCalendar(occ("x", "", "Standup", start, time.Hour, "111111111"))
+	r.book(t, meetingwire.MeetingBookingRequest{Provider: "fake", EventID: "x"})
+	r.at(start.Add(-16 * time.Minute))
+	r.at(start.Add(-5 * time.Minute))
+	join := r.p.joined()[0].JoinID
+	r.p.set(func(p *fakeProvider) {
+		p.calendar[0] = occ("x", "", "Standup", start, time.Hour, "222222222")
+		p.slowStops = 1 << 20
+	})
+	r.at(start.Add(-time.Minute)) // the calendar read says it was renumbered: its wait is stopping
+	r.p.set(func(p *fakeProvider) { p.holds[join] = meetingwire.HoldInMeeting })
+	r.at(start.Add(time.Minute))
+	if n := r.p.notices(); len(n) != 0 {
+		t.Fatalf("told an overlap with itself: %q", n)
+	}
+	if list := r.bookings(t); len(list) != 1 || list[0].Next == nil || list[0].Next.JoinState != meetingwire.MeetingJoinStateJoined {
+		t.Fatalf("bookings = %+v, want the booking kept, in its meeting", list)
+	}
+	if j := r.p.joined(); len(j) != 1 {
+		t.Fatalf("joins = %+v, want none asked again", j)
+	}
+}
+
+// A booked meeting that cannot be joined is told: its number is not one the provider can join, or the provider never
+// answered before it ended.
+func TestABookedMeetingThatCouldNotBeJoinedIsTold(t *testing.T) {
+	t.Run("not joinable", func(t *testing.T) {
+		r := newRig(t)
+		r.p.set(func(p *fakeProvider) { p.joinErr = meetingwire.ErrBadInput })
+		r.setCalendar(occ("x", "", "A", base.Add(time.Hour), time.Hour, "111111111"))
+		r.book(t, meetingwire.MeetingBookingRequest{Provider: "fake", EventID: "x"})
+		r.at(base.Add(56 * time.Minute))
+		want := i18n.T(i18n.En, "hub-meetings.booking_not_joinable", i18n.Args{"meeting": "“A”"})
+		if n := r.p.notices(); len(n) != 1 || n[0] != want {
+			t.Fatalf("notices = %q, want %q", n, want)
+		}
+	})
+	t.Run("no answer", func(t *testing.T) {
+		r := newRig(t)
+		r.p.set(func(p *fakeProvider) { p.joinErr = errors.New("connection reset") })
+		r.setCalendar(occ("x", "", "A", base.Add(time.Hour), time.Hour, "111111111"))
+		r.book(t, meetingwire.MeetingBookingRequest{Provider: "fake", EventID: "x"})
+		for m := 56; m <= 125; m += 3 {
+			r.at(base.Add(time.Duration(m) * time.Minute))
+		}
+		want := i18n.T(i18n.En, "hub-meetings.booking_no_answer", i18n.Args{"meeting": "“A”"})
+		if n := r.p.notices(); len(n) != 1 || n[0] != want {
+			t.Fatalf("notices = %q, want %q", n, want)
+		}
+		if list := r.bookings(t); len(list) != 0 {
+			t.Fatalf("bookings = %+v", list)
+		}
+	})
+}
+
+// A hold at a provider switched off does not keep another provider's join now out.
+func TestAHoldAtAProviderSwitchedOffDoesNotBlockJoinNow(t *testing.T) {
+	r := newRig(t)
+	other := newFakeProvider()
+	other.id = "other"
+	r.host.mu.Lock()
+	r.host.providers = append(r.host.providers, other)
+	r.host.mu.Unlock()
+	r.p.set(func(p *fakeProvider) { p.joinState = meetingwire.MeetingJoinStateWaiting })
+	r.book(t, meetingwire.MeetingBookingRequest{Provider: "fake", Input: "111111111", Start: base.Add(time.Hour)})
+	r.at(base.Add(56 * time.Minute))
+	r.p.set(func(p *fakeProvider) { p.state = meetingwire.BindingOff })
+	j, err := r.svc.Join(t.Context(), meetingwire.MeetingJoinRequest{Provider: "other", Input: "222222222"})
+	if err != nil || j.State != meetingwire.MeetingJoinStateJoined {
+		t.Fatalf("join now at another provider: %+v, %v", j, err)
+	}
+}
+
 func TestAHandOverAskedAgainNeverJoinsWithoutItsUnreadablePasscode(t *testing.T) {
 	r := newRig(t)
 	start := base.Add(time.Hour)

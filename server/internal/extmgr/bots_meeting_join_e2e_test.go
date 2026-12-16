@@ -106,6 +106,8 @@ type joinE2EMeetings struct {
 	joins     []map[string]any
 	messages  int
 	meetingID string
+	// gate, when set, holds the next join until it is closed; asked is closed once that join arrived.
+	gate, asked chan struct{}
 }
 
 func (m *joinE2EMeetings) handle(w http.ResponseWriter, r *http.Request, body []byte) bool {
@@ -119,6 +121,14 @@ func (m *joinE2EMeetings) handle(w http.ResponseWriter, r *http.Request, body []
 		no, _ := ident["meeting_no"].(string)
 		m.mu.Lock()
 		m.joins = append(m.joins, in)
+		gate, asked := m.gate, m.asked
+		m.gate, m.asked = nil, nil
+		m.mu.Unlock()
+		if gate != nil {
+			close(asked)
+			<-gate
+		}
+		m.mu.Lock()
 		started := m.started[no]
 		m.mu.Unlock()
 		if !started {
