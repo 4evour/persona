@@ -54,14 +54,11 @@ func TestInboxHandlingVisibilitySnapshot(t *testing.T) {
 
 func TestInboxHandlingVisibilityListsAndLookup(t *testing.T) {
 	ctx := context.Background()
-	f := newFakeHub()
-	f.hello.Assistant.MachineID = "box"
-	f.hello.Assistant.Machines = []string{"box"}
+	f, d := newFakeHub(), newFleetDevs()
+	f.hello.Assistant.MachineID, f.hello.Assistant.Machines = "box", []string{"box"}
 	f.devices = []Device{{ID: "box", Home: "/home/u"}}
-	d := newFleetDevs()
 	d.add("box", "Computer")
-	st := newFleetMem()
-	s := New(Options{Hub: f, Devices: d, Store: func() Store { return st }})
+	s := New(Options{Hub: f, Devices: d, Store: func() Store { return newFleetMem() }})
 	setSettings(t, s, func(v *Settings) { v.MachineID, v.Main = "box", "main" })
 	d.setSessions("box", []proto.Session{
 		{SessionID: "main", Cwd: "/home/u/.persona/assistant", Status: proto.StatusDone},
@@ -69,10 +66,8 @@ func TestInboxHandlingVisibilityListsAndLookup(t *testing.T) {
 		{SessionID: "user", Cwd: "/home/u/.persona/assistant", Status: proto.StatusDone},
 	})
 	s.originSet(ctx, "box", "inbox", OriginInbox, "example:item", "")
-	for _, list := range [][]proto.Session{
-		s.view(ctx, false).Conversations,
-		func() []proto.Session { list, _ := s.conversations(ctx, false, ""); return list }(),
-	} {
+	convs, _ := s.conversations(ctx, false, "")
+	for _, list := range [][]proto.Session{s.view(ctx, false).Conversations, convs} {
 		if len(list) != 2 {
 			t.Fatalf("default list: %+v", list)
 		}
@@ -85,8 +80,7 @@ func TestInboxHandlingVisibilityListsAndLookup(t *testing.T) {
 	if got := s.view(ctx, true).Conversations; len(got) != 3 {
 		t.Fatalf("archived history lost the handling chat: %+v", got)
 	}
-	c, err := s.assistantConversation(ctx, "inbox")
-	if err != nil || !c.Archived || c.OriginRef != "example:item" {
+	if c, err := s.assistantConversation(ctx, "inbox"); err != nil || !c.Archived || c.OriginRef != "example:item" {
 		t.Fatalf("the Inbox link cannot resolve its processing chat: %+v, %v", c, err)
 	}
 }
@@ -130,12 +124,6 @@ func TestInboxHandlingVisibilityKeepsInstructions(t *testing.T) {
 
 func visibilityTestConfig() *assistantwire.InboxVisibilityConfig {
 	return &assistantwire.InboxVisibilityConfig{Sources: []string{"lark"}, Chats: []string{"synthetic-private"}}
-}
-
-func seedInboxCfgCache(h *inboxHub, cfg assistantwire.InboxConfig) {
-	h.Service.inbox.cfgMu.Lock()
-	h.Service.inbox.cfg, h.Service.inbox.cfgAt = cfg, time.Now()
-	h.Service.inbox.cfgMu.Unlock()
 }
 
 func setInboxConfigQueue(h *inboxHub, cfgs ...assistantwire.InboxConfig) {
@@ -228,7 +216,7 @@ func setPrivateVisibility(h *inboxHub) {
 
 func setPrivateStale(h *inboxHub) {
 	setPrivateVisibility(h)
-	seedInboxCfgCache(h, assistantwire.InboxConfig{})
+	h.cacheConfig(assistantwire.InboxConfig{})
 }
 
 func handledPrivateLarkHub(t *testing.T, reply string) (*inboxHub, *extensionLark, *InboxItem) {
@@ -328,7 +316,7 @@ func TestInboxVisibilityRecheckAfterReservationSave(t *testing.T) {
 
 func TestInboxVisibilityFinalSendUsesFreshConfig(t *testing.T) {
 	h, lark, it := handledPrivateLarkHub(t, "Synthetic reply before the final visibility gate")
-	seedInboxCfgCache(h, assistantwire.InboxConfig{})
+	h.cacheConfig(assistantwire.InboxConfig{})
 	setInboxConfigQueue(h, assistantwire.InboxConfig{}, assistantwire.InboxConfig{}, assistantwire.InboxConfig{}, assistantwire.InboxConfig{}, assistantwire.InboxConfig{Visibility: visibilityTestConfig()})
 	assertConfirmBlockedNoSend(t, h, lark, it, "reply bypassed the final fresh visibility gate")
 }
@@ -369,7 +357,7 @@ func TestInboxVisibilityAgentUsesFreshConfig(t *testing.T) {
 		t.Run(map[bool]string{true: "handed off", false: "normal"}[handed], func(t *testing.T) {
 			h := agentHub(t)
 			h.setConfig(func(c *assistantwire.InboxConfig) { c.Agent.Enabled, c.Visibility = true, visibilityTestConfig() })
-			seedInboxCfgCache(h, assistantwire.InboxConfig{})
+			h.cacheConfig(assistantwire.InboxConfig{})
 			it := disabledTwinItem(h, "visibility-agent", HandlingDone, AgentSkipped, "parent-session")
 			it.Source, it.Lark = "lark", &InboxLark{FeedID: "synthetic-private", IsGroup: true}
 			g := &InboxSuggestion{Version: 1, Kind: SuggestAgent, Text: "Inspect the synthetic private request", At: time.Now(), MachineID: "server"}
@@ -422,7 +410,7 @@ func TestInboxVisibilityToolVetoBeforeConnectorCall(t *testing.T) {
 		t.Fatalf("unlisted work DM did not retain its read path: %+v, calls=%v", res, ext.calls)
 	}
 	// A valid display cache saying "disabled" is not authorization to bypass a newly enabled boundary.
-	seedInboxCfgCache(h, assistantwire.InboxConfig{})
+	h.cacheConfig(assistantwire.InboxConfig{})
 	if res := callVisibilityTool(t, h, "lark_messages", `{"chat_id":"synthetic-private"}`); !res.IsError || len(ext.calls) != 1 {
 		t.Fatalf("tool veto used the stale display cache instead of fresh visibility: %+v, calls=%v", res, ext.calls)
 	}
@@ -613,14 +601,10 @@ func TestInboxVisibilityFolderExamplesVetoBeforeModel(t *testing.T) {
 	newExample("lark:synthetic-allowed:folder-example", "synthetic-allowed", "ORDINARY-EXAMPLE", "Ordinary Sender", false)
 	target := putLarkVisibilityItem(h, "lark:synthetic-allowed:folder-target", "synthetic-allowed", time.Now())
 	target.Title = "ORDINARY-TARGET"
-	if err := h.Service.fileBatch(t.Context(), []*InboxItem{target}); err != nil {
-		t.Fatal(err)
+	if err := h.Service.fileBatch(t.Context(), []*InboxItem{target}); err != nil || len(calls()) != 1 {
+		t.Fatalf("folder classification: err=%v calls=%d", err, len(calls()))
 	}
-	got := calls()
-	if len(got) != 1 {
-		t.Fatalf("allowed folder classification made %d model calls, want one", len(got))
-	}
-	prompt := got[0].System + "\n" + got[0].User
+	prompt := calls()[0].System + "\n" + calls()[0].User
 	for _, secret := range []string{"SECRET-CURRENT-TITLE", "SECRET-CURRENT-SENDER", "SECRET-PERSISTENT-TITLE", "SECRET-PERSISTENT-SENDER"} {
 		if strings.Contains(prompt, secret) {
 			t.Errorf("excluded manual example reached the folder model: %s", secret)
@@ -639,29 +623,20 @@ func TestInboxVisibilityRejectedHandoffVetoBeforeModel(t *testing.T) {
 			t.Fatal(err)
 		}
 		synctest.Wait() // its needs-you count reads the item in the background
-		it.Source = "lark"
-		it.Lark.FeedID = "synthetic-private"
-		it.Title = "SECRET-HANDOFF-TITLE"
+		it.Source, it.Lark.FeedID, it.Title = "lark", "synthetic-private", "SECRET-HANDOFF-TITLE"
 		cfg := assistantwire.InboxConfig{Visibility: visibilityTestConfig()}
-		h.in.mu.Lock()
-		h.in.cfg = cfg
-		h.in.mu.Unlock()
-		// The action itself may use this valid display cache; tellHandoff must still make its own fresh authorization read.
-		seedInboxCfgCache(h, cfg)
 		fresh := make(chan struct{})
 		var once sync.Once
 		h.in.mu.Lock()
-		h.in.configHook = func() { once.Do(func() { close(fresh) }) }
+		h.in.cfg, h.in.configHook = cfg, func() { once.Do(func() { close(fresh) }) }
 		h.in.mu.Unlock()
+		h.cacheConfig(cfg) // valid display cache; tellHandoff must still make its own fresh authorization read
 		if _, err := h.Service.actOnSuggestion(t.Context(), it.ID, suggestionReq{Version: 1, Action: suggestReject}, true); err != nil {
 			t.Fatal(err)
 		}
-
 		recvWithin(t, fresh, 3*time.Second, "the rejected handoff notice never re-read fresh visibility")
-		// Let a broken implementation finish an asynchronous send after the configuration hook before the negative assertion.
 		synctest.Wait()
-		notes := strings.Join(notesOf(h.f, "m1"), "\n")
-		if strings.Contains(notes, "SECRET-HANDOFF-SUGGESTION") || strings.Contains(notes, "SECRET-HANDOFF-TITLE") {
+		if notes := strings.Join(notesOf(h.f, "m1"), "\n"); strings.Contains(notes, "SECRET-HANDOFF-SUGGESTION") || strings.Contains(notes, "SECRET-HANDOFF-TITLE") {
 			t.Fatalf("fresh visibility did not stop the rejected handoff notice: %s", notes)
 		}
 	})
@@ -682,9 +657,7 @@ func TestInboxVisibilityRechecksEachQueuedAgentStart(t *testing.T) {
 			h.f.onAssistantSend = func(_ *fakeHub, _ map[string]any) {
 				if excludeSecond && !changed {
 					changed = true
-					h.in.mu.Lock()
-					h.in.cfg.Visibility = visibilityTestConfig()
-					h.in.mu.Unlock()
+					setPrivateVisibility(h)
 				}
 			}
 			h.f.mu.Unlock()
@@ -692,18 +665,14 @@ func TestInboxVisibilityRechecksEachQueuedAgentStart(t *testing.T) {
 			h.f.mu.Lock()
 			h.f.onAssistantSend = nil
 			h.f.mu.Unlock()
-
 			starts, wantStarts := conversationStarts(h.f), map[bool]int{false: 2, true: 1}[excludeSecond]
-			if len(starts) != wantStarts {
-				t.Fatalf("excludeSecond=%v: started %d conversations, want %d", excludeSecond, len(starts), wantStarts)
+			if len(starts) != wantStarts || excludeSecond != (second.VisibilityExcluded && second.Agent.SessionID == "") {
+				t.Fatalf("excludeSecond=%v: starts=%d want=%d excluded=%v agent=%+v", excludeSecond, len(starts), wantStarts, second.VisibilityExcluded, second.Agent)
 			}
 			for _, start := range starts {
 				if text, _ := start["text"].(string); excludeSecond && strings.Contains(text, "SECRET-QUEUED-PRIVATE") {
 					t.Fatalf("later queued private context reached an Agent start: %s", text)
 				}
-			}
-			if excludeSecond != (second.VisibilityExcluded && second.Agent.SessionID == "") {
-				t.Fatalf("excludeSecond=%v: excluded=%v agent=%+v", excludeSecond, second.VisibilityExcluded, second.Agent)
 			}
 		})
 	}
@@ -856,17 +825,15 @@ func TestInboxVisibilityTodoAndConclusionConfirmationFreshConfig(t *testing.T) {
 					h.setConfig(func(c *assistantwire.InboxConfig) {
 						c.Visibility = &assistantwire.InboxVisibilityConfig{Sources: []string{"lark"}, Chats: []string{"another-private"}}
 					})
-					seedInboxCfgCache(h, h.Service.inboxConfig(context.Background()))
+					h.cacheConfig(h.Service.inboxConfig(context.Background()))
 					h.in.mu.Lock()
 					h.in.configErr = errors.New("synthetic visibility configuration outage")
 					h.in.mu.Unlock()
 				}
 				_, err := h.Service.actOnSuggestion(context.Background(), it.ID, suggestionReq{Version: 1, Action: suggestConfirm}, true)
-				if change != "unchanged" {
-					if !errors.Is(err, errCannotReply) || currentSuggestion(it) != g || it.DoneAt != nil {
-						t.Errorf("%s/%s: err=%v sug=%v done=%v", kind, change, err, currentSuggestion(it) == g, it.DoneAt)
-					}
-				} else if err != nil || currentSuggestion(it) != nil {
+				if change != "unchanged" && (!errors.Is(err, errCannotReply) || currentSuggestion(it) != g || it.DoneAt != nil) {
+					t.Errorf("%s/%s: err=%v sug=%v done=%v", kind, change, err, currentSuggestion(it) == g, it.DoneAt)
+				} else if change == "unchanged" && (err != nil || currentSuggestion(it) != nil) {
 					t.Fatalf("%s unchanged control: err=%v sug=%+v", kind, err, currentSuggestion(it))
 				}
 			})
