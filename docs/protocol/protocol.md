@@ -8232,6 +8232,15 @@ same layer (`meetings.Booking`).
   provider keeps it in the same write as that change (Feishu: in the bot's settings, `meeting_join_gen`). Only the
   bookings of the account and generation bound now are listed, ranked and joined; a hold another account or
   generation left is let go.
+- **Checked at the moment of every action.** The binding is read when something is done, never once for a whole
+  sweep or request. Asking a provider to join, telling the owner and stopping the hold's wait each check it right
+  then, and do nothing for another account or generation, or while the provider cannot tell. Every change to the
+  bookings, the hold or the notices, and every view of them, sees only what the bindings allow when it is made:
+  anything of another generation or account, of a provider that is off, or of one left out of the build is never
+  decided on, changed or shown, and is written back as it was. What a provider that cannot tell yet holds is kept as
+  it is, and nothing of it acts or is shown until it can. Only a revocation, and keeping track of the waits to stop
+  and the notices told, see the rest. A sweep whose write fails stops there and starts over next time, so nothing is
+  decided on what was not kept.
 - **Revocation.** Turning joining off (Feishu: Join online meetings, or the bot), the owner leaving (unpairing) or
   changing moves the provider's generation, and that revokes its bookings, its hold and its notices at once and for
   good: whatever carries an older generation is never handed over, joined, told or shown. The manager drops them at
@@ -8266,7 +8275,8 @@ same layer (`meetings.Booking`).
   it was revoked, or the owner's join now found its provider off) keeps its join to stop in the same write: the
   provider is asked to stop it, and the stop is kept until the provider says the join let go (a meeting the assistant
   is in goes on), across a restart. One whose provider still cannot tell an hour past the join's own give-up is no
-  longer asked.
+  longer asked. The owner's join now whose provider failed is asked where its join is at once, by the next join now or
+  sweep, so a retry is never refused as busy behind a join that holds nothing.
 - **The calendar.** It is read every 15 minutes while calendar bookings are kept. A once meeting missing from the
   38-day view is asked by its id: moved anywhere, it is followed; gone, its booking ends and the owner is told; a read
   that fails is asked again later.
@@ -8428,11 +8438,17 @@ restart. It is dropped without a word to anyone:
 - when its give-up passed more than an hour before a restart found it.
 
 Every pick and wait carries the bot's joining generation (`meeting_join_gen` in the bot's settings), which changes in
-the same write that turns Join online meetings on or off or pairs another owner. One of an older generation never
-joins: it is checked before and after every ask of Feishu and when a wait is kept, and a restart never restores one.
-So a switch-off holds even when dropping the kept waits fails, the request that asked for it is cut off, a restart
-comes in between, or the clock is set back. A restart that cannot read the bot's settings yet neither drops nor
-revives the waits: it restores them once it can, none of them if Join online meetings was turned off meanwhile.
+the same write that turns Join online meetings on or off or pairs another owner (a write that fails leaves it as it
+was). Every action of a pick or a wait checks that joining is on, for its owner, under its generation, at the moment
+it acts: before asking Feishu, once Feishu lets the bot in (before its recording begins or any card is posted), when
+a wait or a password is kept, when a restart restores a wait, and before the owner is told anything. One of an older
+generation does nothing, leaves a meeting it got into at once and tells nobody. So a switch-off holds even when
+dropping the kept waits fails, the request that asked for it is cut off, a restart comes in between, or the clock is
+set back. Dropping waits takes only what the joining at that moment revokes: a wait asked for after joining was
+turned on again, or the owner paired again, is never ended or dropped, however late a switch-off's clean-up runs. A
+restart that cannot read the bot's settings yet neither drops nor revives the waits: it restores them once it can,
+none of them if Join online meetings was turned off meanwhile. A read of the kept waits that fails is made again the
+next time they are needed, and nothing is written over them meanwhile.
 
 A wait that ends `failed` in the background is also told to the owner in the bot's chat.
 
