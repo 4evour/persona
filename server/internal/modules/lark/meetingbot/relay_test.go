@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/botcard"
@@ -156,7 +157,6 @@ func newRelayTestEnv(t *testing.T, withUplink bool) (*Service, *session, *relayF
 		speakRate:    24000,
 	}
 	svc := NewService(host)
-	svc.SetRelayTimings(80*time.Millisecond, 260*time.Millisecond, 20*time.Millisecond, 10*time.Second)
 	svc.SetRelayPacing(false)
 
 	sess := newSession(svc, client, nil, "123456789", "mtg-1", "Weekly Stability Review")
@@ -178,81 +178,102 @@ func newRelayTestEnv(t *testing.T, withUplink bool) (*Service, *session, *relayF
 }
 
 func TestRelayWaitsForSilenceGapAndFramesAsOwner(t *testing.T) {
-	svc, sess, host, aconn := newRelayTestEnv(t, true)
+	synctest.Test(t, func(t *testing.T) {
+		svc, sess, host, aconn := newRelayTestEnv(t, true)
 
-	// Simulate active speech right now so relay must wait for a silence gap (~80ms).
-	sess.observeDownlinkPCM(makeSpeechPCM(16000, 40*time.Millisecond, 4000))
-
-	res, ok, err := svc.RelayMessage(context.Background(), recordingwire.CaptureRelayRequest{
-		RecordingID: recordingwire.ID(sess.recordingID),
-		RelayID:     "rly-1",
-		OwnerName:   "Alice",
-		Text:        "Agree with plan B, ETA Friday.",
-	})
-	if err != nil || !ok {
-		t.Fatalf("RelayMessage: ok=%v err=%v", ok, err)
-	}
-	if res.Delivery != recordingwire.RelayDeliverySpoken {
-		t.Fatalf("expected spoken delivery, got %+v", res)
-	}
-	if res.WaitedMS < 50 {
-		t.Fatalf("expected relay to wait for silence gap, waited_ms=%d", res.WaitedMS)
-	}
-	if !strings.Contains(res.FramedText, "Alice") || !strings.Contains(res.FramedText, "Agree with plan B") {
-		t.Fatalf("expected owner-relay framing, got %q", res.FramedText)
-	}
-	if aconn.pcmBytes == 0 || len(aconn.frames) < 2 {
-		t.Fatalf("expected SpeakStart + audio + SpeakEnd on uplink, got frames=%d pcm=%d", len(aconn.frames), aconn.pcmBytes)
-	}
-
-	// Privacy: logs must not carry relayed text, owner name, or meeting title.
-	host.mu.Lock()
-	joinedLogs := strings.Join(host.logs, "\n")
-	host.mu.Unlock()
-	for _, secret := range []string{"Agree with plan B", "Alice", "Weekly Stability Review"} {
-		if strings.Contains(joinedLogs, secret) {
-			t.Fatalf("log leaked %q: %s", secret, joinedLogs)
-		}
-	}
-}
-
-func TestRelayFallbacksNoGapTooLongAndNoAudio(t *testing.T) {
-	t.Run("no silence gap within bounded wait falls back to chat", func(t *testing.T) {
-		svc, sess, host, _ := newRelayTestEnv(t, true)
-		loud := makeSpeechPCM(16000, 20*time.Millisecond, 5000)
-		sess.observeDownlinkPCM(loud)
-		stopTalk := make(chan struct{})
-		go func() {
-			tk := time.NewTicker(15 * time.Millisecond)
-			defer tk.Stop()
-			for {
-				select {
-				case <-stopTalk:
-					return
-				case <-tk.C:
-					sess.observeDownlinkPCM(loud)
-				}
-			}
-		}()
-		defer close(stopTalk)
+		// Simulate active speech right now so relay must wait for the real 1.2 s production silence gap
+		// on synctest's virtual clock with zero real wall-clock wait.
+		sess.observeDownlinkPCM(makeSpeechPCM(16000, 40*time.Millisecond, 4000))
 
 		res, ok, err := svc.RelayMessage(context.Background(), recordingwire.CaptureRelayRequest{
 			RecordingID: recordingwire.ID(sess.recordingID),
-			RelayID:     "rly-nogap",
+			RelayID:     "rly-1",
 			OwnerName:   "Alice",
-			Text:        "Please keep IndexService canary at 5%.",
+			Text:        "Agree with plan B, ETA Friday.",
 		})
 		if err != nil || !ok {
 			t.Fatalf("RelayMessage: ok=%v err=%v", ok, err)
 		}
-		if res.Delivery != recordingwire.RelayDeliveryChat || res.Reason != recordingwire.RelayReasonNoSilenceGap {
-			t.Fatalf("expected chat fallback for no_silence_gap, got %+v", res)
+		if res.Delivery != recordingwire.RelayDeliverySpoken {
+			t.Fatalf("expected spoken delivery, got %+v", res)
 		}
-		host.client.mu.Lock()
-		defer host.client.mu.Unlock()
-		if len(host.client.chatMsgs) != 1 || !strings.Contains(host.client.chatMsgs[0], "Alice") {
-			t.Fatalf("expected framed message in meeting chat, got %v", host.client.chatMsgs)
+		if res.WaitedMS < defaultRelaySilenceGap.Milliseconds() {
+			t.Fatalf("expected relay to wait >=%dms for silence gap, waited_ms=%d", defaultRelaySilenceGap.Milliseconds(), res.WaitedMS)
 		}
+		if !strings.Contains(res.FramedText, "Alice") || !strings.Contains(res.FramedText, "Agree with plan B") {
+			t.Fatalf("expected owner-relay framing, got %q", res.FramedText)
+		}
+		if aconn.pcmBytes == 0 || len(aconn.frames) < 2 {
+			t.Fatalf("expected SpeakStart + audio + SpeakEnd on uplink, got frames=%d pcm=%d", len(aconn.frames), aconn.pcmBytes)
+		}
+
+		// Privacy: logs must not carry relayed text, owner name, or meeting title.
+		host.mu.Lock()
+		joinedLogs := strings.Join(host.logs, "\n")
+		host.mu.Unlock()
+		for _, secret := range []string{"Agree with plan B", "Alice", "Weekly Stability Review"} {
+			if strings.Contains(joinedLogs, secret) {
+				t.Fatalf("log leaked %q: %s", secret, joinedLogs)
+			}
+		}
+	})
+}
+
+func TestRelayFallbacksNoGapTooLongAndNoAudio(t *testing.T) {
+	t.Run("no silence gap within bounded wait falls back to chat", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			svc, sess, host, _ := newRelayTestEnv(t, true)
+			loud := makeSpeechPCM(16000, 20*time.Millisecond, 5000)
+			ambient := makeSpeechPCM(16000, 20*time.Millisecond, 80)
+			sess.observeDownlinkPCM(ambient)
+			sess.observeDownlinkPCM(loud)
+			stopTalk := make(chan struct{})
+			talkDone := make(chan struct{})
+			go func() {
+				defer close(talkDone)
+				tk := time.NewTicker(200 * time.Millisecond)
+				defer tk.Stop()
+				step := 0
+				for {
+					select {
+					case <-stopTalk:
+						return
+					case <-tk.C:
+						// Realistic speech: brief inter-word dips keep the ambient noise floor low,
+						// while syllables every 400 ms prevent a 1.2 s silence gap from opening.
+						if step%2 == 0 {
+							sess.observeDownlinkPCM(ambient)
+						} else {
+							sess.observeDownlinkPCM(loud)
+						}
+						step++
+					}
+				}
+			}()
+
+			res, ok, err := svc.RelayMessage(context.Background(), recordingwire.CaptureRelayRequest{
+				RecordingID: recordingwire.ID(sess.recordingID),
+				RelayID:     "rly-nogap",
+				OwnerName:   "Alice",
+				Text:        "Please keep IndexService canary at 5%.",
+			})
+			close(stopTalk)
+			<-talkDone
+			if err != nil || !ok {
+				t.Fatalf("RelayMessage: ok=%v err=%v", ok, err)
+			}
+			if res.Delivery != recordingwire.RelayDeliveryChat || res.Reason != recordingwire.RelayReasonNoSilenceGap {
+				t.Fatalf("expected chat fallback for no_silence_gap, got %+v", res)
+			}
+			if res.WaitedMS < defaultRelayMaxGapWait.Milliseconds() {
+				t.Fatalf("expected bounded wait >=%dms, got %dms", defaultRelayMaxGapWait.Milliseconds(), res.WaitedMS)
+			}
+			host.client.mu.Lock()
+			defer host.client.mu.Unlock()
+			if len(host.client.chatMsgs) != 1 || !strings.Contains(host.client.chatMsgs[0], "Alice") {
+				t.Fatalf("expected framed message in meeting chat, got %v", host.client.chatMsgs)
+			}
+		})
 	})
 
 	t.Run("over 10s audio cap falls back to meeting chat", func(t *testing.T) {

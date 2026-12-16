@@ -67,10 +67,26 @@ func TestMentionAlertBeforeAfterCaptionsPathActionsAndLiveTool(t *testing.T) {
 		t.Fatalf("unexpected normalized watch list: %+v", wl)
 	}
 
-	m.s.SetMentionTimings(40*time.Millisecond, 10*time.Second)
+	// Inject a fake timer hook via Host.FeedClock so we test the real 30 s after-window deterministically
+	// with zero wall-clock waiting.
+	var timerMu sync.Mutex
+	var mentionAfterDur time.Duration
+	var mentionAfterFn func()
+	m.s.mu.Lock()
+	m.s.after = func(d time.Duration, fn func()) func() bool {
+		if d == defaultMentionAfterWindow {
+			timerMu.Lock()
+			mentionAfterDur = d
+			mentionAfterFn = fn
+			timerMu.Unlock()
+			return func() bool { return true }
+		}
+		return time.AfterFunc(d, fn).Stop
+	}
+	m.s.mu.Unlock()
 
 	var handlerMu sync.Mutex
-	var handled []recordingwire.LiveMention
+	handledCh := make(chan recordingwire.LiveMention, 2)
 	var relayReqs []recordingwire.CaptureRelayRequest
 	capPort := m.s.Capture()
 	reg, ok := capPort.(recordingwire.CaptureProxyRegistrar)
@@ -78,9 +94,7 @@ func TestMentionAlertBeforeAfterCaptionsPathActionsAndLiveTool(t *testing.T) {
 		t.Fatal("capturePort must implement CaptureProxyRegistrar")
 	}
 	reg.RegisterMentionHandler(recordingwire.CaptureKindLark, func(_ context.Context, mn recordingwire.LiveMention) {
-		handlerMu.Lock()
-		handled = append(handled, mn)
-		handlerMu.Unlock()
+		handledCh <- mn
 	})
 	reg.RegisterRelayHandler(recordingwire.CaptureKindLark, func(_ context.Context, req recordingwire.CaptureRelayRequest) (recordingwire.CaptureRelayResult, bool, error) {
 		handlerMu.Lock()
@@ -135,25 +149,24 @@ func TestMentionAlertBeforeAfterCaptionsPathActionsAndLiveTool(t *testing.T) {
 		t.Fatalf("AppendLive after: %v", err)
 	}
 
-	// Wait for after-window finalization.
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		handlerMu.Lock()
-		n := len(handled)
-		handlerMu.Unlock()
-		if n > 0 {
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
+	// Fire the scheduled 30 s after-window callback deterministically and await the handler on a channel.
+	timerMu.Lock()
+	gotDur := mentionAfterDur
+	fireAfter := mentionAfterFn
+	timerMu.Unlock()
+	if gotDur != defaultMentionAfterWindow || fireAfter == nil {
+		t.Fatalf("expected %v after-window timer to be scheduled, got dur=%v fn=%v", defaultMentionAfterWindow, gotDur, fireAfter != nil)
 	}
+	fireAfter()
 
-	handlerMu.Lock()
-	if len(handled) != 1 {
-		handlerMu.Unlock()
-		t.Fatalf("expected 1 mention alert, got %d", len(handled))
+	waitCtx, cancelWait := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancelWait()
+	var got recordingwire.LiveMention
+	select {
+	case got = <-handledCh:
+	case <-waitCtx.Done():
+		t.Fatal("timed out waiting for mention alert handler")
 	}
-	got := handled[0]
-	handlerMu.Unlock()
 
 	if got.Kind != recordingwire.MentionWatchTerm || got.Matched != "IndexService" {
 		t.Fatalf("unexpected mention match: %+v", got)

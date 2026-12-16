@@ -121,7 +121,7 @@ func (c *conversation) handOverBoundAs(name, kind, task, rest, delegation string
 	}
 	c.logf("%s: %s for %s (%s)", name, what, c.target.logName(), taskSize(task))
 	continuousMeeting := c.meeting != nil && c.meeting.continuous
-	acted := time.Now()
+	acted := meetingNow()
 	voiced := c.pace.voice // the app's audio last had a voice in it, as the model acted (the soft gate)
 	if continuousMeeting {
 		if c.shouldSuppressOwnerAskedDelegationLocked() {

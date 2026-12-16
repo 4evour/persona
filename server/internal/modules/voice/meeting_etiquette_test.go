@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -60,14 +61,24 @@ func TestInterruptedAnswerRelevanceDecision(t *testing.T) {
 	}
 }
 
+// TestContinuousMeetingLateAnswerDeferredNotSpoken uses an injectable clock to advance past the
+// real 8-second late-answer threshold without any fixed sleep.
 func TestContinuousMeetingLateAnswerDeferredNotSpoken(t *testing.T) {
-	origLate := meetingLateAnswerAfter
-	meetingLateAnswerAfter = 80 * time.Millisecond
-	t.Cleanup(func() { meetingLateAnswerAfter = origLate })
+	var clockMu sync.Mutex
+	curTime := time.Now()
+	origNow := meetingNow
+	meetingNow = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curTime
+	}
+	t.Cleanup(func() { meetingNow = origNow })
 
 	hub := roomHub(t)
 	hub.reply = func(string) string {
-		time.Sleep(160 * time.Millisecond)
+		clockMu.Lock()
+		curTime = curTime.Add(meetingLateAnswerAfter + time.Second)
+		clockMu.Unlock()
 		return "The canary threshold is two percent across all regions."
 	}
 	up := boundUpstream(t, true)
@@ -85,8 +96,8 @@ func TestContinuousMeetingLateAnswerDeferredNotSpoken(t *testing.T) {
 	a.until(ofType("ready"))
 	up.next("session.start")
 
-	// Participant asks Persona a question; hub reply takes 160ms > meetingLateAnswerAfter (80ms),
-	// so voice must emit meeting_answer_deferred instead of speaking aloud.
+	// Participant asks Persona a question; injected clock advances past 8 s before the room answers,
+	// so voice emits meeting_answer_deferred instead of speaking aloud.
 	a.send(map[string]any{"type": "text", "text": "Persona, what is the canary threshold?"})
 
 	deferred := a.until(ofType("meeting_answer_deferred"))
@@ -99,11 +110,27 @@ func TestContinuousMeetingLateAnswerDeferredNotSpoken(t *testing.T) {
 	}
 }
 
+type logSignalWriter struct {
+	needle string
+	once   sync.Once
+	ch     chan struct{}
+}
+
+func (w *logSignalWriter) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), w.needle) {
+		w.once.Do(func() { close(w.ch) })
+	}
+	return len(p), nil
+}
+
 func TestContinuousMeetingOwnerAskedSuppressed(t *testing.T) {
 	hub := roomHub(t)
+	var askedMu sync.Mutex
 	askedRoom := false
 	hub.reply = func(string) string {
+		askedMu.Lock()
 		askedRoom = true
+		askedMu.Unlock()
 		return "Should never be sent."
 	}
 	up := boundUpstream(t, true)
@@ -116,6 +143,8 @@ func TestContinuousMeetingOwnerAskedSuppressed(t *testing.T) {
 			Tools:  new(true),
 		}},
 	}, hub.server(t))
+	suppressed := &logSignalWriter{needle: "meeting owner-asked suppressed", ch: make(chan struct{})}
+	pl.logger.SetOutput(suppressed)
 
 	a := dialApp(t, pl, continuousMeetingStart("rec1", "room1", map[string]any{
 		"owner_aliases": []string{"Ali"},
@@ -126,8 +155,17 @@ func TestContinuousMeetingOwnerAskedSuppressed(t *testing.T) {
 	// Someone asks the owner (not Persona) by alias; even if the model delegates, voice suppresses it silently.
 	a.send(map[string]any{"type": "text", "text": "Ali, can you take the rollout owner role?"})
 
-	time.Sleep(180 * time.Millisecond)
-	if askedRoom {
+	waitCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	select {
+	case <-suppressed.ch:
+	case <-waitCtx.Done():
+		t.Fatal("timed out waiting for meeting owner-asked suppression log")
+	}
+	askedMu.Lock()
+	gotAsked := askedRoom
+	askedMu.Unlock()
+	if gotAsked {
 		t.Fatal("bot must not send a question directed at the owner to the meeting room")
 	}
 }

@@ -49,7 +49,7 @@ type recordingMentions struct {
 	rev     int64
 	lastHit map[string]time.Time
 	items   []recordingwire.LiveMention
-	timers  map[recordingwire.MentionID]*time.Timer
+	timers  map[recordingwire.MentionID]func() bool
 	idxByID map[recordingwire.MentionID]int
 }
 
@@ -78,13 +78,22 @@ func (s *Recordings) mentionTimings() (afterWindow, cooldown time.Duration) {
 	return afterWindow, cooldown
 }
 
+func (s *Recordings) hostAfter(d time.Duration, fn func()) func() bool {
+	if s.h != nil {
+		if _, after := s.h.FeedClock(); after != nil {
+			return after(d, fn)
+		}
+	}
+	return time.AfterFunc(d, fn).Stop
+}
+
 func (s *Recordings) stopMentionTimers() {
 	s.mentions.mu.Lock()
 	s.mentions.stopped = true
 	for _, rm := range s.mentions.byRec {
-		for id, tm := range rm.timers {
-			if tm != nil {
-				tm.Stop()
+		for id, stop := range rm.timers {
+			if stop != nil {
+				stop()
 			}
 			delete(rm.timers, id)
 		}
@@ -100,7 +109,7 @@ func (s *Recordings) recordingMentionsLocked(recID string) *recordingMentions {
 	if rm == nil {
 		rm = &recordingMentions{
 			lastHit: map[string]time.Time{},
-			timers:  map[recordingwire.MentionID]*time.Timer{},
+			timers:  map[recordingwire.MentionID]func() bool{},
 			idxByID: map[recordingwire.MentionID]int{},
 		}
 		s.mentions.byRec[recID] = rm
@@ -276,7 +285,7 @@ func (s *Recordings) scanMentions(id string) {
 
 		recID := id
 		mentionID := mid
-		rm.timers[mentionID] = time.AfterFunc(afterWindow, func() {
+		rm.timers[mentionID] = s.hostAfter(afterWindow, func() {
 			s.finalizeMention(recID, mentionID)
 		})
 	}
@@ -295,9 +304,9 @@ func (s *Recordings) flushPendingMentions(recID string) {
 		return
 	}
 	var ids []recordingwire.MentionID
-	for id, tm := range rm.timers {
-		if tm != nil {
-			tm.Stop()
+	for id, stop := range rm.timers {
+		if stop != nil {
+			stop()
 		}
 		delete(rm.timers, id)
 		ids = append(ids, id)

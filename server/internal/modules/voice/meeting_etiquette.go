@@ -13,6 +13,9 @@ import (
 // is suppressed from speech and routed to meeting chat or the owner. Var for tests.
 var meetingLateAnswerAfter = 8 * time.Second
 
+// meetingNow returns the current time for continuous meeting etiquette checks (overridable in tests).
+var meetingNow = time.Now
+
 // meetingInterruptResumeWindow bounds how long an interrupted mid-answer waits for a silence gap before its
 // unspoken remainder is dropped. Var for tests.
 var meetingInterruptResumeWindow = 12 * time.Second

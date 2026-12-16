@@ -498,7 +498,7 @@ func (t *tracker) finish(r *voiceRun, res *channel.Result, look channel.Look) {
 	default:
 		if !empty && !r.Observed {
 			t.c.mu.Lock()
-			tooLate, elapsed, topicMoved := t.c.meetingAnswerTooLateLocked(time.Now(), r.Started)
+			tooLate, elapsed, topicMoved := t.c.meetingAnswerTooLateLocked(meetingNow(), r.Started)
 			if tooLate {
 				t.c.deferLateMeetingAnswerLocked(r.Delegation, r.Gen, res.Answer, elapsed, topicMoved)
 				t.c.mu.Unlock()
