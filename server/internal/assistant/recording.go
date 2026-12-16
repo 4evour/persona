@@ -192,27 +192,14 @@ func (s *Service) roomRefusesSend(ctx context.Context, machine, session, lang st
 }
 
 func (s *Service) roomToolCall(ctx context.Context, recording, name string, args json.RawMessage) proto.ToolResult {
-	if s.rec == nil {
-		return proto.TextResult("this meeting is not available now", true)
-	}
-	return s.rec.RoomToolCall(ctx, recording, name, args)
+	return recordinghost.RoomToolCallOf(ctx, s.rec, recording, name, args)
 }
 
 // meetingRoomTools are the meeting rooms' tools; none without the module.
-func (s *Service) meetingRoomTools() []proto.Tool {
-	if s.rec == nil {
-		return nil
-	}
-	return s.rec.RoomTools()
-}
+func (s *Service) meetingRoomTools() []proto.Tool { return recordinghost.RoomToolsOf(s.rec) }
 
 // meetingRoomToolNames are their names; none without the module.
-func (s *Service) meetingRoomToolNames() []string {
-	if s.rec == nil {
-		return nil
-	}
-	return s.rec.RoomToolNames()
-}
+func (s *Service) meetingRoomToolNames() []string { return recordinghost.RoomToolNamesOf(s.rec) }
 
 // meetingTurnSent marks that a meeting's batch went to machine's session (the module's meeting turns); an error
 // without the module.

@@ -245,6 +245,30 @@ func CaptureOf(l Layer) Capture {
 	return l.Capture()
 }
 
+// RoomToolsOf returns l's meeting room tools, or nil when l is nil.
+func RoomToolsOf(l Layer) []proto.Tool {
+	if l == nil {
+		return nil
+	}
+	return l.RoomTools()
+}
+
+// RoomToolNamesOf returns l's meeting room tool names, or nil when l is nil.
+func RoomToolNamesOf(l Layer) []string {
+	if l == nil {
+		return nil
+	}
+	return l.RoomToolNames()
+}
+
+// RoomToolCallOf runs a meeting room tool on l, or returns an unavailable error when l is nil.
+func RoomToolCallOf(ctx context.Context, l Layer, recording, name string, args json.RawMessage) proto.ToolResult {
+	if l == nil {
+		return proto.TextResult("this meeting is not available now", true)
+	}
+	return l.RoomToolCall(ctx, recording, name, args)
+}
+
 // assistantToolProvider is optionally implemented by Layer to expose owner-facing meeting MCP tools
 // (meeting_live_state, meeting_relay) to the main conversation without breaking existing Layer mocks.
 type assistantToolProvider interface {
