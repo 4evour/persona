@@ -41,6 +41,8 @@ type fakeProvider struct {
 	restoring   bool // Holds cannot tell yet
 	stopped     []meetingwire.MeetingJoinID
 	told        []string
+	// overlapped is set when a join was asked while another still waited or was in its meeting (two at once).
+	overlapped bool
 }
 
 func newFakeProvider() *fakeProvider {
@@ -178,6 +180,11 @@ func (p *fakeProvider) Join(_ context.Context, order meetingwire.JoinOrder) (mee
 	}
 	if p.joinErr != nil && !p.joinTaken {
 		return meetingwire.MeetingJoin{}, p.joinErr
+	}
+	for id, h := range p.holds {
+		if id != order.JoinID && (h == meetingwire.HoldWaiting || h == meetingwire.HoldInMeeting) {
+			p.overlapped = true
+		}
 	}
 	p.joins = append(p.joins, order)
 	id := order.JoinID
