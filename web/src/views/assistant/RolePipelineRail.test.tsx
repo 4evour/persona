@@ -66,6 +66,7 @@ it("draws the quiet stage line only for a real pipeline", async () => {
   expect(host.querySelector('[data-role-pipeline="running"]')).not.toBeNull();
   expect(host.querySelector('[data-role-stage="0"]')?.textContent).toContain("@codeinsight");
   expect(host.textContent).not.toContain("Run this task through collaboration roles");
+  expect(host.querySelector('[data-testid="role-pipeline-hotswap"]')).not.toBeNull();
 });
 
 it("draws nothing while the Labs switch is off", async () => {
@@ -110,4 +111,55 @@ it("goes back to Running once the stage's Agent works again", async () => {
   expect(capsule?.getAttribute("data-role-pipeline-stopped")).toBeNull();
   expect(capsule?.textContent).toContain("运行中");
   expect(capsule?.querySelector(".bg-accent-ink")).not.toBeNull();
+});
+
+it("shows compact verify seat states only when a stage has several verify seats", async () => {
+  const parallel: RolePipeline = {
+    ...running, current: 1, state: "pending_review",
+    stages: [
+      running.stages[0],
+      { ...running.stages[1], parallel_roles: ["@review", "@qa"], verify_seats: [
+        { role: "@review", state: "passed" },
+        { role: "@qa", state: "changes" },
+      ] },
+    ],
+  };
+  reads.pipeline.mockResolvedValue(parallel);
+  Object.assign(getState(), { todos: [task(true)] });
+  await act(async () => { root.render(<RolePipelineRail todoId="todo_1" />); });
+  const pills = [...host.querySelectorAll("[data-verify-seat]")];
+  expect(pills).toHaveLength(2);
+  expect(pills[0].getAttribute("data-verify-seat")).toBe("@review");
+  expect(pills[0].getAttribute("data-verify-seat-state")).toBe("passed");
+  expect(pills[0].textContent).toContain("@review");
+  expect(pills[1].getAttribute("data-verify-seat-state")).toBe("changes");
+  expect(pills[1].textContent).toContain("!");
+});
+
+it("does not draw seat pills for a stage with only one verify seat", async () => {
+  const single: RolePipeline = {
+    ...running,
+    stages: [running.stages[0], { ...running.stages[1], verify_seats: [{ role: "@review", state: "passed" }] }],
+  };
+  reads.pipeline.mockResolvedValue(single);
+  Object.assign(getState(), { todos: [task(true)] });
+  await act(async () => { root.render(<RolePipelineRail todoId="todo_1" />); });
+  expect(host.querySelector("[data-verify-seat]")).toBeNull();
+});
+it("hides hot-swap while the current stage is a parallel verification group", async () => {
+  const parallel: RolePipeline = {
+    ...running, current: 1,
+    stages: [
+      running.stages[0],
+      { ...running.stages[1], parallel_roles: ["@review", "@qa"], verify_seats: [
+        { role: "@review", state: "running" },
+        { role: "@qa", state: "running" },
+      ] },
+    ],
+  };
+  reads.pipeline.mockResolvedValue(parallel);
+  Object.assign(getState(), { todos: [task(true)] });
+  await act(async () => { root.render(<RolePipelineRail todoId="todo_1" />); });
+  expect(host.querySelector<HTMLButtonElement>('[data-testid="role-pipeline-hotswap"]')?.disabled).toBe(true);
+  expect(host.querySelectorAll("[data-verify-seat]")).toHaveLength(2);
 });

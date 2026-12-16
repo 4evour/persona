@@ -12,6 +12,7 @@ import { cx, Menu, toast, useMenu } from "../../ui/atoms";
 import { DisclosureButton } from "../../ui/Disclosure";
 import { Icon } from "../../ui/icons";
 import { useStoppedStages } from "./role-pipeline-status";
+import { VerifySeatPills } from "./role-pipeline-seats";
 
 const ACTIVE: readonly string[] = ["running", "rework", "pending_review"];
 
@@ -73,6 +74,7 @@ export default function DirectionPipelineStrip({ sid, name, manager }: { sid: st
             const stopped = stops[at];
             const rework = rp.state === "rework" || rp.state === "needs_user";
             const active = rp.state === "running" || rp.state === "rework";
+            const parallelCurrent = (rp.stages[rp.current]?.verify_seats?.length ?? 0) > 1;
             const shown = rp.stages.slice(0, 3);
             const more = rp.stages.length - shown.length;
             return (
@@ -98,7 +100,7 @@ export default function DirectionPipelineStrip({ sid, name, manager }: { sid: st
                     <span className="shrink-0 whitespace-nowrap text-xs text-ink-3">{t(`role-pipeline.state_${rp.state}`)}</span>
                   )}
                   {active && (
-                    <button type="button" data-direction-pipeline-swap disabled={busy} onClick={(e) => openSwap(e, todo.id)}
+                    <button type="button" data-direction-pipeline-swap disabled={busy || parallelCurrent} onClick={(e) => openSwap(e, todo.id)}
                       aria-label={t("role-pipeline.hot_swap")}
                       className="touch-hit shrink-0 rounded-full p-0.5 text-ink-3 hover:bg-hover hover:text-ink disabled:opacity-50">
                       <Icon name="arrowLeftRight" size={11} />
@@ -122,6 +124,12 @@ export default function DirectionPipelineStrip({ sid, name, manager }: { sid: st
                   })}
                   {more > 0 && <span className="shrink-0 text-ink-3">· +{more}</span>}
                 </div>
+                {rp.stages.map((stage, i) => (stage.verify_seats?.length ?? 0) > 1 ? (
+                  <div key={`seats-${stage.id}-${i}`} data-direction-pipeline-seats={i} className="flex min-w-0 flex-wrap items-center gap-1 text-xs">
+                    <span className="shrink-0 text-ink-3">{t("role-pipeline.parallel_label")}</span>
+                    <VerifySeatPills seats={stage.verify_seats!} />
+                  </div>
+                ) : null)}
               </div>
             );
           })}

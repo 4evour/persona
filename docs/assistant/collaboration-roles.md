@@ -97,10 +97,72 @@ The same transitions are available over REST for apps and tests:
 Every write is compare-and-set on the row's revision, so a receipt based on a stale view is refused (`pipeline_conflict`)
 and retried once. The document survives a Manager restart because the row is the state.
 
+### Read-only parallel verification group (optional)
+
+A `review` or `verify` stage may widen into a read-only fan-out: set `parallel_roles` to two to four unique
+`@role` handles from the same `/model-roles` catalog. This is an opt-in primitive for high-risk changes; every other
+stage, and every stage without `parallel_roles`, stays on the single-role path described above. Validation refuses
+fewer or more than two to four roles, duplicates, unknown roles, a non-review/verify kind, a worktree, and a
+parallel stage without an earlier commit-producing stage. Each seat is forced `readonly=true` and `worktree=false`,
+even when its catalog role is writable, and the stage's contract requires the commit and verdict.
+
+The stage persists one strongly typed `verify_seats` entry per seat:
+
+| Field | Meaning |
+| --- | --- |
+| `role` | The seat's `@role` slug. |
+| `state` | Closed set: `pending`, `running`, `passed`, `changes` or `failed`. |
+| `session_id`, `machine_id` | The independent read-only session and computer the seat runs on. |
+| `head` | The exact upstream commit SHA the stage locked when it entered; every seat must name this same full SHA. |
+| `summary`, `findings` | The seat's conclusion and its blocking findings/evidence. |
+| `started_at` | When the read-only session started, anchoring the bounded timeout across restarts. |
+
+When the pipeline advances to the stage it locks the commit the preceding commit-producing stage accepted
+(`last_produced_head`) on every seat, releases the previous stage's Agent, and starts one independent session per
+seat concurrently through the unified `/model-roles` resolution: each seat uses its role's real launcher, runtime,
+channel, model and effort, is forced into read-only plan mode with `enforce_readonly=true`, and receives the English
+single-source seat prompt naming its own `@role` and the exact commit SHA. Each seat is persisted and linked to the
+to-do as soon as its own start returns, so an early report is supervised while sibling starts are in flight. Before
+the previous stage's Agent is released, its session is recorded in `stage_sessions`, so rework or a later stage can
+hand off from it. The task's compact summary (`role_pipeline.stages[].verify_seats`) projects each seat's role and
+live state for the rails.
+
+Each seat reports through `report_to_supervisor` (routed to the seat by its session) or the REST receipt route
+(optionally naming `seat_role`, or claiming the next outstanding seat when omitted). A receipt is accepted only for
+an outstanding seat, with a verdict of `pass` or `changes` and the exact locked commit SHA; it is also checked
+against the stage's `artifact` and `summary` contract fields, and the accepted attempt keeps `artifact_ref` and the
+summary (so `last_artifact` projects it). A different or short SHA, a missing required artifact or summary evidence,
+an invalid verdict, a duplicate report or a receipt from outside the group's sessions is refused. Receipts are applied
+under compare-and-set retries, so concurrent seats never lose an update.
+
+The group reduces deterministically:
+
+- Every seat passed the same locked commit: the stage passes, advances (or moves the pipeline to `pending_review`
+  when final), and every read-only seat session is released.
+- Any seat requested `changes`: the group waits until every seat is terminal (or a seat times out after its bounded
+  deadline or fails to start, which degrades that seat to `failed` instead of waiting forever). All non-passing
+  seats' findings and evidence are merged into one deduplicated rework packet prefixed with `[@role]` (identical
+  findings from several seats keep each role's prefix), sent back once to the upstream producing stage as a single
+  rework round under `max_rework_rounds`, and all seat sessions are released. One round never creates one rework per
+  seat, so heterogeneous reviewers cannot ping-pong the writer.
+- No seat requested `changes` but a seat failed or timed out: the stage does not pass; the pipeline moves to
+  `needs_user` with the bounded reason, and the seat sessions are released.
+
+On a later rework round, entering the stage resets its seats to `pending` and locks the new upstream commit on every
+seat. The persisted document is the state across Manager restarts: a seat that already has a session is not started
+again, startup re-arms the remaining bounded timeout for persisted `pending`/`running` seats (expiring overdue seats
+immediately), and a timeout degrades the seat to `failed`. Cancelling the pipeline or otherwise leaving the runnable
+state refuses in-flight seat starts, releases their already-started sessions, and never writes them into the terminal
+document. The stage composer offers the group only on `review`/`verify` stages as an optional addition (default
+single role); changing the primary role keeps a unique legal seat list of two to four roles. The full rail, compact
+rail and direction strip show compact seat state pills only when a stage carries several `verify_seats`, and disable
+hot-swap while the current stage is a parallel group. Everything stays behind the `collaboration_roles` Labs switch.
+
 ### In-task role hot-swap
 
 `hot-swap` changes the current stage's role (and optionally its runtime, model or launcher) without opening a session:
-the workspace, the worktree and the permission ceiling stay. The agent already working the task receives a compact
+the workspace, the worktree and the permission ceiling stay. The server refuses to hot-swap a parallel verification
+stage, and the rails disable the control while that stage is current. The agent already working the task receives a compact
 handoff with the previous stage's last accepted conclusion and any open rework findings; `handoff_sent` records whether
 the node confirmed the send. Side sessions keep working as before.
 

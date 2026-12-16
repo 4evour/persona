@@ -731,6 +731,23 @@ var movedClusters = []struct {
 	// name. The root keeps main_auto_compact.go for its side, so the row lists the one top-level name of the set that
 	// left, maincompact's Host adapter; the rest were Service methods, which the check does not read.
 	{"assistant", "assistant/autocompact", []string{"autocompact.go"}, []string{"mainAutoCompactHost"}},
+	// The extension trust's routes (#7891, #13246): the extensions' trust and category grants, the owners the profile
+	// carries, kept between writes, the forget of a removed extension's trust and a conversation's category routes, a
+	// component on the Service's extOwners cache whose Host names what it uses. They left extension_trust.go through
+	// extension_trust_routes.go, which the move's preparation split off, so that name, by its full name, is the row's
+	// prefix: the root keeps extension_trust.go for the read gate and its side of the move (extensionTrustStore and
+	// extensionOwnerCache under their old names, aliases of the component's Store and OwnerCache; the accessor; the
+	// forwarders; the Host adapter). It lists the set's own top-level name that left, extensionTrustView; the rest were
+	// Service methods, which the check does not read.
+	{"assistant", "assistant/infoaccess", []string{"extension_trust_routes.go"}, []string{"extensionTrustView"}},
+	// The information-use rules (#7891, docs/assistant/health.md "Using information by scene"): the scenes, the
+	// rules, what the rules know of a piece of information and the assistant's own rule for each scene, with a
+	// track's rules on top, a library with no Host. usage.go moved whole and the root keeps no file of that name (its
+	// side is sceneuse_wire.go), so the prefix is the file's full name; the root's usage_test.go keeps its name (the
+	// check does not read tests). The row lists the root's top-level name that left, tightened: the root keeps the
+	// others under their names, as aliases (scene, usageRule, infoUse, the scenes and the rules), the list scenes and
+	// the forwarders usage and baseUsage, and extensionGrant and policyOf stay.
+	{"assistant", "assistant/sceneuse", []string{"usage.go"}, []string{"tightened"}},
 }
 
 const clusterHint = "put the code in the subpackage instead (docs/server/architecture.md, tracking issue #7891)"

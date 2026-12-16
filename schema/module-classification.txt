@@ -275,6 +275,7 @@ go server/internal/assistant/inboxreconcile core
 go server/internal/assistant/inboxtranslate core
 go server/internal/assistant/inboxview core
 go server/internal/assistant/inboxvisibility core
+go server/internal/assistant/infoaccess core
 go server/internal/assistant/infotag core
 go server/internal/assistant/infotagwait core
 go server/internal/assistant/instprep core
@@ -411,6 +412,7 @@ go server/internal/assistant/runtimebusy core
 go server/internal/assistant/safetyrefusal core
 go server/internal/assistant/saved core
 go server/internal/assistant/savedplaces core
+go server/internal/assistant/sceneuse core
 go server/internal/assistant/schedule core
 go server/internal/assistant/schedulebackoff core
 go server/internal/assistant/scheduledrun core

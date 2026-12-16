@@ -51,6 +51,14 @@ func Normalize(todoID string, title string, in assistantwire.RolePipelineStartRe
 	stages := make([]assistantwire.RolePipelineStage, 0, len(in.Stages))
 	for i, st := range in.Stages {
 		pos := i + 1
+		parallelRoles, err := NormalizeParallel(st.ParallelRoles)
+		if err != nil {
+			return nil, fmt.Errorf("stage %d: %w", pos, err)
+		}
+		st.ParallelRoles = parallelRoles
+		if len(st.ParallelRoles) > 0 && strings.TrimSpace(string(st.Role)) == "" {
+			st.Role = st.ParallelRoles[0]
+		}
 		st.Role = assistantwire.CollaborationRoleSlug(strings.ToLower(strings.TrimSpace(string(st.Role))))
 		if !ValidRoleSlug(string(st.Role)) {
 			return nil, fmt.Errorf("%w: stage %d needs a role such as @dev", ErrInvalid, pos)
@@ -73,6 +81,21 @@ func Normalize(todoID string, title string, in assistantwire.RolePipelineStartRe
 			return nil, fmt.Errorf("%w: stage %d kind must be investigate, design, implement, verify, review or custom", ErrInvalid, pos)
 		}
 		st.Kind = assistantwire.RolePipelineStageKind(kind)
+		parallel := len(st.ParallelRoles) > 0
+		if parallel {
+			for _, slug := range st.ParallelRoles {
+				if _, known := Find(roles, string(slug)); !known {
+					return nil, fmt.Errorf("%w: stage %d parallel role %s is not in the configured collaboration roles", ErrInvalid, pos, slug)
+				}
+			}
+			if kind != assistantwire.RoleStageReview && kind != assistantwire.RoleStageVerify {
+				return nil, fmt.Errorf("%w: stage %d parallel_roles is only allowed on a review or verify stage", ErrInvalid, pos)
+			}
+			if st.Worktree {
+				return nil, fmt.Errorf("%w: stage %d parallel verification is read-only and cannot use a worktree", ErrInvalid, pos)
+			}
+			st.ReadOnly, st.Worktree = true, false
+		}
 		if role.ReadOnly {
 			if st.Worktree || kind == assistantwire.RoleStageImplement {
 				return nil, fmt.Errorf("%w: stage %d role %s is read-only and cannot write in a worktree", ErrInvalid, pos, st.Role)
@@ -104,6 +127,12 @@ func Normalize(todoID string, title string, in assistantwire.RolePipelineStartRe
 				st.Contract = ContractForKind(kind)
 			}
 		}
+		if parallel {
+			st.Contract.Commit, st.Contract.Verdict = true, true
+			st.VerifySeats = InitialSeats(st.ParallelRoles)
+		} else {
+			st.VerifySeats = nil
+		}
 		if st.Launcher == "" {
 			st.Launcher = role.Launcher
 		}
@@ -114,6 +143,21 @@ func Normalize(todoID string, title string, in assistantwire.RolePipelineStartRe
 			st.Model = role.Model
 		}
 		stages = append(stages, st)
+	}
+	for i, st := range stages {
+		if len(st.ParallelRoles) == 0 {
+			continue
+		}
+		produced := false
+		for j := 0; j < i; j++ {
+			if stages[j].Contract.Commit && !stages[j].Contract.Verdict {
+				produced = true
+				break
+			}
+		}
+		if !produced {
+			return nil, fmt.Errorf("%w: stage %d parallel_roles needs an earlier commit-producing stage", ErrInvalid, i+1)
+		}
 	}
 	rounds := maxRework
 	if in.MaxReworkRounds != nil {
@@ -141,6 +185,9 @@ func Decide(p *assistantwire.RolePipeline, in assistantwire.RolePipelineReceipt,
 	}
 	if in.Kind != assistantwire.RoleReceiptDone && in.Kind != assistantwire.RoleReceiptBlocked {
 		return decision, fmt.Errorf("%w: kind must be done or blocked", ErrInvalid)
+	}
+	if len(p.Stages[p.Current].ParallelRoles) > 0 {
+		return decideParallel(p, &p.Stages[p.Current], in, now)
 	}
 	stage := p.Stages[p.Current]
 	in.Head = strings.ToLower(strings.TrimSpace(in.Head))
@@ -239,6 +286,7 @@ func Decide(p *assistantwire.RolePipeline, in assistantwire.RolePipelineReceipt,
 	}
 	p.Current++
 	p.State = assistantwire.RolePipelineRunning
+	EnterParallelStage(p, p.Current)
 	decision.NextStage, decision.State = p.Current, p.State
 	return decision, nil
 }
@@ -277,6 +325,52 @@ func LastProducedHead(p *assistantwire.RolePipeline) string {
 		}
 	}
 	return ""
+}
+
+// PrepareHotSwap validates a hot-swap request against the pipeline and roles and applies the stage's role change.
+// It returns the stage index and previous role; changed is false for a no-op swap. The launch fields are resolved
+// by the caller because they come from the live model catalog.
+func PrepareHotSwap(p *assistantwire.RolePipeline, in assistantwire.RolePipelineHotSwapRequest, roles []assistantwire.CollaborationRole) (idx int, from assistantwire.CollaborationRoleSlug, changed bool, err error) {
+	in.Role = assistantwire.CollaborationRoleSlug(strings.ToLower(strings.TrimSpace(string(in.Role))))
+	if !ValidRoleSlug(string(in.Role)) {
+		return 0, "", false, fmt.Errorf("%w: role must be @name", ErrInvalid)
+	}
+	if p == nil {
+		return 0, "", false, ErrNotFound
+	}
+	if p.State != assistantwire.RolePipelineRunning && p.State != assistantwire.RolePipelineStateRework && p.State != assistantwire.RolePipelineReady {
+		return 0, "", false, fmt.Errorf("%w: the pipeline is %s", ErrInvalid, p.State)
+	}
+	idx = p.Current
+	if in.StageIndex > 0 || (in.StageIndex == 0 && len(p.Stages) > 0 && p.Current == 0) {
+		if in.StageIndex < 0 || in.StageIndex >= len(p.Stages) {
+			return 0, "", false, fmt.Errorf("%w: stage_index is out of range", ErrInvalid)
+		}
+		idx = in.StageIndex
+	}
+	stage := &p.Stages[idx]
+	if len(stage.ParallelRoles) > 0 {
+		return 0, "", false, fmt.Errorf("%w: a parallel verification stage cannot be hot-swapped", ErrInvalid)
+	}
+	from = stage.Role
+	role, known := Find(roles, string(in.Role))
+	if !known {
+		return 0, "", false, fmt.Errorf("%w: role %s is not in the configured collaboration roles", ErrInvalid, in.Role)
+	}
+	if role.ReadOnly && (stage.Worktree || stage.Kind == assistantwire.RoleStageImplement) {
+		return 0, "", false, fmt.Errorf("%w: %s is read-only and cannot take over a writing stage", ErrInvalid, in.Role)
+	}
+	if stage.Worktree && !role.Worktree {
+		return 0, "", false, fmt.Errorf("%w: %s does not support an isolated worktree", ErrInvalid, in.Role)
+	}
+	if strings.EqualFold(string(from), string(in.Role)) && in.Runtime == "" && in.Model == "" && in.Launcher == "" {
+		return idx, from, false, nil
+	}
+	stage.Role = in.Role
+	if role.ReadOnly {
+		stage.ReadOnly, stage.Worktree = true, false
+	}
+	return idx, from, true, nil
 }
 
 // PreviousProducingStage is the stage a changes verdict returns to: the nearest earlier commit-producing stage, else
