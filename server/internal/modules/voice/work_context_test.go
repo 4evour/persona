@@ -396,7 +396,22 @@ func TestVoiceToolLogsCarryNoTextTitlesNamesOrLinks(t *testing.T) {
 	c := &conversation{pl: pl, ctx: t.Context(), out: make(chan outFrame, 16), delegations: map[string]int{}, unacked: map[string]*sentWords{}, p: &Provider{Dialect: DialectLive}, w: liveWire{}, version: 2}
 	c.log.id = 1
 	c.runTool(0, event{id: "d1", callID: "c1", name: "inbox_list", args: `{"query":"Jordan Chen https://secret.example.com/alert"}`})
-	time.Sleep(150 * time.Millisecond)
+
+	// Wait deterministically for the tool's done frame on c.out (logged strictly before done=true is sent).
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	doneSeen := false
+	for !doneSeen {
+		select {
+		case f := <-c.out:
+			var msg map[string]any
+			if json.Unmarshal(f.text, &msg) == nil && msg["type"] == "tool" && msg["id"] == "c1" && msg["done"] == true {
+				doneSeen = true
+			}
+		case <-deadline.C:
+			t.Fatal("timed out waiting for inbox_list tool done frame")
+		}
+	}
 
 	mu.Lock()
 	logged := logBuf.String()
