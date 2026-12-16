@@ -258,7 +258,7 @@ func (s *Service) tell(ix proto.Interaction) {
 // tellApps makes card ix the user's on the apps (pending.told), named with its task; the card as told.
 func (s *Service) tellApps(ix proto.Interaction) proto.Interaction {
 	s.taskPlanApproval()
-	ix = s.withTask(ix)
+	ix = stampOwnerOnly(s.withTask(ix))
 	s.markTold(ix)
 	s.tellCard(ix)
 	s.publishSessions(ix.MachineID)
@@ -353,7 +353,7 @@ func (s *Service) firePendingReminder(id string, p *pending) {
 // user's (pending.told): only tell does.
 func (s *Service) show(ix proto.Interaction) {
 	s.taskPlanApproval()
-	shown := s.withTask(ix)
+	shown := stampOwnerOnly(s.withTask(ix))
 	s.tellCard(shown)
 	s.publishSessions(ix.MachineID)
 	s.fleetLive().LiveChanged(false) // the card, and whether the assistant decides on it, count for Persona Link's summary
@@ -370,6 +370,7 @@ func (s *Service) show(ix proto.Interaction) {
 // ending the id would take it off the hub. cardTell keeps a newer card's tell from coming between the check and the
 // end told here; it is not fleet.mu, since a tell is a write on the hub's connection.
 func (s *Service) tellCard(ix proto.Interaction) {
+	ix = stampOwnerOnly(ix)
 	s.fleet.cardTell.Lock()
 	defer s.fleet.cardTell.Unlock()
 	if err := s.hub.Tell(assistantwire.EventFleetInteraction, assistantwire.FleetInteraction{Interaction: ix}); err != nil {

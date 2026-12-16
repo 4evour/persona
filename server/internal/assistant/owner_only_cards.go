@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/cardredline"
 	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -96,27 +97,8 @@ func (s *Service) openForAnswer(id string) (proto.Interaction, bool) {
 }
 
 // answerOnlyDeclines reports whether r only says no: a dismiss, a question's cancel, a denied permission, a plan sent
-// back, or a declined elicitation, with at most the words that go with a no (message, feedback). Anything that would
-// act (an allow or approval, answers, field values, keys, an option, an edited text, a sender, an "Always") is not.
-func answerOnlyDeclines(r proto.Resolution) bool {
-	denied := r.Allow != nil && !*r.Allow
-	sentBack := r.Approve != nil && !*r.Approve
-	declined := r.Action == "decline" || r.Action == "cancel"
-	if !(r.Dismiss || r.Cancel || denied || sentBack || declined) {
-		return false
-	}
-	if r.Allow != nil && *r.Allow || r.Approve != nil && *r.Approve || r.Action != "" && !declined || r.Always ||
-		len(r.Answers) > 0 || len(r.Content) > 0 || len(r.Keys) > 0 || len(r.PreKeys) > 0 || len(r.Options) > 0 ||
-		r.Option != "" || r.Text != "" || r.EditedText != "" || r.SelectedSender != "" || r.Mode != "" && !sentBack {
-		return false
-	}
-	for _, v := range r.Values {
-		if strings.TrimSpace(v) != "" {
-			return false
-		}
-	}
-	return true
-}
+// back, or a declined elicitation, with at most the words that go with a no (message, feedback).
+func answerOnlyDeclines(r proto.Resolution) bool { return cardredline.AnswerOnlyDeclines(r) }
 
 // extensionAnswerRefused says whether an answer r not the owner's (notOwnerAnswer) may not settle card ix, and why:
 // the card is owner-only and r does more than decline it. The zero ownerOnlyCard: it may.
@@ -125,6 +107,39 @@ func extensionAnswerRefused(ix proto.Interaction, r proto.Resolution) ownerOnlyC
 		return ownerOnlyCard{}
 	}
 	return ownerOnlyCardOf(ix)
+}
+
+func voiceOwnerOnlyCard(ix proto.Interaction) ownerOnlyCard {
+	if c := ownerOnlyCardOf(ix); c.ownerOnly() {
+		return c
+	}
+	if cardredline.CardOwnerOnly(ix) {
+		return ownerOnlyApproval()
+	}
+	return ownerOnlyCard{}
+}
+
+func stampOwnerOnly(ix proto.Interaction) proto.Interaction {
+	ix.OwnerOnly = voiceOwnerOnlyCard(ix).ownerOnly()
+	return ix
+}
+
+func resolveOwnerOnlyRefused(ix proto.Interaction, r proto.Resolution, notOwner, fromVoice bool) ownerOnlyCard {
+	if notOwner {
+		if c := extensionAnswerRefused(ix, r); c.ownerOnly() {
+			return c
+		}
+	}
+	if !fromVoice || answerOnlyDeclines(r) {
+		return ownerOnlyCard{}
+	}
+	if c := voiceOwnerOnlyCard(ix); c.ownerOnly() {
+		return c
+	}
+	if ix.Kind == proto.IxQuestion && cardredline.PicksRisky(ix, r.Answers, nil) {
+		return ownerOnlyApproval()
+	}
+	return ownerOnlyCard{}
 }
 
 // ownerOnlyReanswer is reanswerFor's refusal of an extension's changed answer to owner-only card ix.

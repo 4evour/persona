@@ -37,6 +37,10 @@ const AnsweredByDefault = "default"
 // best judgment"). Reason says how long it waited.
 const AnsweredByTimeout = "timeout"
 
+// AnsweredByVoice marks a resolution submitted by a realtime voice call (Resolution.AnsweredBy).
+// The manager inspects it at /resolve ingress to refuse owner-only cards from voice before stripping it.
+const AnsweredByVoice = "voice"
+
 // DismissedInChat is the Reason of a Dismiss for an assistant question taken back because the user wrote in the
 // conversation instead of answering it (#9): channels say "replied in the chat" on its card, not "dismissed".
 const DismissedInChat = "replied_in_chat"

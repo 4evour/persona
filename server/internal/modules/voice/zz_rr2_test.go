@@ -128,7 +128,7 @@ func TestCalendarRecordingRealMetaShapeAndGenericTitle(t *testing.T) {
 	evStart := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
 	prevWeek := evStart.AddDate(0, 0, -7)
 
-	runCase := func(t *testing.T, ev larkmeetingwire.CalendarUpcomingEvent, hitName, note string, meta map[string]any) string {
+	runCase := func(t *testing.T, ev larkmeetingwire.CalendarUpcomingEvent, hitName, note string, meta map[string]any, meetingNoMatched, meetingNoConflict bool) string {
 		t.Helper()
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
@@ -138,9 +138,17 @@ func TestCalendarRecordingRealMetaShapeAndGenericTitle(t *testing.T) {
 					Events:   []larkmeetingwire.CalendarUpcomingEvent{ev},
 				})
 			case "/api/v1/kb-search":
-				_ = json.NewEncoder(w).Encode(map[string]any{"results": []map[string]any{{
+				if meetingNoConflict && r.URL.Query().Get("meeting_no") != "" {
+					_ = json.NewEncoder(w).Encode(map[string]any{"results": []any{}})
+					return
+				}
+				body := map[string]any{"results": []map[string]any{{
 					"entry": map[string]any{"kind": "recordings", "id": "rec_real", "name": hitName, "one_line": note},
-				}}})
+				}}}
+				if meetingNoMatched && r.URL.Query().Get("meeting_no") == normalizeMeetingNo(ev.MeetingNo) {
+					body["meeting_no_matched"] = true
+				}
+				_ = json.NewEncoder(w).Encode(body)
 			case "/api/v1/kb/recordings/rec_real":
 				_ = json.NewEncoder(w).Encode(map[string]any{"detail": map[string]any{
 					"kind": "recordings", "id": "rec_real", "meta": meta, "summary": note,
@@ -155,25 +163,23 @@ func TestCalendarRecordingRealMetaShapeAndGenericTitle(t *testing.T) {
 		return runTool(t.Context(), newHubClient(srv.URL, "t"), i18n.En, "calendar_upcoming", `{}`)
 	}
 
-	t.Run("capture_meeting_no_matches_even_for_generic_title", func(t *testing.T) {
+	t.Run("server_meeting_no_matches_even_for_generic_title_without_exposing_number", func(t *testing.T) {
 		ev := larkmeetingwire.CalendarUpcomingEvent{EventID: "ev_1", Title: "Standup", MeetingNo: "123 456 789", Start: evStart, End: evStart.Add(30 * time.Minute), HasVideo: true}
 		out := runCase(t, ev, "Standup", "NOTE-CAPTURE-MATCH", map[string]any{
 			"name": "Standup", "started_at": prevWeek,
-			"capture": map[string]any{"meeting_no": "123456789"},
-		})
+		}, true, false)
 		if !strings.Contains(out, "NOTE-CAPTURE-MATCH") {
-			t.Fatalf("capture.meeting_no should match:\n%s", out)
+			t.Fatalf("server meeting_no_matched should match:\n%s", out)
 		}
 	})
 
-	t.Run("capture_meeting_no_conflict_rejects", func(t *testing.T) {
+	t.Run("server_meeting_no_conflict_rejects", func(t *testing.T) {
 		ev := larkmeetingwire.CalendarUpcomingEvent{EventID: "ev_1", Title: "Q3 Budget Architecture Review", MeetingNo: "123456789", Start: evStart, End: evStart.Add(30 * time.Minute), HasVideo: true}
 		out := runCase(t, ev, "Q3 Budget Architecture Review", "NOTE-WRONG-ROOM", map[string]any{
 			"name": "Q3 Budget Architecture Review", "started_at": prevWeek,
-			"capture": map[string]any{"meeting_no": "999888777"},
-		})
+		}, false, true)
 		if strings.Contains(out, "NOTE-WRONG-ROOM") {
-			t.Fatalf("conflicting capture.meeting_no must reject:\n%s", out)
+			t.Fatalf("conflicting server meeting_no filter must reject:\n%s", out)
 		}
 	})
 
@@ -183,7 +189,7 @@ func TestCalendarRecordingRealMetaShapeAndGenericTitle(t *testing.T) {
 			"name": "Q3 Budget Review", "started_at": prevWeek,
 			"meeting": recordingwire.MeetingRef{Kind: recordingwire.MeetingRefEvents, ID: "ev_series_1700000000", Name: "Q3 Budget Review"},
 			"items":   []string{"events/ev_series_1700000000"},
-		})
+		}, false, false)
 		if !strings.Contains(out, "NOTE-SERIES-MATCH") {
 			t.Fatalf("recurring events/<id> series should match:\n%s", out)
 		}
@@ -195,7 +201,7 @@ func TestCalendarRecordingRealMetaShapeAndGenericTitle(t *testing.T) {
 			"name": "Q3 Budget Architecture Review", "started_at": prevWeek,
 			"meeting": recordingwire.MeetingRef{Kind: recordingwire.MeetingRefEvents, ID: "ev_someone_else", Name: "Q3 Budget Architecture Review"},
 			"items":   []string{"events/ev_someone_else"},
-		})
+		}, false, false)
 		if strings.Contains(out, "NOTE-OTHER-EVENT") {
 			t.Fatalf("conflicting meeting events/<id> must reject even on identical non-generic title:\n%s", out)
 		}
@@ -206,7 +212,7 @@ func TestCalendarRecordingRealMetaShapeAndGenericTitle(t *testing.T) {
 		out := runCase(t, ev, "Q3 Architecture Review", "NOTE-CAL-MATCH", map[string]any{
 			"name": "Q3 Architecture Review", "started_at": prevWeek,
 			"calendar": recordingwire.RecordingCalendar{Title: "Q3 Architecture Review"},
-		})
+		}, false, false)
 		if !strings.Contains(out, "NOTE-CAL-MATCH") {
 			t.Fatalf("real calendar.title + started_at should match:\n%s", out)
 		}
@@ -215,7 +221,7 @@ func TestCalendarRecordingRealMetaShapeAndGenericTitle(t *testing.T) {
 	for _, generic := range []string{"1:1", "周会", "Standup"} {
 		t.Run("generic_unlinked_title_rejected_"+generic, func(t *testing.T) {
 			ev := larkmeetingwire.CalendarUpcomingEvent{EventID: "ev_gen", Title: generic, Start: evStart, End: evStart.Add(30 * time.Minute)}
-			out := runCase(t, ev, generic, "NOTE-GENERIC-LEAK", map[string]any{"name": generic, "started_at": prevWeek})
+			out := runCase(t, ev, generic, "NOTE-GENERIC-LEAK", map[string]any{"name": generic, "started_at": prevWeek}, false, false)
 			if strings.Contains(out, "NOTE-GENERIC-LEAK") {
 				t.Fatalf("unlinked generic title %q must not attach a recording:\n%s", generic, out)
 			}

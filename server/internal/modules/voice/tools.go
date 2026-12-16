@@ -754,10 +754,10 @@ func sameRecurringSlot(startedAt, evStart time.Time) bool {
 	return diff <= 30
 }
 
-// recordingMetaMatchesEvent checks a recording's real metadata (meeting.json capture.meeting_no, meeting/items
-// events/<id> links, calendar.title and started_at, plus legacy event_id/meeting_no) BEFORE any title fallback.
+// recordingMetaMatchesEvent checks a recording's metadata (server-side meeting_no match, meeting/items events/<id>
+// links, calendar.title and started_at, plus legacy event_id/meeting_no) BEFORE any title fallback.
 // Conflicting metadata always rejects the recording; generic short titles never match on title alone.
-func recordingMetaMatchesEvent(ev larkmeetingwire.CalendarUpcomingEvent, hitName string, raw json.RawMessage) bool {
+func recordingMetaMatchesEvent(ev larkmeetingwire.CalendarUpcomingEvent, hitName string, raw json.RawMessage, serverMeetingNoMatched bool) bool {
 	if len(raw) == 0 {
 		return false
 	}
@@ -765,16 +765,13 @@ func recordingMetaMatchesEvent(ev larkmeetingwire.CalendarUpcomingEvent, hitName
 		EventID         larkmeetingwire.LarkCalendarEventID `json:"event_id"`
 		CalendarEventID larkmeetingwire.LarkCalendarEventID `json:"calendar_event_id"`
 		MeetingNo       string                              `json:"meeting_no"`
-		Capture         *struct {
-			MeetingNo string `json:"meeting_no"`
-		} `json:"capture"`
-		Meeting         *recordingwire.MeetingRef        `json:"meeting"`
-		ImportedMeeting *recordingwire.MeetingRef        `json:"imported_meeting"`
-		Items           []string                         `json:"items"`
-		Calendar        *recordingwire.RecordingCalendar `json:"calendar"`
-		StartedAt       time.Time                        `json:"started_at"`
-		Name            string                           `json:"name"`
-		Title           string                           `json:"title"`
+		Meeting         *recordingwire.MeetingRef           `json:"meeting"`
+		ImportedMeeting *recordingwire.MeetingRef           `json:"imported_meeting"`
+		Items           []string                            `json:"items"`
+		Calendar        *recordingwire.RecordingCalendar    `json:"calendar"`
+		StartedAt       time.Time                           `json:"started_at"`
+		Name            string                              `json:"name"`
+		Title           string                              `json:"title"`
 	}
 	if json.Unmarshal(raw, &meta) != nil {
 		return false
@@ -782,17 +779,13 @@ func recordingMetaMatchesEvent(ev larkmeetingwire.CalendarUpcomingEvent, hitName
 	if !meta.StartedAt.IsZero() && !ev.Start.IsZero() && !meta.StartedAt.Before(ev.Start) {
 		return false
 	}
+	if serverMeetingNoMatched {
+		return true
+	}
 
 	hasLink := false
 	evNo := normalizeMeetingNo(ev.MeetingNo)
-	recNo := ""
-	if meta.Capture != nil {
-		recNo = normalizeMeetingNo(meta.Capture.MeetingNo)
-	}
-	if recNo == "" {
-		recNo = normalizeMeetingNo(meta.MeetingNo)
-	}
-	if recNo != "" {
+	if recNo := normalizeMeetingNo(meta.MeetingNo); recNo != "" {
 		hasLink = true
 		if evNo != "" {
 			return recNo == evNo
@@ -865,7 +858,7 @@ func recordingMetaMatchesEvent(ev larkmeetingwire.CalendarUpcomingEvent, hitName
 // lookupMatchingRecordingNote finds a short summary from a past recording only after reading its metadata and
 // confirming it belongs to the same meeting series as ev (never matching a generic title or overriding conflicting metadata).
 func lookupMatchingRecordingNote(ctx context.Context, hub *hubClient, ev larkmeetingwire.CalendarUpcomingEvent) string {
-	hits, err := hub.searchKnowledge(ctx, strings.TrimSpace(ev.Title), "recordings")
+	hits, serverMeetingNoMatched, err := hub.searchKnowledgeWithMeetingNo(ctx, strings.TrimSpace(ev.Title), "recordings", ev.MeetingNo)
 	if err != nil || len(hits) == 0 {
 		return ""
 	}
@@ -875,7 +868,7 @@ func lookupMatchingRecordingNote(ctx context.Context, hub *hubClient, ev larkmee
 			continue
 		}
 		d, gerr := hub.kbGet(ctx, "recordings", hit.Entry.ID)
-		if gerr != nil || !recordingMetaMatchesEvent(ev, hit.Entry.Name, d.Meta) {
+		if gerr != nil || !recordingMetaMatchesEvent(ev, hit.Entry.Name, d.Meta, serverMeetingNoMatched) {
 			continue
 		}
 		if s := strings.TrimSpace(hit.Entry.OneLine); s != "" {

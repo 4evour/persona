@@ -45,6 +45,7 @@ func (s *Service) fleetHandler(next http.Handler) http.Handler {
 			writeBodyErr(w, err, err)
 			return
 		}
+		fromVoice := res.AnsweredBy == proto.AnsweredByVoice
 		res.AnsweredBy, res.Reason = "", ""                         // only the assistant's interaction_answer says it answered
 		res.Remembered = false                                      // only the manager's own "Always allow" answers say so
 		res.Late = false                                            // only the history's record of an answer after expiry says so
@@ -70,14 +71,12 @@ func (s *Service) fleetHandler(next http.Handler) http.Handler {
 		if ix, open := s.openForAnswer(id); open && occurrence == nil {
 			occurrence = &ix.CreatedAt
 		}
-		if cardanswer.NotOwner(r.Header) {
-			// An extension's token or a scoped credential makes no standing grant: its "Always" allows this card once
-			// (a kept grant would allow later owner-only cards unseen). It may only decline or dismiss a card the owner
-			// alone decides (owner_only_cards.go); /choose comes here as a resolve too. Refused before anything is
-			// claimed: the card stays pending for the owner.
+		if notOwner := cardanswer.NotOwner(r.Header); notOwner || fromVoice {
+			// An extension's token, scoped credential, or voice answer makes no standing grant and may only decline
+			// or dismiss an owner-only card before anything is claimed (owner_only_cards.go).
 			res.Always, res.AlwaysAllow = false, nil
 			if ix, open := s.openForAnswer(id); open {
-				if card := extensionAnswerRefused(ix, res); card.ownerOnly() {
+				if card := resolveOwnerOnlyRefused(ix, res, notOwner, fromVoice); card.ownerOnly() {
 					s.refuseOwnerOnly(w, r, ix, card, "resolve")
 					return
 				}

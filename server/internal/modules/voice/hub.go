@@ -145,7 +145,7 @@ func localizeVoiceHubError(l i18n.Lang, msg string) (string, bool) {
 // localizeVoiceHubCodeOrError checks structured hub error codes first, then falls back to message matching.
 func localizeVoiceHubCodeOrError(l i18n.Lang, code, msg string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(code)) {
-	case "voice_lint_ack_required", "approved_text_mismatch", "invalid_edit_reason":
+	case "voice_lint_ack_required", "approved_text_mismatch", "invalid_edit_reason", proto.CodeOwnerOnlyCard:
 		return i18n.T(l, "voice-session.outbound_approval_on_screen"), true
 	}
 	return localizeVoiceHubError(l, msg)
@@ -232,13 +232,26 @@ type kbResult struct {
 // before searches every kind, an unknown kind is its 400). A hub from before the ranked mode answers lines (hits):
 // those come back as entries of one line each.
 func (h *hubClient) searchKnowledge(ctx context.Context, query, kind string) ([]kbResult, error) {
+	res, _, err := h.searchKnowledgeWithMeetingNo(ctx, query, kind, "")
+	return res, err
+}
+
+// searchKnowledgeWithMeetingNo calls GET /api/v1/kb-search with an optional server-side meeting_no filter (for
+// kind=recordings) so the server can match or reject capture meeting numbers without exposing them in KB detail meta.
+func (h *hubClient) searchKnowledgeWithMeetingNo(ctx context.Context, query, kind, meetingNo string) ([]kbResult, bool, error) {
 	var out struct {
-		Results []kbResult `json:"results"`
-		Hits    []kbHit    `json:"hits"`
+		Results          []kbResult `json:"results"`
+		Hits             []kbHit    `json:"hits"`
+		MeetingNoMatched bool       `json:"meeting_no_matched"`
 	}
 	q := url.Values{"q": {query}, "results": {"1"}, "tiered": {"1"}}
 	if kind != "" {
 		q.Set("kind", kind)
+	}
+	if kind == "recordings" {
+		if no := normalizeMeetingNo(meetingNo); no != "" {
+			q.Set("meeting_no", no)
+		}
 	}
 	err := h.call(ctx, "GET", "/api/v1/kb-search?"+q.Encode(), nil, &out)
 	if err == nil && out.Results == nil {
@@ -248,7 +261,7 @@ func (h *hubClient) searchKnowledge(ctx context.Context, query, kind string) ([]
 			out.Results = append(out.Results, r)
 		}
 	}
-	return out.Results, err
+	return out.Results, out.MeetingNoMatched, err
 }
 
 // kbEntry is a knowledge base entry read whole (GET /api/v1/kb/{kind}/{id}): what the voice model reads of it.
