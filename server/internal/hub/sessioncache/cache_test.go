@@ -641,6 +641,112 @@ func TestAfterSeqCompleteReadClearsCommittedWatermark(t *testing.T) {
 	}
 }
 
+func TestUnsafeAfterSeqReadsDoNotClearCommittedWatermark(t *testing.T) {
+	makeEntry := func(committed int, items ...proto.Item) (*Cache, Key, Session) {
+		var c Cache
+		k := keyOf("m", "s")
+		s := Session{listed: true, rev: 1}
+		p := latestPage("h", false, items...)
+		p.committedToSeq = ptr(committed)
+		c.Store(k, s, Query{turns: 2}, p)
+		return &c, k, s
+	}
+	items := []proto.Item{userItem(1, "q1"), assistantItem(2, "a1"), userItem(3, "q2"), assistantItem(4, "a2")}
+
+	// An empty complete read at the tip does not reread the projected tail.
+	c, k, s := makeEntry(3, items...)
+	c.Store(k, s, Query{after: true, afterSeq: 4}, Page{
+		span: Span{history: "h", fromSeq: ptr(4), toSeq: ptr(4)},
+	})
+	if e := c.entries[k]; e == nil || e.committedToSeq == nil || *e.committedToSeq != 3 {
+		t.Fatalf("empty after_seq cleared watermark: %+v", e)
+	}
+	// An empty read starting at or below the watermark is also not a reread.
+	c2, k2, s2 := makeEntry(3, items...)
+	c2.Store(k2, s2, Query{after: true, afterSeq: 1}, Page{
+		span: Span{history: "h", fromSeq: ptr(1), toSeq: ptr(4)},
+	})
+	if e := c2.entries[k2]; e == nil || e.committedToSeq == nil || *e.committedToSeq != 3 {
+		t.Fatalf("empty anchored after_seq cleared watermark: %+v", e)
+	}
+
+	// A complete read starting above the old watermark did not reread the projected tail.
+	c3, k3, s3 := makeEntry(2, items...)
+	c3.Store(k3, s3, Query{after: true, afterSeq: 3}, Page{
+		items: []proto.Item{assistantItem(4, "a2")}, span: Span{history: "h", fromSeq: ptr(3), toSeq: ptr(4)},
+	})
+	if e := c3.entries[k3]; e == nil || e.committedToSeq == nil || *e.committedToSeq != 2 {
+		t.Fatalf("read above watermark cleared watermark: %+v", e)
+	}
+
+	// A complete answer ending below the cached tip cannot settle the watermark and changes nothing.
+	c4, k4, s4 := makeEntry(2, items...)
+	c4.Store(k4, s4, Query{after: true, afterSeq: 1}, Page{
+		items: []proto.Item{assistantItem(2, "a1"), userItem(3, "q2")}, span: Span{history: "h", fromSeq: ptr(1), toSeq: ptr(3)},
+	})
+	e := c4.entries[k4]
+	if e == nil || e.committedToSeq == nil || *e.committedToSeq != 2 || e.coveredTo != 4 || len(e.items) != 4 {
+		t.Fatalf("shrinking reread settled or dropped cached tail: %+v", e)
+	}
+}
+
+func TestSafeCompleteRereadDropsProjectedTailAndClearsWatermark(t *testing.T) {
+	var c Cache
+	k := keyOf("m", "s")
+	s := Session{listed: true, rev: 1}
+	projected := []proto.Item{
+		userItem(1, "q1"), assistantItem(2, "a1"), userItem(3, "q2"),
+		{ID: "proj4#0", Seq: 4, Role: "assistant", Kind: proto.KindText, Text: "optimistic 4"},
+		{ID: "proj5#0", Seq: 5, Role: "assistant", Kind: proto.KindText, Text: "optimistic 5"},
+		{ID: "proj6#0", Seq: 6, Role: "assistant", Kind: proto.KindText, Text: "optimistic 6"},
+		{ID: "proj7#0", Seq: 7, Role: "assistant", Kind: proto.KindText, Text: "optimistic 7"},
+	}
+	page := latestPage("h", false, projected...)
+	page.committedToSeq = ptr(3)
+	c.Store(k, s, Query{turns: 2}, page)
+
+	persisted := func(seq int) proto.Item {
+		return proto.Item{ID: fmt.Sprintf("persisted%d#0", seq), Seq: seq, Role: "assistant", Kind: proto.KindText, Text: fmt.Sprintf("persisted %d", seq)}
+	}
+	// First capped page of a reread anchored at or below the watermark drops old projected rows in its range.
+	c.Store(k, s, Query{after: true, afterSeq: 0}, Page{
+		items:     []proto.Item{userItem(1, "q1"), assistantItem(2, "a1"), userItem(3, "q2"), persisted(4), persisted(5)},
+		moreAfter: true, span: Span{history: "h", fromSeq: ptr(0), toSeq: ptr(5)},
+	})
+	e := c.entries[k]
+	if e == nil || e.committedToSeq == nil || *e.committedToSeq != 3 || e.rereadThrough == nil || *e.rereadThrough != 5 {
+		t.Fatalf("capped reread state = %+v", e)
+	}
+	for _, it := range e.items {
+		if it.ID == "proj4#0" || it.ID == "proj5#0" {
+			t.Fatalf("superseded projected item survived first page: %s", it.ID)
+		}
+	}
+
+	// The tracked continuation reaches the old cached tip: drop the remaining projected rows before merging.
+	c.Store(k, s, Query{after: true, afterSeq: 5}, Page{
+		items: []proto.Item{persisted(6), persisted(7)},
+		span:  Span{history: "h", fromSeq: ptr(5), toSeq: ptr(7)},
+	})
+	e = c.entries[k]
+	if e == nil || e.committedToSeq != nil || e.rereadThrough != nil {
+		t.Fatalf("settled reread metadata = %+v", e)
+	}
+	seen := map[int]string{}
+	for _, it := range e.items {
+		if old, dup := seen[it.Seq]; dup && old != it.ID {
+			t.Fatalf("duplicate copies remain at seq %d: %s and %s", it.Seq, old, it.ID)
+		}
+		seen[it.Seq] = it.ID
+		if strings.HasPrefix(it.ID, "proj") {
+			t.Fatalf("superseded projected item remained after settle: %s", it.ID)
+		}
+	}
+	if len(e.items) != 7 {
+		t.Fatalf("settled items = %d, want 7", len(e.items))
+	}
+}
+
 func TestQueryFrom(t *testing.T) {
 	q := QueryFrom(url.Values{
 		"strict": {"1"}, "user_inputs": {"1"}, "include_before_clear": {"1"}, "through_seq": {"5"},

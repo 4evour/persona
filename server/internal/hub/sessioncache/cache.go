@@ -278,6 +278,7 @@ type entry struct {
 	folded         bool // items came from a node fold_work response
 	foldTurns      int  // the folded request's turn count (0 for a limit page)
 	foldLimit      int  // the folded request's normalized limit
+	rereadThrough  *int // end of the last capped page of a safe projected-tail reread
 	tailBranches   []proto.BranchSummary
 	committedToSeq *int
 	bytes          int
@@ -675,6 +676,49 @@ func (c *Cache) storeLatestLocked(key Key, session Session, q Query, p Page, ite
 	c.insertLocked(next)
 }
 
+// startAfterReread decides whether a nonempty after_seq response safely rereads the projected tail from the
+// previous committed watermark (or continues such a capped reread). It returns the floor above which superseded
+// projected items must be dropped; stop reports a complete answer that ends below the cached tip, which cannot
+// settle the watermark. An empty answer or a read starting above the watermark changes nothing.
+func startAfterReread(e *entry, p Page, from, to int) (reread bool, floor int, stop bool) {
+	if e.committedToSeq == nil {
+		return false, 0, false
+	}
+	committed := *e.committedToSeq
+	if from <= committed && !p.moreAfter && to < e.coveredTo {
+		return false, 0, true
+	}
+	if len(p.items) == 0 {
+		return false, 0, false
+	}
+	if from <= committed || e.rereadThrough != nil && *e.rereadThrough == from {
+		return true, max(committed, from), false
+	}
+	return false, 0, false
+}
+
+func dropProjectedTail(items []proto.Item, floor, through int) []proto.Item {
+	return slices.DeleteFunc(items, func(it proto.Item) bool { return it.Seq > floor && it.Seq <= through })
+}
+
+func finishAfterReread(e *entry, p Page, reread bool, to, oldCoveredTo int) {
+	if reread {
+		if p.moreAfter {
+			e.rereadThrough = &to
+		} else {
+			e.rereadThrough = nil
+		}
+	}
+	if p.committedToSeq != nil {
+		e.committedToSeq = cloneInt(p.committedToSeq)
+	} else if reread && !p.moreAfter && to >= oldCoveredTo {
+		e.committedToSeq = nil
+	}
+	if e.committedToSeq == nil {
+		e.rereadThrough = nil
+	}
+}
+
 func (c *Cache) storeAfterLocked(key Key, session Session, q Query, p Page, items []proto.Item, to int, clear clearFloor) {
 	from := q.afterSeq
 	atEnd := !p.moreAfter
@@ -689,6 +733,14 @@ func (c *Cache) storeAfterLocked(key Key, session Session, q Query, p Page, item
 			// Raw after_seq rows facing a folded entry replace it as an unfolded entry.
 			c.deleteLocked(key)
 		} else if from >= e.coveredFrom && from <= e.coveredTo {
+			oldCoveredTo := e.coveredTo
+			reread, floor, stop := startAfterReread(e, p, from, to)
+			if stop {
+				return
+			}
+			if reread {
+				e.items = dropProjectedTail(e.items, floor, to)
+			}
 			e.items = mergeItems(e.items, items, intOf(p.span.toSeq))
 			if to >= e.coveredTo {
 				e.coveredTo = to
@@ -701,9 +753,7 @@ func (c *Cache) storeAfterLocked(key Key, session Session, q Query, p Page, item
 			if p.tailBranches != nil {
 				e.tailBranches = cloneBranches(p.tailBranches)
 			}
-			if !p.moreAfter || p.committedToSeq != nil {
-				e.committedToSeq = cloneInt(p.committedToSeq)
-			}
+			finishAfterReread(e, p, reread, to, oldCoveredTo)
 			sortItems(e.items)
 			trimLocked(e)
 			c.replaceLocked(e)
@@ -714,6 +764,14 @@ func (c *Cache) storeAfterLocked(key Key, session Session, q Query, p Page, item
 			return
 		} else {
 			// The read starts before the cached window and reaches into it: absorb the newer tail.
+			oldCoveredTo := e.coveredTo
+			reread, floor, stop := startAfterReread(e, p, from, to)
+			if stop {
+				return
+			}
+			if reread {
+				e.items = dropProjectedTail(e.items, floor, to)
+			}
 			e.items = mergeItems(e.items, items, e.coveredTo)
 			e.coveredFrom = from
 			e.older = e.older || older
@@ -724,9 +782,7 @@ func (c *Cache) storeAfterLocked(key Key, session Session, q Query, p Page, item
 			if p.tailBranches != nil {
 				e.tailBranches = cloneBranches(p.tailBranches)
 			}
-			if !p.moreAfter || p.committedToSeq != nil {
-				e.committedToSeq = cloneInt(p.committedToSeq)
-			}
+			finishAfterReread(e, p, reread, to, oldCoveredTo)
 			sortItems(e.items)
 			trimLocked(e)
 			c.replaceLocked(e)
