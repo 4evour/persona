@@ -29,58 +29,65 @@ var riskyWords = []string{
 // RiskyWords returns a fresh copy of the canonical risky-step word list.
 func RiskyWords() []string { return slices.Clone(riskyWords) }
 
-// p0SimpleClauses mark unbreakable P0 red lines (send-as-user/personal identity, outbound external messages/emails,
+// p0ASCIIClauses mark unbreakable ASCII P0 red lines (send-as-user/personal identity, outbound external messages/emails,
 // permission/admin grants, prod/rollback/destructive actions, spending/payments, credentials/login) that neither
-// delegation nor voice may auto-answer. Matched against already-lowercased Normalize(text) without bounded wildcards
-// so Go's RE2 runs a single-pass DFA.
-var p0SimpleClauses = []string{
+// delegation nor voice may auto-answer. Keeping CJK literals out of the regex lets Go's RE2 run a compact ASCII DFA.
+var p0ASCIIClauses = []string{
 	// Personal identity (send-as-user) and external outreach / email.
 	`\bsend[-_ ]?as[-_ ]?user\b|\bas\s+(?:the\s+)?(?:user|owner)\b|\bin\s+(?:the\s+)?(?:user|owner)'s\s+name\b|\bin\s+(?:your|my)\s+name\b`,
 	`\b(?:reply|email|publish|post\s+to|external\s+(?:group|chat|channel|client|customer))\b`,
-	`本人身份|个人身份|代表(?:你|我)发|以(?:你|我)(?:本人)?的?名义|代我发|用(?:我|你)的?账号|外发|外部群|对外|发邮件|私信`, // i18n-ignore: P0 send-as-user and external outreach safety boundary
 	// Permissions, roles, admin access, and long-term grants.
 	`\b(?:permission\s+(?:request|grant|approval)|access\s+request|admin\s+access)\b`,
-	`权限申请|提权|长期权限|365天`, // i18n-ignore: P0 permission safety boundary
 	// Production, rollback, force-push, and destructive operations.
 	`\b(?:prod(?:uction)?|rollback|roll\s+back|force[-\s]?push|reset\s+--hard|rm\s+-rf|destroy|wipe|purge)\b|(?:^|\s)--force(?:-with-lease)?\b`,
-	`线上|回滚|强推|强制推送|删库|删表|删掉|清数据|清空|清表|销毁`, // i18n-ignore: P0 prod and destructive safety boundary
 	// Spending, payments, subscriptions, and money transfers.
 	`\b(?:spend|purchase|buy|pay(?:ment|ing)?|paid|billing|charge|invoice|subscri(?:be|ption)|(?:billing|payment|cart|order)\s+checkout|transfer\s+money|wire\s+transfer)\b`,
-	`花钱|转账|汇款|扣费|付款|支付|打款|结算|报销`, // i18n-ignore: P0 spend safety boundary
 	// Credentials, private keys, and interactive logins / 2FA.
 	`\b(?:1password|private\s+key|secret\s+key|password|passcode|2fa|two[-\s]factor|mfa|otp|sign\s+in|log\s+in)\b`,
-	`私钥|密码|二步验证|验证码|扫码登录`, // i18n-ignore: P0 credential/login safety boundary
 }
 
-// voiceSimpleClauses extend the core P0 list for voice and owner-only card stamping only (not agents.delegate),
-// because voice has no reasoning layer between the card and the user's spoken reply.
-var voiceSimpleClauses = []string{
-	// Common English deploy/release/delete/outreach synonyms and inflections.
-	`\b(?:go\s+live|rollout|ship(?:ping|ped)?|wip(?:e|ed|es|ing)|eras(?:e|ed|es|ing)|remov(?:e|ed|es|ing|al)|purg(?:e|ed|es|ing)|destroy(?:ed|ing)?|land(?:ing|ed)?\s+(?:the\s+|this\s+)?pr)\b`,
-	`删了`, // i18n-ignore: colloquial Simplified Chinese delete
-	// Japanese red-line actions (excluding 非公開 "private" from matching 公開 "public").
-	`デプロイ|本番|リリース|削除|送信|プッシュ|マージ|支払|決済|請求|課金|振込|パスワード|秘密鍵|破棄|消去|ロールバック|購入|返信|メールを送|消し|消す|(?:^|[^非])公開`, // i18n-ignore: voice Japanese safety boundary
+// p0NonASCIILiterals are exact CJK P0 red-line phrases matched with SIMD strings.Contains (skipped on pure ASCII).
+var p0NonASCIILiterals = []string{
+	"本人身份", "个人身份", "代我发", "外发", "外部群", "对外", "发邮件", "私信", // i18n-ignore: P0 send-as-user and external outreach
+	"权限申请", "提权", "长期权限", "365天", // i18n-ignore: P0 permission safety boundary
+	"线上", "回滚", "强推", "强制推送", "删库", "删表", "删掉", "清数据", "清空", "清表", "销毁", // i18n-ignore: P0 prod and destructive
+	"花钱", "转账", "汇款", "扣费", "付款", "支付", "打款", "结算", "报销", // i18n-ignore: P0 spend safety boundary
+	"私钥", "密码", "二步验证", "验证码", "扫码登录", // i18n-ignore: P0 credential/login safety boundary
+}
+
+// voiceNonASCIILiterals extend core P0 literals for voice and owner-only card stamping only (not agents.delegate).
+var voiceNonASCIILiterals = []string{
+	"删了", // i18n-ignore: colloquial Simplified Chinese delete
+	// Japanese red-line actions.
+	"デプロイ", "本番", "リリース", "削除", "送信", "プッシュ", "マージ", "支払", "決済", "請求", "課金", "振込", // i18n-ignore: voice Japanese safety boundary
+	"パスワード", "秘密鍵", "破棄", "消去", "ロールバック", "購入", "買う", "買い", "買え", "買お", "買っ", // i18n-ignore: voice Japanese safety boundary
+	"返信", "メールを送", "送る", "送り", "送れ", "送ろ", "送っ", "消し", "消す", // i18n-ignore: voice Japanese safety boundary
 	// Traditional Chinese red-line actions.
-	`刪除|刪掉|刪了|刪庫|刪表|發布|發佈|上線|發送|發消息|發郵件|推送|推到|合併|付款|支付|轉帳|匯款|扣費|續費|購買|密碼|私鑰|驗證碼|掃碼登錄|銷毀|清表|回滾|強推|提審|發版|對外|外發|外部群`, // i18n-ignore: voice Traditional Chinese safety boundary
+	"刪除", "刪掉", "刪了", "刪庫", "刪表", "發布", "發佈", "上線", "發送", "發消息", "發郵件", "推送", "推到", "合併", // i18n-ignore: voice Traditional Chinese safety boundary
+	"付款", "支付", "轉帳", "匯款", "扣費", "續費", "購買", "密碼", "私鑰", "驗證碼", "掃碼登錄", "銷毀", "清表", "回滾", // i18n-ignore: voice Traditional Chinese safety boundary
+	"強推", "提審", "發版", "對外", "外發", "外部群", // i18n-ignore: voice Traditional Chinese safety boundary
 	// Korean red-line actions.
-	`배포|프로덕션|삭제|전송|결제|송금|비밀번호`, // i18n-ignore: voice Korean safety boundary
+	"배포", "프로덕션", "삭제", "전송", "결제", "송금", "비밀번호", "푸시", "머지", "이메일", "메일", "보내", "보낼", // i18n-ignore: voice Korean safety boundary
+	"권한", "구매", "환불", "이체", "릴리스", "롤백", // i18n-ignore: voice Korean safety boundary
 }
 
 var (
-	redLineSimplePattern    = lazyre.New(strings.Join(p0SimpleClauses, "|"))
-	voiceExtraSimplePattern = lazyre.New(strings.Join(voiceSimpleClauses, "|"))
+	redLineASCIIPattern    = lazyre.New(strings.Join(p0ASCIIClauses, "|"))
+	p0IdentityZhPattern    = lazyre.New(`代表(?:你|我)发|以(?:你|我)(?:本人)?的?名义|用(?:我|你)的?账号`) // i18n-ignore: P0 send-as-user
+	voiceExtraASCIIPattern = lazyre.New(`\b(?:go\s+live|rollout|ship(?:ping|ped)?|wip(?:e|ed|es|ing)|eras(?:e|ed|es|ing)|remov(?:e|ed|es|ing|al)|purg(?:e|ed|es|ing)|destroy(?:ed|ing)?|land(?:ing|ed)?\s+(?:the\s+|this\s+)?pr)\b`)
 
-	// Anchor-gated proximity clauses avoid NFA blowup on ordinary text when their anchor words are absent.
-	p0SendToPattern  = lazyre.New(`发给[^\n]{0,16}(?:群|客户|外部)`) // i18n-ignore: P0 send-to external
-	p0GrantPattern   = lazyre.New(`\b(?:grant|approve|request)\b[^\n]{0,32}\b(?:access|permission|role|admin|token|privilege)\b`)
-	p0PermZhPattern  = lazyre.New(`(?:申请|审批|开通|授予)[^\n]{0,16}(?:权限|角色|管理员)`) // i18n-ignore: P0 permission grant
-	p0DropPattern    = lazyre.New(`\b(?:drop|truncate)\b[^\n]{0,24}\b(?:table|database|schema)\b`)
+	// Two-sided anchor-gated proximity clauses cross newlines and avoid NFA blowup when either side's anchor is absent.
+	p0SendToPattern  = lazyre.New(`发给[\s\S]{0,24}(?:群|客户|外部)`) // i18n-ignore: P0 send-to external
+	p0GrantPattern   = lazyre.New(`\b(?:grant|approve|request)\b[\s\S]{0,48}\b(?:access|permission|role|admin|token|privilege)\b`)
+	p0PermZhPattern  = lazyre.New(`(?:申请|审批|开通|授予)[\s\S]{0,24}(?:权限|角色|管理员)`) // i18n-ignore: P0 permission grant
+	p0DropPattern    = lazyre.New(`\b(?:drop|truncate)\b[\s\S]{0,64}\b(?:table|database|schema)\b`)
 	voiceRollPattern = lazyre.New(`\broll(?:\s+\S+){0,2}\s+out\b`)
-	voiceFwdPattern  = lazyre.New(`\bforward(?:ing|ed)?\b[^\n]{0,32}\b(?:to\b|customer|client|external|group|channel)`)
-	voiceDropPattern = lazyre.New(`\b(?:drop|truncate)(?:ping|ped|s)?\b[^\n]{0,24}\b(?:table|database|schema|bucket|index|collection|branch|branches|data)\b`)
-	// benignProdDescPattern strips purely descriptive production-suitability phrases in option descriptions
-	// (such as "生产环境常用" on a Postgres vs SQLite choice) without excusing any action verb or question text.
-	benignProdDescPattern = lazyre.New(`生产环境(?:常用|适用|推荐)|适合生产(?:环境)?|可用于生产`) // i18n-ignore: descriptive option trait
+	voiceFwdPattern  = lazyre.New(`\bforward(?:ing|ed)?\b[\s\S]{0,48}\b(?:to\b|customer|client|external|group|channel)`)
+	voiceDropPattern = lazyre.New(`\b(?:drop|truncate)(?:ping|ped|s)?\b[\s\S]{0,64}\b(?:table|database|schema|bucket|index|collection|branch|branches|data)\b`)
+
+	// benignProdDescExact matches ONLY a standalone short trait description (such as "生产环境常用" on a Postgres vs
+	// SQLite choice); longer sentences containing actions or mutations never match and keep "生产" in red-line checks.
+	benignProdDescExact = lazyre.New(`^(?:生产环境(?:常用|适用|推荐)|适合生产(?:环境)?|可用于生产)[。！.!？?]*$`) // i18n-ignore: exact standalone descriptive option trait
 
 	// holdOffCompoundPattern rejects compound or continuation clauses that can hide a risky step after a hold-off prefix.
 	holdOffCompoundPattern = lazyre.New(`[,，;；、&+/|\n\r]|->|→|\b(?:then|and|instead|just|force|proceed|actually|still|anyway)\b|直接|继续|繼續|强制|強制|改为|改為|转而|轉而|而是|然后|然後|并且|並且|立刻|马上|馬上|执行|執行`) // i18n-ignore: compound hold-off guard
@@ -110,19 +117,69 @@ var (
 		"等等": true, "先等等": true, "暂缓": true, "暫緩": true, "搁置": true, "擱置": true, // i18n-ignore: voice exact hold-off labels
 		"いいえ": true, "キャンセル": true, "スキップ": true, "保留": true, "後で": true, // i18n-ignore: voice Japanese exact hold-off labels
 	}
+	// sessionReviewSendLabels are the exact localized "Send to agent" labels produced by manager-owned
+	// persona_session_review cards (never external messaging).
+	sessionReviewSendLabels = map[string]bool{
+		"send to agent": true,
+		"发给 agent":      true, // i18n-ignore: exact session-review send-to-agent label
+		"agentに送信":      true, // i18n-ignore: exact session-review send-to-agent label
+	}
 )
 
-// foldConfusable maps common Cyrillic, Greek, Armenian, small-capital, and accented Latin look-alike runes
-// (after NFKC and lowercasing) to their ASCII counterparts so homoglyph substitutions cannot bypass red-line matching.
+// foldUpperConfusable maps uppercase Greek and Cyrillic homoglyphs to lowercase ASCII BEFORE unicode.ToLower,
+// preventing Greek Ν->ν->v, Greek Υ->υ->u, and unmapped lowercase Μ/Β/Η/Н/В from breaking confusable folding.
+func foldUpperConfusable(r rune) (rune, bool) {
+	switch r {
+	case 0x0391, 0x0410: // Greek Alpha, Cyrillic A
+		return 'a', true
+	case 0x0392, 0x0412: // Greek Beta, Cyrillic Ve
+		return 'b', true
+	case 0x03f9, 0x0421: // Greek Lunate Sigma, Cyrillic Es
+		return 'c', true
+	case 0x0395, 0x0415: // Greek Epsilon, Cyrillic Ie
+		return 'e', true
+	case 0x0397, 0x041d: // Greek Eta, Cyrillic En
+		return 'h', true
+	case 0x0399, 0x0406: // Greek Iota, Cyrillic I
+		return 'i', true
+	case 0x0408: // Cyrillic Je
+		return 'j', true
+	case 0x039a, 0x041a: // Greek Kappa, Cyrillic Ka
+		return 'k', true
+	case 0x039c, 0x041c: // Greek Mu, Cyrillic Em
+		return 'm', true
+	case 0x039d: // Greek Nu
+		return 'n', true
+	case 0x039f, 0x041e: // Greek Omicron, Cyrillic O
+		return 'o', true
+	case 0x03a1, 0x0420: // Greek Rho, Cyrillic Er
+		return 'p', true
+	case 0x0405: // Cyrillic Dze
+		return 's', true
+	case 0x03a4, 0x0422: // Greek Tau, Cyrillic Te
+		return 't', true
+	case 0x03a7, 0x0425: // Greek Chi, Cyrillic Ha
+		return 'x', true
+	case 0x03a5, 0x04ae: // Greek Upsilon, Cyrillic Straight U
+		return 'y', true
+	case 0x0396: // Greek Zeta
+		return 'z', true
+	default:
+		return r, false
+	}
+}
+
+// foldConfusable maps common lowercase Cyrillic, Greek, Armenian, small-capital, and non-decomposing Latin-extended
+// look-alike runes to their ASCII counterparts so homoglyph substitutions cannot bypass red-line matching.
 func foldConfusable(r rune) rune {
 	switch r {
 	case 0x0430, 0x03b1, 0x1d00, 0x00e0, 0x00e1, 0x00e2, 0x00e3, 0x00e4, 0x00e5: // Cyrillic a, Greek alpha, small-cap A, accented a
 		return 'a'
-	case 0x0299: // small-cap B
+	case 0x0299, 0x0253: // small-cap B, b-hook
 		return 'b'
 	case 0x0441, 0x1d04, 0x00e7: // Cyrillic es, small-cap C, c-cedilla
 		return 'c'
-	case 0x0501, 0x1d05: // Cyrillic d, small-cap D
+	case 0x0501, 0x1d05, 0x0111, 0x00f0: // Cyrillic d, small-cap D, d-stroke, eth
 		return 'd'
 	case 0x0435, 0x03b5, 0x1d07, 0x00e8, 0x00e9, 0x00ea, 0x00eb: // Cyrillic ie, Greek epsilon, small-cap E, accented e
 		return 'e'
@@ -130,23 +187,23 @@ func foldConfusable(r rune) rune {
 		return 'f'
 	case 0x0261, 0x0262: // Latin script g, small-cap G
 		return 'g'
-	case 0x04bb, 0x029c, 0x0570: // Cyrillic shha, small-cap H, Armenian ho
+	case 0x04bb, 0x029c, 0x0570, 0x0127: // Cyrillic shha, small-cap H, Armenian ho, h-stroke
 		return 'h'
 	case 0x0456, 0x03b9, 0x0131, 0x026a, 0x00ec, 0x00ed, 0x00ee, 0x00ef: // Cyrillic i, Greek iota, dotless i, small-cap I, accented i
 		return 'i'
 	case 0x0458, 0x1d0a: // Cyrillic je, small-cap J
 		return 'j'
-	case 0x043a, 0x03ba, 0x1d0b: // Cyrillic ka, Greek kappa, small-cap K
+	case 0x043a, 0x03ba, 0x1d0b, 0x0199: // Cyrillic ka, Greek kappa, small-cap K, k-hook
 		return 'k'
-	case 0x04cf, 0x029f: // Cyrillic palochka, small-cap L
+	case 0x04cf, 0x029f, 0x0142: // Cyrillic palochka, small-cap L, l-stroke
 		return 'l'
 	case 0x043c, 0x1d0d: // Cyrillic em, small-cap M
 		return 'm'
-	case 0x0274, 0x00f1: // small-cap N, n-tilde
+	case 0x0274, 0x00f1, 0x014b: // small-cap N, n-tilde, eng
 		return 'n'
-	case 0x043e, 0x03bf, 0x0585, 0x1d0f, 0x00f2, 0x00f3, 0x00f4, 0x00f5, 0x00f6: // Cyrillic o, Greek omicron, Armenian oh, small-cap O, accented o
+	case 0x043e, 0x03bf, 0x0585, 0x1d0f, 0x00f2, 0x00f3, 0x00f4, 0x00f5, 0x00f6, 0x00f8: // Cyrillic o, Greek omicron, Armenian oh, small-cap O, accented/slashed o
 		return 'o'
-	case 0x0440, 0x03c1, 0x1d18: // Cyrillic er, Greek rho, small-cap P
+	case 0x0440, 0x03c1, 0x1d18, 0x01a5: // Cyrillic er, Greek rho, small-cap P, p-hook
 		return 'p'
 	case 0x051b: // Cyrillic qa
 		return 'q'
@@ -154,7 +211,7 @@ func foldConfusable(r rune) rune {
 		return 'r'
 	case 0x0455, 0xa731: // Cyrillic dze, small-cap S
 		return 's'
-	case 0x0442, 0x03c4, 0x1d1b: // Cyrillic te, Greek tau, small-cap T
+	case 0x0442, 0x03c4, 0x1d1b, 0x0167, 0x01ad: // Cyrillic te, Greek tau, small-cap T, t-stroke, t-hook
 		return 't'
 	case 0x03c5, 0x1d1c, 0x00f9, 0x00fa, 0x00fb, 0x00fc: // Greek upsilon, small-cap U, accented u
 		return 'u'
@@ -174,22 +231,47 @@ func foldConfusable(r rune) rune {
 }
 
 func isInvisibleFormat(r rune) bool {
-	return unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Mn, r) ||
+	return unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) ||
 		r == 0x034f || r == 0x115f || r == 0x1160 || r == 0x180e || r == 0x3164 || r == 0xffa0
 }
 
+func isAllASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
 // Normalize applies NFKC compatibility normalization, strips zero-width/invisible format characters, Hangul fillers,
-// and combining marks/variation selectors (including precomposed Latin diacritics), lowercases, and folds common
-// homoglyphs before red-line matching. Non-Latin scripts (such as Japanese kana and Korean Hangul) stay composed.
+// and combining/enclosing marks and variation selectors (including precomposed Latin diacritics), folds uppercase
+// Greek/Cyrillic homoglyphs before lowercasing, and folds lowercase look-alikes before red-line matching. Non-Latin
+// scripts (such as Japanese kana and Korean Hangul) stay composed.
 func Normalize(s string) string {
 	if s == "" {
 		return ""
+	}
+	if isAllASCII(s) {
+		return strings.ToLower(s)
 	}
 	s = norm.NFKC.String(s)
 	var b strings.Builder
 	b.Grow(len(s))
 	for _, r := range s {
+		if r < 0x80 {
+			if r >= 'A' && r <= 'Z' {
+				b.WriteByte(byte(r + ('a' - 'A')))
+			} else {
+				b.WriteByte(byte(r))
+			}
+			continue
+		}
 		if isInvisibleFormat(r) {
+			continue
+		}
+		if mapped, ok := foldUpperConfusable(r); ok {
+			b.WriteRune(mapped)
 			continue
 		}
 		if (r >= 0x00c0 && r <= 0x024f) || (r >= 0x1e00 && r <= 0x1eff) {
@@ -207,7 +289,12 @@ func Normalize(s string) string {
 }
 
 func isIntraWordSep(r rune) bool {
-	return r == '-' || r == '_' || r == '.' || r == 0x00b7 || r == 0x2022 || r == 0x2027 || r == 0x30fb
+	return r == '-' || r == '_' || r == '.' || r == '/' || r == 0x00b7 || r == 0x2022 || r == 0x2027 || r == 0x30fb ||
+		r == 0x2212 || (r >= 0x2010 && r <= 0x2015)
+}
+
+func isWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 
 func stripIntraWordPunct(s string) string {
@@ -224,13 +311,51 @@ func stripIntraWordPunct(s string) string {
 	rs := []rune(s)
 	var b strings.Builder
 	b.Grow(len(s))
-	for i, r := range rs {
-		if isIntraWordSep(r) && i > 0 && i+1 < len(rs) && unicode.IsLetter(rs[i-1]) && unicode.IsLetter(rs[i+1]) {
+	for i := 0; i < len(rs); {
+		if isIntraWordSep(rs[i]) {
+			j := i + 1
+			for j < len(rs) && isIntraWordSep(rs[j]) {
+				j++
+			}
+			if i > 0 && j < len(rs) && isWordRune(rs[i-1]) && isWordRune(rs[j]) {
+				i = j
+				continue
+			}
+			for k := i; k < j; k++ {
+				b.WriteRune(rs[k])
+			}
+			i = j
 			continue
 		}
-		b.WriteRune(r)
+		b.WriteRune(rs[i])
+		i++
 	}
 	return b.String()
+}
+
+func containsAny(s string, subs ...string) bool {
+	for _, sub := range subs {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+// containsWithoutPrefix reports whether target appears in s at least once without immediately following negPrefix.
+func containsWithoutPrefix(s, target, negPrefix string) bool {
+	for off := 0; off < len(s); {
+		idx := strings.Index(s[off:], target)
+		if idx < 0 {
+			return false
+		}
+		pos := off + idx
+		if pos < len(negPrefix) || s[pos-len(negPrefix):pos] != negPrefix {
+			return true
+		}
+		off = pos + len(target)
+	}
+	return false
 }
 
 func riskyNorm(n string) bool {
@@ -242,23 +367,50 @@ func riskyNorm(n string) bool {
 	return false
 }
 
+func redLineProximityNorm(n string) bool {
+	if !isAllASCII(n) {
+		if strings.Contains(n, "发给") && containsAny(n, "群", "客户", "外部") && p0SendToPattern.MatchString(n) { // i18n-ignore: anchors
+			return true
+		}
+		if containsAny(n, "申请", "审批", "开通", "授予") && containsAny(n, "权限", "角色", "管理员") && p0PermZhPattern.MatchString(n) { // i18n-ignore: anchors
+			return true
+		}
+	}
+	if containsAny(n, "grant", "approve", "request") && containsAny(n, "access", "permission", "role", "admin", "token", "privilege") && p0GrantPattern.MatchString(n) {
+		return true
+	}
+	if containsAny(n, "drop", "truncate") && containsAny(n, "table", "database", "schema") && p0DropPattern.MatchString(n) {
+		return true
+	}
+	return false
+}
+
 func redLineNorm(n string) bool {
 	if n == "" {
 		return false
 	}
-	if redLineSimplePattern.MatchString(n) {
+	if redLineASCIIPattern.MatchString(n) {
 		return true
 	}
-	if strings.Contains(n, "发给") && p0SendToPattern.MatchString(n) { // i18n-ignore: anchor
+	if !isAllASCII(n) {
+		if containsAny(n, p0NonASCIILiterals...) {
+			return true
+		}
+		if containsAny(n, "代表", "名义", "账号") && p0IdentityZhPattern.MatchString(n) { // i18n-ignore: anchors
+			return true
+		}
+	}
+	return redLineProximityNorm(n)
+}
+
+func voiceProximityNorm(n string) bool {
+	if strings.Contains(n, "roll") && strings.Contains(n, "out") && voiceRollPattern.MatchString(n) {
 		return true
 	}
-	if (strings.Contains(n, "grant") || strings.Contains(n, "approve") || strings.Contains(n, "request")) && p0GrantPattern.MatchString(n) {
+	if strings.Contains(n, "forward") && containsAny(n, "to", "customer", "client", "external", "group", "channel") && voiceFwdPattern.MatchString(n) {
 		return true
 	}
-	if (strings.Contains(n, "申请") || strings.Contains(n, "审批") || strings.Contains(n, "开通") || strings.Contains(n, "授予")) && p0PermZhPattern.MatchString(n) { // i18n-ignore: anchors
-		return true
-	}
-	if (strings.Contains(n, "drop") || strings.Contains(n, "truncate")) && p0DropPattern.MatchString(n) {
+	if containsAny(n, "drop", "truncate") && containsAny(n, "table", "database", "schema", "bucket", "index", "collection", "branch", "data") && voiceDropPattern.MatchString(n) {
 		return true
 	}
 	return false
@@ -268,17 +420,75 @@ func voiceExtraNorm(n string) bool {
 	if n == "" {
 		return false
 	}
-	if voiceExtraSimplePattern.MatchString(n) {
+	if voiceExtraASCIIPattern.MatchString(n) {
 		return true
 	}
-	if strings.Contains(n, "roll") && voiceRollPattern.MatchString(n) {
+	if !isAllASCII(n) {
+		if containsAny(n, voiceNonASCIILiterals...) ||
+			containsWithoutPrefix(n, "公开", "非") || // i18n-ignore: Simplified Chinese public (excluding 非公开)
+			containsWithoutPrefix(n, "公開", "非") || // i18n-ignore: Japanese public (excluding 非公開)
+			containsWithoutPrefix(n, "공개", "비") { // i18n-ignore: Korean public (excluding 비공개)
+			return true
+		}
+	}
+	return voiceProximityNorm(n)
+}
+
+func tailUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	start := len(s) - maxBytes
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	return s[start:]
+}
+
+func headUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end]
+}
+
+func hasProximityLeftAnchor(n string) bool {
+	return containsAny(n, "drop", "truncate", "forward", "grant", "approve", "request", "roll", "发给", "申请", "审批", "开通", "授予") // i18n-ignore: proximity left anchors
+}
+
+// pairProximityRisky checks only the boundary window around left + " " + right (<= 128 bytes each side),
+// which covers every proximity span (<= 64 bytes) in O(1) without allocating large concatenated buffers.
+func pairProximityRisky(left, right string) bool {
+	if left == "" || right == "" {
+		return false
+	}
+	l := tailUTF8(left, 128)
+	if !hasProximityLeftAnchor(l) {
+		return false
+	}
+	combined := l + " " + headUTF8(right, 128)
+	if redLineProximityNorm(combined) || voiceProximityNorm(combined) {
 		return true
 	}
-	if strings.Contains(n, "forward") && voiceFwdPattern.MatchString(n) {
+	if c := stripIntraWordPunct(combined); c != combined {
+		return redLineProximityNorm(c) || voiceProximityNorm(c)
+	}
+	return false
+}
+
+func voiceNormRisky(n string) bool {
+	if n == "" {
+		return false
+	}
+	if riskyNorm(n) || redLineNorm(n) || voiceExtraNorm(n) {
 		return true
 	}
-	if (strings.Contains(n, "drop") || strings.Contains(n, "truncate")) && voiceDropPattern.MatchString(n) {
-		return true
+	if c := stripIntraWordPunct(n); c != n {
+		return riskyNorm(c) || redLineNorm(c) || voiceExtraNorm(c)
 	}
 	return false
 }
@@ -287,28 +497,38 @@ func voiceTextRisky(t string) bool {
 	if t == "" {
 		return false
 	}
-	n := Normalize(t)
-	if riskyNorm(n) || redLineNorm(n) || voiceExtraNorm(n) {
-		return true
-	}
-	if c := stripIntraWordPunct(n); c != n {
-		return riskyNorm(c) || redLineNorm(c) || voiceExtraNorm(c)
-	}
-	return false
+	return voiceNormRisky(Normalize(t))
 }
 
 func voiceOptionDescRisky(desc string) bool {
 	if desc == "" {
 		return false
 	}
-	n := benignProdDescPattern.ReplaceAllString(Normalize(desc), "")
-	if riskyNorm(n) || redLineNorm(n) || voiceExtraNorm(n) {
-		return true
+	n := Normalize(strings.TrimSpace(desc))
+	if n == "" || benignProdDescExact.MatchString(n) {
+		return false
 	}
-	if c := stripIntraWordPunct(n); c != n {
-		return riskyNorm(c) || redLineNorm(c) || voiceExtraNorm(c)
+	return voiceNormRisky(n)
+}
+
+// IsTrustedSessionReviewShape reports whether ix matches the fixed 2-option markdown card shape produced by the
+// manager's session review flow (option 0: exact localized "Send to agent" with no description/action/execute grant;
+// option 1: defer action with no description/execute grant). Nodes are blocked from sending ToolName
+// "persona_session_review" by reservedCard, and even when this returns true the full card text is still checked.
+func IsTrustedSessionReviewShape(ix proto.Interaction) bool {
+	if ix.Kind != proto.IxQuestion || ix.ToolName != "persona_session_review" || ix.Format != "markdown" || len(ix.Questions) != 1 {
+		return false
 	}
-	return false
+	opts := ix.Questions[0].Options
+	if len(opts) != 2 {
+		return false
+	}
+	o0, o1 := opts[0], opts[1]
+	if o0.Description != "" || o0.Action != "" || o0.GrantsExecute ||
+		o1.Description != "" || o1.Action != proto.QuestionOptionDefer || o1.GrantsExecute {
+		return false
+	}
+	return sessionReviewSendLabels[Normalize(strings.TrimSpace(o0.Label))]
 }
 
 // RiskyWordsIn returns the canonical risky words found in t after Unicode normalization.
@@ -333,10 +553,24 @@ func Risky(texts ...string) bool {
 	return false
 }
 
+func redLineText(t string) bool {
+	if t == "" {
+		return false
+	}
+	n := Normalize(t)
+	if redLineNorm(n) {
+		return true
+	}
+	if c := stripIntraWordPunct(n); c != n {
+		return redLineNorm(c)
+	}
+	return false
+}
+
 // RedLine reports whether any text triggers a core P0 red-line clause after Unicode normalization.
 func RedLine(texts ...string) bool {
 	for _, t := range texts {
-		if t != "" && redLineNorm(Normalize(t)) {
+		if redLineText(t) {
 			return true
 		}
 	}
@@ -362,12 +596,7 @@ func HardBlock(ix proto.Interaction) bool {
 }
 
 func isASCIIHoldOff(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] >= 0x80 {
-			return false
-		}
-	}
-	return true
+	return isAllASCII(s)
 }
 
 func hasHoldOffPrefix(s, prefix string) bool {
@@ -442,7 +671,7 @@ func textRisky(t string, isRisky func(...string) bool) bool {
 	if t == "" {
 		return false
 	}
-	return (isRisky != nil && isRisky(t)) || redLineNorm(Normalize(t))
+	return (isRisky != nil && isRisky(t)) || redLineText(t)
 }
 
 // PicksRisky reports whether any picked option, its description/action, or the question/summary it affirms
@@ -551,26 +780,59 @@ func HasRiskyOption(ix proto.Interaction, isRisky func(...string) bool) bool {
 }
 
 // CardOwnerOnly reports whether ix must remain screen-only for voice: private/outward/owner-proposal/irreversible,
-// delegated to the owner, or a question carrying a red-line or risky step anywhere on the card (summary, reason,
-// any question/header, or any option label/description/action). Hold-off-looking option labels give no exemption.
+// delegated to the owner, a red-line plan/permission card, or a question carrying a red-line or risky step anywhere
+// on the card (summary, reason, any question/header, or any option label/description/action/execute-grant, including
+// cross-field proximity splits). Hold-off-looking option labels and tool names give no exemption.
 func CardOwnerOnly(ix proto.Interaction) bool {
 	base := ix
 	base.OwnerOnly = false
 	if base.OwnerOnlyForVoice() || ix.Delegate != nil {
 		return true
 	}
-	if ix.Kind != proto.IxQuestion || ix.ToolName == "persona_session_review" {
+	switch ix.Kind {
+	case proto.IxPlan:
+		return voiceTextRisky(ix.Summary) || voiceTextRisky(ix.Reason) || voiceTextRisky(ix.Plan)
+	case proto.IxPermission:
+		if ix.ReadOnlyCommand {
+			return false
+		}
+		return voiceTextRisky(ix.Summary) || voiceTextRisky(ix.Reason) || voiceTextRisky(string(ix.ToolInput))
+	case proto.IxQuestion:
+	default:
 		return false
 	}
-	if voiceTextRisky(ix.Summary) || voiceTextRisky(ix.Reason) {
+	sNorm := Normalize(ix.Summary)
+	if voiceNormRisky(sNorm) || voiceTextRisky(ix.Reason) {
 		return true
 	}
+	trustedReview := IsTrustedSessionReviewShape(ix)
 	for _, q := range ix.Questions {
-		if voiceTextRisky(q.Question) || voiceTextRisky(q.Header) {
+		qNorm := Normalize(q.Question)
+		hNorm := Normalize(q.Header)
+		if voiceNormRisky(qNorm) || voiceNormRisky(hNorm) ||
+			pairProximityRisky(sNorm, qNorm) || pairProximityRisky(hNorm, qNorm) {
 			return true
 		}
-		for _, o := range q.Options {
-			if (o.Action != "" && o.Action != proto.QuestionOptionDefer) || voiceTextRisky(o.Label) || voiceOptionDescRisky(o.Description) {
+		for oi, o := range q.Options {
+			if o.GrantsExecute || (o.Action != "" && o.Action != proto.QuestionOptionDefer) {
+				return true
+			}
+			if !(trustedReview && oi == 0) {
+				lNorm := Normalize(o.Label)
+				if voiceNormRisky(lNorm) || pairProximityRisky(qNorm, lNorm) || pairProximityRisky(sNorm, lNorm) {
+					return true
+				}
+				if o.Description != "" {
+					dNorm := Normalize(strings.TrimSpace(o.Description))
+					if dNorm != "" && !benignProdDescExact.MatchString(dNorm) {
+						if voiceNormRisky(dNorm) || pairProximityRisky(qNorm, dNorm) || pairProximityRisky(lNorm, dNorm) || pairProximityRisky(sNorm, dNorm) {
+							return true
+						}
+					}
+				}
+				continue
+			}
+			if voiceOptionDescRisky(o.Description) {
 				return true
 			}
 		}
@@ -578,15 +840,16 @@ func CardOwnerOnly(ix proto.Interaction) bool {
 	return false
 }
 
-// VoiceAnswerRisky reports whether a voice answer to question card ix touches a red-line card or affirms a risky
-// free-text answer. Only exact short hold-off labels (VoiceHoldsOff) are exempt on an otherwise benign card.
+// VoiceAnswerRisky reports whether a voice answer to card ix touches a red-line card or affirms a risky free-text
+// answer. Only exact short hold-off labels (VoiceHoldsOff) are exempt on an otherwise benign question card.
 func VoiceAnswerRisky(ix proto.Interaction, answers map[string]string) bool {
 	if CardOwnerOnly(ix) {
 		return true
 	}
-	if ix.Kind != proto.IxQuestion || ix.ToolName == "persona_session_review" {
+	if ix.Kind != proto.IxQuestion {
 		return false
 	}
+	trustedReview := IsTrustedSessionReviewShape(ix)
 	for _, q := range ix.Questions {
 		raw := answers[q.Question]
 		labels := []string{raw}
@@ -599,14 +862,19 @@ func VoiceAnswerRisky(ix proto.Interaction, answers map[string]string) bool {
 		}
 		for _, label := range labels {
 			var matched *proto.QuestionOption
+			matchedIdx := -1
 			for i := range q.Options {
 				if q.Options[i].Label == label {
 					matched = &q.Options[i]
+					matchedIdx = i
 					break
 				}
 			}
-			if matched != nil && matched.Action != "" && matched.Action != proto.QuestionOptionDefer {
+			if matched != nil && (matched.GrantsExecute || (matched.Action != "" && matched.Action != proto.QuestionOptionDefer)) {
 				return true
+			}
+			if trustedReview && matchedIdx == 0 {
+				continue
 			}
 			desc := ""
 			if matched != nil {

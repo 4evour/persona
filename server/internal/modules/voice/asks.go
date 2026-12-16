@@ -263,7 +263,7 @@ func (k *asker) look(ctx context.Context) {
 			k.queue = append(k.queue, ix)
 			continue
 		}
-		if requiresScreenConfirm(ix) || ix.OwnerOnlyForVoice() || cardredline.CardOwnerOnly(ix) {
+		if requiresScreenConfirm(ix) || (!highRiskScreen && (ix.OwnerOnlyForVoice() || cardredline.CardOwnerOnly(ix))) {
 			outboundConfirm = true
 		}
 		card := cardOf(ix)
@@ -293,6 +293,7 @@ func (k *asker) look(ctx context.Context) {
 func voiceAnswerable(ix proto.Interaction) bool {
 	return ix.Kind == proto.IxQuestion && len(ix.Questions) > 0 && len(ix.Fields) == 0 && !ix.OwnerOnlyForVoice() &&
 		!cardredline.CardOwnerOnly(ix) &&
+		!(ix.ToolName == sessionReviewTool && !cardredline.IsTrustedSessionReviewShape(ix)) &&
 		!ix.HasQuestionBody() && !ix.HasOptionPreview() && !requiresScreenConfirm(ix) && !proto.HasDuplicateQuestionText(ix.Questions)
 }
 

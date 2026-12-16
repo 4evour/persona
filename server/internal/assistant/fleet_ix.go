@@ -262,7 +262,7 @@ func (s *Service) tellApps(ix proto.Interaction) proto.Interaction {
 	s.taskPlanApproval()
 	ix = s.stampCardOwnerOnly(s.withTask(ix))
 	s.markTold(ix)
-	s.tellCard(ix)
+	s.tellCardStamped(ix)
 	s.publishSessions(ix.MachineID)
 	s.fleetLive().LiveChanged(false) // whether it is told counts for Persona Link's summary, not for the list
 	s.cardStateChanged(ix)
@@ -356,7 +356,7 @@ func (s *Service) firePendingReminder(id string, p *pending) {
 func (s *Service) show(ix proto.Interaction) {
 	s.taskPlanApproval()
 	shown := s.stampCardOwnerOnly(s.withTask(ix))
-	s.tellCard(shown)
+	s.tellCardStamped(shown)
 	s.publishSessions(ix.MachineID)
 	s.fleetLive().LiveChanged(false) // the card, and whether the assistant decides on it, count for Persona Link's summary
 	s.cardStateChanged(shown)
@@ -371,8 +371,9 @@ func (s *Service) show(ix proto.Interaction) {
 // after the card too. A newer card held under the id (another CreatedAt) is left alone: its own tell settles it, and
 // ending the id would take it off the hub. cardTell keeps a newer card's tell from coming between the check and the
 // end told here; it is not fleet.mu, since a tell is a write on the hub's connection.
-func (s *Service) tellCard(ix proto.Interaction) {
-	ix = s.stampCardOwnerOnly(ix)
+func (s *Service) tellCard(ix proto.Interaction) { s.tellCardStamped(s.stampCardOwnerOnly(ix)) }
+
+func (s *Service) tellCardStamped(ix proto.Interaction) {
 	s.fleet.cardTell.Lock()
 	defer s.fleet.cardTell.Unlock()
 	if err := s.hub.Tell(assistantwire.EventFleetInteraction, assistantwire.FleetInteraction{Interaction: ix}); err != nil {
@@ -2201,15 +2202,15 @@ func (s *Service) expireLocalInteractions(now time.Time) {
 // password card, the hand-off card, an approval-display identity or a command-input card: only the assistant's
 // secret_run tool makes the first (secret_run.go), only the manager's Agent start the second, display identity is
 // manager-owned, and only a node's own card list the fourth (fleet_ix_command.go).
-var errReservedCard = errors.New("the tool names " + proto.SecretRunTool + ", " + proto.SecretHandoffTool + " and " +
-	proto.CommandInputTool + ", and approval display IDs, are reserved for manager-owned cards")
+var errReservedCard = errors.New("the tool names " + proto.SecretRunTool + ", " + proto.SecretHandoffTool + ", " +
+	proto.CommandInputTool + " and " + sessionReviewTool + ", and approval display IDs, are reserved for manager-owned cards")
 
-// reservedCard: ix calls itself the password card, the hand-off card, a command-input card, or an
-// authoritative operation inside the display-copy ID namespace.
+// reservedCard: ix calls itself the password card, the hand-off card, a command-input card, a session-review card,
+// or an authoritative operation inside the display-copy ID namespace.
 func reservedCard(ix proto.Interaction) bool {
-	return ix.ToolName == proto.SecretRunTool || ix.ToolName == proto.SecretHandoffTool || ix.ToolName == proto.CommandInputTool ||
-		strings.HasPrefix(ix.ID, proto.ApprovalMirrorIDPrefix) ||
-		ownerSettingsCardID(ix.ID)
+	return ix.ToolName == proto.SecretRunTool || ix.ToolName == proto.SecretHandoffTool ||
+		ix.ToolName == proto.CommandInputTool || ix.ToolName == sessionReviewTool ||
+		strings.HasPrefix(ix.ID, proto.ApprovalMirrorIDPrefix) || ownerSettingsCardID(ix.ID)
 }
 
 // askHub is fleet.ask: a card one of the hub's own features asks (a mail send, Cua's apps, persona_settings),

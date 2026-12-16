@@ -40,7 +40,7 @@ func (s *Service) syncCodexInteractions(machine string, params json.RawMessage) 
 			} else if _, ok := s.mainApprovalMirror(context.Background(), ix); ok {
 				ix.MirrorMain = true
 			}
-			return s.bindInteractionTodo(context.Background(), ix)
+			return stampOwnerOnly(s.bindInteractionTodo(context.Background(), ix))
 		})
 	s.fleet.mu.Lock()
 	m := s.ixMapLocked()
@@ -142,6 +142,9 @@ func hasOwnedNativeCall(m map[string]*pending, ix proto.Interaction) bool {
 }
 
 func (s *Service) newCodexPending(machine string, ix proto.Interaction, intent *db.CodexQuestionIntent) *pending {
+	if proto.IsCommandInputCard(ix) {
+		return s.commandInputPending(machine, ix)
+	}
 	pd := s.codexPending(machine, ix)
 	if intent != nil {
 		pd.answerIntent, pd.answerDelivery = intent, proto.QueueAnswer(intent.At).AfterAttempt(proto.AnswerUnconfirmed)
@@ -150,15 +153,11 @@ func (s *Service) newCodexPending(machine string, ix proto.Interaction, intent *
 	if ix.IsNativeCodexQuestion() {
 		pd.nativeTerminalOnly, pd.ix.TerminalOnly = ix.TerminalOnly, false
 	}
-	if proto.IsCommandInputCard(ix) {
-		return s.commandInputPending(machine, ix)
-	}
 	return pd
 }
 
 func (s *Service) codexPending(machine string, ix proto.Interaction) *pending {
 	ix.AlwaysHonored, ix.ToolTitle, ix.ToolNameTitle, ix.NoHandBack = nil, "", "", false
-	ix = stampOwnerOnly(ix)
 	p := &pending{ix: ix, ownerOnly: ix.OwnerOnly, ownerOnlyCached: true, codex: true, nativeCanSkip: ix.CanCancel}
 	p.local = func(answerCtx context.Context, r proto.Resolution) error {
 		return codexq.AnswerLocal(answerCtx, ix, r, codexAnswerTimeout, codexAskedAgain, codexCard{s, p, ix, machine})

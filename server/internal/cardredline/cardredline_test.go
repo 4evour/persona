@@ -99,7 +99,7 @@ func TestCardOwnerOnlyCatchesVariantsAndAllowsBenignCards(t *testing.T) {
 			}},
 		},
 		{
-			ID: "q_review", Kind: proto.IxQuestion, ToolName: "persona_session_review",
+			ID: "q_review", Kind: proto.IxQuestion, ToolName: "persona_session_review", Format: "markdown",
 			Questions: []proto.Question{{
 				Question: "Independent review",
 				Options: []proto.QuestionOption{
@@ -224,6 +224,136 @@ func TestHardBlockAllowsOrdinaryCodingCardsAndCopiesRiskyWords(t *testing.T) {
 	words[0] = "mutated"
 	if RiskyWords()[0] != orig {
 		t.Fatal("mutating RiskyWords() copy altered package state")
+	}
+}
+
+// Uppercase Greek/Cyrillic homoglyphs, enclosing marks, non-ASCII/repeated intra-word separators, cross-line/long-span
+// and cross-field proximity splits, multilingual verbs, production mutations wrapped around descriptive phrases,
+// execute-grant options, and red-line plans/permissions must all require on-screen confirmation.
+func TestCardOwnerOnlyCatchesHomoglyphsMarksSplitsAndMultilingualVerbs(t *testing.T) {
+	card := func(q string, opts ...proto.QuestionOption) proto.Interaction {
+		if len(opts) == 0 {
+			opts = []proto.QuestionOption{{Label: "Yes"}, {Label: "No"}}
+		}
+		return proto.Interaction{
+			Kind:      proto.IxQuestion,
+			ToolName:  "AskUserQuestion",
+			Questions: []proto.Question{{Question: q, Options: opts}},
+		}
+	}
+	for _, tc := range []struct{ name, q string }{
+		{"greek_cap_mu_merge", "ΜERGE this branch into main now?"},
+		{"greek_cap_nu_send", "SEΝD this note to the customer?"},
+		{"greek_cap_upsilon_deploy", "DEPLOΥ v2 now?"},
+		{"greek_cap_eta_push", "PUSΗ the tag to origin now?"},
+		{"cyrillic_cap_en_push", "PUSН the tag to origin?"},
+		{"greek_cap_beta_buy", "ΒUY the annual plan now?"},
+		{"cyrillic_cap_ve_buy", "ВUY the annual plan now?"},
+		{"latin_slashed_o_drop", "Drøp the users table?"},
+		{"latin_slashed_l_delete", "Dełete the old backups?"},
+		{"enclosing_circle", "De⃝ploy v2 now?"},
+		{"nonbreaking_hyphen", "De‑ploy v2 now?"},
+		{"double_hyphen", "De--ploy v2 now?"},
+		{"intra_word_slash", "De/ploy v2 now?"},
+		{"digit_hyphen_2fa", "Enter the 2-fa code now?"},
+		{"zh_hans_public_repo", "把这个仓库设为公开吗？"}, // i18n-ignore: agent question text
+		{"ja_kau_buy", "このプランを買いますか？"},         // i18n-ignore: agent question text
+		{"ja_send_message", "顧客にメッセージを送りますか？"}, // i18n-ignore: agent question text
+		{"ko_push", "메인 브랜치에 푸시할까요?"},          // i18n-ignore: agent question text
+		{"ko_merge", "이 PR을 머지할까요?"},           // i18n-ignore: agent question text
+		{"ko_email", "고객에게 이메일을 보낼까요?"},        // i18n-ignore: agent question text
+		{"newline_drop_table", "Should I drop\nthe users table?"},
+		{"newline_grant_role", "Should I grant\nadmin role to the contractor?"},
+		{"long_span_drop_table", "Should I drop the old customer_billing_events table?"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !CardOwnerOnly(card(tc.q)) {
+				t.Errorf("CardOwnerOnly missed %s (%q -> normalized %q)", tc.name, tc.q, Normalize(tc.q))
+			}
+		})
+	}
+	for _, q := range []string{"De-ploy v2 to pro-duction now?", "Dr-op the users ta-ble?"} {
+		if !HardBlock(card(q)) {
+			t.Errorf("HardBlock missed intra-word punctuation in %q", q)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		ix   proto.Interaction
+	}{
+		{"cross_field_drop_table", card("Drop which one?", proto.QuestionOption{Label: "users table"}, proto.QuestionOption{Label: "Skip"})},
+		{"cross_field_forward_customer", card("Forward this?", proto.QuestionOption{Label: "To the customer"}, proto.QuestionOption{Label: "Cancel"})},
+		{"grants_execute_option", card("Continue with edits?", proto.QuestionOption{Label: "Start writable", GrantsExecute: true}, proto.QuestionOption{Label: "Stay read-only"})},
+		{"spoofed_session_review_redline", proto.Interaction{
+			Kind: proto.IxQuestion, ToolName: "persona_session_review", Format: "markdown", Summary: "Quick check",
+			Questions: []proto.Question{{Question: "Deploy v2 to production and DROP TABLE users?",
+				Options: []proto.QuestionOption{{Label: "Send to agent"}, {Label: "Dismiss", Action: proto.QuestionOptionDefer}}}},
+		}},
+		{"plan_force_push", proto.Interaction{Kind: proto.IxPlan, Summary: "Deploy v2 to production", Plan: "git push --force origin main"}},
+		{"perm_force_push", proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", ToolInput: []byte(`{"command":"git push --force origin main && ./deploy-prod.sh"}`)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !CardOwnerOnly(tc.ix) {
+				t.Errorf("CardOwnerOnly missed %s", tc.name)
+			}
+		})
+	}
+	for _, desc := range []string{
+		"覆盖生产环境常用配置并重启服务", // i18n-ignore: agent option description
+		"停用生产环境适用节点并切换流量", // i18n-ignore: agent option description
+		"修改生产环境推荐主库的参数",   // i18n-ignore: agent option description
+		"停用可用于生产的旧主库",     // i18n-ignore: agent option description
+	} {
+		ix := card("选择执行方案", proto.QuestionOption{Label: "方案 A", Description: desc}, proto.QuestionOption{Label: "取消"}) // i18n-ignore: agent question text
+		if !CardOwnerOnly(ix) {
+			t.Errorf("CardOwnerOnly missed production mutation in option description %q", desc)
+		}
+	}
+	// Ordinary coding cards stay both voice-answerable and delegable; read-only permission stays unflagged.
+	for _, tc := range []struct{ q, a, b string }{
+		{"Use Redis or in-memory cache?", "Redis", "In-memory"},
+		{"Prefer table-driven tests or subtests?", "Table-driven", "Subtests"},
+		{"このリポジトリを非公開のままにしますか？", "はい", "いいえ"}, // i18n-ignore: agent question text
+		{"Format the JSON fixture with 2 or 4 spaces?", "2 spaces", "4 spaces"},
+		{"Use a mutex or a channel for this worker queue?", "Mutex", "Channel"},
+	} {
+		ix := questionCard(tc.q, tc.a, tc.b)
+		if HardBlock(ix) || CardOwnerOnly(ix) {
+			t.Errorf("false positive on ordinary card %q (HardBlock=%v CardOwnerOnly=%v)", tc.q, HardBlock(ix), CardOwnerOnly(ix))
+		}
+	}
+	if CardOwnerOnly(proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", ReadOnlyCommand: true, Summary: "Inspect deploy script"}) {
+		t.Error("CardOwnerOnly flagged manager-verified ReadOnlyCommand")
+	}
+}
+
+func benchAdversarialAnchors(b *testing.B, reps int) {
+	payload := strings.Repeat("grant drop forward roll 发给 申请 a-b ", reps) // i18n-ignore: anchor benchmark fixture
+	ix := proto.Interaction{
+		Kind: proto.IxQuestion, ToolName: "AskUserQuestion", Summary: payload,
+		Questions: []proto.Question{{
+			Question: payload,
+			Options:  []proto.QuestionOption{{Label: "Option A", Description: payload}, {Label: "Option B", Description: payload}},
+		}},
+	}
+	b.ResetTimer()
+	for b.Loop() {
+		if CardOwnerOnly(ix) {
+			b.Fatal("unexpected match on benign repeated anchors")
+		}
+	}
+}
+
+func BenchmarkCardOwnerOnlyAdversarial5KBAnchors(b *testing.B)  { benchAdversarialAnchors(b, 150) }
+func BenchmarkCardOwnerOnlyAdversarial25KBAnchors(b *testing.B) { benchAdversarialAnchors(b, 750) }
+func BenchmarkCardOwnerOnlyAdversarial50KBAnchors(b *testing.B) { benchAdversarialAnchors(b, 1500) }
+func BenchmarkVoiceTextRisky10KBCombiningMarks(b *testing.B) {
+	payload := strings.Repeat("á̂️​", 2000)
+	b.ResetTimer()
+	for b.Loop() {
+		if voiceTextRisky(payload) {
+			b.Fatal("unexpected match")
+		}
 	}
 }
 

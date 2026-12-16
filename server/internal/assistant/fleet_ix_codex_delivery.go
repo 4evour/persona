@@ -40,7 +40,7 @@ func (p *pending) displayInteraction() proto.Interaction {
 	canSkip := p.codex && p.nativeCanSkip || !p.codex && p.ix.CanCancel
 	ix := codexq.DisplayInteraction(p.ix, p.answerDelivery, p.nativeTerminalOnly, p.nativeSourceUnknown, p.answerWaitReason, p.answerInterruptRequested, canSkip)
 	if p.ownerOnlyCached {
-		ix.OwnerOnly = p.ownerOnly || ix.Delegate != nil || ix.Private
+		ix.OwnerOnly = p.ownerOnly || ix.OwnerOnlyForVoice() || ix.Delegate != nil
 		return ix
 	}
 	return stampOwnerOnly(ix)

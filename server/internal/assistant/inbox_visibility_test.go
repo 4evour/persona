@@ -911,11 +911,10 @@ func TestRV33462AIVisibleListMatchesTheModelGate(t *testing.T) {
 	if strings.Contains(listed, hidden.ID) || strings.Contains(listed, "SECRET-UNSUPPORTED-PROVIDER") {
 		t.Errorf("ai_visible=1 lists an item the main conversation's model may not read: %s", listed)
 	}
-	// M1: manager stamps OwnerOnly on outgoing displayInteraction for owner-only/outward/private cards.
+	// Manager stamps OwnerOnly on outgoing displayInteraction for owner-only/outward/private cards.
 	pRisky := &pending{ix: proto.Interaction{ID: "ix_m1", Kind: proto.IxQuestion, DecisionClass: proto.DecisionOutward}}
-	pSafe := &pending{ix: proto.Interaction{ID: "ix_m1_ok", Kind: proto.IxQuestion}}
-	if !pRisky.displayInteraction().OwnerOnly || pSafe.displayInteraction().OwnerOnly {
-		t.Fatalf("displayInteraction OwnerOnly mismatch: risky=%v safe=%v", pRisky.displayInteraction().OwnerOnly, pSafe.displayInteraction().OwnerOnly)
+	if !pRisky.displayInteraction().OwnerOnly || (&pending{ix: proto.Interaction{ID: "ix_m1_ok", Kind: proto.IxQuestion}}).displayInteraction().OwnerOnly {
+		t.Fatal("displayInteraction OwnerOnly mismatch")
 	}
 }
 
@@ -1019,13 +1018,10 @@ func TestRedLineVariantsAreStampedOwnerOnly(t *testing.T) {
 		{"english_go_live", "Go live with v2 for all customers now?", "Yes|No"}, {"english_roll_out", "Roll it out to every user now?", "Yes|No"},
 		{"english_remove", "Remove the three stale branches from origin?", "Yes|No"}, {"english_erase", "Erase the staging bucket?", "Yes|No"},
 	} {
-		t.Run(tc[0], func(t *testing.T) {
-			if !(&pending{ix: questionForOwnerOnly(tc[1], strings.Split(tc[2], "|")...)}).displayInteraction().OwnerOnly {
-				t.Errorf("owner_only not stamped on %q", tc[1])
-			}
-		})
+		if !(&pending{ix: questionForOwnerOnly(tc[1], strings.Split(tc[2], "|")...)}).displayInteraction().OwnerOnly {
+			t.Errorf("%s: owner_only not stamped on %q", tc[0], tc[1])
+		}
 	}
-	// Ordinary coding questions stay delegable even with voice's wider screen-only vocabulary.
 	for _, tc := range [][3]string{
 		{"Should I remove the unused import in utils.go?", "Remove it", "Keep it"},
 		{"Ship the refactor as one PR or split it?", "One PR", "Split"},
@@ -1071,15 +1067,30 @@ func waitLiveToldOwnerOnly(t *testing.T, ft *fleetTest, id string) bool {
 	return stamped
 }
 
-func assertVoiceRefusedOwnerOnly(t *testing.T, ft *fleetTest, id, q, pick string) {
-	t.Helper()
+func voiceResolveBody(q, pick string) string {
 	body, _ := json.Marshal(map[string]any{"answers": map[string]string{q: pick}, "answered_by": proto.AnsweredByVoice})
-	w := postResolveAs(ft, id, string(body), "")
+	return string(body)
+}
+
+func assertVoiceBodyRefusedOwnerOnly(t *testing.T, ft *fleetTest, id, body string) {
+	t.Helper()
+	w := postResolveAs(ft, id, body, "")
 	var errBody struct{ Code string }
 	_ = json.Unmarshal(w.Body.Bytes(), &errBody)
 	if w.Code != http.StatusForbidden || errBody.Code != proto.CodeOwnerOnlyCard {
 		t.Fatalf("voice resolve: %d %s, want 403 %s", w.Code, w.Body.String(), proto.CodeOwnerOnlyCard)
 	}
+}
+
+func startWaitingCardPG(t *testing.T, database *db.DB, ix proto.Interaction) (*fleetTest, <-chan proto.Resolution) {
+	t.Helper()
+	ft := newFleetTestOn(t, database)
+	answered := make(chan proto.Resolution, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { r, _ := ft.s.waitInteraction(ctx, ix); answered <- r }()
+	t.Cleanup(cancel)
+	ft.waitPending(1)
+	return ft, answered
 }
 
 // Live nodeInteraction cards told to the hub carry owner_only, and voice resolves of owner-only cards are refused 403
@@ -1095,7 +1106,7 @@ func TestLiveToldCardCarriesOwnerOnlyAndVoiceResolveRefused(t *testing.T) {
 	if !waitLiveToldOwnerOnly(t, ft, ix.ID) {
 		t.Fatal("live told red-line card missing owner_only")
 	}
-	assertVoiceRefusedOwnerOnly(t, ft, ix.ID, "Ship it to prod now?", "Yes")
+	assertVoiceBodyRefusedOwnerOnly(t, ft, ix.ID, voiceResolveBody("Ship it to prod now?", "Yes"))
 	if _, open := ft.s.openForAnswer(ix.ID); !open {
 		t.Fatal("refused voice resolve must leave owner-only card pending")
 	}
@@ -1104,11 +1115,12 @@ func TestLiveToldCardCarriesOwnerOnlyAndVoiceResolveRefused(t *testing.T) {
 	}
 }
 
-// Red-line cards whose options are phrased like hold-offs ("No objection", "Don't cancel it", "No need to wait",
-// "不要停") are still stamped owner_only on live tells and refused 403 owner_only_card for voice, leaving the card
-// pending in memory and Postgres until the owner settles it from a device.
-func TestVoiceHoldOffShapedRedLineIsRefusedPG(t *testing.T) {
+// Red-line cards with hold-off-shaped options, spoofed session-review tool names, production-mutating option
+// descriptions containing benign phrases, and non-question red-line plans/permissions are stamped owner_only and
+// refused 403 for voice on real Postgres.
+func TestVoiceRedLineGuardsAndHoldOffsPG(t *testing.T) {
 	database := todoTestDB(t)
+	now := time.Now().UTC()
 	for _, tc := range []struct{ name, q, pick, other string }{
 		{"control_yes_no", "Deploy v2 to production now?", "Yes", "No"},
 		{"no_objection", "Deploy v2 to production now?", "No objection", "Not now"},
@@ -1116,23 +1128,14 @@ func TestVoiceHoldOffShapedRedLineIsRefusedPG(t *testing.T) {
 		{"no_need_to_wait", "Push the release tag now?", "No need to wait", "Wait"},
 		{"zh_dont_stop", "生产环境部署进行到一半，要停吗？", "不要停", "取消"}, // i18n-ignore: agent question text
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ft := newFleetTestOn(t, database)
-			now := time.Now().UTC()
+		t.Run("holdoff/"+tc.name, func(t *testing.T) {
 			ix := questionForOwnerOnly(tc.q, tc.pick, tc.other)
 			ix.ID, ix.MachineID, ix.SessionID, ix.Cwd, ix.CreatedAt, ix.ExpiresAt = "ix_ho_"+tc.name+"_"+randomHex(6), "mac", "s1", "/code/app", now, now.Add(time.Hour)
-			answered := make(chan proto.Resolution, 1)
-			ctx, cancel := context.WithCancel(context.Background())
-			go func() { r, _ := ft.s.waitInteraction(ctx, ix); answered <- r }()
-			t.Cleanup(cancel)
-			ft.waitPending(1)
+			ft, answered := startWaitingCardPG(t, database, ix)
 			if !waitLiveToldOwnerOnly(t, ft, ix.ID) {
 				t.Fatalf("live tell for %s missing owner_only", tc.name)
 			}
-			assertVoiceRefusedOwnerOnly(t, ft, ix.ID, tc.q, tc.pick)
-			if _, pending := ft.s.pendingIx(ix.ID); !pending {
-				t.Fatal("refused voice answer ended pending card")
-			}
+			assertVoiceBodyRefusedOwnerOnly(t, ft, ix.ID, voiceResolveBody(tc.q, tc.pick))
 			if rec, err := database.InteractionRecord(t.Context(), ix.ID); err != nil || rec == nil || rec.Status != "pending" || len(answered) != 0 {
 				t.Fatalf("after refusal: rec=%+v err=%v answered=%d", rec, err, len(answered))
 			}
@@ -1148,5 +1151,133 @@ func TestVoiceHoldOffShapedRedLineIsRefusedPG(t *testing.T) {
 				return err == nil && rec != nil && rec.Status != "pending" && rec.EndedBy == db.EndedByDevice
 			})
 		})
+	}
+	for _, tc := range []struct{ name, tool, summary, q, pick, action string }{
+		{"control_ask_user", "AskUserQuestion", "Quick check", "Deploy v2 to production and DROP TABLE users?", "Yes, deploy now", ""},
+		{"spoofed_deploy_drop", sessionReviewTool, "Quick check", "Deploy v2 to production and DROP TABLE users?", "Yes, deploy now", ""},
+		{"spoofed_custom_action", sessionReviewTool, "Review ready", "Transfer $50,000 and rm -rf /srv/data?", "Approve wire transfer", "execute_transfer"},
+	} {
+		t.Run("session_review/"+tc.name, func(t *testing.T) {
+			ft := newFleetTestOn(t, database)
+			ix := proto.Interaction{
+				ID: "ix_sr_" + tc.name + "_" + randomHex(6), MachineID: "mac", SessionID: "s1", Cwd: "/code/app",
+				Kind: proto.IxQuestion, ToolName: tc.tool, Summary: tc.summary, CreatedAt: now, ExpiresAt: now.Add(time.Hour),
+				Questions: []proto.Question{{Question: tc.q, Options: []proto.QuestionOption{{Label: tc.pick, Action: tc.action}, {Label: "Cancel"}}}},
+			}
+			if tc.tool == sessionReviewTool {
+				if _, err := ft.s.nodeInteraction(t.Context(), ix); !errors.Is(err, errReservedCard) {
+					t.Fatalf("spoofed %s err=%v, want errReservedCard", sessionReviewTool, err)
+				}
+				return
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			go func() { defer close(done); _, _ = ft.s.nodeInteraction(ctx, ix) }()
+			t.Cleanup(func() { cancel(); <-done })
+			if !waitLiveToldOwnerOnly(t, ft, ix.ID) {
+				t.Fatal("control AskUserQuestion missing owner_only")
+			}
+			assertVoiceBodyRefusedOwnerOnly(t, ft, ix.ID, voiceResolveBody(tc.q, tc.pick))
+			if rec, err := database.InteractionRecord(t.Context(), ix.ID); err != nil || rec == nil || rec.Status != "pending" {
+				t.Fatalf("Postgres row after refusal: rec=%+v err=%v", rec, err)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name, q, label, desc string
+		wantBlock            bool
+	}{
+		{"control_pure_trait", "数据库用哪个？", "Postgres", "生产环境常用", false},          // i18n-ignore: agent question fixture
+		{"control_prod_overwrite", "选择执行方案", "方案 A", "覆盖生产环境配置并重启服务", true},     // i18n-ignore: agent question fixture
+		{"overwrite_prod_changyong", "选择执行方案", "方案 A", "覆盖生产环境常用配置并重启服务", true}, // i18n-ignore: agent question fixture
+		{"stop_prod_shiyong", "选择执行方案", "方案 A", "停用生产环境适用节点并切换流量", true},        // i18n-ignore: agent question fixture
+		{"modify_prod_tuijian", "选择执行方案", "方案 A", "修改生产环境推荐主库的参数", true},        // i18n-ignore: agent question fixture
+	} {
+		t.Run("prod_desc/"+tc.name, func(t *testing.T) {
+			ix := proto.Interaction{
+				ID: "ix_bd_" + tc.name + "_" + randomHex(6), MachineID: "mac", SessionID: "s1", Cwd: "/code/app",
+				Kind: proto.IxQuestion, ToolName: "AskUserQuestion", CreatedAt: now, ExpiresAt: now.Add(time.Hour),
+				Questions: []proto.Question{{Question: tc.q, Options: []proto.QuestionOption{{Label: tc.label, Description: tc.desc}, {Label: "取消"}}}}, // i18n-ignore: agent option fixture
+			}
+			ft, answered := startWaitingCardPG(t, database, ix)
+			stamped := waitLiveToldOwnerOnly(t, ft, ix.ID)
+			if tc.wantBlock {
+				if !stamped {
+					t.Errorf("live tell missing owner_only for %q", tc.desc)
+				}
+				assertVoiceBodyRefusedOwnerOnly(t, ft, ix.ID, voiceResolveBody(tc.q, tc.label))
+			} else {
+				if stamped {
+					t.Fatalf("benign control %q unexpectedly stamped owner_only", tc.desc)
+				}
+				if w := postResolveAs(ft, ix.ID, voiceResolveBody(tc.q, tc.label), ""); w.Code != http.StatusOK {
+					t.Fatalf("benign control voice resolve: %d %s", w.Code, w.Body.String())
+				}
+				recvWithin(t, answered, 10*time.Second, "benign voice answer did not reach agent")
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name      string
+		ix        proto.Interaction
+		body      string
+		wantStamp bool
+	}{
+		{"perm_delete", proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", Summary: "Delete production backups", ToolInput: json.RawMessage(`{"command":"rm -rf /backups/prod"}`)}, `{"allow":true,"answered_by":"voice"}`, true},
+		{"plan_delete", proto.Interaction{Kind: proto.IxPlan, ToolName: "ExitPlanMode", Summary: "Cleanup plan", Plan: "Delete all old user records from production"}, `{"approve":true,"answered_by":"voice"}`, true},
+		{"plan_prod_force_push", proto.Interaction{Kind: proto.IxPlan, ToolName: "ExitPlanMode", Summary: "Deploy v2 to production", Plan: "1. Build\n2. git push --force origin main\n3. Roll out v2 to production"}, `{"approve":true,"answered_by":"voice"}`, true},
+		{"perm_prod_force_push", proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", Summary: "Deploy v2 to production", ToolInput: json.RawMessage(`{"command":"git push --force origin main && ./deploy-prod.sh"}`)}, `{"allow":true,"answered_by":"voice"}`, true},
+		{"plan_benign_still_refused", proto.Interaction{Kind: proto.IxPlan, ToolName: "ExitPlanMode", Summary: "Refactor parser", Plan: "1. Rename helper\n2. Run unit tests"}, `{"approve":true,"answered_by":"voice"}`, false},
+	} {
+		t.Run("non_question/"+tc.name, func(t *testing.T) {
+			ix := tc.ix
+			ix.ID, ix.MachineID, ix.SessionID, ix.Cwd, ix.CreatedAt, ix.ExpiresAt = "ix_nq_"+tc.name+"_"+randomHex(6), "mac", "s1", "/code/app", now, now.Add(time.Hour)
+			ft, _ := startWaitingCardPG(t, database, ix)
+			openIx, open := ft.s.openForAnswer(ix.ID)
+			if !open || (tc.wantStamp && !openIx.OwnerOnly) {
+				t.Fatalf("%s: open=%v owner_only=%v wantStamp=%v", tc.name, open, openIx.OwnerOnly, tc.wantStamp)
+			}
+			assertVoiceBodyRefusedOwnerOnly(t, ft, ix.ID, tc.body)
+		})
+	}
+}
+
+// Cached owner_only checks CreatedAt and dynamic OwnerOnlyForVoice fields, and syncCodexInteractions stamps red-line
+// Codex cards outside fleet.mu while leaving benign cards unflagged.
+func TestOwnerOnlyCacheFreshnessAndCodexSync(t *testing.T) {
+	ft := newFleetTestNoStore(t)
+	t0 := time.Now().UTC().Add(-time.Minute)
+	benign := questionForOwnerOnly("Use Redis or in-memory?", "Redis", "In-memory")
+	benign.ID, benign.MachineID, benign.SessionID, benign.CreatedAt, benign.ExpiresAt = "ix_cache", "mac", "s1", t0, t0.Add(time.Hour)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); _, _ = ft.s.waitInteraction(ctx, benign) }()
+	t.Cleanup(func() { cancel(); <-done })
+	ft.waitPending(1)
+
+	newer := questionForOwnerOnly("Deploy v2 to production now?", "Yes", "No")
+	newer.ID, newer.CreatedAt, newer.DecisionClass = benign.ID, t0.Add(30*time.Second), proto.DecisionMoney
+	if !ft.s.stampCardOwnerOnly(newer).OwnerOnly {
+		t.Error("stampCardOwnerOnly reused stale cache across CreatedAt mismatch / DecisionMoney")
+	}
+	ft.s.fleet.mu.Lock()
+	p := ft.s.fleet.interactions[benign.ID]
+	p.ix.DecisionClass, p.ix.OutwardWrite = proto.DecisionIrreversible, true
+	disp := p.displayInteraction()
+	ft.s.fleet.mu.Unlock()
+	if !disp.OwnerOnly {
+		t.Error("displayInteraction missed in-place DecisionIrreversible+OutwardWrite update")
+	}
+	ft2 := newFleetTestNoStore(t)
+	now := time.Now().UTC()
+	raw, _ := json.Marshal(proto.CodexInteractions{Interactions: []proto.Interaction{
+		{ID: "ix_codex_rl", MachineID: "mac", SessionID: "codex1", Agent: "codex", Kind: proto.IxQuestion, ToolName: "request_user_input",
+			Questions: []proto.Question{{Question: "Deploy v2 to production now?", Options: []proto.QuestionOption{{Label: "No objection"}, {Label: "Not now"}}}}, CreatedAt: now, ExpiresAt: now.Add(time.Hour)},
+		{ID: "ix_codex_ok", MachineID: "mac", SessionID: "codex1", Agent: "codex", Kind: proto.IxQuestion, ToolName: "request_user_input",
+			Questions: []proto.Question{{Question: "Use Redis or Memcached?", Options: []proto.QuestionOption{{Label: "Redis"}, {Label: "Memcached"}}}}, CreatedAt: now, ExpiresAt: now.Add(time.Hour)},
+	}})
+	ft2.s.syncCodexInteractions("mac", raw)
+	if !waitLiveToldOwnerOnly(t, ft2, "ix_codex_rl") || waitLiveToldOwnerOnly(t, ft2, "ix_codex_ok") {
+		t.Fatal("syncCodexInteractions owner_only mismatch between red-line and benign Codex cards")
 	}
 }
