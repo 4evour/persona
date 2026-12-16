@@ -32,7 +32,7 @@ func (s *Recordings) AssistantTools() []proto.Tool {
 		},
 		{
 			Name:        toolMeetingRelay,
-			Description: "Relay a short owner message in an active meeting (<=10s in gap, else chat).",
+			Description: "Relay a short owner message in an active meeting (max 10s in gap, else chat).",
 			InputSchema: meetingRelaySchema,
 		},
 	}

@@ -88,7 +88,7 @@
   "mcp_tools.assistant#mail_search": 718,
   "mcp_tools.assistant#mail_send": 1301,
   "mcp_tools.assistant#meeting_live_state": 213,
-  "mcp_tools.assistant#meeting_relay": 242,
+  "mcp_tools.assistant#meeting_relay": 244,
   "mcp_tools.assistant#message_send": 1663,
   "mcp_tools.assistant#model_probe": 945,
   "mcp_tools.assistant#model_profile_capture": 262,
