@@ -241,6 +241,8 @@ type conversation struct {
 	// (the live dialect) gets the new snapshot with its next commentary.
 	snapTold snapTold
 	snapOwed bool
+	// ls is the call's hybrid listening: its listen-only session and what it counts (avatar_listen.go, #33626).
+	ls avatarListen
 }
 
 type outFrame struct {
@@ -681,6 +683,7 @@ func (c *conversation) shutdown() {
 	if tts != nil {
 		c.cancelTTSLocked(false)
 	}
+	listened := c.listenEndLocked()
 	c.avatarShutdown()
 	c.cancelMeetingHoldingLocked()
 	c.finishReplyAudio(true)
@@ -694,6 +697,9 @@ func (c *conversation) shutdown() {
 	c.mu.Unlock()
 	if tts != nil {
 		tts.Close()
+	}
+	if listened != "" {
+		c.logf("%s", listened)
 	}
 	c.logf("conversation closed %s", c.summary(lines))
 	if archive != nil {
