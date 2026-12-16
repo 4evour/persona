@@ -120,6 +120,20 @@ func (ix Interaction) WithoutQuestionBodies() Interaction {
 // decision that cannot be undone. A card that said nothing can be.
 func (ix Interaction) cannotUndo() bool { return ix.Reversible != nil && !*ix.Reversible }
 
+// OwnerOnlyForVoice reports whether ix carries an owner-only, high-risk, or private classification that must never
+// be asked or answered by voice (only on the phone screen). Honors both the manager-stamped OwnerOnly flag and the
+// underlying decision fields so a newer voice package stays fail-closed against an older hub.
+func (ix Interaction) OwnerOnlyForVoice() bool {
+	if ix.OwnerOnly || ix.Private || ix.OwnerProposal || ix.ApprovalBatchID != "" || ix.OutwardWrite || ix.Secret || ix.Elicitation != nil {
+		return true
+	}
+	switch ix.DecisionClass {
+	case DecisionMoney, DecisionIrreversible, DecisionInPerson, DecisionOutward:
+		return true
+	}
+	return ix.cannotUndo()
+}
+
 // QuestionOptionDefer dismisses a triage question without sending an agent reply.
 // Other question runtimes do not interpret this triage-only action.
 const QuestionOptionDefer = "defer"
@@ -451,6 +465,9 @@ type Interaction struct {
 	Deadline *time.Time `json:"deadline,omitempty"`
 	// Reversible: see Deadline.
 	Reversible *bool `json:"reversible,omitempty"`
+	// OwnerOnly marks a card that only the owner on an interactive screen may allow, approve, or answer (never by voice
+	// or a non-owner extension). Stamped by the manager on outgoing interactions; older hubs omit it.
+	OwnerOnly bool `json:"owner_only,omitempty"`
 }
 
 // Delegate is the assistant's context on a question it left to the user (Interaction.Delegate): it is a red line or

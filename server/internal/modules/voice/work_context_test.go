@@ -17,6 +17,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/larkmeetingwire"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -27,10 +28,16 @@ func TestInboxListToolUrgencyMentionsAndVisibility(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/v1/inbox":
 			gotQuery = r.URL.RawQuery
-			_ = json.NewEncoder(w).Encode(map[string]any{"items": []map[string]any{
+			_ = json.NewEncoder(w).Encode(map[string]any{"ai_visible": true, "items": []map[string]any{
 				{
 					"id": "in_fyi", "source": "mail", "source_label": "Mail", "title": "Weekly digest",
 					"sender": "News Bot", "tier": "fyi", "summary": "Routine update", "updated_at": now,
+				},
+				{
+					"id": "in_at_all", "source": "lark", "source_label": "Feishu", "title": "All-hands reminder",
+					"sender": "Office Bot", "where": "All Staff", "tier": "fyi", "summary": "@all remember to submit timesheets",
+					"updated_at": now.Add(-2 * time.Minute),
+					"lark":       map[string]any{"at_all": true, "mention_position": "m99"},
 				},
 				{
 					"id": "in_mention", "source": "lark", "source_label": "Feishu", "title": "Oncall alert",
@@ -72,9 +79,9 @@ func TestInboxListToolUrgencyMentionsAndVisibility(t *testing.T) {
 		t.Fatalf("agent_output escape failed: %s", out)
 	}
 
-	// Filter=mentions returns only @-mentions.
+	// Filter=mentions returns only @me items and excludes @all-only announcements.
 	mentionsOut := runTool(t.Context(), hub, i18n.En, "inbox_list", `{"filter":"mentions"}`)
-	if !strings.Contains(mentionsOut, "in_mention") || strings.Contains(mentionsOut, "in_fyi") {
+	if !strings.Contains(mentionsOut, "in_mention") || strings.Contains(mentionsOut, "in_fyi") || strings.Contains(mentionsOut, "in_at_all") {
 		t.Fatalf("mentions filter: %s", mentionsOut)
 	}
 }
@@ -158,7 +165,7 @@ func TestCalendarUpcomingInPersonAttendeesAndLastRecording(t *testing.T) {
 	defer srv.Close()
 
 	out := runTool(t.Context(), newHubClient(srv.URL, "t"), i18n.En, "calendar_upcoming", `{}`)
-	for _, want := range []string{"Capacity Planning", "14:00–15:00", "in-person at Room Maple 3F", "Priya Nair, Jordan Chen, Marcus Lin", "last time: Agreed to add two shards before Friday"} {
+	for _, want := range []string{"Capacity Planning", "14:00–15:00", "in-person at Room Maple 3F", "Priya Nair, Jordan Chen, Marcus Lin", "possibly related past recording: Agreed to add two shards before Friday"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("calendar_upcoming missing %q:\n%s", want, out)
 		}
@@ -233,7 +240,7 @@ func TestDraftReplyPublishesConfirmationCardAndNeverSends(t *testing.T) {
 		defer mu.Unlock()
 		switch r.URL.Path {
 		case "/api/v1/inbox":
-			_ = json.NewEncoder(w).Encode(map[string]any{"items": []map[string]any{{
+			_ = json.NewEncoder(w).Encode(map[string]any{"ai_visible": true, "items": []map[string]any{{
 				"id": "in_42", "source": "lark", "source_label": "Feishu",
 				"sender": "Elena Vance", "where": "API Release", "title": "Can we ship?",
 				"tier": "action", "summary": "Asking whether v2.4 can ship today",
@@ -301,16 +308,9 @@ func TestBriefingMemoryPerOwnerPersistenceAndPrivacy(t *testing.T) {
 		}
 	}
 
-	// Reload from disk (simulating restart) and verify per-owner isolation.
+	// Reload from disk (simulating restart) and verify renaming the owner's display name preserves continuity.
 	reloaded := newBriefingMemory(dir, nil)
-	if other := reloaded.computeBriefing("Owner Beta", []proto.Session{
-		{MachineID: "m1", SessionID: "s1", Title: "Build fix", State: proto.StateUnread, UpdatedAt: hangupAt.Add(10 * time.Minute)},
-	}, map[string]string{"m1": "Linux Box"}, nil, time.UTC); other != nil {
-		t.Fatalf("different owner received Owner Alpha's briefing: %+v", other)
-	}
-
-	// Same owner gets what finished and what got stuck since last hang-up.
-	got := reloaded.computeBriefing("Owner Alpha", []proto.Session{
+	got := reloaded.computeBriefing("Owner Renamed", []proto.Session{
 		{MachineID: "m1", SessionID: "s1", Title: "Build fix", State: proto.StateUnread, Work: &proto.WorkState{Line: "All 42 tests pass"}, UpdatedAt: hangupAt.Add(12 * time.Minute)},
 		{MachineID: "m2", SessionID: "s2", Title: "DB migration", State: proto.StateNeedsYou, StateSince: hangupAt.Add(15 * time.Minute)},
 	}, map[string]string{"m1": "Linux Box", "m2": "Mac Studio"}, []proto.Interaction{
@@ -435,4 +435,289 @@ func (w *lockedWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.b.Write(p)
+}
+
+func TestBoundAndRemoteOwnerOnlyCardsRefusedByVoice(t *testing.T) {
+	notUndoable := false
+	cases := []struct {
+		name string
+		mod  func(*proto.Interaction)
+	}{
+		{"money", func(ix *proto.Interaction) { ix.DecisionClass = proto.DecisionMoney }},
+		{"irreversible", func(ix *proto.Interaction) { ix.DecisionClass = proto.DecisionIrreversible }},
+		{"in_person", func(ix *proto.Interaction) { ix.DecisionClass = proto.DecisionInPerson }},
+		{"outward", func(ix *proto.Interaction) { ix.DecisionClass = proto.DecisionOutward }},
+		{"reversible_false", func(ix *proto.Interaction) { ix.Reversible = &notUndoable }},
+		{"owner_proposal", func(ix *proto.Interaction) { ix.OwnerProposal = true }},
+		{"approval_batch", func(ix *proto.Interaction) { ix.ApprovalBatchID = "batch_1" }},
+		{"private", func(ix *proto.Interaction) { ix.Private = true }},
+		{"manager_owner_only_flag", func(ix *proto.Interaction) { ix.OwnerOnly = true }},
+	}
+	baseCard := func(machine, session, id string) proto.Interaction {
+		return proto.Interaction{
+			ID: id, MachineID: machine, SessionID: session, Kind: proto.IxQuestion, ToolName: "ask_user",
+			CreatedAt: time.Now().UTC().Add(-time.Minute), ExpiresAt: time.Now().UTC().Add(time.Hour),
+			Questions: []proto.Question{{Question: "Proceed with risky action?",
+				Options: []proto.QuestionOption{{Label: "Yes"}, {Label: "No"}}}},
+		}
+	}
+	for _, tc := range cases {
+		t.Run("predicate/"+tc.name, func(t *testing.T) {
+			ix := baseCard("m", "main1", "q_"+tc.name)
+			tc.mod(&ix)
+			if voiceAnswerable(ix) {
+				t.Fatalf("voiceAnswerable(%s) = true, want false", tc.name)
+			}
+		})
+	}
+
+	// Bound conversation path: owner-only question card is announced as screen-only (never asked for voice answer)
+	// and never resolved by voice even if the user says "Yes".
+	t.Run("bound_owner_only_stays_on_screen", func(t *testing.T) {
+		hub := newFakeHub(t)
+		risky := baseCard("m", "main1", "q_bound_owner")
+		risky.OwnerOnly = true
+		hub.cards = []proto.Interaction{risky}
+		up := boundUpstream(t, false)
+		pl := testPlugin(t, liveProvider(up), hub.server(t))
+		a := dialApp(t, pl, boundStart("main1", nil))
+		a.until(ofType("ready"))
+		saidText := content(up.nextMatch("bound screen-only notice", func(f map[string]any) bool {
+			return said(f) && (strings.Contains(content(f), "screen") || strings.Contains(content(f), "屏幕") || strings.Contains(content(f), "Proceed with risky"))
+		}))
+		if strings.Contains(saidText, "Proceed with risky action?") {
+			t.Fatalf("bound owner-only question text was asked by voice:\n%s", saidText)
+		}
+		if res := hub.resolutions(); len(res) != 0 {
+			t.Fatalf("bound owner-only card resolved: %+v", res)
+		}
+	})
+
+	// Remote conversation path: OwnerProposal, ApprovalBatchID, Private, and OwnerOnly cards are skipped in favor of safe card.
+	for _, tc := range []struct {
+		name string
+		mod  func(*proto.Interaction)
+	}{
+		{"owner_proposal", func(ix *proto.Interaction) { ix.OwnerProposal = true }},
+		{"approval_batch", func(ix *proto.Interaction) { ix.ApprovalBatchID = "batch_9" }},
+		{"private", func(ix *proto.Interaction) { ix.Private = true }},
+		{"manager_owner_only", func(ix *proto.Interaction) { ix.OwnerOnly = true }},
+	} {
+		t.Run("remote/"+tc.name, func(t *testing.T) {
+			hub := newFakeHub(t)
+			hub.extraMachines = []proto.Machine{{ID: "m2", Name: "Linux Dev", Online: true}}
+			hub.sessions["r1"] = &fakeSession{id: "r1", machine: "m2", status: "needs_you", look: func(s *proto.Session) { s.Title = "Risky task" }}
+			hub.sessions["r2"] = &fakeSession{id: "r2", machine: "m2", status: "needs_you", look: func(s *proto.Session) { s.Title = "Safe task" }}
+			risky := baseCard("m2", "r1", "q_risky")
+			risky.CreatedAt = time.Now().UTC().Add(-2 * time.Minute)
+			tc.mod(&risky)
+			safe := proto.Interaction{
+				ID: "q_safe", MachineID: "m2", SessionID: "r2", Kind: proto.IxQuestion,
+				CreatedAt: time.Now().UTC().Add(-time.Minute), ExpiresAt: time.Now().UTC().Add(time.Hour),
+				Questions: []proto.Question{{Question: "Use SQLite or Postgres?", Options: []proto.QuestionOption{{Label: "SQLite"}, {Label: "Postgres"}}}},
+			}
+			hub.cards = []proto.Interaction{risky, safe}
+			up := boundUpstream(t, false)
+			pl := testPlugin(t, liveProvider(up), hub.server(t))
+			a := dialApp(t, pl, boundStart("main1", nil))
+			a.until(ofType("ready"))
+			first := content(up.nextMatch("safe remote card", func(f map[string]any) bool {
+				return said(f) && (strings.Contains(content(f), "Proceed with risky") || strings.Contains(content(f), "Use SQLite"))
+			}))
+			if strings.Contains(first, "Proceed with risky") {
+				t.Fatalf("remote %s card was asked by voice:\n%s", tc.name, first)
+			}
+		})
+	}
+}
+
+func TestPrivateCardsNeverSpokenOrMatchedByKeyword(t *testing.T) {
+	const secret = "SECRET-MEDICAL-DIAGNOSIS"
+	card := proto.Interaction{
+		ID: "ix_priv", MachineID: "m2", SessionID: "s1", Kind: proto.IxQuestion, Private: true,
+		CreatedAt: time.Now().UTC(),
+		Questions: []proto.Question{{Question: secret, Options: []proto.QuestionOption{{Label: "Yes"}, {Label: "No"}}}},
+	}
+	if c := cardOf(card); c.Kind != "private" || c.Text != "" {
+		t.Fatalf("cardOf(private) = %+v, want Kind=private Text=\"\"", c)
+	}
+	if s := briefCardSummary(card); strings.Contains(s, secret) || !strings.Contains(s, "private") {
+		t.Fatalf("briefCardSummary(private) = %q", s)
+	}
+	// Keyword filter on todo_list must not match the hidden private question text.
+	matched := formatPendingCards([]proto.Interaction{card}, map[string]string{"m2": "Linux Dev"}, []proto.Session{{MachineID: "m2", SessionID: "s1", Title: "Check-in"}}, "MEDICAL", 10)
+	if len(matched) != 0 {
+		t.Fatalf("formatPendingCards matched private question keyword: %+v", matched)
+	}
+	// Unfiltered todo_list shows private category without question text.
+	all := formatPendingCards([]proto.Interaction{card}, map[string]string{"m2": "Linux Dev"}, []proto.Session{{MachineID: "m2", SessionID: "s1", Title: "Check-in"}}, "", 10)
+	if len(all) != 1 || all[0].Category != "private" || all[0].Question != "" {
+		t.Fatalf("formatPendingCards(unfiltered) = %+v", all)
+	}
+	// Opening snapshot target rendering uses private placeholder without question text.
+	rendered := prompts.RenderVoiceInstructions(prompts.VoiceInstructions{
+		Lang: "zh-Hans", Tools: "bound",
+		Target: &prompts.VoiceTarget{Kind: "main", State: proto.StateNeedsYou, Cards: []prompts.VoiceCard{cardOf(card)}},
+	})
+	if strings.Contains(rendered, secret) || !strings.Contains(rendered, "私密卡片") {
+		t.Fatalf("opening snapshot leaked or omitted private placeholder:\n%s", rendered)
+	}
+}
+
+func TestOldHubFailClosedForInboxSnapshotAndDraft(t *testing.T) {
+	// 1. Old hub ignores ai_visible=1 and omits "ai_visible": true from GET /api/v1/inbox.
+	var draftHit bool
+	oldHubSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/inbox":
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []map[string]any{{
+				"id": "in_1", "source": "lark", "sender": "Owner Private Contact",
+				"title": "Unfiltered owner item", "summary": "MUST-NOT-LEAK", "tier": "action", "urgent": true,
+			}}})
+		case "/api/v1/inbox/in_1/draft":
+			draftHit = true
+			_ = json.NewEncoder(w).Encode(map[string]any{"text": "draft text"})
+		case "/api/v1/assistant":
+			_ = json.NewEncoder(w).Encode(map[string]any{"timezone": "Asia/Singapore"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer oldHubSrv.Close()
+	oldHub := newHubClient(oldHubSrv.URL, "t")
+
+	if rows, err := oldHub.inboxItems(t.Context()); err == nil || len(rows) != 0 {
+		t.Fatalf("old hub inboxItems = (%+v, %v), want error and empty", rows, err)
+	}
+	inboxOut := runTool(t.Context(), oldHub, i18n.En, "inbox_list", `{}`)
+	if strings.Contains(inboxOut, "MUST-NOT-LEAK") || !strings.Contains(inboxOut, "needs an update") {
+		t.Fatalf("inbox_list against old hub = %s", inboxOut)
+	}
+	draftOut := runTool(t.Context(), oldHub, i18n.En, "draft_reply", `{"inbox_id":"in_1","instruction":"say yes"}`)
+	if draftHit || strings.Contains(draftOut, "confirmation card on the user's phone") || !strings.Contains(draftOut, "needs an update") {
+		t.Fatalf("draft_reply against old hub (draftHit=%v) = %s", draftHit, draftOut)
+	}
+
+	// 2. Hub supports ai_visible=1, but POST /draft returns no suggestion_version (no card created).
+	noCardSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/inbox":
+			_ = json.NewEncoder(w).Encode(map[string]any{"ai_visible": true, "items": []map[string]any{{
+				"id": "in_1", "source": "lark", "sender": "Sam", "title": "Ping", "summary": "Hello", "tier": "action",
+			}}})
+		case "/api/v1/inbox/in_1/draft":
+			_ = json.NewEncoder(w).Encode(map[string]any{"text": "Sure, later today."}) // suggestion_version = 0
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer noCardSrv.Close()
+	noCardOut := runTool(t.Context(), newHubClient(noCardSrv.URL, "t"), i18n.En, "draft_reply", `{"inbox_id":"in_1","instruction":"say later"}`)
+	if strings.Contains(noCardOut, "was saved as a confirmation card") || !strings.Contains(noCardOut, "did not create a confirmation card") {
+		t.Fatalf("draft_reply without suggestion_version = %s", noCardOut)
+	}
+}
+
+func TestCalendarPrivateEventsNoLocationAndRecordingMatch(t *testing.T) {
+	start := time.Date(2026, 12, 16, 6, 0, 0, 0, time.UTC)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/meetings/lark/upcoming":
+			_ = json.NewEncoder(w).Encode(larkmeetingwire.CalendarUpcomingEvents{
+				Calendar: larkmeetingwire.LarkCalendarAccessReady,
+				Events: []larkmeetingwire.CalendarUpcomingEvent{
+					{
+						EventID: "ev_priv", Title: "SECRET-DOCTOR-APPOINTMENT", Start: start, End: start.Add(30 * time.Minute),
+						Location: "Clinic 5F", Attendees: []string{"Dr. Private"}, Private: true,
+					},
+					{
+						EventID: "ev_noloc", Title: "Coffee Chat", Start: start.Add(time.Hour), End: start.Add(90 * time.Minute),
+						HasVideo: false, Location: "", MeetingNo: "123456789",
+					},
+				},
+			})
+		case "/api/v1/kb-search":
+			_ = json.NewEncoder(w).Encode(map[string]any{"results": []map[string]any{{
+				"entry": map[string]any{"kind": "recordings", "id": "rec_meta", "name": "Different Title Last Week", "one_line": "Matched by meeting number"},
+			}}})
+		case "/api/v1/kb/recordings/rec_meta":
+			_ = json.NewEncoder(w).Encode(map[string]any{"detail": map[string]any{
+				"kind": "recordings", "id": "rec_meta",
+				"meta": map[string]any{"meeting_no": "123456789"},
+			}})
+		case "/api/v1/assistant":
+			_ = json.NewEncoder(w).Encode(map[string]any{"timezone": "Asia/Singapore"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	hub := newHubClient(srv.URL, "t")
+
+	out := runTool(t.Context(), hub, i18n.En, "calendar_upcoming", `{}`)
+	if strings.Contains(out, "SECRET-DOCTOR") || strings.Contains(out, "Clinic 5F") || strings.Contains(out, "Dr. Private") {
+		t.Fatalf("private calendar event leaked details:\n%s", out)
+	}
+	if !strings.Contains(out, "a private event") {
+		t.Fatalf("private calendar event missing placeholder:\n%s", out)
+	}
+	if strings.Contains(out, "in-person") {
+		t.Fatalf("event without video or location should not be labeled in-person:\n%s", out)
+	}
+	if !strings.Contains(out, "possibly related past recording: Matched by meeting number") {
+		t.Fatalf("event matched by meeting_no should attach note:\n%s", out)
+	}
+	// Querying for the private event's secret title must not return it.
+	qOut := runTool(t.Context(), hub, i18n.En, "calendar_upcoming", `{"query":"DOCTOR"}`)
+	if strings.Contains(qOut, "private event") || strings.Contains(qOut, "DOCTOR") {
+		t.Fatalf("keyword search probed private event:\n%s", qOut)
+	}
+}
+
+func TestBriefingAlreadyStuckAndUnknownCardsAtHangup(t *testing.T) {
+	hangupAt := time.Date(2026, 12, 16, 2, 0, 0, 0, time.UTC)
+	mem := newBriefingMemory(t.TempDir(), nil)
+	// Session s_already was already needs_you at hang-up; cards were unknown (nil).
+	mem.recordHangup("Owner", hangupAt, []proto.Session{
+		{MachineID: "m1", SessionID: "s_already", State: proto.StateNeedsYou},
+	}, nil)
+
+	// After hang-up: s_already gets an UpdatedAt bump and still holds a pre-hangup card -> must NOT be re-reported.
+	got := mem.computeBriefing("Owner", []proto.Session{
+		{MachineID: "m1", SessionID: "s_already", Title: "Old Stuck Task", State: proto.StateNeedsYou,
+			StateSince: hangupAt.Add(-10 * time.Minute), UpdatedAt: hangupAt.Add(5 * time.Minute)},
+	}, map[string]string{"m1": "Mac"}, []proto.Interaction{
+		{ID: "ix_pre", MachineID: "m1", SessionID: "s_already", Kind: proto.IxQuestion, CreatedAt: hangupAt.Add(-10 * time.Minute),
+			Questions: []proto.Question{{Question: "Old question?"}}},
+	}, time.UTC)
+	if got != nil {
+		t.Fatalf("already-stuck session with pre-hangup card should not be re-reported: %+v", got)
+	}
+}
+
+func TestProtocol1OrdinaryCallDoesNotDeclareNewWorkTools(t *testing.T) {
+	p := &Provider{Dialect: DialectLive}
+	c := &conversation{p: p, version: 1, role: roleFull}
+	got := c.toolSet()
+	for _, banned := range []string{"inbox_list", "calendar_upcoming", "draft_reply"} {
+		if slices.Contains(got, banned) {
+			t.Fatalf("protocol-1 ordinary call should not declare %q: %v", banned, got)
+		}
+	}
+}
+
+func TestRemoteAskPromptLocalizedInTemplates(t *testing.T) {
+	remote := &prompts.VoiceRemoteTarget{Agent: "Claude Code", Machine: "Linux Dev", Task: "Cache refactor"}
+	zh := prompts.RenderVoiceAsk(prompts.VoiceAsk{Lang: "zh-Hans", Remote: remote, Question: "用 Redis 吗？", N: 1, Total: 1})
+	if strings.Contains(zh, " on ") || !strings.Contains(zh, "Linux Dev 上的 Claude Code（Cache refactor）") {
+		t.Fatalf("zh VoiceAsk should format remote agent in Chinese, got:\n%s", zh)
+	}
+	ja := prompts.RenderVoiceAsk(prompts.VoiceAsk{Lang: "ja", Remote: remote, Question: "Redis にしますか？", N: 1, Total: 1})
+	if strings.Contains(ja, " on ") || !strings.Contains(ja, "Linux Dev の Claude Code（Cache refactor）") {
+		t.Fatalf("ja VoiceAsk should format remote agent in Japanese, got:\n%s", ja)
+	}
+	en := prompts.RenderVoiceAsk(prompts.VoiceAsk{Lang: "en", Remote: remote, Question: "Use Redis?", N: 1, Total: 1})
+	if !strings.Contains(en, "Claude Code on Linux Dev (Cache refactor)") {
+		t.Fatalf("en VoiceAsk should format remote agent in English, got:\n%s", en)
+	}
 }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/i18n"
 )
 
 type draftPublishKey struct{}
@@ -84,15 +85,74 @@ func CompleteOrFallbackDraft(ctx context.Context, trimmedInstruction string, rew
 	return text, err
 }
 
-// AIVisibleFilterConfig loads the live inbox visibility config when aiVisible is requested, writing 503 on failure.
-func AIVisibleFilterConfig(w http.ResponseWriter, ctx context.Context, aiVisible bool, load func(context.Context) (*assistantwire.InboxVisibilityConfig, error), unavailErr error) (*assistantwire.InboxVisibilityConfig, bool) {
+// WriteReplyCodedError writes the coded error payload for POST /api/v1/inbox/{id}/reply when a known reply error matches.
+func WriteReplyCodedError(w http.ResponseWriter, invalidSender, senderChanged, mailTargetChanged, draftDismissed, itemDone bool) bool {
+	status, code, msg, ok := ReplyCodedError(i18n.OfWriter(w), invalidSender, senderChanged, mailTargetChanged, draftDismissed, itemDone)
+	if !ok {
+		return false
+	}
+	apierr.WriteBody(w, status, map[string]any{"code": code, "error": msg, "retryable": false, "delivered": "none"})
+	return true
+}
+
+// WriteSetInboxDoneError writes the mapped error for POST /api/v1/inbox/{id}/done.
+func WriteSetInboxDoneError(w http.ResponseWriter, err error, noItem bool) {
+	if noItem {
+		apierr.Write(w, http.StatusNotFound, err)
+		return
+	}
+	apierr.Write(w, http.StatusInternalServerError, err)
+}
+
+// WriteDocStatusError writes the mapped error for POST /api/v1/inbox/{id}/doc/status.
+func WriteDocStatusError(w http.ResponseWriter, err error, noItem, noDocRow bool) {
+	switch {
+	case noItem:
+		apierr.Write(w, http.StatusNotFound, err)
+	case noDocRow:
+		apierr.Write(w, http.StatusBadRequest, err)
+	default:
+		apierr.Write(w, http.StatusBadGateway, err)
+	}
+}
+
+// WriteInboxRefreshError writes the 502 inbox_refresh_failed payload for POST /api/v1/inbox/refresh.
+func WriteInboxRefreshError(w http.ResponseWriter, err error) {
+	l := i18n.OfWriter(w)
+	apierr.WriteBody(w, http.StatusBadGateway, map[string]any{
+		"code":      assistantwire.CodeInboxRefreshFailed,
+		"error":     i18n.T(l, "assistant-inbox.refresh_failed"),
+		"detail":    i18n.Localize(err, l),
+		"retryable": true,
+	})
+}
+
+// WriteReplyFallbackError writes non-coded error responses for POST /api/v1/inbox/{id}/reply.
+func WriteReplyFallbackError(w http.ResponseWriter, err error, noItem, answerOnly bool) {
+	switch {
+	case noItem:
+		apierr.Write(w, http.StatusNotFound, err)
+	case answerOnly:
+		apierr.Write(w, http.StatusForbidden, err)
+	default:
+		apierr.Write(w, http.StatusBadGateway, err)
+	}
+}
+
+// AIVisibleFilterConfig loads the live inbox visibility config and provider allow-list when aiVisible is requested,
+// writing 503 on failure.
+func AIVisibleFilterConfig(w http.ResponseWriter, ctx context.Context, aiVisible bool, load func(context.Context) (*assistantwire.InboxVisibilityConfig, error), providers func(*assistantwire.InboxVisibilityConfig) map[string]bool, unavailErr error) (*assistantwire.InboxVisibilityConfig, map[string]bool, bool) {
 	if !aiVisible {
-		return nil, true
+		return nil, nil, true
 	}
 	cfg, err := load(ctx)
 	if err != nil {
 		apierr.WriteCode(w, http.StatusServiceUnavailable, assistantwire.CodeInboxUnavailable, unavailErr)
-		return nil, false
+		return nil, nil, false
 	}
-	return cfg, true
+	var allowed map[string]bool
+	if providers != nil {
+		allowed = providers(cfg)
+	}
+	return cfg, allowed, true
 }

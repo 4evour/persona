@@ -244,7 +244,7 @@ func (k *asker) look(ctx context.Context) {
 			k.queue = append(k.queue, ix)
 			continue
 		}
-		if requiresScreenConfirm(ix) {
+		if requiresScreenConfirm(ix) || ix.OwnerOnlyForVoice() {
 			outboundConfirm = true
 		}
 		card := cardOf(ix)
@@ -265,11 +265,12 @@ func (k *asker) look(ctx context.Context) {
 	k.next()
 }
 
-// voiceAnswerable: ix is a question voice can answer (docs/assistant/voice.md "Questions and cards"): not one with fields to fill in or a
-// secret to type, a preview to review (the question's body or an option's), a sender identity or outbound text to confirm, or
-// duplicate answer keys.
+// voiceAnswerable: ix is a question voice can answer (docs/assistant/voice.md "Questions and cards"): not owner-only or
+// private (money/irreversible/in_person/outward decision class, Reversible=false, OwnerProposal, ApprovalBatchID,
+// Private, or manager-stamped OwnerOnly), not one with fields to fill in or a secret to type, not a preview to review
+// (the question's body or an option's), not a sender identity or outbound text to confirm, and no duplicate answer keys.
 func voiceAnswerable(ix proto.Interaction) bool {
-	return ix.Kind == proto.IxQuestion && len(ix.Questions) > 0 && len(ix.Fields) == 0 && !ix.Secret &&
+	return ix.Kind == proto.IxQuestion && len(ix.Questions) > 0 && len(ix.Fields) == 0 && !ix.OwnerOnlyForVoice() &&
 		!ix.HasQuestionBody() && !ix.HasOptionPreview() && !requiresScreenConfirm(ix) && !proto.HasDuplicateQuestionText(ix.Questions)
 }
 
@@ -338,21 +339,18 @@ func (k *asker) to() string {
 	return ""
 }
 
-// toFor names who asks card ix: for a cross-computer agent card, includes its computer name and task title
-// so the user always knows which computer and agent is asking.
-func (k *asker) toFor(ix proto.Interaction) string {
+// remotePromptTarget passes a cross-computer agent's identity to the voice prompt templates so the templates format
+// it in the call's language instead of concatenating English text in Go. Nil for local bound-conversation cards.
+func (k *asker) remotePromptTarget(ix proto.Interaction) *prompts.VoiceRemoteTarget {
 	src := k.remoteSource(ix)
 	if src == nil {
-		return k.to()
+		return nil
 	}
-	who := firstNonEmpty(src.agentLabel, "Agent")
-	if src.machineName != "" {
-		who += " on " + src.machineName
+	return &prompts.VoiceRemoteTarget{
+		Agent:   src.agentLabel,
+		Machine: src.machineName,
+		Task:    src.sessionTitle,
 	}
-	if src.sessionTitle != "" {
-		who += " (" + src.sessionTitle + ")"
-	}
-	return who
 }
 
 // question is the card's question now (its step) as the model is to ask it: from the card's data, made speakable;
@@ -363,7 +361,7 @@ func (k *asker) question(again bool) words {
 	q := cur.a.Questions[min(cur.a.Step, len(cur.a.Questions)-1)]
 	spoken := func(s string, most int) string { return clipRunes(oneLine(speakable(l, s)), most) }
 	qText := questionVoiceText(cur.ix, q)
-	d := prompts.VoiceAsk{Lang: string(l), To: k.toFor(cur.ix), Tool: c.handTool(), Bound: k.v2, Question: spoken(qText, questionMost),
+	d := prompts.VoiceAsk{Lang: string(l), To: k.to(), Remote: k.remotePromptTarget(cur.ix), Tool: c.handTool(), Bound: k.v2, Question: spoken(qText, questionMost),
 		Multi: q.MultiSelect, N: cur.a.Step + 1, Total: len(cur.a.Questions), Again: again}
 	if h := strings.TrimSpace(q.Header); h != "" && h != strings.TrimSpace(qText) {
 		d.Header = spoken(h, labelMost)
@@ -381,10 +379,10 @@ func (k *asker) question(again bool) words {
 func (k *asker) answered(by string) words { return k.answeredWith(prompts.VoiceAnswered{By: by}) }
 
 func (k *asker) answeredWith(d prompts.VoiceAnswered) words {
-	if d.To == "" {
+	if d.To == "" && d.Remote == nil {
 		d.To = k.to()
 		if k.cur != nil {
-			d.To = k.toFor(k.cur.ix)
+			d.Remote = k.remotePromptTarget(k.cur.ix)
 		}
 	}
 	d.Lang, d.Here = string(k.t.c.language()), k.v2
@@ -407,11 +405,12 @@ func (k *asker) answer(card, text, delegation string, gen int) {
 	if cur.ix.Kind != proto.IxQuestion || !voiceAnswerable(cur.ix) {
 		k.end(askReleased, "", false)
 		ref := prompts.VoiceRefused{
-			Lang: string(c.language()),
-			Task: clipRunes(strings.TrimSpace(text), taskMost),
-			To:   k.toFor(cur.ix),
+			Lang:   string(c.language()),
+			Task:   clipRunes(strings.TrimSpace(text), taskMost),
+			To:     k.to(),
+			Remote: k.remotePromptTarget(cur.ix),
 		}
-		if requiresScreenConfirm(cur.ix) {
+		if requiresScreenConfirm(cur.ix) || cur.ix.OwnerOnlyForVoice() {
 			ref.Code = "failed"
 			ref.Reason = i18n.T(c.language(), "voice-session.outbound_approval_on_screen")
 		} else {
@@ -466,8 +465,7 @@ func (k *asker) resolved(cur *askState, out resolveOutcome, delegation string, g
 	cur.resolving = false
 	held := cur.held
 	cur.held = nil
-	to := k.toFor(cur.ix)
-	d := prompts.VoiceAnswered{By: out.said, To: to}
+	d := prompts.VoiceAnswered{By: out.said, To: k.to(), Remote: k.remotePromptTarget(cur.ix)}
 	state, by := askReleased, ""
 	switch out.said {
 	case saidVoice:
@@ -499,7 +497,8 @@ func (k *asker) resolved(cur *askState, out resolveOutcome, delegation string, g
 			Code:   "failed",
 			Task:   cur.lastText,
 			Reason: out.reason,
-			To:     to,
+			To:     k.to(),
+			Remote: k.remotePromptTarget(cur.ix),
 		}))
 	} else {
 		w = k.answeredWith(d)

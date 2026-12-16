@@ -173,27 +173,34 @@ func (s *Service) inboxVisibilityProviderAllowed(cfg *assistantwire.InboxVisibil
 	return ok && provider.InboxVisibilityProvider(source)
 }
 
+// inboxVisibilityAllowedLocked reports whether it may reach an AI model under visCfg and providerAllowed (nil: skip provider map). Caller holds b.mu.
+func inboxVisibilityAllowedLocked(b *inboxBook, it *InboxItem, visCfg *assistantwire.InboxVisibilityConfig, providerAllowed map[string]bool) bool {
+	if it == nil {
+		return false
+	}
+	if stored := b.items[it.ID]; stored != nil {
+		it = stored
+	}
+	return !it.VisibilityExcluded && (providerAllowed == nil || providerAllowed[it.Source]) && !inboxVisibilityWithMembersExcludedLocked(b, it, visCfg)
+}
+
 // inboxVisibilityModelAllowed authorizes one item immediately before any model prompt is built from its content.
 // The display cache is not an authorization input. Existing items are quarantined in the same pass; callers handling
 // a not-yet-admitted item persist the excluded verdict themselves. A configuration error never permits a model read.
 func (s *Service) inboxVisibilityModelAllowed(ctx context.Context, it *InboxItem) (bool, error) {
 	cfg, err := s.inboxConfigFresh(ctx)
-	if err != nil {
-		return false, err
+	if err != nil || it == nil {
+		return it == nil && err == nil, err
 	}
 	b := &s.inbox
 	b.mu.Lock()
-	source := ""
-	if it != nil {
-		if stored := b.items[it.ID]; stored != nil {
-			source = stored.Source
-		} else {
-			source = it.Source
-		}
+	source := it.Source
+	if stored := b.items[it.ID]; stored != nil {
+		source = stored.Source
 	}
-	excluded := inboxVisibilityWithMembersExcludedLocked(b, it, cfg.Visibility)
+	allowed := inboxVisibilityAllowedLocked(b, it, cfg.Visibility, nil)
 	b.mu.Unlock()
-	if !s.inboxVisibilityProviderAllowed(cfg.Visibility, source) || excluded {
+	if !s.inboxVisibilityProviderAllowed(cfg.Visibility, source) || !allowed {
 		s.quarantineInboxVisibility(ctx, cfg.Visibility)
 		return false, nil
 	}

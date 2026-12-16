@@ -114,7 +114,13 @@ type VoicePendingCard struct {
 type VoiceCalendarEvent struct {
 	Title, Start, End, Location, Organizer, LastSummary string
 	Attendees                                           []string
-	HasVideo, InProgress                                bool
+	HasVideo, InProgress, Private                       bool
+}
+
+// VoiceRemoteTarget names an agent on another computer asking a question card during a main-conversation call,
+// formatted in the call's language inside the voice templates rather than concatenated in Go.
+type VoiceRemoteTarget struct {
+	Agent, Machine, Task string
 }
 
 // VoiceDraftResult is the outcome of draft_reply: a confirmable reply card published to the phone.
@@ -290,9 +296,10 @@ type VoiceRefused struct {
 	Reason string
 	Plan   bool
 	// Agent: it was for an agent (the send_to_agent tool), not the Persona main conversation; To names who it was for
-	// (a call bound to an agent: its name).
-	Agent bool
-	To    string
+	// (a call bound to an agent: its name). Remote names an agent on another computer when applicable.
+	Agent  bool
+	To     string
+	Remote *VoiceRemoteTarget
 	// Resend: the screen offers to send it anyway (protocol 2's run refused unprompted, #5904: the app's Send Anyway).
 	Resend bool
 }
@@ -344,8 +351,9 @@ func RenderVoiceStatus(d VoiceStatus) string { return render("voice/status", d) 
 // options' meanings and the typing hints in it, and a cut drops the last options. The question and the options are
 // the agent's words: they go inside an <agent_output> block.
 type VoiceAsk struct {
-	Lang string
-	To   string // an agent's name; "" the Persona main conversation
+	Lang   string
+	To     string // an agent's name; "" the Persona main conversation
+	Remote *VoiceRemoteTarget
 	// Tool is what the model hands the answer over with: delegate_task, ask_persona, or "" (a delegation of its own).
 	Tool string
 	// Bound: the call is bound to the conversation (protocol 2): the "status:" and "stop:" prefixes (in Chinese) are not answers.
@@ -377,8 +385,9 @@ func RenderVoiceNeedsYou(d VoiceNeedsYou) string { return render("voice/needs_yo
 
 // VoiceAnswered is what the voice model is told when a question it asked by voice is over (voice/answered).
 type VoiceAnswered struct {
-	Lang string
-	To   string
+	Lang   string
+	To     string
+	Remote *VoiceRemoteTarget
 	// By: voice (the user's answer went to it); elsewhere (answered on the screen or another device while it was being
 	// asked: said by itself); late (an answer the user gave by voice came after it was answered elsewhere); unknown (the
 	// connection broke off while it was passed on, and the question no longer waits); failed (the answer did not get

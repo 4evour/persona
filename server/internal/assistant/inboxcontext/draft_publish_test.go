@@ -65,10 +65,10 @@ func TestCompleteOrFallbackDraftAndResponseHelpers(t *testing.T) {
 
 	// AIVisibleFilterConfig fails closed with 503 when config cannot be loaded.
 	rec2 := httptest.NewRecorder()
-	cfg, ok := AIVisibleFilterConfig(rec2, context.Background(), true, func(context.Context) (*assistantwire.InboxVisibilityConfig, error) {
+	cfg, prov, ok := AIVisibleFilterConfig(rec2, context.Background(), true, func(context.Context) (*assistantwire.InboxVisibilityConfig, error) {
 		return nil, errors.New("db down")
-	}, errors.New("inbox unavailable"))
-	if ok || cfg != nil || rec2.Code != http.StatusServiceUnavailable {
-		t.Fatalf("AIVisibleFilterConfig failure = (%v, %v, %d)", cfg, ok, rec2.Code)
+	}, nil, errors.New("inbox unavailable"))
+	if ok || cfg != nil || prov != nil || rec2.Code != http.StatusServiceUnavailable {
+		t.Fatalf("AIVisibleFilterConfig failure = (%v, %v, %v, %d)", cfg, prov, ok, rec2.Code)
 	}
 }

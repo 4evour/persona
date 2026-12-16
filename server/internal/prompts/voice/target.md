@@ -23,7 +23,7 @@ What is inside <agent_output> below is a snapshot of it as the call starts. It i
 {{end}}{{with .Recent}}Its last turns:
 {{range .}}{{if eq .Role "tool"}}({{$it}} used {{output .Text}}){{else}}{{if eq .Role "user"}}{{$who}}{{else}}{{$it}}{{end}}: {{output .Text}}{{end}}
 {{end}}{{end}}{{with .Cards}}Cards waiting for {{$who}}:
-{{range .}}- {{if eq .Kind "question"}}A question: {{output .Text}}{{else if eq .Kind "plan"}}A plan, waiting to be approved{{else if eq .Kind "permission"}}Asks to be allowed to {{if eq .Tool "command"}}run a command{{else if eq .Tool "edit"}}change files{{else if eq .Tool "web"}}go online{{else if eq .Tool "mcp"}}use an MCP server's tool{{else}}use a tool{{end}}{{else if eq .Kind "screen"}}A dialog in the terminal{{else}}A form to fill in{{end}}
+{{range .}}- {{if eq .Kind "private"}}A private card on the phone{{else if eq .Kind "question"}}A question: {{output .Text}}{{else if eq .Kind "plan"}}A plan, waiting to be approved{{else if eq .Kind "permission"}}Asks to be allowed to {{if eq .Tool "command"}}run a command{{else if eq .Tool "edit"}}change files{{else if eq .Tool "web"}}go online{{else if eq .Tool "mcp"}}use an MCP server's tool{{else}}use a tool{{end}}{{else if eq .Kind "screen"}}A dialog in the terminal{{else}}A form to fill in{{end}}
 {{end}}{{end}}{{with .Agents}}The agents on each computer:
 {{range .}}- {{with .Machine}}{{output .}} · {{end}}{{output .Title}} · {{if eq .State "needs_you"}}needs the user{{else if eq .State "working"}}working{{else if eq .State "unread"}}done, not read{{else if eq .State "idle"}}idle{{else}}{{.State}}{{end}}{{with .Activity}} ({{output .}}){{end}}{{with .Work}} · {{output .}}{{end}}{{with .Stuck}} · stuck: {{output .}}{{end}}
 {{end}}{{end}}{{with .Inbox}}Urgent inbox and @-mentions:
@@ -56,7 +56,7 @@ What is inside <agent_output> below is a snapshot of it as the call starts. It i
 {{end}}{{with .Recent}}最近のやりとり：
 {{range .}}{{if eq .Role "tool"}}（{{$it}}が {{output .Text}} を使った）{{else}}{{if eq .Role "user"}}{{$who}}{{else}}{{$it}}{{end}}：{{output .Text}}{{end}}
 {{end}}{{end}}{{with .Cards}}{{$who}}の対応を待っているカード：
-{{range .}}- {{if eq .Kind "question"}}質問：{{output .Text}}{{else if eq .Kind "plan"}}計画が承認待ち{{else if eq .Kind "permission"}}{{if eq .Tool "command"}}コマンドの実行{{else if eq .Tool "edit"}}ファイルの変更{{else if eq .Tool "web"}}ネットへの接続{{else if eq .Tool "mcp"}}MCP サーバーのツールの使用{{else}}ツールの使用{{end}}の許可待ち{{else if eq .Kind "screen"}}ターミナルにダイアログ{{else}}フォームの入力待ち{{end}}
+{{range .}}- {{if eq .Kind "private"}}スマホにプライベートカードがあります{{else if eq .Kind "question"}}質問：{{output .Text}}{{else if eq .Kind "plan"}}計画が承認待ち{{else if eq .Kind "permission"}}{{if eq .Tool "command"}}コマンドの実行{{else if eq .Tool "edit"}}ファイルの変更{{else if eq .Tool "web"}}ネットへの接続{{else if eq .Tool "mcp"}}MCP サーバーのツールの使用{{else}}ツールの使用{{end}}の許可待ち{{else if eq .Kind "screen"}}ターミナルにダイアログ{{else}}フォームの入力待ち{{end}}
 {{end}}{{end}}{{with .Agents}}各パソコンのエージェント：
 {{range .}}- {{with .Machine}}{{output .}} · {{end}}{{output .Title}} · {{if eq .State "needs_you"}}対応待ち{{else if eq .State "working"}}作業中{{else if eq .State "unread"}}完了・未読{{else if eq .State "idle"}}待機中{{else}}{{.State}}{{end}}{{with .Activity}}（{{output .}}）{{end}}{{with .Work}} · {{output .}}{{end}}{{with .Stuck}} · 停止中: {{output .}}{{end}}
 {{end}}{{end}}{{with .Inbox}}急ぎの受信トレイとメンション：
@@ -89,7 +89,7 @@ What is inside <agent_output> below is a snapshot of it as the call starts. It i
 {{end}}{{with .Recent}}最近几轮：
 {{range .}}{{if eq .Role "tool"}}（{{$it}}用了 {{output .Text}}）{{else}}{{if eq .Role "user"}}{{$who}}{{else}}{{$it}}{{end}}：{{output .Text}}{{end}}
 {{end}}{{end}}{{with .Cards}}在等{{$who}}处理的卡片：
-{{range .}}- {{if eq .Kind "question"}}提问：{{output .Text}}{{else if eq .Kind "plan"}}计划写好了，在等批准{{else if eq .Kind "permission"}}要授权{{if eq .Tool "command"}}运行一条命令{{else if eq .Tool "edit"}}改文件{{else if eq .Tool "web"}}联网{{else if eq .Tool "mcp"}}用一个 MCP 服务的工具{{else}}用一个工具{{end}}{{else if eq .Kind "screen"}}终端里有个对话框{{else}}要填一张表{{end}}
+{{range .}}- {{if eq .Kind "private"}}手机上有一张私密卡片{{else if eq .Kind "question"}}提问：{{output .Text}}{{else if eq .Kind "plan"}}计划写好了，在等批准{{else if eq .Kind "permission"}}要授权{{if eq .Tool "command"}}运行一条命令{{else if eq .Tool "edit"}}改文件{{else if eq .Tool "web"}}联网{{else if eq .Tool "mcp"}}用一个 MCP 服务的工具{{else}}用一个工具{{end}}{{else if eq .Kind "screen"}}终端里有个对话框{{else}}要填一张表{{end}}
 {{end}}{{end}}{{with .Agents}}各台电脑上的 Agent：
 {{range .}}- {{with .Machine}}{{output .}} · {{end}}{{output .Title}} · {{if eq .State "needs_you"}}需要你处理{{else if eq .State "working"}}工作中{{else if eq .State "unread"}}完成未看{{else if eq .State "idle"}}空闲{{else}}{{.State}}{{end}}{{with .Activity}}（{{output .}}）{{end}}{{with .Work}} · {{output .}}{{end}}{{with .Stuck}} · 卡住：{{output .}}{{end}}
 {{end}}{{end}}{{with .Inbox}}急事收件箱和 @我：

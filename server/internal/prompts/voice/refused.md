@@ -1,5 +1,6 @@
 {{- if eq .Lang "en" -}}
 {{- $to := "the Persona main conversation"}}{{if .Agent}}{{$to = "the agent"}}{{end}}{{with .To}}{{$to = .}}{{end -}}
+{{- with .Remote}}{{$r := or .Agent "Agent"}}{{with .Machine}}{{$r = print $r " on " .}}{{end}}{{with .Task}}{{$r = print $r " (" . ")"}}{{end}}{{$to = $r}}{{end -}}
 {{- if eq .Code "unprompted" -}}
 "{{.Task}}" was not sent to {{$to}}: Persona did not hear a new request from the user since the last thing you were told about an agent's work (or they had not spoken in the last half minute), so it held it back to be safe. Tell the user in one sentence that you didn't hear a fresh request from them since the last result (or lately), so you held it back to be safe; if they want it done, they can say it again{{if .Resend}} or tap Send Anyway on the screen{{end}}. Do not make it sound as if someone else said it.
 {{- else if eq .Code "empty" -}}
@@ -22,6 +23,7 @@ Tell the user in one sentence that it was not sent, and why.
 {{- end -}}
 {{- else if eq .Lang "ja" -}}
 {{- $to := "Persona のメイン会話"}}{{if .Agent}}{{$to = "エージェント"}}{{end}}{{with .To}}{{$to = print . " "}}{{end -}}
+{{- with .Remote}}{{$r := or .Agent "エージェント"}}{{with .Machine}}{{$r = print . " の " $r}}{{end}}{{with .Task}}{{$r = print $r "（" . "）"}}{{end}}{{$to = print $r " "}}{{end -}}
 {{- if eq .Code "unprompted" -}}
 「{{.Task}}」は{{$to}}に送っていません：エージェントの作業内容を最後に伝えてから、ユーザーの新しい依頼が聞こえなかった（または最後に話してから 30 秒以上たっている）ため、安全のため送らずにおきました。前回の結果のあと（または最近）新しい依頼が聞き取れなかったので念のため送らずにおいたこと、やる場合は{{if .Resend}}もう一度言うか、画面の「このまま送信」を押せばよいこと{{else}}もう一度言えばよいこと{{end}}を、一文でユーザーに伝えてください。ほかの人が言ったかのような言い方はしないでください。
 {{- else if eq .Code "empty" -}}
@@ -44,6 +46,7 @@ Tell the user in one sentence that it was not sent, and why.
 {{- end -}}
 {{- else -}}
 {{- $to := "Persona 主对话"}}{{if .Agent}}{{$to = "Agent"}}{{end}}{{with .To}}{{$to = .}}{{end -}}
+{{- with .Remote}}{{$r := or .Agent "Agent"}}{{with .Machine}}{{$r = print . " 上的 " $r}}{{end}}{{with .Task}}{{$r = print $r "（" . "）"}}{{end}}{{$to = $r}}{{end -}}
 {{- if eq .Code "unprompted" -}}
 「{{.Task}}」没有发给 {{$to}}：上次把 Agent 做的事告诉你以后，没听到用户提出新的请求（或者用户上一次说话已经是半分钟以前），为了安全先没发。用一句话告诉用户：上次的结果之后（或者最近）没听到你新的请求，为了安全先没发；要做的话{{if .Resend}}再说一遍，或者点屏幕上的「仍然发送」{{else}}请再说一遍{{end}}。不要说得像是别人说的。
 {{- else if eq .Code "empty" -}}

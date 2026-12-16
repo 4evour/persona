@@ -1,8 +1,6 @@
 package voice
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -18,18 +16,19 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// Per-owner post-call briefing memory (#33376): remembers when each owner's last ordinary voice call
+// Per-owner post-call briefing memory (#33376): remembers when the owner's last ordinary voice call
 // hung up and the state enums of active agents and pending card refs at that moment, so the next call
 // opens with a 1-2 sentence summary of what finished and what got stuck since hang-up.
 //
-// Privacy: only opaque owner keys, timestamps, machine/session keys, state enums and card refs are
-// persisted — never titles, names, message text, or links.
+// Privacy: only a fixed owner slot key, timestamps, machine/session keys, state enums and card refs are
+// persisted — never owner names, titles, message text, or links.
 
 const (
 	briefingFile      = "call_briefing.json"
 	briefingVersion   = 1
 	briefingOwnersMax = 16
 	briefingItemsMax  = 5
+	briefingOwnerKey  = "owner"
 )
 
 type briefingStore struct {
@@ -38,9 +37,10 @@ type briefingStore struct {
 }
 
 type briefingRecord struct {
-	HangupAt  time.Time         `json:"hangup_at"`
-	AgentSnap map[string]string `json:"agent_snap,omitempty"`
-	CardRefs  []string          `json:"card_refs,omitempty"`
+	HangupAt   time.Time         `json:"hangup_at"`
+	AgentSnap  map[string]string `json:"agent_snap,omitempty"`
+	CardRefs   []string          `json:"card_refs,omitempty"`
+	CardsKnown bool              `json:"cards_known,omitempty"`
 }
 
 type briefingMemory struct {
@@ -59,14 +59,10 @@ func newBriefingMemory(dataDir string, logf func(string, ...any)) *briefingMemor
 	return m
 }
 
-// ownerMemoryKey hashes the normalized owner label so raw owner names are never stored on disk or logged.
-func ownerMemoryKey(owner string) string {
-	norm := strings.ToLower(strings.TrimSpace(owner))
-	if norm == "" {
-		return "default"
-	}
-	sum := sha256.Sum256([]byte(norm))
-	return "o_" + hex.EncodeToString(sum[:8])
+// ownerMemoryKey returns the fixed key for this hub's owner so raw or hashable owner names never touch disk
+// and renaming the owner's display name in settings does not lose briefing continuity.
+func ownerMemoryKey(_ string) string {
+	return briefingOwnerKey
 }
 
 func (m *briefingMemory) load() {
@@ -152,6 +148,8 @@ func (m *briefingMemory) saveLocked() {
 }
 
 // recordHangup remembers the hang-up timestamp and non-sensitive fleet snapshot for owner.
+// Pass a non-nil cards slice (including empty []proto.Interaction{}) when pending cards were read; pass nil when the
+// card list could not be read so pre-existing cards are not falsely reported as new on the next call.
 func (m *briefingMemory) recordHangup(owner string, at time.Time, agents []proto.Session, cards []proto.Interaction) {
 	if m == nil || at.IsZero() {
 		return
@@ -163,6 +161,7 @@ func (m *briefingMemory) recordHangup(owner string, at time.Time, agents []proto
 		}
 		snap[a.MachineID+"/"+a.SessionID] = a.State
 	}
+	cardsKnown := cards != nil
 	cardRefs := make([]string, 0, len(cards))
 	for _, ix := range cards {
 		if ix.ID != "" {
@@ -172,9 +171,10 @@ func (m *briefingMemory) recordHangup(owner string, at time.Time, agents []proto
 	key := ownerMemoryKey(owner)
 	m.mu.Lock()
 	m.records[key] = briefingRecord{
-		HangupAt:  at.UTC(),
-		AgentSnap: snap,
-		CardRefs:  cardRefs,
+		HangupAt:   at.UTC(),
+		AgentSnap:  snap,
+		CardRefs:   cardRefs,
+		CardsKnown: cardsKnown,
 	}
 	m.saveLocked()
 	m.mu.Unlock()
@@ -213,7 +213,8 @@ func (m *briefingMemory) computeBriefing(owner string, agents []proto.Session, m
 			continue
 		}
 		_, existed := oldCards[ix.ID]
-		if !existed || ix.CreatedAt.After(rec.HangupAt) {
+		isNew := ix.CreatedAt.After(rec.HangupAt) || (rec.CardsKnown && !existed)
+		if isNew {
 			k := ix.MachineID + "/" + ix.SessionID
 			if _, has := newCardBySession[k]; !has {
 				newCardBySession[k] = ix
@@ -233,14 +234,15 @@ func (m *briefingMemory) computeBriefing(owner string, agents []proto.Session, m
 		title := clipRunes(oneLine(firstNonEmpty(a.Title, path.Base(a.Cwd))), 70)
 
 		// Stuck: newly needs_you, new pending card, blocked work, or turn error since hang-up.
+		// Sessions already in needs_you before hang-up are not re-reported on mere UpdatedAt bumps.
 		ix, hasNewCard := newCardBySession[key]
 		isBlocked := a.Work != nil && a.Work.Phase == "blocked"
 		isErrored := strings.TrimSpace(a.TurnErrorCode) != ""
 		if a.State == proto.StateNeedsYou || hasNewCard || isBlocked || isErrored {
+			alreadyStuck := hadPrev && prev == proto.StateNeedsYou
 			newlyStuck := hasNewCard ||
-				(hadPrev && prev != proto.StateNeedsYou && a.State == proto.StateNeedsYou) ||
-				(!hadPrev && changedAfter) ||
-				changedAfter
+				(!alreadyStuck && (a.State == proto.StateNeedsYou || isBlocked || isErrored) && (hadPrev || changedAfter)) ||
+				(alreadyStuck && isErrored && a.StateSince.After(rec.HangupAt))
 			if newlyStuck && len(stuck) < briefingItemsMax {
 				detail := ""
 				switch {
@@ -294,8 +296,11 @@ func machineDisplayName(machines map[string]string, id string) string {
 	return clipRunes(oneLine(id), 40)
 }
 
-// briefCardSummary describes a waiting card safely without ever leaking permission commands or paths.
+// briefCardSummary describes a waiting card safely without ever leaking private card text, permission commands, or paths.
 func briefCardSummary(ix proto.Interaction) string {
+	if ix.Private {
+		return "private card on phone"
+	}
 	switch ix.Kind {
 	case proto.IxQuestion:
 		if len(ix.Questions) > 0 {

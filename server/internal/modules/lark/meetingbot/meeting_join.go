@@ -1283,7 +1283,7 @@ func (s *Service) UpcomingAll(ctx context.Context) (larkmeetingwire.CalendarUpco
 			attCtx, attCancel := context.WithTimeout(ctx, 2*time.Second)
 			var wg sync.WaitGroup
 			for i := range out.Events {
-				if len(out.Events[i].Attendees) > 0 || out.Events[i].EventID == "" {
+				if out.Events[i].Private || len(out.Events[i].Attendees) > 0 || out.Events[i].EventID == "" {
 					continue
 				}
 				wg.Add(1)

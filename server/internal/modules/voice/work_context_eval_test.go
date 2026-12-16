@@ -16,10 +16,11 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// Fixed 30-question synthetic eval harness for voice fast-layer work context (#33376).
-// Uses purely fictional fixture data (zero real owner data) backed by a real kb.Engine and HTTP hub server.
-// Records per-question fast-path latency, handoff status, and groundedness of names/times in the answer
-// against targets: P50 <= 2.5s, P90 <= 4.5s, no-handoff >= 75%, fabricated names/times < 3%.
+// Fixed 30-question synthetic tool-layer formatting and filtering regression harness for voice fast-layer work context (#33376).
+// Uses purely fictional fixture data (zero real owner data) over an in-process synthetic HTTP hub (not a live realtime
+// model or real kb.Engine; real kb.Engine.SearchTieredResults is tested in server/internal/kb).
+// Tool-call timings, fixture-defined handoff labels, and tool-output token checks here verify local formatting,
+// filtering, and safety regressions — not end-to-end live realtime model time-to-first-audio or LLM routing metrics.
 
 type evalQuestion struct {
 	id            string
@@ -226,7 +227,7 @@ func buildEvalFixtureHub(t *testing.T) (*hubClient, *briefingMemory, []proto.Ses
 		case "/api/v1/assistant":
 			_ = json.NewEncoder(w).Encode(map[string]any{"machine_id": "m_mac", "main": "main1", "timezone": "Asia/Singapore"})
 		case "/api/v1/inbox":
-			_ = json.NewEncoder(w).Encode(map[string]any{"items": []map[string]any{
+			_ = json.NewEncoder(w).Encode(map[string]any{"ai_visible": true, "items": []map[string]any{
 				{
 					"id": "in_oncall", "source": "lark", "source_label": "Feishu",
 					"title": "Gateway p99 spike", "sender": "Jordan Chen", "where": "Infra Oncall",
@@ -408,9 +409,9 @@ func TestWorkContextEval30(t *testing.T) {
 		// 11-15: Calendar meetings (in-person + video + attendees + last recording)
 		{id: "Q11", category: "calendar", question: "When is my next meeting?", tool: "calendar_upcoming", args: `{}`, wantSubstr: []string{"Capacity Planning", "14:00–15:00", "in-person at Room Maple 3F"}},
 		{id: "Q12", category: "calendar", question: "Who is attending Capacity Planning?", tool: "calendar_upcoming", args: `{"query":"Capacity"}`, wantSubstr: []string{"Marcus Lin", "Jordan Chen", "Priya Nair"}},
-		{id: "Q13", category: "calendar", question: "What did we say last time in Capacity Planning?", tool: "calendar_upcoming", args: `{"query":"Capacity"}`, wantSubstr: []string{"last time:", "Marcus Lin agreed to add two cache shards"}},
+		{id: "Q13", category: "calendar", question: "What did we say last time in Capacity Planning?", tool: "calendar_upcoming", args: `{"query":"Capacity"}`, wantSubstr: []string{"possibly related past recording:", "Marcus Lin agreed to add two cache shards"}},
 		{id: "Q14", category: "calendar", question: "Is my Aurora sync video or in-person?", tool: "calendar_upcoming", args: `{"query":"Aurora"}`, wantSubstr: []string{"Project Aurora Launch Sync", "16:00–16:30", "video", "Priya Nair", "Elena Vance"}},
-		{id: "Q15", category: "calendar", question: "What was decided last time on Project Aurora?", tool: "calendar_upcoming", args: `{"query":"Aurora"}`, wantSubstr: []string{"last time:", "10:00"}},
+		{id: "Q15", category: "calendar", question: "What was decided last time on Project Aurora?", tool: "calendar_upcoming", args: `{"query":"Aurora"}`, wantSubstr: []string{"possibly related past recording:", "10:00"}},
 
 		// 16-20: Looser tiered knowledge search + kb_get
 		{id: "Q16", category: "kb", question: "Who owns Project Meridian?", tool: "search_knowledge", args: `{"query":"Meridian owner"}`, wantSubstr: []string{"Elena Vance"}},

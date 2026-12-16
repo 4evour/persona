@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -20,10 +21,14 @@ import (
 	"github.com/nwverse/persona/server/internal/voicelint"
 )
 
-// The function tools the voice model may call (live dialect with tools): what Persona knows and the agents on the
-// user's machines, through the hub's API. Their descriptions are prompts (prompts/mcp/voice), and so is what they
-// answer (prompts/voice/tool_result.md, prompts/voice/read_result.md, prompts/voice/refused.md).
-var toolNames = []string{"search_knowledge", "kb_get", "inbox_list", "todo_list", "calendar_upcoming", "schedule_list", "list_agents", "draft_reply", "send_to_agent", "ask_persona"}
+// The function tools an ordinary protocol-1 voice call may declare (live dialect with tools): what Persona knows and
+// the agents on the user's machines, through the hub's API. Protocol-2 bound calls declare boundTools instead (which
+// adds inbox_list, calendar_upcoming, and draft_reply). Their descriptions are prompts (prompts/mcp/voice), and so is
+// what they answer (prompts/voice/tool_result.md, prompts/voice/read_result.md, prompts/voice/refused.md).
+var toolNames = []string{"search_knowledge", "kb_get", "todo_list", "schedule_list", "list_agents", "send_to_agent", "ask_persona"}
+
+// allToolOrder defines the canonical declaration order across both protocol-1 and protocol-2 tool sets.
+var allToolOrder = []string{"search_knowledge", "kb_get", "inbox_list", "todo_list", "calendar_upcoming", "schedule_list", "list_agents", "draft_reply", "send_to_agent", "ask_persona"}
 
 // readTools are the quick tools that only read (#33179, #33376): their result goes straight back to the model on its
 // call, never held to the user-speech gate (gate.go: reading is not gated) nor sent to a conversation.
@@ -78,7 +83,7 @@ var toolLabels = map[string]string{
 // meeting.go).
 func toolDecls(names []string, meeting bool, language ...string) []toolDecl {
 	out := make([]toolDecl, 0, len(names))
-	for _, n := range slices.Concat(toolNames, controlTools, []string{"delegate_task", "remain_silent", lookTool, expressionTool}) {
+	for _, n := range slices.Concat(allToolOrder, controlTools, []string{"delegate_task", "remain_silent", lookTool, expressionTool}) {
 		if !slices.Contains(names, n) {
 			continue
 		}
@@ -422,7 +427,10 @@ func formatPendingCards(cards []proto.Interaction, machines map[string]string, a
 		mname := machineDisplayName(machines, ix.MachineID)
 		agentName := titleBySession[ix.MachineID+"/"+ix.SessionID]
 		if len(words) > 0 {
-			hay := strings.ToLower(mname + " " + agentName + " " + c.Text + " " + c.Kind)
+			hay := strings.ToLower(mname + " " + agentName + " " + c.Kind)
+			if !ix.Private {
+				hay += " " + strings.ToLower(c.Text)
+			}
 			if slices.ContainsFunc(words, func(w string) bool { return !strings.Contains(hay, w) }) {
 				continue
 			}
@@ -448,6 +456,10 @@ func runInboxListTool(ctx context.Context, hub *hubClient, filter, query, source
 	go func() { defer wg.Done(); items, ierr = hub.inboxItems(ctx) }()
 	go func() { defer wg.Done(); loc = hub.userLocation(ctx) }()
 	wg.Wait()
+	if errors.Is(ierr, errHubNeedsUpdate) {
+		res.Code = "hub_update_required"
+		return prompts.RenderVoiceReadResult(res)
+	}
 	if ierr != nil {
 		res.Code, res.Reason = "failed", hubReason(ierr)
 		return prompts.RenderVoiceReadResult(res)
@@ -534,7 +546,7 @@ func formatVoiceInbox(items []voiceInboxRow, filter, query, source string, most 
 		}
 		summary := firstNonEmpty(it.Summary, it.Recap, it.Preview)
 		out = append(out, prompts.VoiceInboxItem{
-			Ref:       it.Ref,
+			Ref:       string(it.ID),
 			Source:    firstNonEmpty(it.SourceLabel, it.Source),
 			Urgency:   urgencyWord(it),
 			Sender:    clipRunes(oneLine(it.Sender), 40),
@@ -576,6 +588,9 @@ func runCalendarUpcomingTool(ctx context.Context, hub *hubClient, query string) 
 	events := make([]larkmeetingwire.CalendarUpcomingEvent, 0, len(cal.Events))
 	for _, ev := range cal.Events {
 		if len(words) > 0 {
+			if ev.Private {
+				continue // never let a keyword search probe a private event's title, location or attendees
+			}
 			hay := strings.ToLower(ev.Title + " " + ev.Location + " " + ev.OrganizerName + " " + strings.Join(ev.Attendees, " "))
 			if slices.ContainsFunc(words, func(w string) bool { return !strings.Contains(hay, w) }) {
 				continue
@@ -586,40 +601,22 @@ func runCalendarUpcomingTool(ctx context.Context, hub *hubClient, query string) 
 			break
 		}
 	}
-	// Look up what was said last time from past recordings for the top upcoming meetings (best-effort, concurrent).
+	// Look up notes from a past recording for the top non-private upcoming meetings only when the recording
+	// can be verified to match the same meeting (matching event_id, meeting_no, or normalized title).
 	notes := make([]string, len(events))
 	noteN := min(len(events), calendarNotesMax)
 	if noteN > 0 {
 		nctx, ncancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 		var nwg sync.WaitGroup
 		for i := range noteN {
-			title := strings.TrimSpace(events[i].Title)
-			if title == "" {
+			if events[i].Private || strings.TrimSpace(events[i].Title) == "" {
 				continue
 			}
 			nwg.Add(1)
-			go func(idx int, q string) {
+			go func(idx int, ev larkmeetingwire.CalendarUpcomingEvent) {
 				defer nwg.Done()
-				hits, err := hub.searchKnowledge(nctx, q, "recordings")
-				if err != nil || len(hits) == 0 {
-					return
-				}
-				if s := strings.TrimSpace(hits[0].Entry.OneLine); s != "" {
-					notes[idx] = clipRunes(oneLine(s), 160)
-					return
-				}
-				if hits[0].Entry.ID != "" {
-					if d, gerr := hub.kbGet(nctx, "recordings", hits[0].Entry.ID); gerr == nil {
-						if s := recordingBriefText(d); s != "" {
-							notes[idx] = clipRunes(oneLine(s), 160)
-							return
-						}
-					}
-				}
-				if s := strings.TrimSpace(searchHit(hits[0]).Line); s != "" {
-					notes[idx] = clipRunes(oneLine(s), 160)
-				}
-			}(i, title)
+				notes[idx] = lookupMatchingRecordingNote(nctx, hub, ev)
+			}(i, events[i])
 		}
 		nwg.Wait()
 		ncancel()
@@ -632,6 +629,15 @@ func runCalendarUpcomingTool(ctx context.Context, hub *hubClient, query string) 
 			} else {
 				endStr = ev.End.UTC().Format("15:04 UTC")
 			}
+		}
+		if ev.Private {
+			res.Events = append(res.Events, prompts.VoiceCalendarEvent{
+				Start:      spokenTime(ev.Start, loc),
+				End:        endStr,
+				InProgress: ev.InProgress,
+				Private:    true,
+			})
+			continue
 		}
 		res.Events = append(res.Events, prompts.VoiceCalendarEvent{
 			Title:       clipRunes(oneLine(ev.Title), 80),
@@ -646,6 +652,104 @@ func runCalendarUpcomingTool(ctx context.Context, hub *hubClient, query string) 
 		})
 	}
 	return prompts.RenderVoiceReadResult(res)
+}
+
+// normalizeMeetingTitle reduces a meeting or recording title to lowercase alphanumeric/letter tokens separated by
+// single spaces so minor punctuation/case differences match without matching unrelated meetings.
+func normalizeMeetingTitle(s string) string {
+	var b strings.Builder
+	inSpace := true
+	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+			inSpace = false
+		} else if !inSpace {
+			b.WriteByte(' ')
+			inSpace = true
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// recordingMetaMatchesEvent checks whether a recording's meta.json identifies the same calendar meeting as ev
+// (by event_id, calendar_event_id, meeting_no, or normalized title).
+func recordingMetaMatchesEvent(ev larkmeetingwire.CalendarUpcomingEvent, raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var meta struct {
+		EventID         larkmeetingwire.LarkCalendarEventID `json:"event_id"`
+		CalendarEventID larkmeetingwire.LarkCalendarEventID `json:"calendar_event_id"`
+		MeetingNo       string                              `json:"meeting_no"`
+		Name            string                              `json:"name"`
+		Title           string                              `json:"title"`
+	}
+	if json.Unmarshal(raw, &meta) != nil {
+		return false
+	}
+	if evID := strings.TrimSpace(string(ev.EventID)); evID != "" &&
+		(strings.TrimSpace(string(meta.EventID)) == evID || strings.TrimSpace(string(meta.CalendarEventID)) == evID) {
+		return true
+	}
+	if evNo := strings.TrimSpace(ev.MeetingNo); evNo != "" && strings.TrimSpace(meta.MeetingNo) == evNo {
+		return true
+	}
+	wantTitle := normalizeMeetingTitle(ev.Title)
+	if wantTitle == "" {
+		return false
+	}
+	return normalizeMeetingTitle(meta.Name) == wantTitle || normalizeMeetingTitle(meta.Title) == wantTitle
+}
+
+// lookupMatchingRecordingNote finds a short summary from a past recording only when the recording can be confirmed
+// to belong to the same meeting as ev (matching event_id, meeting_no, or exact normalized title).
+func lookupMatchingRecordingNote(ctx context.Context, hub *hubClient, ev larkmeetingwire.CalendarUpcomingEvent) string {
+	hits, err := hub.searchKnowledge(ctx, strings.TrimSpace(ev.Title), "recordings")
+	if err != nil || len(hits) == 0 {
+		return ""
+	}
+	wantTitle := normalizeMeetingTitle(ev.Title)
+	// First check exact normalized title match on search hits (zero extra HTTP calls).
+	for _, hit := range hits {
+		if wantTitle != "" && normalizeMeetingTitle(hit.Entry.Name) == wantTitle {
+			if s := strings.TrimSpace(hit.Entry.OneLine); s != "" {
+				return clipRunes(oneLine(s), 160)
+			}
+			if hit.Entry.ID != "" {
+				if d, gerr := hub.kbGet(ctx, "recordings", hit.Entry.ID); gerr == nil {
+					if s := recordingBriefText(d); s != "" {
+						return clipRunes(oneLine(s), 160)
+					}
+				}
+			}
+			if s := strings.TrimSpace(searchHit(hit).Line); s != "" {
+				return clipRunes(oneLine(s), 160)
+			}
+			return ""
+		}
+	}
+	// Otherwise, inspect metadata on at most the top 2 hits only when ev carries an event_id or meeting_no.
+	if ev.EventID == "" && ev.MeetingNo == "" {
+		return ""
+	}
+	for i := 0; i < len(hits) && i < 2; i++ {
+		hit := hits[i]
+		if hit.Entry.ID == "" {
+			continue
+		}
+		d, gerr := hub.kbGet(ctx, "recordings", hit.Entry.ID)
+		if gerr != nil || !recordingMetaMatchesEvent(ev, d.Meta) {
+			continue
+		}
+		if s := strings.TrimSpace(hit.Entry.OneLine); s != "" {
+			return clipRunes(oneLine(s), 160)
+		}
+		if s := recordingBriefText(d); s != "" {
+			return clipRunes(oneLine(s), 160)
+		}
+		return ""
+	}
+	return ""
 }
 
 func clipList(items []string, most, maxRunes int) []string {
@@ -708,10 +812,16 @@ func runDraftReplyTool(ctx context.Context, hub *hubClient, inboxRef, instructio
 		return prompts.RenderVoiceReadResult(res)
 	}
 	// Look up the item first through the AI-visible inbox list so recipient/where and visibility rules match main chat.
+	// If the hub is too old to confirm ai_visible filtering, fail closed before calling /draft.
 	var recipient, where, original string
-	if items, err := hub.inboxItems(ctx); err == nil {
+	items, ierr := hub.inboxItems(ctx)
+	if errors.Is(ierr, errHubNeedsUpdate) {
+		res.Code = "hub_update_required"
+		return prompts.RenderVoiceReadResult(res)
+	}
+	if ierr == nil {
 		for _, it := range items {
-			if it.Ref == inboxRef {
+			if string(it.ID) == inboxRef {
 				recipient = clipRunes(oneLine(firstNonEmpty(it.Sender, it.Title)), 60)
 				where = clipRunes(oneLine(firstNonEmpty(it.Where, it.SourceLabel, it.Source)), 60)
 				original = firstNonEmpty(it.Summary, it.Preview, it.Title)
@@ -727,6 +837,9 @@ func runDraftReplyTool(ctx context.Context, hub *hubClient, inboxRef, instructio
 		return prompts.RenderVoiceReadResult(res)
 	case err != nil:
 		res.Code, res.Reason = "failed", hubReason(err)
+		return prompts.RenderVoiceReadResult(res)
+	case ans.SuggestionVersion <= 0:
+		res.Code = "no_card"
 		return prompts.RenderVoiceReadResult(res)
 	}
 	var warnings []string

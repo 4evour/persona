@@ -64,34 +64,6 @@
   },
   {
     "type": "function",
-    "name": "inbox_list",
-    "description": "List the user's open inbox items and recent @-mentions (Feishu/Lark, mail, and other sources) with urgency, sender, where it came from, and a short summary. Use it when asked who @-mentioned them, whether anything urgent came in, or what messages are waiting. Returns item IDs that draft_reply can use. Only reads.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "filter": {
-          "type": "string",
-          "enum": [
-            "needs_you",
-            "mentions",
-            "urgent",
-            "all"
-          ],
-          "description": "Filter open items: needs_you (default, urgent/@-mentions/action items), mentions (unread @-mentions), urgent (urgent only), or all"
-        },
-        "query": {
-          "type": "string",
-          "description": "Optional keywords matching sender, chat/group, subject or summary"
-        },
-        "source": {
-          "type": "string",
-          "description": "Optional source filter such as lark or mail"
-        }
-      }
-    }
-  },
-  {
-    "type": "function",
     "name": "todo_list",
     "description": "List the user's open to-dos (title, state, due time) and pending cards waiting for the user across computers (questions, plans, permissions). Use it when the user asks what is on their list, what is due, or what is still waiting for them today, then answer in your own words. Only reads; to add, change or finish a to-do, hand it over with delegate_task.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "parameters": {
@@ -100,20 +72,6 @@
         "query": {
           "type": "string",
           "description": "Optional words a to-do's title should contain; omit for all open to-dos"
-        }
-      }
-    }
-  },
-  {
-    "type": "function",
-    "name": "calendar_upcoming",
-    "description": "List the user's upcoming meetings from their calendar (both video and in-person meetings), including time, location, organizer, attendees, and a brief note of what was said last time when a matching past recording exists. Use it when asked about the next meeting, today's schedule, who is attending, or what was discussed last time. Only reads.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "query": {
-          "type": "string",
-          "description": "Optional words to filter meetings by title, attendee or location"
         }
       }
     }
@@ -134,31 +92,6 @@
     "parameters": {
       "type": "object",
       "properties": {}
-    }
-  },
-  {
-    "type": "function",
-    "name": "draft_reply",
-    "description": "Draft a reply to an open inbox item (by inbox_id from inbox_list) and send a confirmation card to the user's phone. Never sends the message itself: after calling this, read the draft and recipient aloud and tell the user to tap Confirm on their phone to send. Only call when the user explicitly asks to draft or reply to a message.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
-    "parameters": {
-      "type": "object",
-      "required": [
-        "inbox_id"
-      ],
-      "properties": {
-        "inbox_id": {
-          "type": "string",
-          "description": "The inbox item ID from inbox_list"
-        },
-        "instruction": {
-          "type": "string",
-          "description": "What the user wants the reply to say, in their words"
-        },
-        "text": {
-          "type": "string",
-          "description": "Optional exact reply wording if the user dictated it verbatim"
-        }
-      }
     }
   },
   {

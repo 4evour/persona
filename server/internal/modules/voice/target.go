@@ -180,6 +180,7 @@ func (c *conversation) prepare(ctx context.Context, machine, session string, rec
 	defer cancel()
 	var wg sync.WaitGroup
 	var cards []proto.Interaction
+	var cardsErr error
 	var page itemsPage
 	var pageErr error
 	var extras func() snapExtras
@@ -189,7 +190,7 @@ func (c *conversation) prepare(ctx context.Context, machine, session string, rec
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		cards, _ = hub.interactions(opt)
+		cards, cardsErr = hub.interactions(opt)
 	}()
 	if len(recent) == 0 {
 		wg.Add(1)
@@ -292,7 +293,10 @@ func (c *conversation) prepare(ctx context.Context, machine, session string, rec
 		c.mu.Lock()
 		resumed := c.resumed
 		c.lastFleetAgents = slices.Clone(agents)
-		c.lastFleetCards = slices.Clone(cards)
+		if cardsErr == nil {
+			c.lastFleetCards = slices.Clone(cards)
+			c.lastFleetCardsKnown = true
+		}
 		c.mu.Unlock()
 		if !resumed && c.pl != nil && c.pl.briefing != nil {
 			snap.Briefing = c.pl.briefing.computeBriefing(c.pl.cfg.Owner, agents, machines, cards, extraLoc)
@@ -309,6 +313,7 @@ func (c *conversation) refreshSnapshot(ctx context.Context, t *boundTarget) *pro
 	defer cancel()
 	var wg sync.WaitGroup
 	var cards []proto.Interaction
+	var cardsErr error
 	var page itemsPage
 	var pageErr error
 	var agents []proto.Session
@@ -322,7 +327,7 @@ func (c *conversation) refreshSnapshot(ctx context.Context, t *boundTarget) *pro
 		extras = c.readExtras(ctx)
 	}
 	wg.Add(2)
-	go func() { defer wg.Done(); cards, _ = hub.interactions(ctx) }()
+	go func() { defer wg.Done(); cards, cardsErr = hub.interactions(ctx) }()
 	go func() {
 		defer wg.Done()
 		page, pageErr = hub.lastTurns(ctx, t.MachineID, t.SessionID, c.snapshotTurns())
@@ -372,7 +377,10 @@ func (c *conversation) refreshSnapshot(ctx context.Context, t *boundTarget) *pro
 		}
 		c.mu.Lock()
 		c.lastFleetAgents = slices.Clone(agents)
-		c.lastFleetCards = slices.Clone(cards)
+		if cardsErr == nil {
+			c.lastFleetCards = slices.Clone(cards)
+			c.lastFleetCardsKnown = true
+		}
 		c.mu.Unlock()
 	}
 	return snap
@@ -391,6 +399,7 @@ func (c *conversation) recordHangup() {
 	started := c.started
 	agents := slices.Clone(c.lastFleetAgents)
 	cards := slices.Clone(c.lastFleetCards)
+	cardsKnown := c.lastFleetCardsKnown
 	c.mu.Unlock()
 	if !started {
 		return
@@ -412,7 +421,13 @@ func (c *conversation) recordHangup() {
 		}
 		if cerr == nil {
 			cards = freshCards
+			cardsKnown = true
 		}
+	}
+	if !cardsKnown {
+		cards = nil
+	} else if cards == nil {
+		cards = []proto.Interaction{}
 	}
 	c.pl.briefing.recordHangup(c.pl.cfg.Owner, clock(), agents, cards)
 }
@@ -593,6 +608,9 @@ func questionVoiceText(ix proto.Interaction, q proto.Question) string {
 }
 
 func cardOf(ix proto.Interaction) prompts.VoiceCard {
+	if ix.Private {
+		return prompts.VoiceCard{Kind: "private"}
+	}
 	c := prompts.VoiceCard{Kind: ix.Kind}
 	switch ix.Kind {
 	case proto.IxQuestion:

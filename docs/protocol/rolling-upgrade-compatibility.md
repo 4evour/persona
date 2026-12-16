@@ -60,6 +60,14 @@ apply a count-only settings event without reloading. The web falls back to its e
 only for a missing/null object or count, never for zero. Native clients must omit the number when absent. A sidebar push received during an assistant
 read wins over that older response. Keep this compatibility path while older managers remain supported.
 
+## Voice work-context fail-closed checks (#33376)
+
+Official voice packages can update independently of `personad` (`docs/assistant/voice.md` 5.12), so a newer voice package can run against an older hub.
+
+- **`GET /api/v1/inbox?ai_visible=1` (`ai_visible` response marker)**: a hub that applies the main conversation's full AI visibility gate (including provider checks and merged-member exclusions) sets `"ai_visible": true` in the response. Older hubs ignore `ai_visible=1` and omit the field; the newer voice package treats a missing `"ai_visible": true` as unsupported and fails closed — omitting the opening inbox pulse and refusing `inbox_list` and `draft_reply` with a message that the Persona server needs an update.
+- **`POST /api/v1/inbox/{id}/draft` (`publish_suggestion: true` / `suggestion_version`)**: a newer hub publishes a confirmable `SuggestReply` card and returns `suggestion_version > 0`. If `suggestion_version` is absent or `0` (older hub or unpublished draft), voice never claims a confirmation card was created on the phone and tells the user no confirmation card was created.
+- **`GET /api/v1/interactions` (`owner_only`)**: a newer manager stamps `"owner_only": true` on cards reserved for interactive screen confirmation; the voice package honors `"owner_only": true` and also inspects the underlying `decision_class`, `reversible`, `owner_proposal`, `approval_batch_id`, `outward_write`, and `private` fields directly so high-risk and private cards stay off voice even on older hubs.
+
 ## Negotiation rules (shared by every side)
 
 - A new hub reports `persona_contracts_v1` in the authenticated `hello.features` and in the protected health endpoint's capabilities; an app may report the same capability in the WebSocket URL's `features` or in `client_hello.features`.

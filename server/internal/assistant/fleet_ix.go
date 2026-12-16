@@ -429,7 +429,7 @@ func (s *Service) nodeInteraction(ctx context.Context, ix proto.Interaction) (pr
 	if ix.Kind != proto.IxPermission {
 		ix.GatedCommand, ix.MessagePreview = nil, nil
 	}
-	ix.DecisionClass, ix.ContextView, ix.ReadOnlyCommand = "", nil, false
+	ix.DecisionClass, ix.ContextView, ix.ReadOnlyCommand, ix.OwnerOnly = "", nil, false, false
 	ix = ix.WithoutQuestionBodies()
 	ix.SenderOptions, ix.DefaultSender = nil, ""
 	outboundvoice.ScrubIngress(&ix)

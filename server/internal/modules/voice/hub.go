@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/larkmeetingwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // hubClient calls the Persona hub's API with the credential the hub hands its plugins (PERSONA_HUB_URL / PERSONA_HUB_TOKEN).
@@ -455,23 +456,26 @@ func (h *hubClient) machine(ctx context.Context, id string) (*proto.Machine, err
 	return nil, nil
 }
 
+// errHubNeedsUpdate says the hub did not confirm AI-visibility filtering on GET /api/v1/inbox?ai_visible=1
+// (an older personad build), so inbox reads and voice reply drafting fail closed.
+var errHubNeedsUpdate = errors.New("hub_needs_update")
+
 // voiceInboxRow is one open inbox item read from GET /api/v1/inbox?sources=all&folded=omit&chain=last&ai_visible=1.
-// Field names avoid wire-type ratchet triggers (*ID, *Kind, *State, *Status, *time.Time).
 type voiceInboxRow struct {
-	Ref         string    `json:"id"`
-	Source      string    `json:"source"`
-	SourceLabel string    `json:"source_label"`
-	Title       string    `json:"title"`
-	Sender      string    `json:"sender"`
-	Where       string    `json:"where"`
-	Preview     string    `json:"preview"`
-	Summary     string    `json:"summary"`
-	Recap       string    `json:"recap"`
-	Tier        string    `json:"tier"`
-	Urgent      bool      `json:"urgent"`
-	Done        string    `json:"done_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
-	Excluded    bool      `json:"visibility_excluded"`
+	ID          wireids.InboxItemID `json:"id"`
+	Source      string              `json:"source"`
+	SourceLabel string              `json:"source_label"`
+	Title       string              `json:"title"`
+	Sender      string              `json:"sender"`
+	Where       string              `json:"where"`
+	Preview     string              `json:"preview"`
+	Summary     string              `json:"summary"`
+	Recap       string              `json:"recap"`
+	Tier        string              `json:"tier"`
+	Urgent      bool                `json:"urgent"`
+	DoneAt      time.Time           `json:"done_at"`
+	UpdatedAt   time.Time           `json:"updated_at"`
+	Excluded    bool                `json:"visibility_excluded"`
 	Lark        *struct {
 		AtMe            bool   `json:"at_me"`
 		AtAll           bool   `json:"at_all"`
@@ -484,20 +488,31 @@ type voiceInboxRow struct {
 }
 
 func (r voiceInboxRow) mentioned() bool {
-	return r.Lark != nil && (r.Lark.AtMe || r.Lark.MentionPosition != "")
+	if r.Lark == nil {
+		return false
+	}
+	if r.Lark.AtMe {
+		return true
+	}
+	return r.Lark.MentionPosition != "" && !r.Lark.AtAll
 }
 
 func (r voiceInboxRow) openVisible() bool {
-	return strings.TrimSpace(r.Done) == "" && !r.Excluded
+	return r.DoneAt.IsZero() && !r.Excluded
 }
 
-// inboxItems reads open, AI-visible inbox items across sources.
+// inboxItems reads open, AI-visible inbox items across sources. Fails closed with errHubNeedsUpdate when an older hub
+// does not confirm ai_visible filtering in its response.
 func (h *hubClient) inboxItems(ctx context.Context) ([]voiceInboxRow, error) {
 	var out struct {
-		Items []voiceInboxRow `json:"items"`
+		Items     []voiceInboxRow `json:"items"`
+		AIVisible bool            `json:"ai_visible"`
 	}
 	if err := h.call(ctx, "GET", "/api/v1/inbox?sources=all&folded=omit&chain=last&ai_visible=1", nil, &out); err != nil {
 		return nil, err
+	}
+	if !out.AIVisible {
+		return nil, errHubNeedsUpdate
 	}
 	open := out.Items[:0]
 	for _, it := range out.Items {

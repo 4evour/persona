@@ -233,9 +233,10 @@ type conversation struct {
 	// (the live dialect) gets the new snapshot with its next commentary.
 	snapTold snapTold
 	snapOwed bool
-	// lastFleetAgents and lastFleetCards hold the latest observed non-sensitive fleet snapshot for hang-up briefing memory.
-	lastFleetAgents []proto.Session
-	lastFleetCards  []proto.Interaction
+	// lastFleetAgents, lastFleetCards, and lastFleetCardsKnown hold the latest observed non-sensitive fleet snapshot for hang-up briefing memory.
+	lastFleetAgents     []proto.Session
+	lastFleetCards      []proto.Interaction
+	lastFleetCardsKnown bool
 }
 
 type outFrame struct {

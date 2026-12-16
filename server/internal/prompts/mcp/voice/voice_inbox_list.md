@@ -7,7 +7,7 @@ List the user's open inbox items and recent @-mentions (Feishu/Lark, mail, and o
     "filter": {
       "type": "string",
       "enum": ["needs_you", "mentions", "urgent", "all"],
-      "description": "Filter open items: needs_you (default, urgent/@-mentions/action items), mentions (unread @-mentions), urgent (urgent only), or all"
+      "description": "Filter open items: needs_you (default, urgent/@-mentions/action items), mentions (open items that @-mentioned the user, excluding @all-only announcements), urgent (urgent only), or all"
     },
     "query": {"type": "string", "description": "Optional keywords matching sender, chat/group, subject or summary"},
     "source": {"type": "string", "description": "Optional source filter such as lark or mail"}

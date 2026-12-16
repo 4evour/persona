@@ -38,7 +38,9 @@ func (p *pending) interruptAuthorized() bool {
 
 func (p *pending) displayInteraction() proto.Interaction {
 	canSkip := p.codex && p.nativeCanSkip || !p.codex && p.ix.CanCancel
-	return codexq.DisplayInteraction(p.ix, p.answerDelivery, p.nativeTerminalOnly, p.nativeSourceUnknown, p.answerWaitReason, p.answerInterruptRequested, canSkip)
+	ix := codexq.DisplayInteraction(p.ix, p.answerDelivery, p.nativeTerminalOnly, p.nativeSourceUnknown, p.answerWaitReason, p.answerInterruptRequested, canSkip)
+	ix.OwnerOnly = ownerOnlyCardOf(ix).ownerOnly() || ix.OwnerOnlyForVoice()
+	return ix
 }
 
 // codexCard is the manager's side of answering one Codex card (codexq.DeliveryHooks, codexq.LocalHooks): the card's
