@@ -75,7 +75,7 @@ func buildBuiltinPolicies() map[string]ToolPolicy {
 		// browser, cloud, computer, dispatch, entries, fold
 		"browser_fetch_download", "browser_look",
 		"cloud_hosts",
-		"computer_state", "home_terminal_read",
+		"computer_state", "home_terminal_read", "bgjob_status",
 		"dispatch_read",
 		"decisions_query", "rulebook_read",
 		"persona_tools_search",
@@ -178,7 +178,7 @@ func buildBuiltinPolicies() map[string]ToolPolicy {
 		"workspace_merge", "workspace_reorganize", "workspace_retitle", "workspace_split",
 		"task_complete", "task_create", "task_decisions", "task_delete", "task_reopen", "task_update",
 		"concern_report", "todo_complete", "todo_create", "todo_decision_add",
-		"todo_delete", "todo_merge", "todo_reopen", "todo_split", "todo_update", "todo_visual",
+		"bgjob_register", "bgjob_update", "bgjob_ack", "todo_delete", "todo_merge", "todo_reopen", "todo_split", "todo_update", "todo_visual",
 		"avatar_expression", "change_look",
 	)
 
