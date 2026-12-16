@@ -747,6 +747,20 @@ Three moments on each side, from the first row with the hands on the keyboard: â
 (the record's details), Esc (the details closed and the focus back on the row). Before the change the arrows move
 nothing and Esc leaves the panel open, which is what the pair of each shot shows.
 
+## An open main chat catches up after an empty reply (#33472)
+
+```sh
+MOCK_MANAGERS=1 MOCK_ASSISTANT_WORKING=1 web/e2e/capture/before-after.sh <before worktree> <after worktree> web/e2e/chat-catchup.mjs <out directory>
+```
+
+Use `e1ed7f0cce` for the before worktree. The switches select the mock hub's built-in manager and start its main chat
+working. The browser supplies one unanswered turn with narration, then an idle update. Once the chat confirms
+**No response returned**, only a newest-page read can reveal the final reply and a later owner message. The before run
+records the state after 20 seconds, when the warning is expected to still be visible. The after run requires both
+messages, the warning gone, and at most six newest-page reads in that window. The chat stays open throughout the wait
+and the hub receives no writes. Each side adds light and dark desktop transcript crops at confirmation and after the
+wait, plus its checks and read counts in `results.json`.
+
 ## The Terminal page and My terminals (#24421)
 
 ```sh
