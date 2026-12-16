@@ -90,6 +90,7 @@ const ClosedTaskNotice = lazy(() => import("./ClosedTaskNotice"));
 const PutInTerminal = lazy(() => import("./PutInTerminal").then((m) => ({ default: m.PutInTerminal })));
 import { scrollBehavior } from "../../ui/stream/motion";
 import { segmentChanges, shiftAbove, type SizeChange } from "./offscreen";
+import { workHeadCover } from "./work-head";
 import type { GlideOptions } from "./glide";
 import { AGENT_COMMANDS, Composer, StopButton, type Outgoing } from "./Composer";
 import { CollapsibleComposer } from "./CollapsibleComposer";
@@ -170,7 +171,7 @@ import { useAssistantTokenSpeed } from "../../lib/assistant-token-speed";
 import { latestPlan, usePlanClosed, usePlanOutOfView, withSessionPlan } from "./latest-plan";
 import { ApprovalHostChat, ChatContext, collaborationRolesEnabled, LiveClockContext, type ChatContextValue } from "./chat-context";
 import { addFreshWords, resetFreshWords } from "./fresh-words";
-import { activeBackgroundCommands, backgroundCount, backgroundLine, backgroundWaitLine, heldBackgroundCommands, workflowAgentFor, workflowCalls, workflowCallsKey } from "../../lib/workflows";
+import { activeBackgroundCommands, backgroundCount, backgroundLine, backgroundWaitLine, heldBackgroundCommands, workflowAgentFor, workflowCalls, workflowCallsKey } from "../../lib/workflow-reads";
 import { backgroundTurn, waitingOnSubagents } from "../../lib/background-work";
 import { doneOverviewSubagentsAsk, doneSubagentLink, doneSubagentPanelAsk, splitSubagentLink, useOverviewSubagentsAsk, useSubagentLink, useSubagentPanelAsk } from "../../lib/subagent-link";
 import { childCall, childCardKey, childOfCall, childPlaces, childRefOfCall, exchangeStarts, placeChildren, type ChildPlace } from "../../lib/child-cards";
@@ -263,7 +264,7 @@ import { ConversationTopicsSlot } from "./ConversationTopicsSlot";
 import { BackgroundFoldGroup } from "./BackgroundFoldGroup";
 import { PinnedAnchorSlot } from "./PinnedAnchorSlot";
 import type { ReturnPosition } from "./PinnedAnchorBar";
-import { registerPinJumper, type MessagePin, type PinJumpTarget } from "../../lib/message-pins";
+import { registerPinJumper, type MessagePin, type PinJumpTarget } from "../../lib/message-pin-store";
 const PinnedSidePanelAction = lazy(() => import("./PinnedAnchorBar").then((m) => ({ default: m.PinnedSidePanelAction })));
 import { askChoice } from "../../lib/node-ask";
 import type { RewindEditIntent, RewindEditSnapshot } from "./RewindEditController";
@@ -3226,6 +3227,9 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       follow(false);
       clearTimeout(jumping.current);
       jumping.current = window.setTimeout(() => (jumping.current = 0), 1200);
+      // a row inside an opened work summary lands below its header stuck at the top (work-head.ts)
+      const at = row instanceof Range ? row.startContainer.parentElement : row;
+      if (at) topOffset -= workHeadCover(at);
       land(row, -topOffset);
       glideTo(() => sc.scrollTop + row.getBoundingClientRect().top - sc.getBoundingClientRect().top + topOffset);
     },
@@ -3548,6 +3552,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       clearTimeout(jumping.current);
       jumping.current = window.setTimeout(() => (jumping.current = 0), 1200);
       el.scrollIntoView({ block: tall ? "start" : "center", behavior: "auto" });
+      const cover = tall ? workHeadCover(el) : 0; // a tall row in an opened summary starts below its stuck header
+      if (cover) sc.scrollTop -= cover;
       scrollWriter.current.lastTop = sc.scrollTop;
       land(el, el.getBoundingClientRect().top - sc.getBoundingClientRect().top);
       lightRow(el);
@@ -3713,10 +3719,15 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const rounds = useMemo(() => segs.filter((x) => x.user).length, [segs]);
 
   // the newest plan of the chat (PlanCard.tsx planCardStep draws its card): while that card is out of view, a pill above
-  // the composer. The hub sends it with the calls (#29553); from an older node, the session's own plan (Session.plan)
+  // the composer. The hub sends it with the calls (#29553); when the call fell before the loaded tail window or arrived
+  // live ahead of the transcript (or from an older node), fall back to Session.plan.
   const newestPlan = useMemo(() => latestPlan(segs), [segs]);
   const sessionPlan = session?.plan;
-  const plan = useMemo(() => withSessionPlan(newestPlan, sessionPlan), [newestPlan, sessionPlan]);
+  const planActive = Boolean(working || lastLive);
+  const plan = useMemo(
+    () => withSessionPlan(newestPlan, sessionPlan, { segs, hasMore: tr.hasMore, working: planActive }),
+    [newestPlan, sessionPlan, segs, tr.hasMore, planActive],
+  );
   const planOut = usePlanOutOfView(scroller, plan?.id);
   // Close Plan in the pill's flyout hides it until the plan changes (cindy's PinnedPlanPanel)
   const [planClosed, closePlan] = usePlanClosed(`${mid}/${sid}`, plan);
