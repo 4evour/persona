@@ -4726,11 +4726,13 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     [stageEl, view, stageCompact, compactDock, syncStageScroll],
   );
 
+  const queueAcceptance = !chromePlacements.showQueueStrip && session?.queued?.length ? (
+    <QueueAcceptance key={draftKey} session={session} pending={queueCandidates} memory={queueMemory} onAccepted={queuedAccepted} />
+  ) : null;
+
   const page = (
     <div className="@container/session flex h-full min-w-0 flex-col">
-      {!chromePlacements.showQueueStrip && session?.queued?.length ? (
-        <QueueAcceptance key={draftKey} session={session} pending={queueCandidates} memory={queueMemory} onAccepted={queuedAccepted} />
-      ) : null}
+      {queueAcceptance}
       {!embedded && <Header
         session={session}
         locateTarget={locateTarget}
