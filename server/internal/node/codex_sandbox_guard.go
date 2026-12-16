@@ -141,6 +141,7 @@ func codexTakesAddedRoots(argv []string, codexHome, cwd, home string) bool {
 	if len(argv) == 0 || filepath.Base(argv[0]) != "codex" || codexOnRemote(argv) {
 		return true
 	}
+	cwd = codexsandbox.WorkDir(argv, cwd) // where Codex works and looks up trust: a launcher's -C / --cd (#32729)
 	paths := codexsandbox.ConfigPaths(codexHome, realPath(cwd))
 	reason := codexSandboxModeReason(argv, []string{"CODEX_HOME=" + codexHome}, home, paths...)
 	if reason == nil || reason.Key != "node-doctor.sandbox_codex_own" && reason.Key != "node-doctor.sandbox_codex_own_default" {

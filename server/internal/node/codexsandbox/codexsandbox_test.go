@@ -2,6 +2,7 @@ package codexsandbox
 
 import (
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 )
@@ -90,5 +91,54 @@ func TestDecidedFindsTheFolderTheWayCodexDoes(t *testing.T) {
 				t.Fatalf("decided(%q, windows=%v, %q) = %v, want %v", c.config, c.windows, c.dirs, got, c.decided)
 			}
 		})
+	}
+}
+
+// WorkDir reads Codex's -C / --cd the way its parser does (#32729, review of the first head): every spelling, relative
+// to cwd, no other option's value, nothing after "--".
+func TestWorkDirReadsCodexsCdFolder(t *testing.T) {
+	base := t.TempDir() // absolute on every OS
+	cwd, other := filepath.Join(base, "run"), filepath.Join(base, "other")
+	for _, c := range []struct {
+		name string
+		argv []string
+		want string
+	}{
+		{"none", []string{"codex", "-s", "workspace-write"}, cwd},
+		{"-C DIR", []string{"codex", "-C", other}, other},
+		{"-CDIR", []string{"codex", "-C" + other}, other},
+		{"-C=DIR", []string{"codex", "-C=" + other}, other},
+		{"--cd DIR", []string{"codex", "--cd", other}, other},
+		{"--cd=DIR", []string{"codex", "--cd=" + other}, other},
+		{"relative to cwd", []string{"codex", "-C", "sub"}, filepath.Join(cwd, "sub")},
+		{"another option's value", []string{"codex", "-c", "-C", "--model", "--cd"}, cwd},
+		{"after --", []string{"codex", "--", "-C", other}, cwd},
+	} {
+		if got := WorkDir(c.argv, cwd); got != c.want {
+			t.Errorf("%s: WorkDir(%q) = %q, want %q", c.name, c.argv, got, c.want)
+		}
+	}
+}
+
+// With no sandbox mode the folder Codex looks up trust for is the -C / --cd folder when the launcher gives one, not
+// the folder the start runs in.
+func TestTakesAddedRootsFollowsTheCdFolder(t *testing.T) {
+	base := t.TempDir()
+	run, cd := filepath.Join(base, "run"), filepath.Join(base, "cd")
+	trusts := func(dir string) []byte { return []byte("[projects.'" + dir + "']\ntrust_level = \"trusted\"\n") }
+	for _, c := range []struct {
+		name   string
+		argv   []string
+		config []byte
+		takes  bool
+	}{
+		{"-C trusted, cwd not", []string{"codex", "-C", cd}, trusts(cd), true},
+		{"cwd trusted, -C not", []string{"codex", "--cd=" + cd}, trusts(run), false},
+		{"no -C, cwd trusted", []string{"codex"}, trusts(run), true},
+		{"no -C, cwd not trusted", []string{"codex"}, trusts(cd), false},
+	} {
+		if got := takesAddedRoots("", c.config, runtime.GOOS == "windows", WorkDir(c.argv, run)); got != c.takes {
+			t.Errorf("%s: takes = %v, want %v", c.name, got, c.takes)
+		}
 	}
 }

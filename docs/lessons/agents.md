@@ -2174,6 +2174,8 @@ Cover unwatch before completion, a pending batch, and a later watcher in the SDK
   without a `trust_level`, wins over the main checkout's. On Windows Codex writes the keys in lower case
   (`c:\users\…`) and compares them without ASCII case, with or without `\\?\`: an exact-case lookup misses them
   (`project_trust.rs`, #32729 review).
+- Codex looks up trust (and its project `.codex/config.toml` layers) for the folder it works in, which a launcher's
+  `-C DIR` / `--cd DIR` (also `-CDIR`, `-C=DIR`, `--cd=DIR`) sets, not for the folder the process starts in.
 - Add writable roots only where the effective sandbox takes them (`node/codexsandbox`). To measure, run the CLI in a
   pseudo-terminal with a throwaway `CODEX_HOME`; each home starts its own app-server daemon that outlives the run, so
   stop those by PID afterwards.

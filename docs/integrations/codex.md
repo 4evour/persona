@@ -555,7 +555,8 @@ The entry point is the same as Claude's (machine, directory, launcher); subseque
   For local worktree starts, Persona sends the working directory and absolute `--add-dir` paths as runtime workspace roots.
   A start in a backend workspace adds each repository's git dir with `--add-dir` only when Codex's effective sandbox
   takes another writable root: workspace-write or full access, or no mode set in a folder `config.toml` holds a trust
-  decision for (`trusted` or `untrusted`; on Windows its keys compare without ASCII case). In a read-only sandbox
+  decision for (`trusted` or `untrusted`; on Windows its keys compare without ASCII case; the folder Codex works in,
+  a launcher's `-C` / `--cd` when it gives one). In a read-only sandbox
   (asked for, or Codex's default in a folder with no decision) codex-cli 0.177 would end at startup instead ("Error
   adding directories"), so the start goes without them (`node/codexsandbox`, #32721).
   It checks the sandbox returned by `thread/start` before resuming the thread. If Codex cannot confirm the necessary write

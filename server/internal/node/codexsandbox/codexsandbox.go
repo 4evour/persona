@@ -34,6 +34,42 @@ func ConfigPaths(codexHome, cwd string) []string {
 	return paths
 }
 
+// WorkDir is the folder a Codex start works in: the -C / --cd folder argv gives (Codex 0.177's
+// `#[clap(long = "cd", short = 'C')]`: -C DIR, -CDIR, -C=DIR, --cd DIR, --cd=DIR), relative to cwd, else cwd. The
+// values of Codex's other options that take one are skipped, so they are never read as the folder; nothing after
+// "--" is an option.
+func WorkDir(argv []string, cwd string) string {
+	dir := ""
+	for i := 1; i < len(argv); i++ {
+		switch a := argv[i]; {
+		case a == "--":
+			i = len(argv)
+		case a == "-C" || a == "--cd":
+			if i+1 < len(argv) {
+				i++
+				dir = argv[i]
+			}
+		case strings.HasPrefix(a, "--cd="):
+			dir = strings.TrimPrefix(a, "--cd=")
+		case strings.HasPrefix(a, "-C"):
+			dir = strings.TrimPrefix(strings.TrimPrefix(a, "-C"), "=")
+		case slices.Contains(valueOptions, a):
+			i++
+		}
+	}
+	if dir == "" {
+		return cwd
+	}
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(cwd, dir)
+	}
+	return dir
+}
+
+// valueOptions are Codex 0.177's options written apart from the value they take.
+var valueOptions = []string{"-c", "--config", "-p", "--profile", "-s", "--sandbox", "-m", "--model", "-i", "--image",
+	"--local-provider", "--add-dir", "-a", "--ask-for-approval", "--remote"}
+
 // TakesAddedRoots reports whether Codex, started in mode (its effective sandbox_mode, "" when nothing sets one), takes
 // another writable root (--add-dir). workspace-write and danger-full-access do. With no mode Codex starts
 // workspace-write in a folder its config holds a trust decision for (Decided) and read-only elsewhere. Read-only takes
