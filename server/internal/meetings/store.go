@@ -211,6 +211,8 @@ const (
 	holdPending = "pending"
 	holdWaiting = "waiting"
 	holdJoined  = "joined"
+	// holdStopping: the wait was stopped (its meeting changed) and has not let go yet; nothing else is handed over.
+	holdStopping = "stopping"
 )
 
 // stop is a wait to stop (its booking was cancelled or skipped, or revoked): kept until the provider says it holds

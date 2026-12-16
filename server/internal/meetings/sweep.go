@@ -213,6 +213,19 @@ func (sw *sweep) holdState() {
 		return
 	}
 	now := s.clock()
+	if h.State == holdStopping {
+		// Its meeting changed: the wait is asked to stop until the provider says it let go.
+		b.p.StopJoin(sw.ctx, h.Join)
+		switch b.p.Holds(sw.ctx, h.Join) {
+		case meetingwire.HoldNone:
+			_ = s.release(sw.ctx, *h)
+		case meetingwire.HoldInMeeting:
+			_ = s.setHold(sw.ctx, h.Key, holdJoined) // the meeting began before it let go: the assistant stays in it
+		default:
+			sw.blocked = true
+		}
+		return
+	}
 	if h.State == holdPending {
 		if now.Before(h.RetryAt) {
 			sw.blocked = true
@@ -663,9 +676,9 @@ func (sw *sweep) readSeries(id meetingwire.MeetingBookingID) {
 }
 
 // checkHold asks again about the meeting a booking's wait is for, while it waits: moved, renumbered, declined or gone,
-// the wait is stopped, and only once the provider says it let go is the hold let go (until then nothing else is handed
-// over); a moved one is joined at its new time (a series' too), a gone one ends a once booking (told). A meeting that
-// began meanwhile goes on.
+// the wait is stopped, and the hold is let go only once the provider says the wait ended (stopping until then, and
+// nothing else is handed over); a moved one is joined at its new time (a series' too), a gone one ends a once booking
+// (told). A meeting that began meanwhile goes on.
 func (sw *sweep) checkHold() {
 	s := sw.s
 	snap := s.snapshot()
@@ -720,18 +733,9 @@ func (sw *sweep) checkHold() {
 	}
 	s.logf("booking %s's meeting changed while its wait went on; the wait is stopped", h.Booking)
 	bd.p.StopJoin(sw.ctx, h.Join)
-	switch bd.p.Holds(sw.ctx, h.Join) {
-	case meetingwire.HoldNone:
-	case meetingwire.HoldInMeeting:
+	held := bd.p.Holds(sw.ctx, h.Join)
+	if held == meetingwire.HoldInMeeting {
 		_ = s.setHold(sw.ctx, h.Key, holdJoined) // the meeting began first: the assistant is in it, and stays
-		return
-	default:
-		// Not let go yet: kept to stop, and nothing else is handed over until it is.
-		_ = s.commit(sw.ctx, func(next *state) error {
-			next.addStop(h.Provider, h.Account, h.Join, now)
-			return nil
-		})
-		sw.blocked = true
 		return
 	}
 	lang := s.host.UserLang()
@@ -740,7 +744,11 @@ func (sw *sweep) checkHold() {
 		if cur == nil || cur.Key != h.Key || cur.State != holdWaiting {
 			return errUnchanged
 		}
-		next.holder = nil
+		if held == meetingwire.HoldNone {
+			next.holder = nil
+		} else {
+			cur.State = holdStopping // let go once the provider says the wait ended; nothing is handed over until then
+		}
 		b := next.bookings[cur.Booking]
 		if b == nil {
 			return nil
@@ -756,7 +764,7 @@ func (sw *sweep) checkHold() {
 				delete(next.bookings, b.ID)
 			}
 		default:
-			// Moved or renumbered: joined as it is now.
+			// Moved or renumbered: joined as it is now, once the wait let go.
 			b.Done = slices.DeleteFunc(b.Done, func(m mark) bool { return m.Event == cur.Inst.Event })
 			if !b.series() || !b.Next.known() || o.Start.Before(b.Next.Start) {
 				b.Next = instanceOf(o, now)
@@ -764,6 +772,9 @@ func (sw *sweep) checkHold() {
 		}
 		return nil
 	})
+	if held != meetingwire.HoldNone {
+		sw.blocked = true
+	}
 }
 
 // ---- handing over ----
@@ -837,7 +848,7 @@ func (sw *sweep) handOvers() {
 			}
 			earlier := rankOf(c, c.Next).before(rank{h.Inst.Start, h.Seq, h.Booking})
 			switch {
-			case h.State == holdPending:
+			case h.State == holdPending || h.State == holdStopping:
 				sw.behind(c, h)
 				return
 			case h.State == holdWaiting && h.Booking != "" && earlier && span.overlaps(c.Next):

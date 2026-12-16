@@ -384,7 +384,7 @@ func (s *Service) view() (out meetingwire.MeetingBookings, unknown bool) {
 
 // shownOf is the meeting b's view shows: the one it handed over while that holds the assistant, else its next.
 func shownOf(st *state, b *booking) instance {
-	if h := st.holder; h != nil && h.Booking == b.ID {
+	if h := st.holder; h != nil && h.Booking == b.ID && h.State != holdStopping {
 		return h.Inst
 	}
 	return b.Next
@@ -426,7 +426,7 @@ func viewIn(st *state, b *booking, bs map[meetingwire.MeetingProviderID]bound, n
 		return v
 	}
 	v.Next = &meetingwire.MeetingBookingOccurrence{EventID: m.Event, Start: m.Start, End: m.End}
-	if h := st.holder; h != nil && h.Booking == b.ID {
+	if h := st.holder; h != nil && h.Booking == b.ID && h.State != holdStopping {
 		v.Next.JoinID = h.Join
 		switch h.State {
 		case holdWaiting:

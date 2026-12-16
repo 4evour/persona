@@ -43,6 +43,8 @@ type fakeProvider struct {
 	told        []string
 	// overlapped is set when a join was asked while another still waited or was in its meeting (two at once).
 	overlapped bool
+	// slowStops is how many asks to stop a wait take before the wait lets go (0: at once).
+	slowStops int
 }
 
 func newFakeProvider() *fakeProvider {
@@ -220,6 +222,10 @@ func (p *fakeProvider) StopJoin(_ context.Context, id meetingwire.MeetingJoinID)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.stopped = append(p.stopped, id)
+	if p.holds[id] == meetingwire.HoldWaiting && p.slowStops > 0 {
+		p.slowStops--
+		return false
+	}
 	if p.holds[id] == meetingwire.HoldWaiting {
 		j := p.status[id]
 		j.State = meetingwire.MeetingJoinStateCancelled

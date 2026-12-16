@@ -957,6 +957,33 @@ func TestAWaitLetsGoBeforeItsChangedMeetingIsHandedOver(t *testing.T) {
 	}
 }
 
+// A wait that takes a while to let go keeps the moved meeting: it is joined at its new time once the wait ended.
+func TestAWaitSlowToLetGoStillJoinsItsMovedMeeting(t *testing.T) {
+	r := newRig(t)
+	start := base.Add(time.Hour)
+	r.p.set(func(p *fakeProvider) { p.joinState = meetingwire.MeetingJoinStateWaiting })
+	r.setCalendar(occ("x", "", "A", start, time.Hour, "111111111"))
+	r.book(t, meetingwire.MeetingBookingRequest{Provider: "fake", EventID: "x"})
+	r.at(start.Add(-5 * time.Minute))
+	moved := start.Add(2 * time.Hour)
+	r.p.set(func(p *fakeProvider) {
+		p.calendar[0] = occ("x", "", "A", moved, time.Hour, "111111111")
+		p.slowStops = 1
+	})
+	r.at(start.Add(11 * time.Minute)) // asked to stop: the wait has not let go yet
+	if j := r.p.joined(); len(j) != 1 {
+		t.Fatalf("joins = %+v: nothing else is asked while the wait has not let go", j)
+	}
+	r.at(start.Add(12 * time.Minute)) // it let go
+	if list := r.bookings(t); len(list) != 1 || list[0].Next == nil || !list[0].Next.Start.Equal(moved) {
+		t.Fatalf("bookings = %+v, want the booking kept for its moved meeting", list)
+	}
+	r.at(moved.Add(-4 * time.Minute))
+	if j := r.p.joined(); len(j) != 2 || r.p.overlapped {
+		t.Fatalf("joins = %+v (two at once: %v), want the moved meeting joined at its new time", j, r.p.overlapped)
+	}
+}
+
 func TestAHandOverAskedAgainNeverJoinsWithoutItsUnreadablePasscode(t *testing.T) {
 	r := newRig(t)
 	start := base.Add(time.Hour)
