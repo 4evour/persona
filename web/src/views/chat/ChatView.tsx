@@ -171,7 +171,7 @@ import { useAssistantTokenSpeed } from "../../lib/assistant-token-speed";
 import { latestPlan, usePlanClosed, usePlanOutOfView, withSessionPlan } from "./latest-plan";
 import { ApprovalHostChat, ChatContext, collaborationRolesEnabled, LiveClockContext, type ChatContextValue } from "./chat-context";
 import { addFreshWords, resetFreshWords } from "./fresh-words";
-import { activeBackgroundCommands, backgroundCount, backgroundLine, backgroundWaitLine, heldBackgroundCommands, workflowAgentFor, workflowCalls, workflowCallsKey } from "../../lib/workflows";
+import { activeBackgroundCommands, backgroundCount, backgroundLine, backgroundWaitLine, heldBackgroundCommands, workflowAgentFor, workflowCalls, workflowCallsKey } from "../../lib/workflow-reads";
 import { backgroundTurn, waitingOnSubagents } from "../../lib/background-work";
 import { doneOverviewSubagentsAsk, doneSubagentLink, doneSubagentPanelAsk, splitSubagentLink, useOverviewSubagentsAsk, useSubagentLink, useSubagentPanelAsk } from "../../lib/subagent-link";
 import { childCall, childCardKey, childOfCall, childPlaces, childRefOfCall, exchangeStarts, placeChildren, type ChildPlace } from "../../lib/child-cards";
@@ -264,7 +264,7 @@ import { ConversationTopicsSlot } from "./ConversationTopicsSlot";
 import { BackgroundFoldGroup } from "./BackgroundFoldGroup";
 import { PinnedAnchorSlot } from "./PinnedAnchorSlot";
 import type { ReturnPosition } from "./PinnedAnchorBar";
-import { registerPinJumper, type MessagePin, type PinJumpTarget } from "../../lib/message-pins";
+import { registerPinJumper, type MessagePin, type PinJumpTarget } from "../../lib/message-pin-store";
 const PinnedSidePanelAction = lazy(() => import("./PinnedAnchorBar").then((m) => ({ default: m.PinnedSidePanelAction })));
 import { askChoice } from "../../lib/node-ask";
 import type { RewindEditIntent, RewindEditSnapshot } from "./RewindEditController";
@@ -3719,10 +3719,15 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const rounds = useMemo(() => segs.filter((x) => x.user).length, [segs]);
 
   // the newest plan of the chat (PlanCard.tsx planCardStep draws its card): while that card is out of view, a pill above
-  // the composer. The hub sends it with the calls (#29553); from an older node, the session's own plan (Session.plan)
+  // the composer. The hub sends it with the calls (#29553); when the call fell before the loaded tail window or arrived
+  // live ahead of the transcript (or from an older node), fall back to Session.plan.
   const newestPlan = useMemo(() => latestPlan(segs), [segs]);
   const sessionPlan = session?.plan;
-  const plan = useMemo(() => withSessionPlan(newestPlan, sessionPlan), [newestPlan, sessionPlan]);
+  const planActive = Boolean(working || lastLive);
+  const plan = useMemo(
+    () => withSessionPlan(newestPlan, sessionPlan, { segs, hasMore: tr.hasMore, working: planActive }),
+    [newestPlan, sessionPlan, segs, tr.hasMore, planActive],
+  );
   const planOut = usePlanOutOfView(scroller, plan?.id);
   // Close Plan in the pill's flyout hides it until the plan changes (cindy's PinnedPlanPanel)
   const [planClosed, closePlan] = usePlanClosed(`${mid}/${sid}`, plan);
