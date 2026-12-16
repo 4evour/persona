@@ -49,8 +49,9 @@ func (revokedEvent) eventMarker()          {}
 
 // regenerateCommand lays a fresh source list over the plan.
 type regenerateCommand struct {
-	list []PlanChat
-	at   instant.Instant
+	list     []PlanChat
+	defaults CurrentReads
+	at       instant.Instant
 }
 
 // NewRegenerateCommand is the command that lays list (the source's current chats, mapped to consent values) over the
@@ -60,9 +61,32 @@ func NewRegenerateCommand(list []PlanChat, at instant.Instant) Command {
 	return regenerateCommand{list: list, at: at}
 }
 
+// NewRefreshCommand overlays a listing with the default reads of its new chats.
+// The host omits any chat with an explicit selection override.
+func NewRefreshCommand(list []PlanChat, at instant.Instant, defaults CurrentReads) Command {
+	return regenerateCommand{list: list, at: at, defaults: defaults}
+}
+
 func (c regenerateCommand) decide(p Plan) (out outcome.Of[Decided, Fail]) {
 	p.known("historyconsent.Decide")
-	return out.Ok(decided(evolveRegenerate(p, c.list, c.at), regeneratedEvent{at: c.at}))
+	next := evolveRegenerate(p, c.list, c.at)
+	// Only the appended suffix is new. A listed but previously excluded chat
+	// also lacks an approval and must never inherit the discovery rule.
+	if p.IsApproved() && len(next.chats) > len(p.chats) {
+		p.unlisted.Match(func(scope Read) {
+			if !scope.IsRead() || scope.IsWhole() || !scope.IsPersonal() {
+				return
+			}
+			next.approvals = slices.Clone(p.approvals)
+			for _, chat := range next.chats[len(p.chats):] {
+				need, ok := c.defaults.forChat(chat.id)
+				if ok && need.IsRead() && need.IsPersonal() && !need.IsWhole() && scope.Covers(need) {
+					next.approvals = append(next.approvals, NewApproval(chat.id, need))
+				}
+			}
+		}, func() {})
+	}
+	return out.Ok(decided(next, regeneratedEvent{at: c.at}))
 }
 
 // approveCommand records the owner's approval of the current reads at at.

@@ -354,6 +354,9 @@ func TestHistoryErrorIsNotCompletion(t *testing.T) {
 	ht.run()
 	ht.run()
 	ss := readStatus(ht.data)[testSource]
+	if len(ht.notices) != 1 {
+		t.Fatalf("expected one error notice, got %v", ht.notices)
+	}
 	if ht.src.pages != 2 || ss.State != "error" || ss.ErrorChats != 1 || !strings.Contains(retryStatus(ht), "source:chat state:state_error") {
 		t.Fatalf("%+v %s", ss, retryStatus(ht))
 	}

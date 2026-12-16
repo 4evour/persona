@@ -117,7 +117,37 @@ func (p *HistoryPlan) apply(cmd historyconsent.Command) error {
 // Regenerate stages a listing for Review, which saves the refreshed plan
 // and any resulting withdrawal together.
 func (p *HistoryPlan) Regenerate(chats []connectorwire.HistoryChat, now time.Time) error {
-	return p.apply(historyconsentadapt.RegenerateCommand(chats, instant.At(now)))
+	return p.regenerate(chats, now, nil, Retention{})
+}
+
+// Only the host can supply default reads. Raw listing writes carry no authority.
+func (p *HistoryPlan) regenerate(chats []connectorwire.HistoryChat, now time.Time, sel *Selection, ret Retention) error {
+	var reads historyconsent.CurrentReads
+	if sel != nil && !sel.Stopgap() && p.record.ApprovedAt != nil {
+		reads = p.discoveryReads(chats, sel, ret)
+	}
+	return p.apply(historyconsentadapt.RegenerateCommand(chats, instant.At(now), reads))
+}
+
+func (p HistoryPlan) discoveryReads(chats []connectorwire.HistoryChat, sel *Selection, ret Retention) historyconsent.CurrentReads {
+	// Match the listing overlay: the last occurrence supplies the facts.
+	seen := make(map[string]bool, len(chats))
+	var defaults []historyconsent.ChatRead
+	for i := len(chats) - 1; i >= 0; i-- {
+		c := chats[i]
+		if c.ID == "" || seen[c.ID] {
+			continue
+		}
+		seen[c.ID] = true
+		facts := HistoryChatFacts(p.Source(), c)
+		if facts.Source != p.Source() || sel.Item(facts.Source, ItemChat, c.ID) != nil {
+			continue
+		}
+		need := sel.HistoryNeed(ret, p.Source(), facts)
+		defaults = append(defaults, historyconsent.NewChatRead(historyconsentadapt.ChatID(c.ID), consentRead(need)))
+	}
+	var none historyconsent.Read
+	return historyconsent.NewCurrentReads(defaults, none)
 }
 
 // RecordChats persists a connector listing without granting access to new

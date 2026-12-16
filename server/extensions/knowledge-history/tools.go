@@ -142,6 +142,16 @@ func (s *Driver) BusyElsewhere(data string) bool {
 	return ok && time.Since(lease.Heartbeat) < LeaseStale
 }
 
+func (s *Driver) reviewPlan(ctx context.Context, e Assets, p Plan, refreshed bool) (int, error) {
+	n, err := p.Review(refreshed)
+	if err == nil && n > 0 {
+		d := s.newRun(e.DataDir())
+		d.zone = e.Zone()
+		d.blocked(ctx, p.Source(), NewReason("plan_changed", "count", strconv.Itoa(n)))
+	}
+	return n, err
+}
+
 // historyPlanText refreshes the source's plan from its list (unless the import runs or is stopped) and lists it by
 // what the selection reads of each chat. An approval the selection now reads more than is taken back.
 func (s *Driver) historyPlanText(ctx context.Context, l Language, e Assets, src history.KBHistorySource) string {
@@ -156,6 +166,7 @@ func (s *Driver) historyPlanText(ctx context.Context, l Language, e Assets, src 
 	}
 	_, stopped := readStop(e)
 	status := readStatus(data)[src.Name]
+	before := p.ChatCount()
 	refreshed := false
 	switch {
 	case stopped:
@@ -179,7 +190,7 @@ func (s *Driver) historyPlanText(ctx context.Context, l Language, e Assets, src 
 		}
 	}
 	sel := e.Selection()
-	n, err := p.Review(refreshed)
+	n, err := s.reviewPlan(ctx, e, p, refreshed)
 	if err != nil {
 		return l.T("assistant-kb_history.plan_unreadable", Args{"source": src.Name})
 	}
@@ -195,6 +206,9 @@ func (s *Driver) historyPlanText(ctx context.Context, l Language, e Assets, src 
 		"generated": p.GeneratedAt().In(loc).Format("2006-01-02 15:04")}))
 	b.WriteString("\n")
 	if approved := p.ApprovedAt(); approved != nil {
+		if added := p.ChatCount() - before; added > 0 {
+			_ = appendLog(data, e.Zone(), logLine{At: time.Now(), Source: src.Name, Event: "plan_expanded", New: added})
+		}
 		b.WriteString(l.T("assistant-kb_history.plan_approved", Args{"at": approved.In(loc).Format("2006-01-02 15:04")}))
 	} else {
 		b.WriteString(l.T("assistant-kb_history.plan_not_approved"))
@@ -450,7 +464,7 @@ func (s *Driver) historySetItems(ctx context.Context, l Language, e Assets, src 
 		}
 	}
 	// The engine reads the stored document: what it reads now decides whether the approval still holds.
-	if n, err := p.Review(false); err != nil {
+	if n, err := s.reviewPlan(ctx, e, p, false); err != nil {
 		return "", err
 	} else if n > 0 {
 		out = append(out, l.T("assistant-kb_history.set_revoked"))
@@ -543,7 +557,7 @@ func (s *Driver) historyResume(ctx context.Context, l Language, e Assets, src hi
 		if st.LocalPace != nil {
 			st.LocalPace.PausedSince = time.Time{}
 		}
-		if st.State == "stopped" || (requeued > 0 && st.State == "deferred") {
+		if st.State == "stopped" || st.State == "not_approved" || st.State == "no_plan" || (requeued > 0 && st.State == "deferred") {
 			st.State = "idle"
 		}
 	})

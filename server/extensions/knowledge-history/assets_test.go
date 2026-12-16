@@ -229,11 +229,25 @@ func (p *testPlan) GeneratedAt() time.Time               { return p.Generated }
 func (p *testPlan) ApprovedAt() *time.Time               { return p.Approved }
 func (p *testPlan) Regenerate(chats []history.HistoryChat, now time.Time) error {
 	p.Generated = now
+	before := len(p.List)
 	for _, c := range ListedChats(chats) {
 		if i := slices.IndexFunc(p.List, func(v history.HistoryChat) bool { return v.ID == c.ID }); i >= 0 {
 			p.List[i] = c
 		} else {
 			p.List = append(p.List, c)
+		}
+	}
+	if p.Approved == nil {
+		return nil
+	}
+	s := p.a.rules()
+	scope := p.Reads[""]
+	if !s.Stopgap() && scope.Personal && !scope.Whole {
+		for _, c := range p.List[before:] {
+			need := s.Need(p.Connector, c)
+			if cmp.Or(c.Source, p.Connector) == p.Connector && s.Item(p.Connector, c.ID) == nil && need.Personal && !need.Wider(scope) {
+				p.Reads[c.ID] = need
+			}
 		}
 	}
 	return nil

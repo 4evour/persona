@@ -142,16 +142,22 @@ func (d *historyDriver) runOnce(ctx context.Context) error {
 	var approved []history.KBHistorySource
 	for _, src := range cfg.Sources {
 		why, p := d.historyBlock(src, nil, e, sel)
-		if why == "widened" {
-			d.source = src.Name
-			if n, err := p.RevokeIfWidened(); err == nil && n > 0 {
-				h := halt(false, "plan_changed", "count", strconv.Itoa(n))
-				d.log(logLine{Event: "end", historyReason: h.why})
-				if d.notify != nil {
-					d.notify(ctx, src.Name, h.why)
+		switch why {
+		case "widened":
+			n, err := p.RevokeIfWidened()
+			if err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
 				}
+				d.blocked(ctx, src.Name, NewReason("plan_save_failed", "class", errClass(err)))
+				return err
 			}
-			d.source = ""
+			if n > 0 {
+				d.blocked(ctx, src.Name, NewReason("plan_changed", "count", strconv.Itoa(n)))
+			}
+			continue
+		case "not_approved", "plan_unreadable", "no_plan":
+			d.blocked(ctx, src.Name, NewReason(why))
 			continue
 		}
 		if why == "" || why == "done" || why == "deferred" || why == "error" {
@@ -180,6 +186,9 @@ func (d *historyDriver) runOnce(ctx context.Context) error {
 			continue
 		}
 		states[i] = d.sourceState(src, &info, e, sel)
+		if states[i].State == "error" {
+			d.blocked(ctx, src.Name, NewReason("error"))
+		}
 	}
 	order, err := d.schedule(ctx, states)
 	if err != nil || len(order) == 0 {
@@ -235,10 +244,12 @@ func (d *historyDriver) runOnce(ctx context.Context) error {
 			case h.stop:
 				d.stopAll(ctx, h.why)
 			default:
-				d.log(logLine{Event: "end", historyReason: h.why})
-				if h.why.Code == "plan_changed" && d.notify != nil {
-					d.notify(ctx, d.source, h.why)
+				switch h.why.Code {
+				case "plan_changed", "not_approved", "plan_gone", "disabled", "not_listed":
+					d.blocked(ctx, src.Name, h.why)
+					return nil
 				}
+				d.log(logLine{Event: "end", historyReason: h.why})
 				stop, stopped := readStop(e)
 				d.setStatus(src.Name, func(st *sourceStatus) {
 					st.State, st.Until = "idle", time.Time{}
@@ -259,6 +270,36 @@ func (d *historyDriver) runOnce(ctx context.Context) error {
 	return nil
 }
 
+// blocked records a source-level halt without stopping other sources. The
+// scheduler sees a withdrawn plan as not_approved on every subsequent poll.
+func (d *historyDriver) blocked(ctx context.Context, source string, why historyReason) {
+	state := why.Code
+	switch state {
+	case "plan_changed":
+		state = "not_approved"
+	case "plan_gone":
+		state = "no_plan"
+	case "disabled", "not_listed", "plan_save_failed":
+		state = "stopped"
+	}
+	st := d.status(source)
+	if st.State == state && st.LastStop != nil && (state != "stopped" || st.LastStop.Code == why.Code) {
+		return
+	}
+	event := "end"
+	if state == "error" {
+		event = "error"
+	}
+	d.log(logLine{Source: source, Event: event, historyReason: why})
+	if d.notify != nil {
+		d.notify(context.WithoutCancel(ctx), source, why)
+	}
+	d.setStatus(source, func(st *sourceStatus) {
+		st.State, st.Until = state, time.Time{}
+		st.LastStop = &statusEvent{At: d.now().UTC(), historyReason: why}
+	})
+}
+
 // stopAll stops the whole import for a person to look: STOP, a log line, the status and a push.
 func (d *historyDriver) stopAll(ctx context.Context, why historyReason) {
 	now := d.now()
@@ -276,7 +317,7 @@ func (d *historyDriver) stopAll(ctx context.Context, why historyReason) {
 		d.savePaceStates(st)
 	})
 	if d.notify != nil {
-		d.notify(ctx, d.source, why)
+		d.notify(context.WithoutCancel(ctx), d.source, why)
 	}
 }
 
@@ -397,15 +438,22 @@ func (d *historyDriver) runSource(ctx context.Context, src history.KBHistorySour
 				return !w.need.Whole && !d.personalReadyDuringSearch(e, w, anchors)
 			})
 		} else {
-			if err := d.addUnlisted(ctx, anchors); err != nil {
+			added, err := d.addUnlisted(ctx, anchors)
+			if err != nil {
 				return err
+			}
+			if added {
+				work, _, err = d.sourceWork(ctx, e, anchors, false, "")
+				if err != nil {
+					return err
+				}
 			}
 		}
 	}
 	d.rng.Shuffle(len(work), func(i, j int) { work[i], work[j] = work[j], work[i] })
 	anchorTurn := false
 	finishSearch := func() ([]historyWork, error) {
-		if err := d.addUnlisted(ctx, search.cache); err != nil {
+		if _, err := d.addUnlisted(ctx, search.cache); err != nil {
 			return nil, err
 		}
 		if err := d.gate(ctx); err != nil {
@@ -687,8 +735,7 @@ func (d *historyDriver) runSource(ctx context.Context, src history.KBHistorySour
 		return nil
 	}
 	if status.ErrorChats > 0 {
-		d.log(logLine{Event: "error"})
-		d.setStatus(src.Name, func(st *sourceStatus) { st.State, st.Until = "error", time.Time{} })
+		d.blocked(ctx, src.Name, NewReason("error"))
 		return nil
 	}
 	d.log(logLine{Event: "done"})
