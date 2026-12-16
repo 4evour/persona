@@ -240,20 +240,6 @@ func postResolve(ft *fleetTest, id, body string, ext bool) *httptest.ResponseRec
 	return postResolveAs(ft, id, body, "")
 }
 
-// postResolveAs posts body as card id's answer from a caller of role ("" for a device; an extension's names itself).
-func postResolveAs(ft *fleetTest, id, body, role string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/interactions/"+id+"/resolve", strings.NewReader(body))
-	if role != "" {
-		req.Header.Set(RoleHeader, role)
-	}
-	if role == roleExtension {
-		req.Header.Set(ExtensionHeader, "example-ext")
-	}
-	w := httptest.NewRecorder()
-	ft.s.fleetHandler(http.NotFoundHandler()).ServeHTTP(w, req)
-	return w
-}
-
 // A scoped device credential (an Agent integration's, #9063) holds agents.control too: the hub lets it answer
 // questions, and the manager holds it to the same rule. Its settling answer to an owner-only question is refused
 // 403 owner_only_card (no extension's audit to keep it in), and its dismiss goes through as a device's.

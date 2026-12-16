@@ -2811,3 +2811,17 @@ func (d *styleNodes) NodeAnnounced(_, capability string) bool {
 func leadID(i int) string {
 	return fmt.Sprintf("%08d-0000-4000-8000-%012d", i+1, i+1)
 }
+
+// postResolveAs posts body as card id's answer from a caller of role ("" for a device; an extension's names itself).
+func postResolveAs(ft *fleetTest, id, body, role string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/interactions/"+id+"/resolve", strings.NewReader(body))
+	if role != "" {
+		req.Header.Set(RoleHeader, role)
+	}
+	if role == roleExtension {
+		req.Header.Set(ExtensionHeader, "example-ext")
+	}
+	w := httptest.NewRecorder()
+	ft.s.fleetHandler(http.NotFoundHandler()).ServeHTTP(w, req)
+	return w
+}
