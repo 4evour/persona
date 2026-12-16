@@ -37,6 +37,8 @@ type MCPData struct {
 	// CoveredByTask renders the covered_by_todo_id argument into task_review (#31238). Default false keeps the
 	// historical schema byte-for-byte; the assistant passes the owner's covered_by_task setting.
 	CoveredByTask bool
+	// CalendarTool tells voice_schedule_list whether calendar_upcoming is declared in this call (protocol-2 bound calls).
+	CalendarTool bool
 }
 
 // SOTATool returns the compact Assistant version of a tool with a distinct SOTA surface.
@@ -234,6 +236,23 @@ func LocalizeTool(t MCPTool, lang string) MCPTool {
 
 func sameMCPDefinition(a, b MCPTool) bool {
 	return a.Description == b.Description && bytes.Equal(a.InputSchema, b.InputSchema)
+}
+
+// VoiceScheduleListTool renders voice_schedule_list with calendar_upcoming guidance only when calendar_upcoming is
+// declared on the session (protocol-2 bound calls), so protocol-1 ordinary calls never point to a nonexistent tool.
+func VoiceScheduleListTool(calendarTool bool, language ...string) MCPTool {
+	if !calendarTool {
+		return Tool("voice_schedule_list", language...)
+	}
+	lang := ""
+	if len(language) > 0 {
+		lang = language[0]
+	}
+	tool, err := renderMCPTool("voice_schedule_list", "mcp/voice/voice_schedule_list", MCPData{Lang: lang, CalendarTool: true})
+	if err != nil {
+		panic(err)
+	}
+	return tool
 }
 
 // TaskPlanWithPools includes the pool argument only for a hub with execution pools enabled.

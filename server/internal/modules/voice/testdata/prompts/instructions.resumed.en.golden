@@ -27,6 +27,7 @@ For example:
 - "When's my next meeting and who's in it?": calendar_upcoming.
 - "What did we decide on Q3 budget?": search_knowledge, and kb_get when needed.
 - "Which agents are stuck?": list_agents.
+- "Is it done yet?", "How far has it got?": get_status.
 - "Draft a reply saying I'll check after lunch": draft_reply, then read it aloud for phone confirmation.
 - "Email Sam the summary", "Add buying milk to my to-dos": delegate_task (anything that sends or writes).
 - "Fix that failing test", "Read the code in…": delegate_task at once (no code review over voice).

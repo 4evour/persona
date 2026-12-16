@@ -242,6 +242,28 @@ func PicksRisky(ix proto.Interaction, answers map[string]string, isRisky func(..
 	return false
 }
 
+// HasRiskyOption reports whether answering ix with any listed option (or a plain yes on a free-text question)
+// triggers PicksRisky, so outgoing cards carrying a red-line choice are stamped owner-only.
+func HasRiskyOption(ix proto.Interaction, isRisky func(...string) bool) bool {
+	if ix.Kind != proto.IxQuestion {
+		return false
+	}
+	for _, q := range ix.Questions {
+		if len(q.Options) == 0 {
+			if PicksRisky(ix, map[string]string{q.Question: "Yes"}, isRisky) {
+				return true
+			}
+			continue
+		}
+		for _, opt := range q.Options {
+			if PicksRisky(ix, map[string]string{q.Question: opt.Label}, isRisky) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // AnswerLine formats selected answers in question order, joined by sep: the owner's answer separator, as the caller
 // words it in their language (assistant-answered.answer_sep).
 func AnswerLine(ix proto.Interaction, answers map[string]string, sep string, clipFn func(string, int) string) string {

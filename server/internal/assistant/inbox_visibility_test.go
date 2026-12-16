@@ -13,6 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
@@ -811,31 +812,30 @@ func TestInboxVisibilityRechecksEachQueuedAgentStart(t *testing.T) {
 }
 
 func visibilityStartItem(h *inboxHub, id, chat string) *InboxItem {
-	it := actionItem(id, time.Now())
-	it.Source = "lark"
-	it.Lark = &InboxLark{FeedID: chat, IsGroup: chat == "synthetic-group"}
-	it.Agent = &InboxAgent{State: AgentRunning, ProcessingTurn: "review12-turn"}
-	h.Service.inbox.items[it.ID] = it
+	it := putLarkVisibilityItem(h, id, chat, time.Now())
+	it.Lark.IsGroup, it.Agent = chat == "synthetic-group", &InboxAgent{State: AgentRunning, ProcessingTurn: "review12-turn"}
 	return it
+}
+
+func attachPrivateMember(h *inboxHub, survivor *InboxItem, id string) {
+	member := putLarkVisibilityItem(h, id, "synthetic-private", time.Now().Add(-time.Minute))
+	member.MergedInto = survivor.ID
+	survivor.MergedFrom = []InboxMergeRef{{ID: member.ID, Source: member.Source}}
 }
 
 func TestInboxVisibilityAgentStartFreshVisibility(t *testing.T) {
 	for _, mergedMember := range []bool{false, true} {
 		t.Run(map[bool]string{false: "item", true: "merged member"}[mergedMember], func(t *testing.T) {
 			h := agentHub(t)
-			chat := "synthetic-private"
-			it := visibilityStartItem(h, "lark:review12-start-direct", chat)
+			it := visibilityStartItem(h, "lark:review12-start-direct", "synthetic-private")
 			if mergedMember {
 				it = visibilityStartItem(h, "lark:review12-start-survivor", "synthetic-group")
-				member := putLarkVisibilityItem(h, "lark:review12-start-member", "synthetic-private", time.Now().Add(-time.Minute))
-				member.MergedInto = it.ID
-				it.MergedFrom = []InboxMergeRef{{ID: member.ID, Source: member.Source}}
+				attachPrivateMember(h, it, "lark:review12-start-member")
 			}
 			cfg := InboxAgentConfig{Enabled: true}
 			setInboxConfigQueue(h, assistantwire.InboxConfig{Agent: cfg, Visibility: visibilityTestConfig()})
 			before := len(conversationStarts(h.f))
-			_, _, err := h.Service.startInboxAgentAuthorized(context.Background(), cfg, it, "SECRET-FINAL-START", replyPolicyContentVersion(it), "review12-turn")
-			if !errors.Is(err, errInboxStartAuthorization) {
+			if _, _, err := h.Service.startInboxAgentAuthorized(context.Background(), cfg, it, "SECRET-FINAL-START", replyPolicyContentVersion(it), "review12-turn"); !errors.Is(err, errInboxStartAuthorization) {
 				t.Errorf("final Agent-start visibility error = %v, want errInboxStartAuthorization", err)
 			}
 			starts := conversationStarts(h.f)
@@ -859,12 +859,10 @@ func TestInboxVisibilityAgentStartFreshReadProfile(t *testing.T) {
 	fresh.Agent.ReadProfile = "source_only"
 	setInboxConfigQueue(h, fresh)
 	before := len(conversationStarts(h.f))
-	_, _, err := h.Service.startInboxAgentAuthorized(context.Background(), cfg, it, "SECRET-KB-CONTEXT", replyPolicyContentVersion(it), "review12-turn")
-	if !errors.Is(err, errInboxStartAuthorization) {
+	if _, _, err := h.Service.startInboxAgentAuthorized(context.Background(), cfg, it, "SECRET-KB-CONTEXT", replyPolicyContentVersion(it), "review12-turn"); !errors.Is(err, errInboxStartAuthorization) {
 		t.Errorf("final Agent-start read-profile error = %v, want errInboxStartAuthorization", err)
 	}
-	starts := conversationStarts(h.f)
-	if len(starts) != before {
+	if starts := conversationStarts(h.f); len(starts) != before {
 		t.Fatalf("prompt built under the old read profile reached Start %d time(s)", len(starts)-before)
 	}
 }
@@ -875,16 +873,14 @@ func TestInboxVisibilityAgentStartUnchangedControl(t *testing.T) {
 	cfg := InboxAgentConfig{Enabled: true}
 	setInboxConfigQueue(h, assistantwire.InboxConfig{Agent: cfg})
 	before := len(conversationStarts(h.f))
-	_, _, err := h.Service.startInboxAgentAuthorized(context.Background(), cfg, it, "SYNTHETIC-START-CONTROL", replyPolicyContentVersion(it), "review12-turn")
-	if err != nil {
+	if _, _, err := h.Service.startInboxAgentAuthorized(context.Background(), cfg, it, "SYNTHETIC-START-CONTROL", replyPolicyContentVersion(it), "review12-turn"); err != nil {
 		t.Fatalf("unchanged final authorization refused Start: %v", err)
 	}
 	starts := conversationStarts(h.f)
 	if len(starts) != before+1 {
 		t.Fatalf("unchanged final authorization made %d Starts, want one", len(starts)-before)
 	}
-	text, _ := starts[len(starts)-1]["text"].(string)
-	if !strings.Contains(text, "SYNTHETIC-START-CONTROL") {
+	if text, _ := starts[len(starts)-1]["text"].(string); !strings.Contains(text, "SYNTHETIC-START-CONTROL") {
 		t.Fatalf("positive control did not observe the exact prompt: %q", text)
 	}
 }
@@ -933,12 +929,9 @@ func TestInboxVisibilityDraftPublicationLegacyFreshVisibility(t *testing.T) {
 	for _, mergedMember := range []bool{false, true} {
 		t.Run(map[bool]string{false: "item", true: "merged member"}[mergedMember], func(t *testing.T) {
 			h, _, it := handledHub(t)
-			it.Source = "lark"
-			it.Lark = &InboxLark{FeedID: "synthetic-group", IsGroup: true}
+			it.Source, it.Lark = "lark", &InboxLark{FeedID: "synthetic-group", IsGroup: true}
 			if mergedMember {
-				member := putLarkVisibilityItem(h, "lark:review12-draft-member", "synthetic-private", time.Now().Add(-time.Minute))
-				member.MergedInto = it.ID
-				it.MergedFrom = []InboxMergeRef{{ID: member.ID, Source: member.Source}}
+				attachPrivateMember(h, it, "lark:review12-draft-member")
 			} else {
 				it.Lark.FeedID, it.Lark.IsGroup = "synthetic-private", false
 			}
@@ -993,8 +986,7 @@ func TestInboxVisibilityTodoAndConclusionConfirmationFreshConfig(t *testing.T) {
 		for _, change := range []string{"unchanged", "new exclusion", "configuration failure"} {
 			t.Run(kind+"/"+change, func(t *testing.T) {
 				h, _, it := handledHub(t)
-				it.Source = "lark"
-				it.Lark.FeedID = "synthetic-private"
+				it.Source, it.Lark.FeedID = "lark", "synthetic-private"
 				g := &InboxSuggestion{Version: 1, Kind: kind, Text: "SYNTHETIC-NON-REPLY-ACTION", Due: "2026-11-16", At: time.Now()}
 				it.Suggestion = g
 				denied := change != "unchanged"
@@ -1132,14 +1124,12 @@ func TestRV33462VoiceDraftPublishesOnlyAConfirmCardPG(t *testing.T) {
 	h.in.models[purposeDraft] = fakeModel(t, "Thanks, I will review the schema freeze before 3pm.")
 	h.in.mu.Unlock()
 	now := time.Now()
-	it := actionItem("example:rv-draft-"+now.Format("150405.000000"), now)
+	sfx := now.Format("150405.000000")
+	it, excluded := actionItem("example:rv-draft-"+sfx, now), actionItem("example:rv-excluded-"+sfx, now)
 	it.Source, it.Lark, it.Connector = "example", nil, &InboxConnector{Thread: "example-org/example-repo#7", CanReply: true}
-	excluded := actionItem("example:rv-excluded-"+now.Format("150405.000000"), now)
-	excluded.Source, excluded.Lark, excluded.VisibilityExcluded = "example", nil, true
-	excluded.Connector = &InboxConnector{Thread: "example-org/example-repo#8", CanReply: true}
+	excluded.Source, excluded.Lark, excluded.VisibilityExcluded, excluded.Connector = "example", nil, true, &InboxConnector{Thread: "example-org/example-repo#8", CanReply: true}
 	h.putItems(it, excluded)
 	h.Service.saveInbox(t.Context(), []*InboxItem{it, excluded})
-
 	storedOf := func(id string) *InboxItem {
 		var found *InboxItem
 		if err := database.InboxItems(context.Background(), time.Time{}, func(raw []byte) error {
@@ -1153,34 +1143,43 @@ func TestRV33462VoiceDraftPublishesOnlyAConfirmCardPG(t *testing.T) {
 		}
 		return found
 	}
-
-	code, out := inboxCall(t, h.routes(), "POST", "/api/v1/inbox/"+it.ID+"/draft",
-		`{"instruction":"say I will review before 3pm","publish_suggestion":true}`)
+	code, out := inboxCall(t, h.routes(), "POST", "/api/v1/inbox/"+it.ID+"/draft", `{"instruction":"say I will review before 3pm","publish_suggestion":true}`)
 	ver, _ := out["suggestion_version"].(float64)
 	if code != http.StatusOK || out["text"] == "" || ver <= 0 {
 		t.Fatalf("publish draft: %d %v", code, out)
 	}
 	rc.mu.Lock()
-	sent := len(rc.got)
-	rc.mu.Unlock()
 	h.in.mu.Lock()
-	inboxSent := len(h.in.sent)
+	sent, inboxSent := len(rc.got), len(h.in.sent)
 	h.in.mu.Unlock()
+	rc.mu.Unlock()
 	if sent != 0 || inboxSent != 0 {
 		t.Fatalf("draft publication sent outward: connector=%d inbox.reply=%d", sent, inboxSent)
 	}
-	stored := storedOf(it.ID)
-	if stored == nil {
+	if stored := storedOf(it.ID); stored == nil {
 		t.Fatal("item not in Postgres")
-	}
-	if g := currentSuggestion(stored); g == nil || g.Kind != SuggestReply || g.Version != int(ver) || g.ReplyPublicationPending || !strings.Contains(g.Text, "3pm") {
+	} else if g := currentSuggestion(stored); g == nil || g.Kind != SuggestReply || g.Version != int(ver) || g.ReplyPublicationPending || !strings.Contains(g.Text, "3pm") {
 		t.Fatalf("stored suggestion = %+v, want committed reply suggestion v%d", g, int(ver))
 	}
-	if code, out = inboxCall(t, h.routes(), "POST", "/api/v1/inbox/"+excluded.ID+"/draft",
-		`{"instruction":"say yes","text":"Yes.","publish_suggestion":true}`); code == http.StatusOK {
+	if code, out = inboxCall(t, h.routes(), "POST", "/api/v1/inbox/"+excluded.ID+"/draft", `{"instruction":"say yes","text":"Yes.","publish_suggestion":true}`); code == http.StatusOK {
 		t.Fatalf("a visibility-excluded item got a draft: %v", out)
 	}
 	if st := storedOf(excluded.ID); st == nil || currentSuggestion(st) != nil {
 		t.Fatalf("a visibility-excluded item got a suggestion card: %+v", st)
+	}
+}
+
+// RR2-8: displayInteraction stamps OwnerOnly whenever any option triggers PicksRisky or ix.Delegate != nil.
+func TestRR2RedLineQuestionIsStampedOwnerOnly(t *testing.T) {
+	for _, d := range []*proto.Delegate{nil, {What: "Production release", Recommend: "No", Reason: "A red line: the owner decides."}} {
+		ix := proto.Interaction{ID: "q_redline", MachineID: "m2", SessionID: "remote1", Kind: proto.IxQuestion, ToolName: "AskUserQuestion",
+			Questions: []proto.Question{{Question: "Push the release tag to production now?",
+				Options: []proto.QuestionOption{{Label: "Yes"}, {Label: "No"}}}}, Delegate: d}
+		if !cardpolicy.PicksRisky(ix, map[string]string{ix.Questions[0].Question: "Yes"}, risky) {
+			t.Fatal("control: the manager's red-line check does not see answering Yes as a red line")
+		}
+		if out := (&pending{ix: ix}).displayInteraction(); !out.OwnerOnly {
+			t.Errorf("delegate=%v: red-line question went out without owner_only", d != nil)
+		}
 	}
 }

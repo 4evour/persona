@@ -97,6 +97,7 @@ type VoiceBriefing struct {
 // VoiceBriefingItem is one agent session that finished or got stuck since the previous call.
 type VoiceBriefingItem struct {
 	Machine, Title, Detail string
+	Card                   *VoiceCard
 }
 
 // VoiceInboxItem is one open inbox item or @-mention formatted for the voice fast layer.
@@ -435,8 +436,12 @@ type VoiceHit struct{ Path, Line string }
 
 // VoiceAgent is one agent as list_agents or the fleet snapshot tells it: ID machine/session (what send_to_agent
 // takes), Machine its display name, State its proto.Session state (needs_you, working, unread, idle), Activity what
-// step it is on, Work its progress line, Stuck its blocking reason/card kind, Last its last words.
-type VoiceAgent struct{ ID, Machine, Title, State, Activity, Work, Stuck, Last string }
+// step it is on, Work its progress line, Stuck its non-card blocking reason, StuckCard its waiting card (rendered in
+// templates rather than concatenated in Go), Last its last words.
+type VoiceAgent struct {
+	ID, Machine, Title, State, Activity, Work, Stuck, Last string
+	StuckCard                                              *VoiceCard
+}
 
 func RenderVoiceToolResult(d VoiceToolResult) string { return render("voice/tool_result", d) }
 

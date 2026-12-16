@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/larkmeetingwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 	"github.com/nwverse/persona/server/internal/voicelint"
 )
 
@@ -83,13 +84,19 @@ var toolLabels = map[string]string{
 // meeting.go).
 func toolDecls(names []string, meeting bool, language ...string) []toolDecl {
 	out := make([]toolDecl, 0, len(names))
+	hasCalendar := slices.Contains(names, "calendar_upcoming")
 	for _, n := range slices.Concat(allToolOrder, controlTools, []string{"delegate_task", "remain_silent", lookTool, expressionTool}) {
 		if !slices.Contains(names, n) {
 			continue
 		}
-		t := prompts.Tool(cmp.Or(toolPrompts[n], n), language...)
-		if meeting && n == "delegate_task" {
+		var t prompts.MCPTool
+		switch {
+		case meeting && n == "delegate_task":
 			t = prompts.Tool("meeting_delegate_task", language...)
+		case n == "schedule_list":
+			t = prompts.VoiceScheduleListTool(hasCalendar, language...)
+		default:
+			t = prompts.Tool(cmp.Or(toolPrompts[n], n), language...)
 		}
 		out = append(out, toolDecl{Type: "function", Name: n, Description: t.Description, Parameters: t.InputSchema})
 	}
@@ -294,13 +301,13 @@ func formatFleetAgents(l i18n.Lang, agents []proto.Session, machines map[string]
 			v.Work = clipRunes(oneLine(a.Work.Line), 120)
 		}
 		if ix, hasCard := cardBySession[key]; hasCard {
-			v.Stuck = briefCardSummary(ix)
+			v.StuckCard = briefCardOf(ix)
 		} else if a.TurnErrorCode != "" {
 			v.Stuck = a.TurnErrorCode
 		} else if a.Work != nil && a.Work.Phase == "blocked" && strings.TrimSpace(a.Work.Line) != "" {
 			v.Stuck = clipRunes(oneLine(a.Work.Line), 100)
 		}
-		if v.Work == "" && v.Stuck == "" && strings.TrimSpace(a.LastText) != "" {
+		if v.Work == "" && v.Stuck == "" && v.StuckCard == nil && strings.TrimSpace(a.LastText) != "" {
 			v.Last = clipRunes(oneLine(a.LastText), 160)
 		}
 		out = append(out, v)
@@ -671,9 +678,86 @@ func normalizeMeetingTitle(s string) string {
 	return strings.TrimSpace(b.String())
 }
 
-// recordingMetaMatchesEvent checks whether a recording's meta.json identifies the same calendar meeting as ev
-// (by event_id, calendar_event_id, meeting_no, or normalized title).
-func recordingMetaMatchesEvent(ev larkmeetingwire.CalendarUpcomingEvent, raw json.RawMessage) bool {
+// genericMeetingTitles are short or recurring generic meeting names that repeat across unrelated meetings and must
+// never be matched by title alone without metadata confirming the same series.
+var genericMeetingTitles = map[string]bool{
+	"1 1": true, "1on1": true, "1 on 1": true, "one on one": true,
+	"standup": true, "stand up": true, "daily": true, "daily standup": true, "daily sync": true,
+	"weekly": true, "weekly sync": true, "weekly meeting": true, "sync": true,
+	"check in": true, "checkin": true, "catch up": true, "catchup": true,
+	"meeting": true, "call": true, "chat": true, "review": true, "retro": true, "retrospective": true,
+	"planning": true, "all hands": true, "team sync": true, "team meeting": true, "staff meeting": true,
+	"status": true, "status update": true, "update": true,
+	"周会": true, "例会": true, "早会": true, "晨会": true, "站会": true, "日会": true, // i18n-ignore: generic calendar meeting titles
+	"月会": true, "双周会": true, "复盘": true, "复盘会": true, "评审": true, "评审会": true, // i18n-ignore: generic calendar meeting titles
+	"同步": true, "同步会": true, "对齐": true, "对齐会": true, "讨论": true, "讨论会": true, // i18n-ignore: generic calendar meeting titles
+	"一对一": true, "会议": true, "开会": true, "定例": true, "朝会": true, "ミーティング": true, // i18n-ignore: generic calendar meeting titles
+}
+
+func isGenericMeetingTitle(norm string) bool {
+	return norm == "" || runeLen(norm) <= 3 || genericMeetingTitles[norm]
+}
+
+func normalizeMeetingNo(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// sameCalendarEventSeries reports whether two calendar event IDs refer to the same event or two instances of the
+// same recurring series (matching base before a trailing unix-timestamp suffix like "_1700000000").
+func sameCalendarEventSeries(a, b string) bool {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	splitSeries := func(id string) (string, bool) {
+		idx := strings.LastIndexByte(id, '_')
+		if idx <= 0 || len(id)-idx-1 < 8 {
+			return "", false
+		}
+		for _, r := range id[idx+1:] {
+			if r < '0' || r > '9' {
+				return "", false
+			}
+		}
+		return id[:idx], true
+	}
+	ba, oka := splitSeries(a)
+	bb, okb := splitSeries(b)
+	return oka && okb && ba == bb
+}
+
+// sameRecurringSlot reports whether startedAt falls on the same weekday and within 30 minutes of evStart's time of
+// day (at least 1 day earlier), indicating a prior occurrence of a recurring calendar series.
+func sameRecurringSlot(startedAt, evStart time.Time) bool {
+	s, e := startedAt.UTC(), evStart.UTC()
+	if !s.Before(e.Add(-12 * time.Hour)) {
+		return false
+	}
+	if s.Weekday() != e.Weekday() {
+		return false
+	}
+	sMin := s.Hour()*60 + s.Minute()
+	eMin := e.Hour()*60 + e.Minute()
+	diff := sMin - eMin
+	if diff < 0 {
+		diff = -diff
+	}
+	return diff <= 30
+}
+
+// recordingMetaMatchesEvent checks a recording's real metadata (meeting.json capture.meeting_no, meeting/items
+// events/<id> links, calendar.title and started_at, plus legacy event_id/meeting_no) BEFORE any title fallback.
+// Conflicting metadata always rejects the recording; generic short titles never match on title alone.
+func recordingMetaMatchesEvent(ev larkmeetingwire.CalendarUpcomingEvent, hitName string, raw json.RawMessage) bool {
 	if len(raw) == 0 {
 		return false
 	}
@@ -681,55 +765,108 @@ func recordingMetaMatchesEvent(ev larkmeetingwire.CalendarUpcomingEvent, raw jso
 		EventID         larkmeetingwire.LarkCalendarEventID `json:"event_id"`
 		CalendarEventID larkmeetingwire.LarkCalendarEventID `json:"calendar_event_id"`
 		MeetingNo       string                              `json:"meeting_no"`
-		Name            string                              `json:"name"`
-		Title           string                              `json:"title"`
+		Capture         *struct {
+			MeetingNo string `json:"meeting_no"`
+		} `json:"capture"`
+		Meeting         *recordingwire.MeetingRef        `json:"meeting"`
+		ImportedMeeting *recordingwire.MeetingRef        `json:"imported_meeting"`
+		Items           []string                         `json:"items"`
+		Calendar        *recordingwire.RecordingCalendar `json:"calendar"`
+		StartedAt       time.Time                        `json:"started_at"`
+		Name            string                           `json:"name"`
+		Title           string                           `json:"title"`
 	}
 	if json.Unmarshal(raw, &meta) != nil {
 		return false
 	}
-	if evID := strings.TrimSpace(string(ev.EventID)); evID != "" &&
-		(strings.TrimSpace(string(meta.EventID)) == evID || strings.TrimSpace(string(meta.CalendarEventID)) == evID) {
-		return true
-	}
-	if evNo := strings.TrimSpace(ev.MeetingNo); evNo != "" && strings.TrimSpace(meta.MeetingNo) == evNo {
-		return true
-	}
-	wantTitle := normalizeMeetingTitle(ev.Title)
-	if wantTitle == "" {
+	if !meta.StartedAt.IsZero() && !ev.Start.IsZero() && !meta.StartedAt.Before(ev.Start) {
 		return false
 	}
-	return normalizeMeetingTitle(meta.Name) == wantTitle || normalizeMeetingTitle(meta.Title) == wantTitle
+
+	hasLink := false
+	evNo := normalizeMeetingNo(ev.MeetingNo)
+	recNo := ""
+	if meta.Capture != nil {
+		recNo = normalizeMeetingNo(meta.Capture.MeetingNo)
+	}
+	if recNo == "" {
+		recNo = normalizeMeetingNo(meta.MeetingNo)
+	}
+	if recNo != "" {
+		hasLink = true
+		if evNo != "" {
+			return recNo == evNo
+		}
+	}
+
+	var eventIDs []string
+	addEventID := func(id string) {
+		if s := strings.TrimSpace(id); s != "" {
+			eventIDs = append(eventIDs, s)
+		}
+	}
+	addEventID(string(meta.EventID))
+	addEventID(string(meta.CalendarEventID))
+	if meta.Meeting != nil && meta.Meeting.Kind == recordingwire.MeetingRefEvents {
+		addEventID(string(meta.Meeting.ID))
+	}
+	if meta.ImportedMeeting != nil && meta.ImportedMeeting.Kind == recordingwire.MeetingRefEvents {
+		addEventID(string(meta.ImportedMeeting.ID))
+	}
+	for _, it := range meta.Items {
+		if id, ok := strings.CutPrefix(strings.TrimSpace(it), "events/"); ok {
+			addEventID(id)
+		}
+	}
+	if len(eventIDs) > 0 {
+		hasLink = true
+		evID := strings.TrimSpace(string(ev.EventID))
+		if evID == "" {
+			return false
+		}
+		for _, id := range eventIDs {
+			if sameCalendarEventSeries(id, evID) {
+				return true
+			}
+		}
+		return false
+	}
+
+	wantTitle := normalizeMeetingTitle(ev.Title)
+	if meta.Calendar != nil && strings.TrimSpace(meta.Calendar.Title) != "" {
+		hasLink = true
+		if wantTitle == "" || normalizeMeetingTitle(meta.Calendar.Title) != wantTitle {
+			return false
+		}
+		if isGenericMeetingTitle(wantTitle) {
+			return !meta.StartedAt.IsZero() && !ev.Start.IsZero() && sameRecurringSlot(meta.StartedAt, ev.Start)
+		}
+		return true
+	}
+	if meta.Meeting != nil && strings.TrimSpace(meta.Meeting.Name) != "" {
+		hasLink = true
+		if wantTitle == "" || normalizeMeetingTitle(meta.Meeting.Name) != wantTitle {
+			return false
+		}
+		if isGenericMeetingTitle(wantTitle) {
+			return !meta.StartedAt.IsZero() && !ev.Start.IsZero() && sameRecurringSlot(meta.StartedAt, ev.Start)
+		}
+		return true
+	}
+
+	if hasLink || isGenericMeetingTitle(wantTitle) {
+		return false
+	}
+	return normalizeMeetingTitle(meta.Name) == wantTitle ||
+		normalizeMeetingTitle(meta.Title) == wantTitle ||
+		normalizeMeetingTitle(hitName) == wantTitle
 }
 
-// lookupMatchingRecordingNote finds a short summary from a past recording only when the recording can be confirmed
-// to belong to the same meeting as ev (matching event_id, meeting_no, or exact normalized title).
+// lookupMatchingRecordingNote finds a short summary from a past recording only after reading its metadata and
+// confirming it belongs to the same meeting series as ev (never matching a generic title or overriding conflicting metadata).
 func lookupMatchingRecordingNote(ctx context.Context, hub *hubClient, ev larkmeetingwire.CalendarUpcomingEvent) string {
 	hits, err := hub.searchKnowledge(ctx, strings.TrimSpace(ev.Title), "recordings")
 	if err != nil || len(hits) == 0 {
-		return ""
-	}
-	wantTitle := normalizeMeetingTitle(ev.Title)
-	// First check exact normalized title match on search hits (zero extra HTTP calls).
-	for _, hit := range hits {
-		if wantTitle != "" && normalizeMeetingTitle(hit.Entry.Name) == wantTitle {
-			if s := strings.TrimSpace(hit.Entry.OneLine); s != "" {
-				return clipRunes(oneLine(s), 160)
-			}
-			if hit.Entry.ID != "" {
-				if d, gerr := hub.kbGet(ctx, "recordings", hit.Entry.ID); gerr == nil {
-					if s := recordingBriefText(d); s != "" {
-						return clipRunes(oneLine(s), 160)
-					}
-				}
-			}
-			if s := strings.TrimSpace(searchHit(hit).Line); s != "" {
-				return clipRunes(oneLine(s), 160)
-			}
-			return ""
-		}
-	}
-	// Otherwise, inspect metadata on at most the top 2 hits only when ev carries an event_id or meeting_no.
-	if ev.EventID == "" && ev.MeetingNo == "" {
 		return ""
 	}
 	for i := 0; i < len(hits) && i < 2; i++ {
@@ -738,13 +875,16 @@ func lookupMatchingRecordingNote(ctx context.Context, hub *hubClient, ev larkmee
 			continue
 		}
 		d, gerr := hub.kbGet(ctx, "recordings", hit.Entry.ID)
-		if gerr != nil || !recordingMetaMatchesEvent(ev, d.Meta) {
+		if gerr != nil || !recordingMetaMatchesEvent(ev, hit.Entry.Name, d.Meta) {
 			continue
 		}
 		if s := strings.TrimSpace(hit.Entry.OneLine); s != "" {
 			return clipRunes(oneLine(s), 160)
 		}
 		if s := recordingBriefText(d); s != "" {
+			return clipRunes(oneLine(s), 160)
+		}
+		if s := strings.TrimSpace(searchHit(hit).Line); s != "" {
 			return clipRunes(oneLine(s), 160)
 		}
 		return ""

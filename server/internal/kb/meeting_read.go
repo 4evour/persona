@@ -92,6 +92,11 @@ func metaWithMeeting(raw []byte, m *Meeting) []byte {
 	if len(m.Handoffs) > 0 {
 		set("handoffs", m.Handoffs)
 	}
+	if m.Capture != nil && m.Capture.MeetingNo != "" {
+		set("capture", struct {
+			MeetingNo string `json:"meeting_no"`
+		}{MeetingNo: m.Capture.MeetingNo})
+	}
 	out, err := json.Marshal(meta)
 	if err != nil {
 		return raw

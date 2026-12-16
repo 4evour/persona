@@ -156,6 +156,12 @@ func TestCalendarUpcomingInPersonAttendeesAndLastRecording(t *testing.T) {
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"results": []any{}})
+		case "/api/v1/kb/recordings/rec_cap":
+			_ = json.NewEncoder(w).Encode(map[string]any{"detail": map[string]any{
+				"kind": "recordings", "id": "rec_cap",
+				"meta":    map[string]any{"name": "Capacity Planning", "items": []string{"events/ev1"}, "started_at": start.AddDate(0, 0, -7)},
+				"summary": "Agreed to add two shards before Friday",
+			}})
 		case "/api/v1/assistant":
 			_ = json.NewEncoder(w).Encode(map[string]any{"timezone": "Asia/Singapore"})
 		default:
@@ -323,7 +329,7 @@ func TestBriefingMemoryPerOwnerPersistenceAndPrivacy(t *testing.T) {
 	if got.Finished[0].Machine != "Linux Box" || got.Finished[0].Title != "Build fix" {
 		t.Fatalf("finished = %+v", got.Finished[0])
 	}
-	if got.Stuck[0].Machine != "Mac Studio" || got.Stuck[0].Title != "DB migration" || !strings.Contains(got.Stuck[0].Detail, "Backfill existing rows?") {
+	if got.Stuck[0].Machine != "Mac Studio" || got.Stuck[0].Title != "DB migration" || got.Stuck[0].Card == nil || got.Stuck[0].Card.Kind != proto.IxQuestion || !strings.Contains(got.Stuck[0].Card.Text, "Backfill existing rows?") {
 		t.Fatalf("stuck = %+v", got.Stuck[0])
 	}
 }
@@ -541,8 +547,8 @@ func TestPrivateCardsNeverSpokenOrMatchedByKeyword(t *testing.T) {
 	if c := cardOf(card); c.Kind != "private" || c.Text != "" {
 		t.Fatalf("cardOf(private) = %+v, want Kind=private Text=\"\"", c)
 	}
-	if s := briefCardSummary(card); strings.Contains(s, secret) || !strings.Contains(s, "private") {
-		t.Fatalf("briefCardSummary(private) = %q", s)
+	if c := briefCardOf(card); c == nil || c.Kind != "private" || c.Text != "" {
+		t.Fatalf("briefCardOf(private) = %+v", c)
 	}
 	// Keyword filter on todo_list must not match the hidden private question text.
 	matched := formatPendingCards([]proto.Interaction{card}, map[string]string{"m2": "Linux Dev"}, []proto.Session{{MachineID: "m2", SessionID: "s1", Title: "Check-in"}}, "MEDICAL", 10)
@@ -559,7 +565,7 @@ func TestPrivateCardsNeverSpokenOrMatchedByKeyword(t *testing.T) {
 		Lang: "zh-Hans", Tools: "bound",
 		Target: &prompts.VoiceTarget{Kind: "main", State: proto.StateNeedsYou, Cards: []prompts.VoiceCard{cardOf(card)}},
 	})
-	if strings.Contains(rendered, secret) || !strings.Contains(rendered, "私密卡片") {
+	if strings.Contains(rendered, secret) || !strings.Contains(rendered, "private card on the phone") {
 		t.Fatalf("opening snapshot leaked or omitted private placeholder:\n%s", rendered)
 	}
 }
@@ -706,18 +712,12 @@ func TestProtocol1OrdinaryCallDoesNotDeclareNewWorkTools(t *testing.T) {
 	}
 }
 
-func TestRemoteAskPromptLocalizedInTemplates(t *testing.T) {
+func TestRemoteAskPromptRenderedInTemplates(t *testing.T) {
 	remote := &prompts.VoiceRemoteTarget{Agent: "Claude Code", Machine: "Linux Dev", Task: "Cache refactor"}
-	zh := prompts.RenderVoiceAsk(prompts.VoiceAsk{Lang: "zh-Hans", Remote: remote, Question: "用 Redis 吗？", N: 1, Total: 1})
-	if strings.Contains(zh, " on ") || !strings.Contains(zh, "Linux Dev 上的 Claude Code（Cache refactor）") {
-		t.Fatalf("zh VoiceAsk should format remote agent in Chinese, got:\n%s", zh)
-	}
-	ja := prompts.RenderVoiceAsk(prompts.VoiceAsk{Lang: "ja", Remote: remote, Question: "Redis にしますか？", N: 1, Total: 1})
-	if strings.Contains(ja, " on ") || !strings.Contains(ja, "Linux Dev の Claude Code（Cache refactor）") {
-		t.Fatalf("ja VoiceAsk should format remote agent in Japanese, got:\n%s", ja)
-	}
-	en := prompts.RenderVoiceAsk(prompts.VoiceAsk{Lang: "en", Remote: remote, Question: "Use Redis?", N: 1, Total: 1})
-	if !strings.Contains(en, "Claude Code on Linux Dev (Cache refactor)") {
-		t.Fatalf("en VoiceAsk should format remote agent in English, got:\n%s", en)
+	for _, lang := range []string{"zh-Hans", "ja", "en"} {
+		out := prompts.RenderVoiceAsk(prompts.VoiceAsk{Lang: lang, Remote: remote, Question: "Use Redis?", N: 1, Total: 1})
+		if !strings.Contains(out, "Claude Code on Linux Dev (Cache refactor)") {
+			t.Fatalf("%s VoiceAsk missing template-rendered remote target:\n%s", lang, out)
+		}
 	}
 }

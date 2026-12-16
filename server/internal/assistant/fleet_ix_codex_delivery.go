@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/codexq"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -39,7 +40,7 @@ func (p *pending) interruptAuthorized() bool {
 func (p *pending) displayInteraction() proto.Interaction {
 	canSkip := p.codex && p.nativeCanSkip || !p.codex && p.ix.CanCancel
 	ix := codexq.DisplayInteraction(p.ix, p.answerDelivery, p.nativeTerminalOnly, p.nativeSourceUnknown, p.answerWaitReason, p.answerInterruptRequested, canSkip)
-	ix.OwnerOnly = ownerOnlyCardOf(ix).ownerOnly() || ix.OwnerOnlyForVoice()
+	ix.OwnerOnly = ownerOnlyCardOf(ix).ownerOnly() || ix.OwnerOnlyForVoice() || ix.Delegate != nil || cardpolicy.HasRiskyOption(ix, risky)
 	return ix
 }
 

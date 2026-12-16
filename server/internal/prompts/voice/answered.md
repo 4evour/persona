@@ -28,7 +28,7 @@ The user's answer was not heard again, so the question is no longer asked by voi
 {{- else if eq .Lang "ja" -}}
 {{- $to := "Persona のメイン会話" -}}{{- $at := "Persona メイン会話" -}}
 {{- with .To}}{{$to = print . " "}}{{$at = print . " "}}{{end -}}
-{{- with .Remote}}{{$r := or .Agent "エージェント"}}{{with .Machine}}{{$r = print . " の " $r}}{{end}}{{with .Task}}{{$r = print $r "（" . "）"}}{{end}}{{$to = print $r " "}}{{$at = print $r " "}}{{end -}}
+{{- with .Remote}}{{$r := or .Agent "Agent"}}{{with .Machine}}{{$r = print $r " on " .}}{{end}}{{with .Task}}{{$r = print $r " (" . ")"}}{{end}}{{$to = print $r " "}}{{$at = print $r " "}}{{end -}}
 {{- $where := print "スマホの " $at "で" -}}{{if .Here}}{{$where = "画面で"}}{{end -}}
 {{- if eq .By "voice" -}}
 ユーザーの答えを{{$to}}に伝えました。続きの作業をするので、まだ終わっていません。{{if .Unfollowed}}この通話ではこの先の作業を追っていないので、終わっても知らせは来ません。終わったら伝えるとは言わないでください。進み具合はユーザーが聞けばわかります。{{end}}伝えたことを一文で短くユーザーに言ってください。同じ質問はもうしないでください。
@@ -47,7 +47,7 @@ The user's answer was not heard again, so the question is no longer asked by voi
 {{- else -}}
 {{- $to := "Persona 主对话" -}}{{- $sp := "" -}}
 {{- with .To}}{{$to = .}}{{$sp = " "}}{{end -}}
-{{- with .Remote}}{{$r := or .Agent "Agent"}}{{with .Machine}}{{$r = print . " 上的 " $r}}{{end}}{{with .Task}}{{$r = print $r "（" . "）"}}{{end}}{{$to = $r}}{{$sp = " "}}{{end -}}
+{{- with .Remote}}{{$r := or .Agent "Agent"}}{{with .Machine}}{{$r = print $r " on " .}}{{end}}{{with .Task}}{{$r = print $r " (" . ")"}}{{end}}{{$to = $r}}{{$sp = " "}}{{end -}}
 {{- $where := print "手机上的 " $to $sp "里" -}}{{if .Here}}{{$where = "屏幕上"}}{{end -}}
 {{- if eq .By "voice" -}}
 用户的回答已经交给 {{$to}}{{$sp}}了：它会接着做，还没做完。{{if .Unfollowed}}这次通话没有跟着它接下来做的事，做完了不会告诉你，所以不要说「做完了告诉你」；用户想知道进度可以问。{{end}}用一句话简短告诉用户「好，告诉它了」，不要再问这个问题。

@@ -1243,22 +1243,31 @@ func (s *Service) UpcomingAll(ctx context.Context) (larkmeetingwire.CalendarUpco
 		if !m.End.After(now) || !m.Start.Before(horizon) {
 			continue
 		}
-		no, hasNo := larkmeetingwire.MeetingNoFromURL(m.MeetingURL)
-		ev := larkmeetingwire.CalendarUpcomingEvent{
-			EventID:     m.Event,
-			Title:       m.Title,
-			Start:       m.Start,
-			End:         m.End,
-			HasVideo:    m.FeishuVideo || hasNo,
-			MeetingNo:   no,
-			Location:    m.Location,
-			IsOrganizer: m.OwnOrganized,
-			Attendees:   slices.Clone(m.Attendees),
-			InProgress:  !m.Start.After(now),
-			Private:     m.Private,
-		}
-		if !m.OwnOrganized {
-			ev.OrganizerName = m.OrganizerName
+		var ev larkmeetingwire.CalendarUpcomingEvent
+		if m.Private {
+			ev = larkmeetingwire.CalendarUpcomingEvent{
+				Start:      m.Start,
+				End:        m.End,
+				InProgress: !m.Start.After(now),
+				Private:    true,
+			}
+		} else {
+			no, hasNo := larkmeetingwire.MeetingNoFromURL(m.MeetingURL)
+			ev = larkmeetingwire.CalendarUpcomingEvent{
+				EventID:     m.Event,
+				Title:       m.Title,
+				Start:       m.Start,
+				End:         m.End,
+				HasVideo:    m.FeishuVideo || hasNo,
+				MeetingNo:   no,
+				Location:    m.Location,
+				IsOrganizer: m.OwnOrganized,
+				Attendees:   slices.Clone(m.Attendees),
+				InProgress:  !m.Start.After(now),
+			}
+			if !m.OwnOrganized {
+				ev.OrganizerName = m.OrganizerName
+			}
 		}
 		out.Events = append(out.Events, ev)
 	}

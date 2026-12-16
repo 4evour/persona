@@ -92,7 +92,7 @@ var identityAdded = []string{
 	"AssistantClaudeMD.AutoMemoryOff",
 	"VoiceMeeting.WakeNames", "VoiceMeeting.Artifacts",
 	"VoiceTarget.Inbox", "VoiceTarget.Briefing",
-	"VoiceAgent.Machine", "VoiceAgent.Activity", "VoiceAgent.Work", "VoiceAgent.Stuck",
+	"VoiceAgent.Machine", "VoiceAgent.Activity", "VoiceAgent.Work", "VoiceAgent.Stuck", "VoiceAgent.StuckCard",
 }
 
 // identityWords are the strings fillIdentity picks from: the values the prompts branch on, and text that tests escaping.

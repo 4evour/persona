@@ -86,7 +86,8 @@ type Config struct {
 	AvatarRoomAPISecret string `json:"-"`
 
 	// DataDir is the extension's own data directory (PERSONA_EXTENSION_DATA, which the host makes for it), where it
-	// keeps what the avatar service last declared across restarts (avatar_controls_kept.go); "" keeps nothing.
+	// keeps what the avatar service last declared across restarts (avatar_controls_kept.go) and the owner's hang-up
+	// briefing snapshot (call_briefing.json, briefing.go); "" keeps nothing.
 	DataDir string `json:"-"`
 	// Setup is what is missing before a conversation can start when no upstream is usable (SetupURLAndKey, SetupKey,
 	// SetupURL, SetupPipelineSTT, SetupPipelineTTS, SetupPipelineSTTAndTTS); "" when one is. The plugin runs either way.

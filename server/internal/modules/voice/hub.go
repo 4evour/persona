@@ -268,11 +268,19 @@ type kbEntry struct {
 
 // kbGet reads one knowledge base entry (GET /api/v1/kb/{kind}/{id}, #33179).
 func (h *hubClient) kbGet(ctx context.Context, kind, id string) (kbEntry, error) {
-	var out struct {
-		Detail kbEntry `json:"detail"`
+	var raw json.RawMessage
+	if err := h.call(ctx, "GET", "/api/v1/kb/"+url.PathEscape(kind)+"/"+url.PathEscape(id), nil, &raw); err != nil {
+		return kbEntry{}, err
 	}
-	err := h.call(ctx, "GET", "/api/v1/kb/"+url.PathEscape(kind)+"/"+url.PathEscape(id), nil, &out)
-	return out.Detail, err
+	var wrapped struct {
+		Detail *kbEntry `json:"detail"`
+	}
+	if json.Unmarshal(raw, &wrapped) == nil && wrapped.Detail != nil {
+		return *wrapped.Detail, nil
+	}
+	var flat kbEntry
+	_ = json.Unmarshal(raw, &flat)
+	return flat, nil
 }
 
 // kbTopics are the knowledge base's topics as GET /api/v1/kb/topics lists them: their names.

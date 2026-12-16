@@ -387,7 +387,8 @@ func (c *conversation) refreshSnapshot(ctx context.Context, t *boundTarget) *pro
 }
 
 // recordHangup persists the per-owner hang-up timestamp and non-sensitive fleet state enums for the next call's
-// post-call briefing (briefing.go). Skipped for meeting calls, dictation, non-full callers, and calls that never started.
+// post-call briefing (briefing.go). Runs only for full main-conversation calls that started (never meeting, dictation,
+// agent-bound, or non-full calls) so hanging up an agent call does not advance the main call's briefing watermark.
 func (c *conversation) recordHangup() {
 	if c.pl == nil || c.pl.briefing == nil || c.meeting != nil || c.dictation {
 		return
@@ -397,11 +398,12 @@ func (c *conversation) recordHangup() {
 	}
 	c.mu.Lock()
 	started := c.started
+	target := c.target
 	agents := slices.Clone(c.lastFleetAgents)
 	cards := slices.Clone(c.lastFleetCards)
 	cardsKnown := c.lastFleetCardsKnown
 	c.mu.Unlock()
-	if !started {
+	if !started || target == nil || target.Kind != "main" {
 		return
 	}
 	// Best-effort quick refresh so agents started or settled during the call are reflected accurately at hang-up.
@@ -558,7 +560,14 @@ func agentsOverview(l i18n.Lang, sessions []proto.Session, machines map[string]s
 		a.Last = "" // keep snapshot compact; full list_agents includes Last
 		a.Work = clipRunes(a.Work, 80)
 		a.Stuck = clipRunes(a.Stuck, 80)
-		cost := runeLen(a.Machine) + runeLen(a.Title) + runeLen(a.State) + runeLen(a.Activity) + runeLen(a.Work) + runeLen(a.Stuck) + 16
+		stuckCost := runeLen(a.Stuck)
+		if a.StuckCard != nil {
+			c := *a.StuckCard
+			c.Text = clipRunes(c.Text, 80)
+			a.StuckCard = &c
+			stuckCost += runeLen(c.Text) + 20
+		}
+		cost := runeLen(a.Machine) + runeLen(a.Title) + runeLen(a.State) + runeLen(a.Activity) + runeLen(a.Work) + stuckCost + 16
 		if len(out) > 0 && used+cost > budgetRunes {
 			break
 		}

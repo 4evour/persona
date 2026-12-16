@@ -127,14 +127,76 @@ func (k *asker) inScope(key linkKey) bool {
 }
 
 // isRemoteVoiceCard reports whether ix is a voice-answerable question card from an agent on another computer
-// eligible to be asked during a main-conversation call (#33376). Non-question cards and screen-confirm cards
-// (permissions, plans, deletes, outbound sends, deploys) are always excluded.
+// eligible to be asked during a main-conversation call (#33376). Non-question cards, cards the assistant left to the
+// owner (Delegate != nil), red-line questions, and screen-confirm cards (permissions, plans, deletes, outbound sends,
+// deploys) are always excluded so voice stays fail-closed even against an older manager.
 func (k *asker) isRemoteVoiceCard(ix proto.Interaction) bool {
-	if !k.fleet || !k.on || !k.armed {
+	if !k.fleet || !k.on || !k.armed || ix.Delegate != nil || remoteRedLineQuestion(ix) {
 		return false
 	}
 	key := keyOf(ix)
 	return key != (linkKey{}) && key != k.target && voiceAnswerable(ix)
+}
+
+// remoteRedLineWords mirrors the manager's deterministic red-line keywords so a newer voice package fails closed on
+// cross-computer questions (deploy, push, release, delete, outward send, production, spending) even against an older
+// manager that does not stamp OwnerOnly.
+var remoteRedLineWords = []string{
+	"push", "deploy", "release", "merge", "send", "delete", "production", "purchase", "rollback", "publish",
+	"testflight", "comment", "rm -rf", "destroy", "wipe", "purge", "force-push", "force push",
+	"部署", "发布", "上线", "合并", "合入", "发消息", "回复", "评论", "推送", "推到", "发版", "提审",
+	"发送", "删除", "购买", "付费", "续费", "充值", "生产", "外发", "回滚", "强推", "删库", "删表",
+	"清空", "销毁", "花钱", "转账", "付款", "支付", // i18n-ignore: matches agent question text
+}
+
+func remoteRedLineText(texts ...string) bool {
+	for _, s := range texts {
+		lower := strings.ToLower(s)
+		for _, w := range remoteRedLineWords {
+			if strings.Contains(lower, w) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isRemoteHoldOffLabel(label string) bool {
+	switch strings.ToLower(strings.TrimSpace(label)) {
+	case "no", "cancel", "skip", "defer", "wait", "not now", "hold", "hold off", "hold on",
+		"取消", "算了", "等等", "跳过", "暂缓", "否": // i18n-ignore: matches agent option label
+		return true
+	}
+	return false
+}
+
+func remoteRedLineQuestion(ix proto.Interaction) bool {
+	if ix.Kind != proto.IxQuestion {
+		return false
+	}
+	if remoteRedLineText(ix.Summary, ix.Reason) {
+		return true
+	}
+	for _, q := range ix.Questions {
+		if len(q.Options) == 0 {
+			if remoteRedLineText(q.Question, q.Header) {
+				return true
+			}
+			continue
+		}
+		for _, opt := range q.Options {
+			if opt.Action != "" {
+				return true
+			}
+			if isRemoteHoldOffLabel(opt.Label) && !remoteRedLineText(opt.Description) {
+				continue
+			}
+			if remoteRedLineText(opt.Label, opt.Description, q.Question, q.Header) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // event marks a look due when what the hub link said may concern the call's cards.
@@ -402,7 +464,8 @@ func (k *asker) answer(card, text, delegation string, gen int) {
 		reply(k.answered(saidLate), false, "") // it was answered elsewhere meanwhile
 		return
 	}
-	if cur.ix.Kind != proto.IxQuestion || !voiceAnswerable(cur.ix) {
+	remoteBlocked := !k.inScope(keyOf(cur.ix)) && (cur.ix.Delegate != nil || remoteRedLineQuestion(cur.ix))
+	if cur.ix.Kind != proto.IxQuestion || !voiceAnswerable(cur.ix) || remoteBlocked {
 		k.end(askReleased, "", false)
 		ref := prompts.VoiceRefused{
 			Lang:   string(c.language()),
@@ -410,7 +473,7 @@ func (k *asker) answer(card, text, delegation string, gen int) {
 			To:     k.to(),
 			Remote: k.remotePromptTarget(cur.ix),
 		}
-		if requiresScreenConfirm(cur.ix) || cur.ix.OwnerOnlyForVoice() {
+		if requiresScreenConfirm(cur.ix) || cur.ix.OwnerOnlyForVoice() || remoteBlocked {
 			ref.Code = "failed"
 			ref.Reason = i18n.T(c.language(), "voice-session.outbound_approval_on_screen")
 		} else {

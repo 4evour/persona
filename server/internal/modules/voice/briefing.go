@@ -244,20 +244,19 @@ func (m *briefingMemory) computeBriefing(owner string, agents []proto.Session, m
 				(!alreadyStuck && (a.State == proto.StateNeedsYou || isBlocked || isErrored) && (hadPrev || changedAfter)) ||
 				(alreadyStuck && isErrored && a.StateSince.After(rec.HangupAt))
 			if newlyStuck && len(stuck) < briefingItemsMax {
-				detail := ""
-				switch {
-				case hasNewCard:
-					detail = briefCardSummary(ix)
-				case isErrored:
-					detail = a.TurnErrorCode
-				case a.Work != nil && strings.TrimSpace(a.Work.Line) != "":
-					detail = clipRunes(oneLine(a.Work.Line), 90)
-				}
-				stuck = append(stuck, prompts.VoiceBriefingItem{
+				item := prompts.VoiceBriefingItem{
 					Machine: machineName,
 					Title:   title,
-					Detail:  detail,
-				})
+				}
+				switch {
+				case hasNewCard:
+					item.Card = briefCardOf(ix)
+				case isErrored:
+					item.Detail = a.TurnErrorCode
+				case a.Work != nil && strings.TrimSpace(a.Work.Line) != "":
+					item.Detail = clipRunes(oneLine(a.Work.Line), 90)
+				}
+				stuck = append(stuck, item)
 			}
 			continue
 		}
@@ -296,24 +295,12 @@ func machineDisplayName(machines map[string]string, id string) string {
 	return clipRunes(oneLine(id), 40)
 }
 
-// briefCardSummary describes a waiting card safely without ever leaking private card text, permission commands, or paths.
-func briefCardSummary(ix proto.Interaction) string {
-	if ix.Private {
-		return "private card on phone"
+// briefCardOf converts a waiting interaction into a structured VoiceCard for template rendering without ever leaking
+// private card text, permission commands, or paths.
+func briefCardOf(ix proto.Interaction) *prompts.VoiceCard {
+	c := cardOf(ix)
+	if c.Text != "" {
+		c.Text = clipRunes(c.Text, 80)
 	}
-	switch ix.Kind {
-	case proto.IxQuestion:
-		if len(ix.Questions) > 0 {
-			return "question: " + clipRunes(oneLine(questionVoiceText(ix, ix.Questions[0])), 80)
-		}
-		return "question"
-	case proto.IxPlan:
-		return "plan approval on phone"
-	case proto.IxPermission:
-		return "permission (" + permissionKind(ix.ToolName) + ") on phone"
-	case proto.IxScreen:
-		return "terminal dialog on phone"
-	default:
-		return "waiting on phone"
-	}
+	return &c
 }
