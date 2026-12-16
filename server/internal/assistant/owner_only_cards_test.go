@@ -80,40 +80,24 @@ func ownerOnlyTestCards() []struct {
 			ix.ToolInput = json.RawMessage(`{"file_path":"notes.md","content":"delete this line"}`)
 		}), none},
 		{"extension.ui card on a computer", with(perm(extmgr.UIConfirmTool, "Refresh"), func(ix *proto.Interaction) {}), none},
-		{"question its asker can undo", with(question(proto.DecisionDirection, "Rename the branch?"), func(ix *proto.Interaction) {
-			ix.Reversible = &reversible
-		}), none},
+		{"question its asker can undo", with(question(proto.DecisionDirection, "Rename the branch?"), func(ix *proto.Interaction) { ix.Reversible = &reversible }), none},
 		{"terminal dialog", terminal("Do you want to proceed?", "Yes", "No"), none},
 		{"secret hand-off (its own check)", with(perm(proto.SecretHandoffTool, "Hand over a key"), func(ix *proto.Interaction) { ix.Secret = true }), none},
 		{"outward settings card (its own check)", with(perm("persona_settings", "Change"), func(ix *proto.Interaction) {
-			ix.ID = outboundSettingsCardPrefix + "1"
-			ix.DecisionClass = proto.DecisionMoney
+			ix.ID, ix.DecisionClass = outboundSettingsCardPrefix+"1", proto.DecisionMoney
 		}), none},
-
-		{"form", with(perm("persona_settings", "Connect mail"), func(ix *proto.Interaction) {
-			ix.Fields = []proto.Field{{Key: "user", Label: "User"}}
-		}), ownerOnlyFormOrSecret()},
+		{"form", with(perm("persona_settings", "Connect mail"), func(ix *proto.Interaction) { ix.Fields = []proto.Field{{Key: "user", Label: "User"}} }), ownerOnlyFormOrSecret()},
 		{"secret", with(perm("secret_run", "Enter the password"), func(ix *proto.Interaction) { ix.Secret = true }), ownerOnlyFormOrSecret()},
 		{"elicitation", proto.Interaction{ID: "ix_e", Kind: proto.IxElicitation, MachineID: "mac"}, ownerOnlyFormOrSecret()},
-		{"elicitation on a permission", with(perm("mcp", "Sign in"), func(ix *proto.Interaction) {
-			ix.Elicitation = &proto.Elicitation{Message: "Sign in"}
-		}), ownerOnlyFormOrSecret()},
-		{"owner action proposal", with(perm("mail_send", "Send the reply"), func(ix *proto.Interaction) {
-			ix.OwnerProposal, ix.ApprovalBatchID = true, "batch1"
-		}), ownerOnlyOwnerAction()},
+		{"elicitation on a permission", with(perm("mcp", "Sign in"), func(ix *proto.Interaction) { ix.Elicitation = &proto.Elicitation{Message: "Sign in"} }), ownerOnlyFormOrSecret()},
+		{"owner action proposal", with(perm("mail_send", "Send the reply"), func(ix *proto.Interaction) { ix.OwnerProposal, ix.ApprovalBatchID = true, "batch1" }), ownerOnlyOwnerAction()},
 		{"owner action batch item", with(perm("Bash", "Run"), func(ix *proto.Interaction) { ix.ApprovalBatchID = "batch1" }), ownerOnlyOwnerAction()},
-		{"extension page confirmation", proto.Interaction{ID: "ix_page", Kind: proto.IxPermission, ToolName: extmgr.UIConfirmTool,
-			SessionID: "page1", Summary: "Archive all?", DecisionClass: proto.DecisionInPerson}, ownerOnlyExtensionPage()},
-		{"extension page confirmation without a class", proto.Interaction{ID: "ix_page", Kind: proto.IxPermission,
-			ToolName: extmgr.UIConfirmTool, SessionID: "page1", Summary: "Archive all?"}, ownerOnlyExtensionPage()},
+		{"extension page confirmation", proto.Interaction{ID: "ix_page", Kind: proto.IxPermission, ToolName: extmgr.UIConfirmTool, SessionID: "page1", Summary: "Archive all?", DecisionClass: proto.DecisionInPerson}, ownerOnlyExtensionPage()},
+		{"extension page confirmation without a class", proto.Interaction{ID: "ix_page", Kind: proto.IxPermission, ToolName: extmgr.UIConfirmTool, SessionID: "page1", Summary: "Archive all?"}, ownerOnlyExtensionPage()},
 		{"money question", question(proto.DecisionMoney, "Renew the plan?"), ownerOnlyDecisionClass()},
-		{"irreversible permission", with(perm("archive_agent", "Archive"), func(ix *proto.Interaction) {
-			ix.DecisionClass = proto.DecisionIrreversible
-		}), ownerOnlyDecisionClass()},
+		{"irreversible permission", with(perm("archive_agent", "Archive"), func(ix *proto.Interaction) { ix.DecisionClass = proto.DecisionIrreversible }), ownerOnlyDecisionClass()},
 		{"in-person question", question(proto.DecisionInPerson, "Sign the form?"), ownerOnlyDecisionClass()},
-		{"question its asker cannot undo", with(question(proto.DecisionDirection, "Drop the old table?"), func(ix *proto.Interaction) {
-			ix.Reversible = &irreversible
-		}), ownerOnlyDecisionClass()},
+		{"question its asker cannot undo", with(question(proto.DecisionDirection, "Drop the old table?"), func(ix *proto.Interaction) { ix.Reversible = &irreversible }), ownerOnlyDecisionClass()},
 		{"permission that sends", perm("gmail_send", "Send the reply"), ownerOnlyApproval()},
 		{"terminal dialog that sends", terminal("Do you want to send this message?", "Yes", "No"), ownerOnlyApproval()},
 		{"terminal folder trust", terminal("Do you trust the files in this folder?", "Yes, I trust this folder", "No, exit"), ownerOnlyApproval()},
@@ -143,22 +127,15 @@ func ownerOnlyTestAnswers() []struct {
 		r        proto.Resolution
 		declines bool
 	}{
-		{"dismiss", proto.Resolution{Dismiss: true}, true},
-		{"cancel", proto.Resolution{Cancel: true}, true},
-		{"deny", proto.Resolution{Allow: &no}, true},
-		{"deny with a message", proto.Resolution{Allow: &no, Message: "not now"}, true},
+		{"dismiss", proto.Resolution{Dismiss: true}, true}, {"cancel", proto.Resolution{Cancel: true}, true},
+		{"deny", proto.Resolution{Allow: &no}, true}, {"deny with a message", proto.Resolution{Allow: &no, Message: "not now"}, true},
 		{"deny with blank values", proto.Resolution{Allow: &no, Values: map[string]string{"user": " "}}, true},
 		{"plan sent back", proto.Resolution{Approve: &no, Feedback: "write tests first"}, true},
 		{"plan sent back to keep planning", proto.Resolution{Approve: &no, Mode: "plan"}, true},
-		{"elicitation declined", proto.Resolution{Action: "decline"}, true},
-		{"elicitation cancelled", proto.Resolution{Action: "cancel"}, true},
-
-		{"empty", proto.Resolution{}, false},
-		{"allow", proto.Resolution{Allow: &yes}, false},
-		{"allow always", proto.Resolution{Allow: &yes, Always: true}, false},
-		{"deny always", proto.Resolution{Allow: &no, Always: true}, false},
-		{"approve", proto.Resolution{Approve: &yes}, false},
-		{"approve with a mode", proto.Resolution{Approve: &yes, Mode: "default"}, false},
+		{"elicitation declined", proto.Resolution{Action: "decline"}, true}, {"elicitation cancelled", proto.Resolution{Action: "cancel"}, true},
+		{"empty", proto.Resolution{}, false}, {"allow", proto.Resolution{Allow: &yes}, false},
+		{"allow always", proto.Resolution{Allow: &yes, Always: true}, false}, {"deny always", proto.Resolution{Allow: &no, Always: true}, false},
+		{"approve", proto.Resolution{Approve: &yes}, false}, {"approve with a mode", proto.Resolution{Approve: &yes, Mode: "default"}, false},
 		{"answers", proto.Resolution{Answers: map[string]string{"q": "Yes"}}, false},
 		{"dismiss with answers", proto.Resolution{Dismiss: true, Answers: map[string]string{"q": "Yes"}}, false},
 		{"form values", proto.Resolution{Allow: &yes, Values: map[string]string{"user": "me"}}, false},
@@ -168,10 +145,8 @@ func ownerOnlyTestAnswers() []struct {
 		{"deny and approve", proto.Resolution{Allow: &no, Approve: &yes}, false},
 		{"elicitation accepted", proto.Resolution{Action: "accept", Content: map[string]any{"user": "me"}}, false},
 		{"decline with content", proto.Resolution{Action: "decline", Content: map[string]any{"user": "me"}}, false},
-		{"keys", proto.Resolution{Keys: []string{"enter"}}, false},
-		{"dismiss with keys", proto.Resolution{Dismiss: true, PreKeys: []string{"down"}}, false},
-		{"option", proto.Resolution{Option: "1"}, false},
-		{"options", proto.Resolution{Options: []string{"1"}}, false},
+		{"keys", proto.Resolution{Keys: []string{"enter"}}, false}, {"dismiss with keys", proto.Resolution{Dismiss: true, PreKeys: []string{"down"}}, false},
+		{"option", proto.Resolution{Option: "1"}, false}, {"options", proto.Resolution{Options: []string{"1"}}, false},
 		{"text", proto.Resolution{Text: "yes"}, false},
 	}
 }
@@ -397,70 +372,36 @@ func TestOpenForAnswerSkipsTakenCards(t *testing.T) {
 // card stays pending, and the extension's audit records it; a decline still goes through.
 func TestExtensionResolveOfOwnerOnlyCards(t *testing.T) {
 	now := time.Now().UTC()
-	base := func(id string) proto.Interaction {
-		return proto.Interaction{ID: id, MachineID: "mac", SessionID: "s1", Cwd: "/code/app", CreatedAt: now, ExpiresAt: now.Add(time.Hour)}
-	}
 	for _, tc := range []struct {
-		name            string
-		ix              func() proto.Interaction
-		settle, decline string
-		reason          string
+		name, settle, decline, reason string
+		ix                            proto.Interaction
 	}{
-		{"form", func() proto.Interaction {
-			ix := base("ix_form")
-			ix.Kind, ix.ToolName, ix.Summary = proto.IxPermission, "persona_settings", "Connect mail"
-			ix.Fields = []proto.Field{{Key: "user", Label: "User"}}
-			return ix
-		}, `{"allow":true,"values":{"user":"me"}}`, `{"allow":false}`, "form_or_secret"},
-		{"owner action proposal", func() proto.Interaction {
-			ix := base("ix_owner")
-			ix.Kind, ix.ToolName, ix.Summary = proto.IxPermission, "Bash", "Run"
-			ix.OwnerProposal, ix.ApprovalBatchID = true, "batch1"
-			return ix
-		}, `{"allow":true}`, `{"allow":false}`, "owner_action"},
-		{"extension page confirmation", func() proto.Interaction {
-			ix := base("ix_page")
-			ix.MachineID, ix.Cwd, ix.SessionID = "", "", "page1"
-			ix.Kind, ix.ToolName, ix.Summary, ix.DecisionClass = proto.IxPermission, extmgr.UIConfirmTool, "Archive all?", proto.DecisionInPerson
-			return ix
-		}, `{"allow":true}`, `{"dismiss":true}`, "extension_page"},
-		{"money question (the /choose shape)", func() proto.Interaction {
-			ix := base("ix_money")
-			ix.Kind, ix.DecisionClass = proto.IxQuestion, proto.DecisionMoney
-			ix.Questions = []proto.Question{{Question: "Renew the plan?", Options: []proto.QuestionOption{{Label: "Yes"}, {Label: "No"}}}}
-			return ix
-		}, `{"answers":{"Renew the plan?":"Yes"}}`, `{"dismiss":true}`, "decision_class"},
-		{"irreversible permission", func() proto.Interaction {
-			ix := base("ix_irrev")
-			ix.Kind, ix.ToolName, ix.Summary, ix.DecisionClass = proto.IxPermission, "archive_agent", "Archive", proto.DecisionIrreversible
-			return ix
-		}, `{"allow":true}`, `{"allow":false,"message":"not now"}`, "decision_class"},
-		{"permission that sends as the owner", func() proto.Interaction {
-			ix := base("ix_send")
-			ix.Kind, ix.ToolName, ix.Summary = proto.IxPermission, "gmail_send", "Send the reply"
-			return ix
-		}, `{"allow":true}`, `{"allow":false}`, "owner_approval"},
-		{"plan that deletes", func() proto.Interaction {
-			ix := base("ix_plan")
-			ix.Kind, ix.ToolName, ix.Plan = proto.IxPlan, "ExitPlanMode", "Delete the old records"
-			return ix
-		}, `{"approve":true}`, `{"approve":false,"feedback":"keep them"}`, "owner_approval"},
+		{"form", `{"allow":true,"values":{"user":"me"}}`, `{"allow":false}`, "form_or_secret",
+			proto.Interaction{ID: "ix_form", MachineID: "mac", SessionID: "s1", Cwd: "/code/app", Kind: proto.IxPermission, ToolName: "persona_settings", Summary: "Connect mail", Fields: []proto.Field{{Key: "user", Label: "User"}}}},
+		{"owner action proposal", `{"allow":true}`, `{"allow":false}`, "owner_action",
+			proto.Interaction{ID: "ix_owner", MachineID: "mac", SessionID: "s1", Cwd: "/code/app", Kind: proto.IxPermission, ToolName: "Bash", Summary: "Run", OwnerProposal: true, ApprovalBatchID: "batch1"}},
+		{"extension page confirmation", `{"allow":true}`, `{"dismiss":true}`, "extension_page",
+			proto.Interaction{ID: "ix_page", SessionID: "page1", Kind: proto.IxPermission, ToolName: extmgr.UIConfirmTool, Summary: "Archive all?", DecisionClass: proto.DecisionInPerson}},
+		{"money question (the /choose shape)", `{"answers":{"Renew the plan?":"Yes"}}`, `{"dismiss":true}`, "decision_class",
+			proto.Interaction{ID: "ix_money", MachineID: "mac", SessionID: "s1", Cwd: "/code/app", Kind: proto.IxQuestion, DecisionClass: proto.DecisionMoney, Questions: []proto.Question{{Question: "Renew the plan?", Options: []proto.QuestionOption{{Label: "Yes"}, {Label: "No"}}}}}},
+		{"irreversible permission", `{"allow":true}`, `{"allow":false,"message":"not now"}`, "decision_class",
+			proto.Interaction{ID: "ix_irrev", MachineID: "mac", SessionID: "s1", Cwd: "/code/app", Kind: proto.IxPermission, ToolName: "archive_agent", Summary: "Archive", DecisionClass: proto.DecisionIrreversible}},
+		{"permission that sends as the owner", `{"allow":true}`, `{"allow":false}`, "owner_approval",
+			proto.Interaction{ID: "ix_send", MachineID: "mac", SessionID: "s1", Cwd: "/code/app", Kind: proto.IxPermission, ToolName: "gmail_send", Summary: "Send the reply"}},
+		{"plan that deletes", `{"approve":true}`, `{"approve":false,"feedback":"keep them"}`, "owner_approval",
+			proto.Interaction{ID: "ix_plan", MachineID: "mac", SessionID: "s1", Cwd: "/code/app", Kind: proto.IxPlan, ToolName: "ExitPlanMode", Plan: "Delete the old records"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ft := newFleetTest(t)
 			audit := withExtensionAudit(ft)
-			ix := tc.ix()
+			ix := tc.ix
+			ix.CreatedAt, ix.ExpiresAt = now, now.Add(time.Hour)
 			answered := make(chan proto.Resolution, 1)
-			go func() {
-				r, _ := ft.s.waitInteraction(context.Background(), ix)
-				answered <- r
-			}()
+			go func() { r, _ := ft.s.waitInteraction(context.Background(), ix); answered <- r }()
 			ft.waitPending(1)
 
 			w := postResolve(ft, ix.ID, tc.settle, true)
-			var body struct {
-				Code, Reason, Error string
-			}
+			var body struct{ Code, Reason, Error string }
 			_ = json.Unmarshal(w.Body.Bytes(), &body)
 			if w.Code != http.StatusForbidden || body.Code != proto.CodeOwnerOnlyCard || body.Reason != tc.reason || body.Error == "" {
 				t.Fatalf("extension settle: %d %s", w.Code, w.Body)
@@ -473,8 +414,7 @@ func TestExtensionResolveOfOwnerOnlyCards(t *testing.T) {
 				t.Fatalf("a refused answer reached the waiter: %+v", r)
 			default:
 			}
-			rows := audit.audits()
-			if len(rows) != 1 || rows[0].extension != "example-ext" || rows[0].action != ownerOnlyCardAudit ||
+			if rows := audit.audits(); len(rows) != 1 || rows[0].extension != "example-ext" || rows[0].action != ownerOnlyCardAudit ||
 				rows[0].actor != "extension:example-ext" || rows[0].detail.InteractionID != ix.ID ||
 				rows[0].detail.Reason != tc.reason || rows[0].detail.Route != "resolve" {
 				t.Fatalf("audit: %+v", rows)
@@ -528,14 +468,10 @@ func TestOwnerOnlyCardsDeviceAndOrdinaryAnswersUnchanged(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ft := newFleetTest(t)
-			audit := withExtensionAudit(ft)
-			ix := tc.ix
+			audit, ix := withExtensionAudit(ft), tc.ix
 			ix.CreatedAt, ix.ExpiresAt = now, now.Add(time.Hour)
 			answered := make(chan proto.Resolution, 1)
-			go func() {
-				r, _ := ft.s.waitInteraction(context.Background(), ix)
-				answered <- r
-			}()
+			go func() { r, _ := ft.s.waitInteraction(context.Background(), ix); answered <- r }()
 			ft.waitPending(1)
 			if w := postResolve(ft, ix.ID, tc.body, tc.ext); w.Code != http.StatusOK {
 				t.Fatalf("answer: %d %s", w.Code, w.Body)
@@ -558,17 +494,13 @@ func TestOwnerOnlyCardsDeviceAndOrdinaryAnswersUnchanged(t *testing.T) {
 // "Change answer" has no decline: an extension's changed answer to an owner-only question the assistant answered is
 // refused 403 owner_only_card without reaching the agent, and audited; a device's is unchanged.
 func TestExtensionReanswerOfOwnerOnlyCard(t *testing.T) {
-	df := newDelegateFleet(t, func(DelegateParams) (DelegateResult, error) {
-		return DelegateResult{}, nil
-	})
-	audit := withExtensionAudit(df.fleetTest)
-	ix := delegateQuestion("ix_money_re")
+	df := newDelegateFleet(t, func(DelegateParams) (DelegateResult, error) { return DelegateResult{}, nil })
+	audit, ix := withExtensionAudit(df.fleetTest), delegateQuestion("ix_money_re")
 	ix.Cwd, ix.DecisionClass = "/code/app", proto.DecisionMoney
 	res := &proto.Resolution{Answers: map[string]string{"用哪个分支？": "feat/x"}, AnsweredBy: proto.AnsweredByAssistant}
 	df.st.fmu.Lock()
 	df.st.recs = append(df.st.recs, db.InteractionRecord{Interaction: ix, Status: "resolved", Resolution: res})
-	df.st.status[ix.ID] = "resolved"
-	df.st.res[ix.ID] = res
+	df.st.status[ix.ID], df.st.res[ix.ID] = "resolved", res
 	df.st.fmu.Unlock()
 
 	post := func(ext bool) *httptest.ResponseRecorder {

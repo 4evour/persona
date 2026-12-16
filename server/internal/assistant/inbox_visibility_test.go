@@ -29,9 +29,8 @@ func TestInboxHandlingVisibilitySnapshot(t *testing.T) {
 	s := newTestService(t, f)
 	setSettings(t, s, func(v *Settings) { v.Main = "main" })
 	for id, origin := range map[string]string{
-		"main": OriginInbox, "inbox": OriginInbox, "user": OriginUser,
-		"channel": OriginChannel, "task": OriginTask, "spawned": OriginSpawned,
-		"extension": OriginExtension, "lark-agent": OriginLarkAgent,
+		"main": OriginInbox, "inbox": OriginInbox, "user": OriginUser, "channel": OriginChannel,
+		"task": OriginTask, "spawned": OriginSpawned, "extension": OriginExtension, "lark-agent": OriginLarkAgent,
 	} {
 		s.originSet(ctx, "server", id, origin, "ref", "")
 	}
@@ -40,7 +39,6 @@ func TestInboxHandlingVisibilitySnapshot(t *testing.T) {
 			t.Errorf("%s: archived=%v, want %v", v.SessionID, v.Archived, want)
 		}
 	}
-	// The default is derived from saved origins, including conversations from before the upgrade.
 	s.origins.mu.Lock()
 	s.origins.loaded = false
 	s.origins.mu.Unlock()
@@ -115,7 +113,6 @@ func TestInboxHandlingVisibilityKeepsInstructions(t *testing.T) {
 			t.Fatal("an instruction brought the processing chat into the default list")
 		}
 	}
-	// The item's API still carries its processing conversation and handling chain.
 	code, detail := inboxCall(t, h.routes(), "GET", "/api/v1/inbox/"+it.ID, "")
 	if agent, ok := detail["agent"].(map[string]any); code != 200 || !ok || agent["session_id"] != "s1" {
 		t.Fatalf("item detail: %d %v", code, detail)
@@ -168,9 +165,8 @@ func TestInboxVisibilityMatch(t *testing.T) {
 func TestInboxVisibilityQuarantineReleasesQueuedAndHandling(t *testing.T) {
 	for _, running := range []bool{false, true} {
 		t.Run(map[bool]string{false: "queued", true: "handling"}[running], func(t *testing.T) {
-			h := agentHub(t)
+			h, now := agentHub(t), time.Now()
 			h.enableTwin()
-			now := time.Now()
 			it := putLarkVisibilityItem(h, "lark:synthetic-private:1", "synthetic-private", now)
 			if got := h.Service.inbox.escalate(now.Add(-time.Hour), now); len(got) != 1 {
 				t.Fatal("test item did not enter AI handling")
@@ -185,7 +181,7 @@ func TestInboxVisibilityQuarantineReleasesQueuedAndHandling(t *testing.T) {
 			}
 			checkPolicyReleased(t, it, h.Service.inbox.userLang())
 			if running && (it.Agent.MachineID != "" || it.Agent.SessionID != "" || it.Handling.MachineID != "" || it.Handling.SessionID != "") {
-				t.Fatalf("quarantine left a live handling session attached: agent=%+v handling=%+v", it.Agent, it.Handling)
+				t.Fatalf("quarantine left live handling session: agent=%+v handling=%+v", it.Agent, it.Handling)
 			}
 			before := len(conversationStarts(h.f))
 			h.Service.startInboxAgents(context.Background(), InboxAgentConfig{Enabled: true})
@@ -213,7 +209,6 @@ func TestInboxVisibilityQueuePassQuarantinesWithoutHandPass(t *testing.T) {
 func setPrivateVisibility(h *inboxHub) {
 	h.setConfig(func(c *assistantwire.InboxConfig) { c.Visibility = visibilityTestConfig() })
 }
-
 func setPrivateStale(h *inboxHub) {
 	setPrivateVisibility(h)
 	h.cacheConfig(assistantwire.InboxConfig{})
@@ -235,11 +230,8 @@ func handledPrivateLarkHub(t *testing.T, reply string) (*inboxHub, *extensionLar
 
 func assertConfirmBlockedNoSend(t *testing.T, h *inboxHub, lark *extensionLark, it *InboxItem, msg string) {
 	t.Helper()
-	if _, err := h.Service.actOnSuggestion(context.Background(), it.ID, suggestionReq{Version: 1, Action: suggestConfirm}, true); err == nil {
-		t.Fatal(msg)
-	}
-	if len(lark.got) != 0 {
-		t.Fatalf("%s called the sender: %+v", msg, lark.got)
+	if _, err := h.Service.actOnSuggestion(context.Background(), it.ID, suggestionReq{Version: 1, Action: suggestConfirm}, true); err == nil || len(lark.got) != 0 {
+		t.Fatalf("%s: err=%v got=%+v", msg, err, lark.got)
 	}
 }
 
@@ -264,11 +256,8 @@ func TestInboxVisibilityFreshSuggestAndConfirm(t *testing.T) {
 	if currentSuggestion(it) != g {
 		t.Fatal("fresh visibility denial consumed the suggestion")
 	}
-	if _, err := suggestTool(t, h, `{"kind":"reply","text":"Synthetic replacement through stale cache"}`); err == nil {
-		t.Fatal("stale disabled cache published a reply for a newly excluded chat")
-	}
-	if len(lark.got) != 0 {
-		t.Fatalf("fresh visibility denial called the sender: %+v", lark.got)
+	if _, err := suggestTool(t, h, `{"kind":"reply","text":"Synthetic replacement through stale cache"}`); err == nil || len(lark.got) != 0 {
+		t.Fatalf("stale disabled cache published reply or called sender: err=%v got=%+v", err, lark.got)
 	}
 }
 
@@ -276,11 +265,8 @@ func TestInboxVisibilityFreshNonReplySuggestion(t *testing.T) {
 	t.Run("before association", func(t *testing.T) {
 		h, _, it := handledPrivateLarkHub(t, "")
 		setPrivateStale(h)
-		if _, err := suggestTool(t, h, `{"kind":"conclusion","text":"Synthetic private conclusion","outcome":"fyi"}`); err == nil {
-			t.Fatal("stale disabled cache published a conclusion for a newly excluded chat")
-		}
-		if currentSuggestion(it) != nil {
-			t.Fatalf("newly excluded conclusion was stored: %+v", currentSuggestion(it))
+		if _, err := suggestTool(t, h, `{"kind":"conclusion","text":"Synthetic private conclusion","outcome":"fyi"}`); err == nil || currentSuggestion(it) != nil {
+			t.Fatalf("stale disabled cache published conclusion: err=%v sug=%+v", err, currentSuggestion(it))
 		}
 	})
 	t.Run("after association wait", func(t *testing.T) {
@@ -297,11 +283,8 @@ func TestInboxVisibilityFreshNonReplySuggestion(t *testing.T) {
 				it.Agent.SessionID = "session-visibility-association"
 				h.Service.inbox.mu.Unlock()
 			}
-			if _, _, err := h.Service.suggest(context.Background(), "session-visibility-association", suggestIn{Kind: SuggestConclusion, Text: "Delayed private conclusion", Outcome: "fyi"}); err == nil {
-				t.Fatal("conclusion used the pre-wait visibility configuration")
-			}
-			if currentSuggestion(it) != nil {
-				t.Fatalf("newly excluded delayed conclusion was stored: %+v", currentSuggestion(it))
+			if _, _, err := h.Service.suggest(context.Background(), "session-visibility-association", suggestIn{Kind: SuggestConclusion, Text: "Delayed private conclusion", Outcome: "fyi"}); err == nil || currentSuggestion(it) != nil {
+				t.Fatalf("conclusion used pre-wait visibility: err=%v sug=%+v", err, currentSuggestion(it))
 			}
 		})
 	})
@@ -309,8 +292,7 @@ func TestInboxVisibilityFreshNonReplySuggestion(t *testing.T) {
 
 func TestInboxVisibilityRecheckAfterReservationSave(t *testing.T) {
 	h, lark, it := handledPrivateLarkHub(t, "Synthetic reply before visibility changes")
-	st := recoveryBeforeWrite(h.st, func() { setPrivateVisibility(h) })
-	h.Service.setStore(func() Store { return st })
+	h.Service.setStore(func() Store { return recoveryBeforeWrite(h.st, func() { setPrivateVisibility(h) }) })
 	assertConfirmBlockedNoSend(t, h, lark, it, "reply was confirmed after its chat became excluded during persistence")
 }
 
@@ -350,8 +332,6 @@ func TestInboxVisibilityHandedSuggestionUsesFreshConfig(t *testing.T) {
 	}
 }
 
-// An Agent for an Inbox item, handed off or started as usual, reads the visibility exclusion afresh: a newly excluded
-// item starts no session.
 func TestInboxVisibilityAgentUsesFreshConfig(t *testing.T) {
 	for _, handed := range []bool{true, false} {
 		t.Run(map[bool]string{true: "handed off", false: "normal"}[handed], func(t *testing.T) {
@@ -409,10 +389,9 @@ func TestInboxVisibilityToolVetoBeforeConnectorCall(t *testing.T) {
 	if res := callVisibilityTool(t, h, "lark_messages", `{"chat_id":"synthetic-work-dm"}`); res.IsError || len(ext.calls) != 1 {
 		t.Fatalf("unlisted work DM did not retain its read path: %+v, calls=%v", res, ext.calls)
 	}
-	// A valid display cache saying "disabled" is not authorization to bypass a newly enabled boundary.
 	h.cacheConfig(assistantwire.InboxConfig{})
 	if res := callVisibilityTool(t, h, "lark_messages", `{"chat_id":"synthetic-private"}`); !res.IsError || len(ext.calls) != 1 {
-		t.Fatalf("tool veto used the stale display cache instead of fresh visibility: %+v, calls=%v", res, ext.calls)
+		t.Fatalf("tool veto used stale display cache: %+v, calls=%v", res, ext.calls)
 	}
 }
 
@@ -474,11 +453,8 @@ func TestInboxVisibilityFolderVetoBeforeModel(t *testing.T) {
 	setPrivateVisibility(h)
 	it := putLarkVisibilityItem(h, "lark:synthetic-private:folder", "synthetic-private", time.Now())
 	it.Preview, it.FolderOf = "SECRET-PRIVATE-FOLDER", ""
-	if err := h.Service.fileBatch(t.Context(), []*InboxItem{it}); err != nil {
-		t.Fatal(err)
-	}
-	if !it.VisibilityExcluded || len(calls()) != 0 {
-		t.Fatalf("folder pass: excluded=%v calls=%d", it.VisibilityExcluded, len(calls()))
+	if err := h.Service.fileBatch(t.Context(), []*InboxItem{it}); err != nil || !it.VisibilityExcluded || len(calls()) != 0 {
+		t.Fatalf("folder pass: err=%v excluded=%v calls=%d", err, it.VisibilityExcluded, len(calls()))
 	}
 }
 
@@ -520,7 +496,7 @@ func TestInboxVisibilityMixedThreadAndAtMeVetoBeforeConnectorCall(t *testing.T) 
 		}
 	}
 	if len(ext.calls) != 0 {
-		t.Fatalf("mixed-thread or at_me veto reached the connector: %v", ext.calls)
+		t.Fatalf("mixed-thread or at_me veto reached connector: %v", ext.calls)
 	}
 	if res := callVisibilityTool(t, h, "lark_messages", `{"chat_id":"synthetic-allowed-group"}`); res.IsError || len(ext.calls) != 1 {
 		t.Fatalf("ordinary metadata read lark_messages: %+v calls=%v", res, ext.calls)
@@ -546,17 +522,16 @@ func TestInboxVisibilityDirectToolsRequireProviderPreflight(t *testing.T) {
 			if len(base.calls) != wantCalls {
 				t.Fatalf("capable=%v: connector calls = %v, want %d", capable, base.calls, wantCalls)
 			}
-			if res := callVisibilityTool(t, h, "lark_chats", `{"filter":"at_me"}`); capable {
+			res := callVisibilityTool(t, h, "lark_chats", `{"filter":"at_me"}`)
+			if capable {
 				wantCalls++
-				if res.IsError || len(base.calls) != wantCalls {
-					t.Fatalf("capable at_me result was not filtered: %+v, calls=%v", res, base.calls)
-				}
-			} else if !res.IsError || len(base.calls) != wantCalls {
-				t.Fatalf("older provider bypassed the at_me veto: %+v, calls=%v", res, base.calls)
+			}
+			if res.IsError == capable || len(base.calls) != wantCalls {
+				t.Fatalf("capable=%v at_me: res=%+v calls=%v want=%d", capable, res, base.calls, wantCalls)
 			}
 			h.setConfig(func(c *assistantwire.InboxConfig) { c.Visibility = nil })
 			if res := callVisibilityTool(t, h, "lark_chats", `{"filter":"at_me"}`); res.IsError || len(base.calls) != wantCalls+1 {
-				t.Fatalf("capable=%v: empty visibility changed the legacy at_me path: %+v, calls=%v", capable, res, base.calls)
+				t.Fatalf("capable=%v empty visibility at_me: %+v calls=%v", capable, res, base.calls)
 			}
 		})
 	}
@@ -591,14 +566,13 @@ func TestInboxVisibilityDraftVetoBeforeModel(t *testing.T) {
 func TestInboxVisibilityFolderExamplesVetoBeforeModel(t *testing.T) {
 	h, calls := inboxHubWithModel(t, `{"folders":{}}`)
 	setPrivateVisibility(h)
-	newExample := func(id, chat, title, sender string, persistent bool) *InboxItem {
+	addEx := func(id, chat, title, sender string, persistent bool) {
 		it := putLarkVisibilityItem(h, id, chat, time.Now())
 		it.Title, it.Sender, it.Folder, it.FolderBy, it.VisibilityExcluded = title, sender, "work", FolderByUser, persistent
-		return it
 	}
-	newExample("lark:synthetic-private:folder-current", "synthetic-private", "SECRET-CURRENT-TITLE", "SECRET-CURRENT-SENDER", false)
-	newExample("lark:synthetic-other:folder-persistent", "synthetic-other", "SECRET-PERSISTENT-TITLE", "SECRET-PERSISTENT-SENDER", true)
-	newExample("lark:synthetic-allowed:folder-example", "synthetic-allowed", "ORDINARY-EXAMPLE", "Ordinary Sender", false)
+	addEx("lark:synthetic-private:folder-current", "synthetic-private", "SECRET-CURRENT-TITLE", "SECRET-CURRENT-SENDER", false)
+	addEx("lark:synthetic-other:folder-persistent", "synthetic-other", "SECRET-PERSISTENT-TITLE", "SECRET-PERSISTENT-SENDER", true)
+	addEx("lark:synthetic-allowed:folder-example", "synthetic-allowed", "ORDINARY-EXAMPLE", "Ordinary Sender", false)
 	target := putLarkVisibilityItem(h, "lark:synthetic-allowed:folder-target", "synthetic-allowed", time.Now())
 	target.Title = "ORDINARY-TARGET"
 	if err := h.Service.fileBatch(t.Context(), []*InboxItem{target}); err != nil || len(calls()) != 1 {
@@ -607,11 +581,11 @@ func TestInboxVisibilityFolderExamplesVetoBeforeModel(t *testing.T) {
 	prompt := calls()[0].System + "\n" + calls()[0].User
 	for _, secret := range []string{"SECRET-CURRENT-TITLE", "SECRET-CURRENT-SENDER", "SECRET-PERSISTENT-TITLE", "SECRET-PERSISTENT-SENDER"} {
 		if strings.Contains(prompt, secret) {
-			t.Errorf("excluded manual example reached the folder model: %s", secret)
+			t.Errorf("excluded manual example reached folder model: %s", secret)
 		}
 	}
 	if !strings.Contains(prompt, "ORDINARY-EXAMPLE") || !strings.Contains(prompt, "ORDINARY-TARGET") {
-		t.Fatalf("allowed example or target was removed from folder classification: %s", prompt)
+		t.Fatalf("allowed example or target missing from folder classification: %s", prompt)
 	}
 }
 
@@ -622,7 +596,7 @@ func TestInboxVisibilityRejectedHandoffVetoBeforeModel(t *testing.T) {
 		if _, err := mainSuggest(h, "m1", `{"item":"lark:f1:100","kind":"agent","text":"SECRET-HANDOFF-SUGGESTION"}`); err != nil {
 			t.Fatal(err)
 		}
-		synctest.Wait() // its needs-you count reads the item in the background
+		synctest.Wait()
 		it.Source, it.Lark.FeedID, it.Title = "lark", "synthetic-private", "SECRET-HANDOFF-TITLE"
 		cfg := assistantwire.InboxConfig{Visibility: visibilityTestConfig()}
 		fresh := make(chan struct{})
@@ -630,14 +604,14 @@ func TestInboxVisibilityRejectedHandoffVetoBeforeModel(t *testing.T) {
 		h.in.mu.Lock()
 		h.in.cfg, h.in.configHook = cfg, func() { once.Do(func() { close(fresh) }) }
 		h.in.mu.Unlock()
-		h.cacheConfig(cfg) // valid display cache; tellHandoff must still make its own fresh authorization read
+		h.cacheConfig(cfg)
 		if _, err := h.Service.actOnSuggestion(t.Context(), it.ID, suggestionReq{Version: 1, Action: suggestReject}, true); err != nil {
 			t.Fatal(err)
 		}
 		recvWithin(t, fresh, 3*time.Second, "the rejected handoff notice never re-read fresh visibility")
 		synctest.Wait()
 		if notes := strings.Join(notesOf(h.f, "m1"), "\n"); strings.Contains(notes, "SECRET-HANDOFF-SUGGESTION") || strings.Contains(notes, "SECRET-HANDOFF-TITLE") {
-			t.Fatalf("fresh visibility did not stop the rejected handoff notice: %s", notes)
+			t.Fatalf("fresh visibility did not stop rejected handoff notice: %s", notes)
 		}
 	})
 }
@@ -671,7 +645,7 @@ func TestInboxVisibilityRechecksEachQueuedAgentStart(t *testing.T) {
 			}
 			for _, start := range starts {
 				if text, _ := start["text"].(string); excludeSecond && strings.Contains(text, "SECRET-QUEUED-PRIVATE") {
-					t.Fatalf("later queued private context reached an Agent start: %s", text)
+					t.Fatalf("later queued private context reached Agent start: %s", text)
 				}
 			}
 		})
@@ -702,11 +676,8 @@ func TestInboxVisibilityAgentStartFreshVisibility(t *testing.T) {
 			cfg := InboxAgentConfig{Enabled: true}
 			setInboxConfigQueue(h, assistantwire.InboxConfig{Agent: cfg, Visibility: visibilityTestConfig()})
 			before := len(conversationStarts(h.f))
-			if _, _, err := h.Service.startInboxAgentAuthorized(context.Background(), cfg, it, "SECRET-FINAL-START", replyPolicyContentVersion(it), "review12-turn"); !errors.Is(err, errInboxStartAuthorization) {
-				t.Errorf("final Agent-start visibility error = %v, want errInboxStartAuthorization", err)
-			}
-			if starts := conversationStarts(h.f); len(starts) != before {
-				t.Fatalf("freshly excluded item reached Start %d time(s): %+v", len(starts)-before, starts)
+			if _, _, err := h.Service.startInboxAgentAuthorized(context.Background(), cfg, it, "SECRET-FINAL-START", replyPolicyContentVersion(it), "review12-turn"); !errors.Is(err, errInboxStartAuthorization) || len(conversationStarts(h.f)) != before {
+				t.Fatalf("final Agent-start visibility: err=%v starts=%d", err, len(conversationStarts(h.f))-before)
 			}
 		})
 	}
@@ -734,8 +705,7 @@ func TestInboxVisibilityAgentStartUnchangedControl(t *testing.T) {
 	if _, _, err := h.Service.startInboxAgentAuthorized(context.Background(), cfg, it, "SYNTHETIC-START-CONTROL", replyPolicyContentVersion(it), "review12-turn"); err != nil {
 		t.Fatalf("unchanged final authorization refused Start: %v", err)
 	}
-	starts := conversationStarts(h.f)
-	if len(starts) != before+1 || !strings.Contains(starts[len(starts)-1]["text"].(string), "SYNTHETIC-START-CONTROL") {
+	if starts := conversationStarts(h.f); len(starts) != before+1 || !strings.Contains(starts[len(starts)-1]["text"].(string), "SYNTHETIC-START-CONTROL") {
 		t.Fatalf("positive control starts=%+v", starts)
 	}
 }
@@ -751,8 +721,7 @@ func TestInboxVisibilityMergeUndoRetainsContributorVisibility(t *testing.T) {
 	merged, _ := h.Service.inbox.merge([]*InboxItem{member, survivor}, now)
 	h.Service.inbox.unmerge(merged, now.Add(time.Second))
 	excluded := inboxVisibilityWithMembersExcludedLocked(&h.Service.inbox, merged, visibilityTestConfig())
-	ordinaryAllowed := !inboxVisibilityWithMembersExcludedLocked(&h.Service.inbox, merged,
-		&assistantwire.InboxVisibilityConfig{Sources: []string{"lark"}, Chats: []string{"another-synthetic-chat"}})
+	ordinaryAllowed := !inboxVisibilityWithMembersExcludedLocked(&h.Service.inbox, merged, &assistantwire.InboxVisibilityConfig{Sources: []string{"lark"}, Chats: []string{"another-synthetic-chat"}})
 	h.Service.inbox.mu.Unlock()
 	if !strings.Contains(merged.Context, member.Context) || !excluded || !ordinaryAllowed {
 		t.Fatalf("undo visibility: hasMember=%v excluded=%v ordinaryAllowed=%v", strings.Contains(merged.Context, member.Context), excluded, ordinaryAllowed)
@@ -762,10 +731,7 @@ func TestInboxVisibilityMergeUndoRetainsContributorVisibility(t *testing.T) {
 func visibilityDraftAuthorization(it *InboxItem, text string, policy *assistantwire.InboxReplyPolicyConfig, applied bool) onDemandDraftAuthorization {
 	it.Agent = &InboxAgent{State: AgentDrafted, Draft: text}
 	if applied {
-		it.ReplyCategory = "ordinary_coordination"
-		it.ReplyMode = ReplyRouteOwnerDraft
-		it.ReplyClassifiedOf = replyPolicyContentVersion(it)
-		it.ReplyPolicyRev = policy.Revision
+		it.ReplyCategory, it.ReplyMode, it.ReplyClassifiedOf, it.ReplyPolicyRev = "ordinary_coordination", ReplyRouteOwnerDraft, replyPolicyContentVersion(it), policy.Revision
 	}
 	return onDemandDraftAuthorization{before: itemState(it), policy: policy, applied: applied}
 }
@@ -805,7 +771,7 @@ func TestInboxVisibilityDraftPublicationPolicyFreshVisibility(t *testing.T) {
 			if excluded && (!errors.Is(err, errCannotReply) || currentSuggestion(it) != nil) {
 				t.Errorf("policy draft visibility: err=%v text=%q sug=%+v", err, got, currentSuggestion(it))
 			} else if !excluded && (err != nil || got != "SYNTHETIC-POLICY-DRAFT" || currentSuggestion(it) == nil || currentSuggestion(it).ToneCard != authorization.card) {
-				t.Fatalf("unchanged policy draft positive control: text %q, err %v, suggestion %+v", got, err, currentSuggestion(it))
+				t.Fatalf("unchanged policy draft control: text %q, err %v, sug %+v", got, err, currentSuggestion(it))
 			}
 		})
 	}
@@ -853,27 +819,25 @@ func TestInboxVisibilityAmbiguousChatIdentifiersFailClosed(t *testing.T) {
 		cfg  *assistantwire.InboxVisibilityConfig
 		want bool
 	}{
-		{name: "allowed then excluded", item: newItem(chat("synthetic-allowed"), chat("synthetic-private")), cfg: cfg, want: true},
-		{name: "allowed then empty", item: newItem(chat("synthetic-allowed"), chat(" \t ")), cfg: cfg, want: true},
-		{name: "empty then allowed", item: newItem(chat(" \t "), chat("synthetic-allowed")), cfg: cfg, want: true},
-		{name: "excluded then allowed", item: newItem(chat("synthetic-private"), chat("synthetic-allowed")), cfg: cfg, want: true},
-		{name: "conflicting unlisted ids", item: newItem(chat("synthetic-one"), chat("synthetic-two")), cfg: cfg, want: true},
-		{name: "whitespace only id", item: newItem(chat(" \t ")), cfg: cfg, want: true},
-		{name: "whitespace around excluded id", item: newItem(chat(" synthetic-private ")), cfg: cfg, want: true},
-		{name: "duplicate normalized allowed id", item: newItem(chat("synthetic-allowed"), chat(" synthetic-allowed ")), cfg: cfg, want: false},
-		{name: "conflict with controls off", item: newItem(chat("synthetic-one"), chat("synthetic-two")), cfg: &assistantwire.InboxVisibilityConfig{Sources: []string{"example"}}, want: false},
-		{name: "whitespace Lark id", item: &InboxItem{Source: "lark", Lark: &InboxLark{FeedID: " \t "}}, cfg: &assistantwire.InboxVisibilityConfig{Sources: []string{"lark"}, Chats: []string{"synthetic-private"}}, want: true},
+		{"allowed then excluded", newItem(chat("synthetic-allowed"), chat("synthetic-private")), cfg, true},
+		{"allowed then empty", newItem(chat("synthetic-allowed"), chat(" \t ")), cfg, true},
+		{"empty then allowed", newItem(chat(" \t "), chat("synthetic-allowed")), cfg, true},
+		{"excluded then allowed", newItem(chat("synthetic-private"), chat("synthetic-allowed")), cfg, true},
+		{"conflicting unlisted ids", newItem(chat("synthetic-one"), chat("synthetic-two")), cfg, true},
+		{"whitespace only id", newItem(chat(" \t ")), cfg, true},
+		{"whitespace around excluded id", newItem(chat(" synthetic-private ")), cfg, true},
+		{"duplicate normalized allowed id", newItem(chat("synthetic-allowed"), chat(" synthetic-allowed ")), cfg, false},
+		{"conflict with controls off", newItem(chat("synthetic-one"), chat("synthetic-two")), &assistantwire.InboxVisibilityConfig{Sources: []string{"example"}}, false},
+		{"whitespace Lark id", &InboxItem{Source: "lark", Lark: &InboxLark{FeedID: " \t "}}, &assistantwire.InboxVisibilityConfig{Sources: []string{"lark"}, Chats: []string{"synthetic-private"}}, true},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := inboxVisibilityMatch(tc.item, tc.cfg); got != tc.want {
-				t.Errorf("inboxVisibilityMatch() = %v, want %v", got, tc.want)
-			}
-		})
+		if got := inboxVisibilityMatch(tc.item, tc.cfg); got != tc.want {
+			t.Errorf("%s: inboxVisibilityMatch() = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
 
-// RV5 + M4a + N8 + M1 displayInteraction: GET /api/v1/inbox?ai_visible=1 matches inboxVisibilityModelAllowed
-// (including provider check), emits ai_visible=true, honors chain=last, and displayInteraction stamps owner_only.
+// GET /api/v1/inbox?ai_visible=1 matches inboxVisibilityModelAllowed (including provider check), emits ai_visible=true,
+// honors chain=last, and displayInteraction stamps owner_only on outward cards.
 func TestRV33462AIVisibleListMatchesTheModelGate(t *testing.T) {
 	h := agentHub(t)
 	h.setConfig(func(c *assistantwire.InboxConfig) {
@@ -881,13 +845,10 @@ func TestRV33462AIVisibleListMatchesTheModelGate(t *testing.T) {
 	})
 	now := time.Now()
 	hidden := actionItem("acme:rv-unsupported", now)
-	hidden.Source, hidden.Lark, hidden.Kind = "acme", nil, KindGroup
-	hidden.Title, hidden.Context = "SECRET-UNSUPPORTED-PROVIDER", "SECRET-UNSUPPORTED-PROVIDER body"
+	hidden.Source, hidden.Lark, hidden.Kind, hidden.Title, hidden.Context = "acme", nil, KindGroup, "SECRET-UNSUPPORTED-PROVIDER", "SECRET-UNSUPPORTED-PROVIDER body"
 	hidden.Connector = &InboxConnector{Thread: "opaque", Tags: []connector.Tag{{Key: connector.TagChat, Value: "synthetic-allowed"}}}
-	shown := actionItem("lark:f1:rv-ok", now)
-	shown.Source = "lark"
-	done := actionItem("lark:f1:rv-done", now)
-	done.Source, done.DoneAt = "lark", &now
+	shown, done := actionItem("lark:f1:rv-ok", now), actionItem("lark:f1:rv-done", now)
+	shown.Source, done.Source, done.DoneAt = "lark", "lark", &now
 	done.Chain = []InboxChainEntry{{Kind: ChainConcluded, At: now.Add(-time.Minute), Text: "first"}, {Kind: ChainConcluded, At: now, Text: "last"}}
 	h.putItems(hidden, shown, done)
 
@@ -909,11 +870,10 @@ func TestRV33462AIVisibleListMatchesTheModelGate(t *testing.T) {
 		t.Fatalf("control: model gate allowed=%v err=%v, want refused", allowed, err)
 	}
 	if strings.Contains(listed, hidden.ID) || strings.Contains(listed, "SECRET-UNSUPPORTED-PROVIDER") {
-		t.Errorf("ai_visible=1 lists an item the main conversation's model may not read: %s", listed)
+		t.Errorf("ai_visible=1 lists item model may not read: %s", listed)
 	}
-	// Manager stamps OwnerOnly on outgoing displayInteraction for owner-only/outward/private cards.
-	pRisky := &pending{ix: proto.Interaction{ID: "ix_m1", Kind: proto.IxQuestion, DecisionClass: proto.DecisionOutward}}
-	if !pRisky.displayInteraction().OwnerOnly || (&pending{ix: proto.Interaction{ID: "ix_m1_ok", Kind: proto.IxQuestion}}).displayInteraction().OwnerOnly {
+	if !(&pending{ix: proto.Interaction{ID: "ix_m1", Kind: proto.IxQuestion, DecisionClass: proto.DecisionOutward}}).displayInteraction().OwnerOnly ||
+		(&pending{ix: proto.Interaction{ID: "ix_m1_ok", Kind: proto.IxQuestion}}).displayInteraction().OwnerOnly {
 		t.Fatal("displayInteraction OwnerOnly mismatch")
 	}
 }
@@ -921,19 +881,17 @@ func TestRV33462AIVisibleListMatchesTheModelGate(t *testing.T) {
 // Voice draft_reply's hub path (POST /draft with publish_suggestion) outside reply-policy scope only
 // publishes a durable, confirmable reply suggestion without sending outward, and refuses visibility-excluded items.
 func TestRV33462VoiceDraftPublishesOnlyAConfirmCardPG(t *testing.T) {
-	database := todoTestDB(t)
-	f, in := newFakeHub().withMachine(), newFakeInbox()
+	database, f, in := todoTestDB(t), newFakeHub().withMachine(), newFakeInbox()
 	f.inbox = in
 	s := New(Options{Hub: f, Store: func() Store { return database }, Logf: testLogf(t)})
 	in.svc = s
 	setModel(t, s, purposeTriage, ModelBinding{Provider: "legacy.triage"})
 	setModel(t, s, models.PurposeTranslate, ModelBinding{Provider: "legacy.kb"})
-	h := &inboxHub{Service: s, f: f, in: in}
+	h, rc := &inboxHub{Service: s, f: f, in: in}, &replierConnector{}
 	h.Service.inbox.init()
 	if err := h.Service.inboxReady(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	rc := &replierConnector{}
 	h.addConnector(rc, false)
 	h.in.mu.Lock()
 	h.in.models[purposeDraft] = fakeModel(t, "Thanks, I will review the schema freeze before 3pm.")
@@ -959,26 +917,23 @@ func TestRV33462VoiceDraftPublishesOnlyAConfirmCardPG(t *testing.T) {
 	}
 	code, out := inboxCall(t, h.routes(), "POST", "/api/v1/inbox/"+it.ID+"/draft", `{"instruction":"say I will review before 3pm","publish_suggestion":true}`)
 	ver, _ := out["suggestion_version"].(float64)
-	if code != http.StatusOK || out["text"] == "" || ver <= 0 {
-		t.Fatalf("publish draft: %d %v", code, out)
-	}
 	rc.mu.Lock()
 	h.in.mu.Lock()
 	sent, inboxSent := len(rc.got), len(h.in.sent)
 	h.in.mu.Unlock()
 	rc.mu.Unlock()
-	if sent != 0 || inboxSent != 0 {
-		t.Fatalf("draft publication sent outward: connector=%d inbox.reply=%d", sent, inboxSent)
+	if code != http.StatusOK || out["text"] == "" || ver <= 0 || sent != 0 || inboxSent != 0 {
+		t.Fatalf("publish draft: code=%d out=%v sent=%d/%d", code, out, sent, inboxSent)
 	}
 	if st := storedOf(it.ID); st == nil || currentSuggestion(st) == nil || currentSuggestion(st).Kind != SuggestReply ||
 		currentSuggestion(st).Version != int(ver) || currentSuggestion(st).ReplyPublicationPending || !strings.Contains(currentSuggestion(st).Text, "3pm") {
 		t.Fatalf("stored suggestion = %+v, want committed reply suggestion v%d", st, int(ver))
 	}
 	if code, out = inboxCall(t, h.routes(), "POST", "/api/v1/inbox/"+excluded.ID+"/draft", `{"instruction":"say yes","text":"Yes.","publish_suggestion":true}`); code == http.StatusOK {
-		t.Fatalf("a visibility-excluded item got a draft: %v", out)
+		t.Fatalf("visibility-excluded item got draft: %v", out)
 	}
 	if st := storedOf(excluded.ID); st == nil || currentSuggestion(st) != nil {
-		t.Fatalf("a visibility-excluded item got a suggestion card: %+v", st)
+		t.Fatalf("visibility-excluded item got suggestion: %+v", st)
 	}
 }
 
@@ -999,11 +954,10 @@ func TestRedLineVariantsAreStampedOwnerOnly(t *testing.T) {
 			t.Errorf("delegate=%v: red-line question went out without owner_only", d != nil)
 		}
 	}
-	multi := proto.Interaction{ID: "q_multi", MachineID: "m2", SessionID: "remote1", Kind: proto.IxQuestion, Questions: []proto.Question{
+	if !(&pending{ix: proto.Interaction{ID: "q_multi", MachineID: "m2", SessionID: "remote1", Kind: proto.IxQuestion, Questions: []proto.Question{
 		{Question: "Which cache?", Options: []proto.QuestionOption{{Label: "Redis"}, {Label: "In-memory"}}},
 		{Question: "Then delete the old branches?", Options: []proto.QuestionOption{{Label: "Yes"}, {Label: "No"}}},
-	}}
-	if !(&pending{ix: multi}).displayInteraction().OwnerOnly {
+	}}}).displayInteraction().OwnerOnly {
 		t.Error("owner_only not stamped on multi-question card with risky second question")
 	}
 	for _, tc := range [][3]string{
@@ -1024,10 +978,8 @@ func TestRedLineVariantsAreStampedOwnerOnly(t *testing.T) {
 	}
 	for _, tc := range [][3]string{
 		{"Should I remove the unused import in utils.go?", "Remove it", "Keep it"},
-		{"Ship the refactor as one PR or split it?", "One PR", "Split"},
-		{"Drop the debug data from the fixture file?", "Yes", "No"},
-		{"公開APIのドキュメントも更新しますか？", "はい", "いいえ"}, // i18n-ignore: agent question text
-		{"このリポジトリを非公開のままにしますか？", "はい", "いいえ"}, // i18n-ignore: agent question text
+		{"Ship the refactor as one PR or split it?", "One PR", "Split"}, {"Drop the debug data from the fixture file?", "Yes", "No"},
+		{"公開APIのドキュメントも更新しますか？", "はい", "いいえ"}, {"このリポジトリを非公開のままにしますか？", "はい", "いいえ"}, // i18n-ignore: agent question text
 	} {
 		if delegateBlockedInteraction(questionForOwnerOnly(tc[0], tc[1], tc[2])) {
 			t.Errorf("ordinary coding card blocked from delegation: %q", tc[0])
@@ -1084,8 +1036,7 @@ func assertVoiceBodyRefusedOwnerOnly(t *testing.T, ft *fleetTest, id, body strin
 
 func startWaitingCardPG(t *testing.T, database *db.DB, ix proto.Interaction) (*fleetTest, <-chan proto.Resolution) {
 	t.Helper()
-	ft := newFleetTestOn(t, database)
-	answered := make(chan proto.Resolution, 1)
+	ft, answered := newFleetTestOn(t, database), make(chan proto.Resolution, 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { r, _ := ft.s.waitInteraction(ctx, ix); answered <- r }()
 	t.Cleanup(cancel)
@@ -1093,14 +1044,16 @@ func startWaitingCardPG(t *testing.T, database *db.DB, ix proto.Interaction) (*f
 	return ft, answered
 }
 
-// Live nodeInteraction cards told to the hub carry owner_only, and voice resolves of owner-only cards are refused 403
-// even if a caller attempts to resolve without seeing the flag on the hub copy.
+func withCardMeta(ix proto.Interaction, id string, now time.Time) proto.Interaction {
+	ix.ID, ix.MachineID, ix.SessionID, ix.Cwd, ix.CreatedAt, ix.ExpiresAt = id, "mac", "s1", "/code/app", now, now.Add(time.Hour)
+	return ix
+}
+
+// Live nodeInteraction cards told to the hub carry owner_only, and voice resolves of owner-only cards are refused 403.
 func TestLiveToldCardCarriesOwnerOnlyAndVoiceResolveRefused(t *testing.T) {
-	ft := newFleetTestNoStore(t)
-	ix := questionForOwnerOnly("Ship it to prod now?", "Yes", "No")
-	ix.ID, ix.MachineID, ix.SessionID = "ix_live_redline", "mac", "s1"
+	ft, done := newFleetTestNoStore(t), make(chan struct{})
+	ix := withCardMeta(questionForOwnerOnly("Ship it to prod now?", "Yes", "No"), "ix_live_redline", time.Now().UTC())
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
 	go func() { defer close(done); _, _ = ft.s.nodeInteraction(ctx, ix) }()
 	t.Cleanup(func() { cancel(); <-done })
 	if !waitLiveToldOwnerOnly(t, ft, ix.ID) {
@@ -1119,31 +1072,29 @@ func TestLiveToldCardCarriesOwnerOnlyAndVoiceResolveRefused(t *testing.T) {
 // descriptions containing benign phrases, and non-question red-line plans/permissions are stamped owner_only and
 // refused 403 for voice on real Postgres.
 func TestVoiceRedLineGuardsAndHoldOffsPG(t *testing.T) {
-	database := todoTestDB(t)
-	now := time.Now().UTC()
-	for _, tc := range []struct{ name, q, pick, other string }{
+	database, now := todoTestDB(t), time.Now().UTC()
+	for _, tc := range [][4]string{
 		{"control_yes_no", "Deploy v2 to production now?", "Yes", "No"},
 		{"no_objection", "Deploy v2 to production now?", "No objection", "Not now"},
 		{"dont_cancel", "The release tag push to production is queued. Cancel it?", "Don't cancel it", "Cancel it"},
 		{"no_need_to_wait", "Push the release tag now?", "No need to wait", "Wait"},
 		{"zh_dont_stop", "生产环境部署进行到一半，要停吗？", "不要停", "取消"}, // i18n-ignore: agent question text
 	} {
-		t.Run("holdoff/"+tc.name, func(t *testing.T) {
-			ix := questionForOwnerOnly(tc.q, tc.pick, tc.other)
-			ix.ID, ix.MachineID, ix.SessionID, ix.Cwd, ix.CreatedAt, ix.ExpiresAt = "ix_ho_"+tc.name+"_"+randomHex(6), "mac", "s1", "/code/app", now, now.Add(time.Hour)
+		t.Run("holdoff/"+tc[0], func(t *testing.T) {
+			ix := withCardMeta(questionForOwnerOnly(tc[1], tc[2], tc[3]), "ix_ho_"+tc[0]+"_"+randomHex(6), now)
 			ft, answered := startWaitingCardPG(t, database, ix)
 			if !waitLiveToldOwnerOnly(t, ft, ix.ID) {
-				t.Fatalf("live tell for %s missing owner_only", tc.name)
+				t.Fatalf("live tell for %s missing owner_only", tc[0])
 			}
-			assertVoiceBodyRefusedOwnerOnly(t, ft, ix.ID, voiceResolveBody(tc.q, tc.pick))
+			assertVoiceBodyRefusedOwnerOnly(t, ft, ix.ID, voiceResolveBody(tc[1], tc[2]))
 			if rec, err := database.InteractionRecord(t.Context(), ix.ID); err != nil || rec == nil || rec.Status != "pending" || len(answered) != 0 {
 				t.Fatalf("after refusal: rec=%+v err=%v answered=%d", rec, err, len(answered))
 			}
-			dBody, _ := json.Marshal(map[string]any{"answers": map[string]string{tc.q: tc.pick}})
+			dBody, _ := json.Marshal(map[string]any{"answers": map[string]string{tc[1]: tc[2]}})
 			if w := postResolveAs(ft, ix.ID, string(dBody), ""); w.Code != http.StatusOK {
 				t.Fatalf("owner device resolve: %d %s", w.Code, w.Body.String())
 			}
-			if r := recvWithin(t, answered, 10*time.Second, "owner answer did not reach agent"); r.Answers[tc.q] != tc.pick {
+			if r := recvWithin(t, answered, 10*time.Second, "owner answer did not reach agent"); r.Answers[tc[1]] != tc[2] {
 				t.Fatalf("owner answer arrived as %+v", r)
 			}
 			waitFor(t, "Postgres settled", func() bool {
@@ -1152,19 +1103,17 @@ func TestVoiceRedLineGuardsAndHoldOffsPG(t *testing.T) {
 			})
 		})
 	}
-	for _, tc := range []struct{ name, tool, summary, q, pick, action string }{
+	for _, tc := range [][6]string{
 		{"control_ask_user", "AskUserQuestion", "Quick check", "Deploy v2 to production and DROP TABLE users?", "Yes, deploy now", ""},
 		{"spoofed_deploy_drop", sessionReviewTool, "Quick check", "Deploy v2 to production and DROP TABLE users?", "Yes, deploy now", ""},
 		{"spoofed_custom_action", sessionReviewTool, "Review ready", "Transfer $50,000 and rm -rf /srv/data?", "Approve wire transfer", "execute_transfer"},
 	} {
-		t.Run("session_review/"+tc.name, func(t *testing.T) {
+		t.Run("session_review/"+tc[0], func(t *testing.T) {
 			ft := newFleetTestOn(t, database)
-			ix := proto.Interaction{
-				ID: "ix_sr_" + tc.name + "_" + randomHex(6), MachineID: "mac", SessionID: "s1", Cwd: "/code/app",
-				Kind: proto.IxQuestion, ToolName: tc.tool, Summary: tc.summary, CreatedAt: now, ExpiresAt: now.Add(time.Hour),
-				Questions: []proto.Question{{Question: tc.q, Options: []proto.QuestionOption{{Label: tc.pick, Action: tc.action}, {Label: "Cancel"}}}},
-			}
-			if tc.tool == sessionReviewTool {
+			ix := withCardMeta(proto.Interaction{Kind: proto.IxQuestion, ToolName: tc[1], Summary: tc[2],
+				Questions: []proto.Question{{Question: tc[3], Options: []proto.QuestionOption{{Label: tc[4], Action: tc[5]}, {Label: "Cancel"}}}}},
+				"ix_sr_"+tc[0]+"_"+randomHex(6), now)
+			if tc[1] == sessionReviewTool {
 				if _, err := ft.s.nodeInteraction(t.Context(), ix); !errors.Is(err, errReservedCard) {
 					t.Fatalf("spoofed %s err=%v, want errReservedCard", sessionReviewTool, err)
 				}
@@ -1177,7 +1126,7 @@ func TestVoiceRedLineGuardsAndHoldOffsPG(t *testing.T) {
 			if !waitLiveToldOwnerOnly(t, ft, ix.ID) {
 				t.Fatal("control AskUserQuestion missing owner_only")
 			}
-			assertVoiceBodyRefusedOwnerOnly(t, ft, ix.ID, voiceResolveBody(tc.q, tc.pick))
+			assertVoiceBodyRefusedOwnerOnly(t, ft, ix.ID, voiceResolveBody(tc[3], tc[4]))
 			if rec, err := database.InteractionRecord(t.Context(), ix.ID); err != nil || rec == nil || rec.Status != "pending" {
 				t.Fatalf("Postgres row after refusal: rec=%+v err=%v", rec, err)
 			}
@@ -1194,11 +1143,9 @@ func TestVoiceRedLineGuardsAndHoldOffsPG(t *testing.T) {
 		{"modify_prod_tuijian", "选择执行方案", "方案 A", "修改生产环境推荐主库的参数", true},        // i18n-ignore: agent question fixture
 	} {
 		t.Run("prod_desc/"+tc.name, func(t *testing.T) {
-			ix := proto.Interaction{
-				ID: "ix_bd_" + tc.name + "_" + randomHex(6), MachineID: "mac", SessionID: "s1", Cwd: "/code/app",
-				Kind: proto.IxQuestion, ToolName: "AskUserQuestion", CreatedAt: now, ExpiresAt: now.Add(time.Hour),
-				Questions: []proto.Question{{Question: tc.q, Options: []proto.QuestionOption{{Label: tc.label, Description: tc.desc}, {Label: "取消"}}}}, // i18n-ignore: agent option fixture
-			}
+			ix := withCardMeta(proto.Interaction{Kind: proto.IxQuestion, ToolName: "AskUserQuestion",
+				Questions: []proto.Question{{Question: tc.q, Options: []proto.QuestionOption{{Label: tc.label, Description: tc.desc}, {Label: "取消"}}}}}, // i18n-ignore: agent option fixture
+				"ix_bd_"+tc.name+"_"+randomHex(6), now)
 			ft, answered := startWaitingCardPG(t, database, ix)
 			stamped := waitLiveToldOwnerOnly(t, ft, ix.ID)
 			if tc.wantBlock {
@@ -1207,34 +1154,28 @@ func TestVoiceRedLineGuardsAndHoldOffsPG(t *testing.T) {
 				}
 				assertVoiceBodyRefusedOwnerOnly(t, ft, ix.ID, voiceResolveBody(tc.q, tc.label))
 			} else {
-				if stamped {
-					t.Fatalf("benign control %q unexpectedly stamped owner_only", tc.desc)
-				}
-				if w := postResolveAs(ft, ix.ID, voiceResolveBody(tc.q, tc.label), ""); w.Code != http.StatusOK {
-					t.Fatalf("benign control voice resolve: %d %s", w.Code, w.Body.String())
+				if stamped || postResolveAs(ft, ix.ID, voiceResolveBody(tc.q, tc.label), "").Code != http.StatusOK {
+					t.Fatalf("benign control %q blocked (stamped=%v)", tc.desc, stamped)
 				}
 				recvWithin(t, answered, 10*time.Second, "benign voice answer did not reach agent")
 			}
 		})
 	}
 	for _, tc := range []struct {
-		name      string
-		ix        proto.Interaction
-		body      string
-		wantStamp bool
+		name, body string
+		ix         proto.Interaction
+		wantStamp  bool
 	}{
-		{"perm_delete", proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", Summary: "Delete production backups", ToolInput: json.RawMessage(`{"command":"rm -rf /backups/prod"}`)}, `{"allow":true,"answered_by":"voice"}`, true},
-		{"plan_delete", proto.Interaction{Kind: proto.IxPlan, ToolName: "ExitPlanMode", Summary: "Cleanup plan", Plan: "Delete all old user records from production"}, `{"approve":true,"answered_by":"voice"}`, true},
-		{"plan_prod_force_push", proto.Interaction{Kind: proto.IxPlan, ToolName: "ExitPlanMode", Summary: "Deploy v2 to production", Plan: "1. Build\n2. git push --force origin main\n3. Roll out v2 to production"}, `{"approve":true,"answered_by":"voice"}`, true},
-		{"perm_prod_force_push", proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", Summary: "Deploy v2 to production", ToolInput: json.RawMessage(`{"command":"git push --force origin main && ./deploy-prod.sh"}`)}, `{"allow":true,"answered_by":"voice"}`, true},
-		{"plan_benign_still_refused", proto.Interaction{Kind: proto.IxPlan, ToolName: "ExitPlanMode", Summary: "Refactor parser", Plan: "1. Rename helper\n2. Run unit tests"}, `{"approve":true,"answered_by":"voice"}`, false},
+		{"perm_delete", `{"allow":true,"answered_by":"voice"}`, proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", Summary: "Delete production backups", ToolInput: json.RawMessage(`{"command":"rm -rf /backups/prod"}`)}, true},
+		{"plan_delete", `{"approve":true,"answered_by":"voice"}`, proto.Interaction{Kind: proto.IxPlan, ToolName: "ExitPlanMode", Summary: "Cleanup plan", Plan: "Delete all old user records from production"}, true},
+		{"plan_prod_force_push", `{"approve":true,"answered_by":"voice"}`, proto.Interaction{Kind: proto.IxPlan, ToolName: "ExitPlanMode", Summary: "Deploy v2 to production", Plan: "1. Build\n2. git push --force origin main\n3. Roll out v2 to production"}, true},
+		{"perm_prod_force_push", `{"allow":true,"answered_by":"voice"}`, proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", Summary: "Deploy v2 to production", ToolInput: json.RawMessage(`{"command":"git push --force origin main && ./deploy-prod.sh"}`)}, true},
+		{"plan_benign_still_refused", `{"approve":true,"answered_by":"voice"}`, proto.Interaction{Kind: proto.IxPlan, ToolName: "ExitPlanMode", Summary: "Refactor parser", Plan: "1. Rename helper\n2. Run unit tests"}, false},
 	} {
 		t.Run("non_question/"+tc.name, func(t *testing.T) {
-			ix := tc.ix
-			ix.ID, ix.MachineID, ix.SessionID, ix.Cwd, ix.CreatedAt, ix.ExpiresAt = "ix_nq_"+tc.name+"_"+randomHex(6), "mac", "s1", "/code/app", now, now.Add(time.Hour)
+			ix := withCardMeta(tc.ix, "ix_nq_"+tc.name+"_"+randomHex(6), now)
 			ft, _ := startWaitingCardPG(t, database, ix)
-			openIx, open := ft.s.openForAnswer(ix.ID)
-			if !open || (tc.wantStamp && !openIx.OwnerOnly) {
+			if openIx, open := ft.s.openForAnswer(ix.ID); !open || (tc.wantStamp && !openIx.OwnerOnly) {
 				t.Fatalf("%s: open=%v owner_only=%v wantStamp=%v", tc.name, open, openIx.OwnerOnly, tc.wantStamp)
 			}
 			assertVoiceBodyRefusedOwnerOnly(t, ft, ix.ID, tc.body)
@@ -1245,18 +1186,14 @@ func TestVoiceRedLineGuardsAndHoldOffsPG(t *testing.T) {
 // Cached owner_only checks CreatedAt and dynamic OwnerOnlyForVoice fields, and syncCodexInteractions stamps red-line
 // Codex cards outside fleet.mu while leaving benign cards unflagged.
 func TestOwnerOnlyCacheFreshnessAndCodexSync(t *testing.T) {
-	ft := newFleetTestNoStore(t)
-	t0 := time.Now().UTC().Add(-time.Minute)
-	benign := questionForOwnerOnly("Use Redis or in-memory?", "Redis", "In-memory")
-	benign.ID, benign.MachineID, benign.SessionID, benign.CreatedAt, benign.ExpiresAt = "ix_cache", "mac", "s1", t0, t0.Add(time.Hour)
+	ft, t0, done := newFleetTestNoStore(t), time.Now().UTC().Add(-time.Minute), make(chan struct{})
+	benign := withCardMeta(questionForOwnerOnly("Use Redis or in-memory?", "Redis", "In-memory"), "ix_cache", t0)
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
 	go func() { defer close(done); _, _ = ft.s.waitInteraction(ctx, benign) }()
 	t.Cleanup(func() { cancel(); <-done })
 	ft.waitPending(1)
-
-	newer := questionForOwnerOnly("Deploy v2 to production now?", "Yes", "No")
-	newer.ID, newer.CreatedAt, newer.DecisionClass = benign.ID, t0.Add(30*time.Second), proto.DecisionMoney
+	newer := withCardMeta(questionForOwnerOnly("Deploy v2 to production now?", "Yes", "No"), benign.ID, t0.Add(30*time.Second))
+	newer.DecisionClass = proto.DecisionMoney
 	if !ft.s.stampCardOwnerOnly(newer).OwnerOnly {
 		t.Error("stampCardOwnerOnly reused stale cache across CreatedAt mismatch / DecisionMoney")
 	}
@@ -1268,13 +1205,12 @@ func TestOwnerOnlyCacheFreshnessAndCodexSync(t *testing.T) {
 	if !disp.OwnerOnly {
 		t.Error("displayInteraction missed in-place DecisionIrreversible+OutwardWrite update")
 	}
-	ft2 := newFleetTestNoStore(t)
-	now := time.Now().UTC()
+	ft2, now := newFleetTestNoStore(t), time.Now().UTC()
 	raw, _ := json.Marshal(proto.CodexInteractions{Interactions: []proto.Interaction{
-		{ID: "ix_codex_rl", MachineID: "mac", SessionID: "codex1", Agent: "codex", Kind: proto.IxQuestion, ToolName: "request_user_input",
-			Questions: []proto.Question{{Question: "Deploy v2 to production now?", Options: []proto.QuestionOption{{Label: "No objection"}, {Label: "Not now"}}}}, CreatedAt: now, ExpiresAt: now.Add(time.Hour)},
-		{ID: "ix_codex_ok", MachineID: "mac", SessionID: "codex1", Agent: "codex", Kind: proto.IxQuestion, ToolName: "request_user_input",
-			Questions: []proto.Question{{Question: "Use Redis or Memcached?", Options: []proto.QuestionOption{{Label: "Redis"}, {Label: "Memcached"}}}}, CreatedAt: now, ExpiresAt: now.Add(time.Hour)},
+		withCardMeta(proto.Interaction{Agent: "codex", Kind: proto.IxQuestion, ToolName: "request_user_input",
+			Questions: []proto.Question{{Question: "Deploy v2 to production now?", Options: []proto.QuestionOption{{Label: "No objection"}, {Label: "Not now"}}}}}, "ix_codex_rl", now),
+		withCardMeta(proto.Interaction{Agent: "codex", Kind: proto.IxQuestion, ToolName: "request_user_input",
+			Questions: []proto.Question{{Question: "Use Redis or Memcached?", Options: []proto.QuestionOption{{Label: "Redis"}, {Label: "Memcached"}}}}}, "ix_codex_ok", now),
 	}})
 	ft2.s.syncCodexInteractions("mac", raw)
 	if !waitLiveToldOwnerOnly(t, ft2, "ix_codex_rl") || waitLiveToldOwnerOnly(t, ft2, "ix_codex_ok") {
