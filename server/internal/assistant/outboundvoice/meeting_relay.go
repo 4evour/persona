@@ -1,10 +1,13 @@
 package outboundvoice
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
+	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -73,4 +76,52 @@ func BuildMeetingRelayAuditRow(
 	StampSentVoiceMeta(&row, string(connectorwire.OutboundIdentityBot), originKind, machine, "", lintReport, editReason)
 	StampSentAuthorship(&row, string(connectorwire.OutboundIdentityBot), "approval", "app", sentText, toneCard, rawDraft, editedFrom)
 	return row
+}
+
+// RunMeetingRelayConfirmation runs the phone approval card, voice-gate validation, and SentAsUser audit
+// lifecycle for a model-initiated meeting_relay call via caller-supplied effect callbacks.
+func RunMeetingRelayConfirmation(
+	ctx context.Context,
+	cardID, machine, session, recordingID, meetingTitle, rawText, summary string,
+	mode proto.OutboundVoiceGateMode,
+	originKind connectorwire.SentOriginKind,
+	toneCard proto.ToneCardRef,
+	now func() time.Time,
+	initialWait time.Duration,
+	waitingText string,
+	frameFn func(string) string,
+	waitCard func(context.Context, proto.Interaction, approvalops.Operation) (approvalops.Outcome, error),
+	recordAudit func(context.Context, connectorwire.SentAsUser) (int64, error),
+	setOutcome func(context.Context, int64, string) error,
+	apply func(context.Context, string) (string, string, error),
+) (string, error) {
+	ix, rawLint := PrepareMeetingRelayCard(mode, cardID, machine, session, summary, rawText, meetingTitle, now(), initialWait)
+	op := approvalops.Operation{
+		Denied:     "The owner declined the meeting relay: nothing was spoken or posted.",
+		Unanswered: "The meeting relay confirmation expired before the owner answered: nothing was spoken or posted.",
+		Apply: func(applyCtx context.Context, res proto.Resolution) (string, error) {
+			effective, editedFrom, err := EffectiveMeetingRelayText(ix, res, meetingTitle)
+			if err != nil {
+				return "", fmt.Errorf("%w: %v", approvalops.ErrNotApplied, err)
+			}
+			var auditID int64
+			if recordAudit != nil {
+				row := BuildMeetingRelayAuditRow(cardID, machine, session, recordingID, meetingTitle, frameFn(effective), rawText, editedFrom, originKind, rawLint, AttestedEditReason(rawText, &res), toneCard, now())
+				auditID, _ = recordAudit(applyCtx, row)
+			}
+			outJSON, outcome, err := apply(applyCtx, effective)
+			if auditID != 0 && setOutcome != nil {
+				_ = setOutcome(context.WithoutCancel(applyCtx), auditID, outcome)
+			}
+			return outJSON, err
+		},
+	}
+	outcome, err := waitCard(ctx, ix, op)
+	if err != nil {
+		return "", err
+	}
+	if outcome.Clarifying {
+		return waitingText, nil
+	}
+	return outcome.Text, nil
 }

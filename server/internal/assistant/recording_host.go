@@ -7,18 +7,17 @@ package assistant
 import (
 	"context"
 	"errors"
-	"fmt"
 	"maps"
 	"net/http"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/apierr"
-	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/meetingtools"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/bus"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -372,57 +371,15 @@ func (h recordingHost) DecodeLargeBody(w http.ResponseWriter, r *http.Request, v
 	return decodeLargeBody(w, r, v, limit)
 }
 
-// meetingRelayInitialWait bounds how long meeting_relay holds the model tool call before detaching the
-// phone confirmation card into waiting state (so voice calls immediately tell the owner to confirm on screen).
-var meetingRelayInitialWait = 2 * time.Second
-
 // ConfirmMeetingRelay gates model-initiated meeting_relay calls behind an owner approval card with
 // outbound voice linting and SentAsUser audit recording.
-func (h recordingHost) ConfirmMeetingRelay(
-	ctx context.Context,
-	machine, session, recordingID, meetingTitle, rawText, summary string,
-	frameFn func(string) string,
-	apply func(ctx context.Context, text string) (resultJSON, outcome string, err error),
-) (string, error) {
-	now := time.Now()
-	cardID := "ix-relay-" + randomHex(8)
-	mode := outboundVoiceGateMode(h.s, ctx)
-	ix, rawLint := outboundvoice.PrepareMeetingRelayCard(mode, cardID, machine, session, summary, rawText, meetingTitle, now, meetingRelayInitialWait)
-	op := approvalops.Operation{
-		Denied:     "The owner declined the meeting relay: nothing was spoken or posted.",
-		Unanswered: "The meeting relay confirmation expired before the owner answered: nothing was spoken or posted.",
-		Apply: func(applyCtx context.Context, res proto.Resolution) (string, error) {
-			effective, editedFrom, err := outboundvoice.EffectiveMeetingRelayText(ix, res, meetingTitle)
-			if err != nil {
-				return "", fmt.Errorf("%w: %v", approvalops.ErrNotApplied, err)
-			}
-			finalFramed := frameFn(effective)
-			var auditID int64
-			if st, ok := h.s.store().(outboundAuditStore); ok {
-				row := outboundvoice.BuildMeetingRelayAuditRow(
-					cardID, machine, session, recordingID, meetingTitle, finalFramed, rawText, editedFrom,
-					classifySentOrigin(h.s, applyCtx, "", "meeting_relay", machine, session),
-					rawLint, outboundvoice.AttestedEditReason(rawText, &res), h.s.tonecards().Spoken(session), time.Now(),
-				)
-				auditID, _ = st.RecordSentAsUser(applyCtx, row)
-			}
-			outJSON, outcome, err := apply(applyCtx, effective)
-			if auditID != 0 {
-				if st, ok := h.s.store().(outboundAuditStore); ok {
-					_ = st.SetSentAsUserOutcome(context.WithoutCancel(applyCtx), auditID, outcome)
-				}
-			}
-			return outJSON, err
-		},
+func (h recordingHost) ConfirmMeetingRelay(ctx context.Context, machine, session, recordingID, meetingTitle, rawText, summary string, frameFn func(string) string, apply func(context.Context, string) (string, string, error)) (string, error) {
+	var recFn func(context.Context, connectorwire.SentAsUser) (int64, error)
+	var outFn func(context.Context, int64, string) error
+	if st, ok := h.s.store().(outboundAuditStore); ok {
+		recFn, outFn = st.RecordSentAsUser, st.SetSentAsUserOutcome
 	}
-	outcome, err := h.s.waitPreparedCard(ctx, ix, op)
-	if err != nil {
-		return "", err
-	}
-	if outcome.Clarifying {
-		return i18n.T(h.s.lang(ctx), "assistant-meeting.relay_confirm_sent"), nil
-	}
-	return outcome.Text, nil
+	return outboundvoice.RunMeetingRelayConfirmation(ctx, "ix-relay-"+randomHex(8), machine, session, recordingID, meetingTitle, rawText, summary, outboundVoiceGateMode(h.s, ctx), classifySentOrigin(h.s, ctx, "", "meeting_relay", machine, session), h.s.tonecards().Spoken(session), time.Now, 2*time.Second, i18n.T(h.s.lang(ctx), "assistant-meeting.relay_confirm_sent"), frameFn, h.s.waitPreparedCard, recFn, outFn, apply)
 }
 
 // todosOfRecap names a day recap's action items to ActionTodos (the module's todosOfRecap).

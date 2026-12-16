@@ -5,17 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 	"sync"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/moduleswitch"
-	"github.com/nwverse/persona/server/internal/recordingwire"
-
-	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/recordinghost"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
 // The meeting recording module (internal/modules/recording, docs/architecture/core-and-modules.md "Recording"): the
@@ -60,22 +56,12 @@ func (s *Service) recordingWait(d time.Duration) {
 
 // recordingCapabilities are the capabilities of the manager's hello that the recording module serves: the hub
 // announces the meeting features only while the default manager's hello names them (hub/extensions_link.go).
-var recordingCapabilities = []string{assistantwire.CapabilityMeetingAttendance, assistantwire.CapabilityMeetingConversation,
-	assistantwire.CapabilityMeetingPhotos, assistantwire.CapabilityMeetingLiveView, assistantwire.CapabilityMeetingHighlights,
-	assistantwire.CapabilityMeetingNotes, assistantwire.CapabilityMeetingEcho, assistantwire.CapabilityMeetingTranscription,
-	assistantwire.CapabilityMeetingSpeakers, assistantwire.CapabilityRecordingDay}
+var recordingCapabilities = recordinghost.Capabilities
 
 // withRecording is caps without the recording module's capabilities when svc has no recording layer (none yet: when
 // the build has no recording module), in their order.
 func withRecording(caps []string, svc *Service) []string {
-	on := recordinghost.InBuild(moduleswitch.Set{}) // no service yet: as the build has it
-	if svc != nil {
-		on = svc.recordingOn()
-	}
-	if on {
-		return caps
-	}
-	return slices.DeleteFunc(caps, func(c string) bool { return slices.Contains(recordingCapabilities, c) })
+	return recordinghost.FilterCapabilities(caps, svc != nil && svc.recordingOn(), svc == nil)
 }
 
 // recordingOn says whether the module is loaded.

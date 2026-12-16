@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -215,6 +216,25 @@ func New(s moduleswitch.Set, h Host) (Layer, bool) {
 		return nil, false
 	}
 	return newLayer(h), true
+}
+
+// Capabilities are the hello capabilities served by the recording module.
+var Capabilities = []string{
+	assistantwire.CapabilityMeetingAttendance, assistantwire.CapabilityMeetingConversation,
+	assistantwire.CapabilityMeetingPhotos, assistantwire.CapabilityMeetingLiveView, assistantwire.CapabilityMeetingHighlights,
+	assistantwire.CapabilityMeetingNotes, assistantwire.CapabilityMeetingEcho, assistantwire.CapabilityMeetingTranscription,
+	assistantwire.CapabilityMeetingSpeakers, assistantwire.CapabilityRecordingDay,
+}
+
+// FilterCapabilities returns caps without the recording module's capabilities when the module is inactive.
+func FilterCapabilities(caps []string, active, noService bool) []string {
+	if noService {
+		active = InBuild(moduleswitch.Set{})
+	}
+	if active {
+		return caps
+	}
+	return slices.DeleteFunc(caps, func(c string) bool { return slices.Contains(Capabilities, c) })
 }
 
 // CaptureOf returns l's server-internal capture port, or nil when l is nil.
