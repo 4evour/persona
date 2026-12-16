@@ -1200,12 +1200,14 @@ func (s *Service) replyInboxDoFull(ctx context.Context, id, text, clientID strin
 		}
 		current := false
 		var attemptErr, policyErr error
+		var approvedHash string
 		var out InboxItem
 		if live != nil {
 			out = live.listed()
 		}
 		switch {
 		case attempt != nil:
+			approvedHash = attempt.approvedPayloadHash
 			if live == it && !configChanged {
 				attemptErr = b.replyAttemptConflict(it, attempt)
 				current = attemptErr == nil && replyPolicySendGate(it, attempt.Proposal, freshCfg.ReplyPolicy) == nil &&
@@ -1246,6 +1248,15 @@ func (s *Service) replyInboxDoFull(ctx context.Context, id, text, clientID strin
 				return out, errReplyPolicyBlocked
 			}
 			return out, errSuggestionStale
+		}
+		if attempt != nil {
+			var selKey proto.SenderKey
+			if sel := inboxSelectedSenderFromCtx(ctx); sel != nil {
+				selKey = sel.key
+			}
+			if err := outboundvoice.VerifyApprovedPayloadHash(approvedHash, inboxDispatchPayloadHash(&c, selKey, text, mentions, changes)); err != nil {
+				return out, err
+			}
 		}
 	}
 	if fromCard {
