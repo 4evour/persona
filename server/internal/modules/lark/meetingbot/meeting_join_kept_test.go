@@ -178,7 +178,7 @@ func TestForgetOwnerEndsTheirJoinsAndCaches(t *testing.T) {
 	if name := svc.ownerName(t.Context(), feishu.client(), "ou_new"); name != "Sam Roe" {
 		t.Fatalf("the new owner's name = %q, want Sam Roe", name)
 	}
-	svc.announce(t.Context(), feishu.client(), "7000111222333", svc.ownerName(t.Context(), feishu.client(), "ou_new"))
+	svc.announce(t.Context(), feishu.client(), "7000111222333", svc.ownerName(t.Context(), feishu.client(), "ou_new"), nil)
 	feishu.mu.Lock()
 	last := feishu.messages[len(feishu.messages)-1]["content"]
 	feishu.mu.Unlock()

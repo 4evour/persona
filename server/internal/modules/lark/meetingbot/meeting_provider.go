@@ -415,8 +415,8 @@ func (p feishuProvider) StopJoin(ctx context.Context, id meetingwire.MeetingJoin
 	return p.s.stopWaitingJoin(ctx, string(id))
 }
 
-// Holds says whether the bot still waits for, or is in, the meeting of join id; unknown until Start restored the waits
-// and the meetings the bot was in before a restart.
+// Holds says whether the bot still waits for (or is being let into), or is in, the meeting of join id; unknown until
+// Start restored the waits and the meetings the bot was in before a restart.
 func (p feishuProvider) Holds(_ context.Context, id meetingwire.MeetingJoinID) meetingwire.HoldState {
 	if !p.s.restored.Load() {
 		return meetingwire.HoldUnknown
@@ -432,6 +432,8 @@ func (p feishuProvider) Holds(_ context.Context, id meetingwire.MeetingJoinID) m
 		return meetingwire.HoldWaiting
 	case p.s.sessionByRecordingID(string(id)) != nil:
 		return meetingwire.HoldInMeeting
+	case p.s.joiningByRecordingID(string(id)):
+		return meetingwire.HoldWaiting // Feishu is asked to let the bot in right now: it is not let go meanwhile
 	}
 	return meetingwire.HoldNone
 }

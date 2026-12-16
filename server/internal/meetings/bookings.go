@@ -98,10 +98,7 @@ func (s *Service) Book(ctx context.Context, in BookingInput) (meetingwire.Meetin
 
 	var kept meetingwire.MeetingBookingID
 	err = s.commit(ctx, func(next *state) error {
-		s.mu.Lock()
-		revoking := s.pending[b.Provider]
-		s.mu.Unlock()
-		if revoking {
+		if s.revoking(b.Provider) {
 			return meetingwire.ErrNotReady
 		}
 		if err := next.refused(b.Provider, b.Owner, b.Gen); err != nil {
@@ -298,13 +295,32 @@ func (c *calCache) lookup(id meetingwire.MeetingEventID) (seen, bool) {
 // provider's while it is off or cannot tell); the wait the hold was handed to is kept to stop (letGo). Turning joining
 // on again revives none of them, and the next sweep revokes the same way whatever this one could not keep (a restart or
 // a failed write in between included): the provider's generation, never this call, is what revokes. Until it is kept,
-// nothing of that provider is booked, handed over or joined (pending).
+// nothing of that provider is booked, handed over, joined or told (pending); one that failed is tried again by the
+// sweep, paced (revocations), and the loop is woken to plan for it.
 func (s *Service) Revoke(ctx context.Context, provider meetingwire.MeetingProviderID) error {
+	err := s.revoke(ctx, provider)
+	if err != nil {
+		s.Kick()
+	}
+	return err
+}
+
+// revoke is Revoke without waking the loop (the sweep's own: a revocation that keeps failing never spins it). Only the
+// last revocation of the provider begun clears its pending, so one that failed is never taken for kept by an earlier
+// one that ended after it; a failed one is tried again no sooner than loadBackoff.
+func (s *Service) revoke(ctx context.Context, provider meetingwire.MeetingProviderID) error {
 	if provider == "" {
 		return nil
 	}
 	s.mu.Lock()
-	s.pending[provider] = true
+	s.revokes++
+	seq := s.revokes
+	r := s.pending[provider]
+	if r == nil {
+		r = &revoking{}
+		s.pending[provider] = r
+	}
+	r.seq = seq
 	s.mu.Unlock()
 	s.forget(provider, "")
 	now := s.clock()
@@ -316,11 +332,17 @@ func (s *Service) Revoke(ctx context.Context, provider meetingwire.MeetingProvid
 	})
 	if err != nil {
 		s.logf("revoking the %s bookings: %v (kept pending)", provider, err)
-		s.Kick()
+		s.mu.Lock()
+		if r := s.pending[provider]; r != nil { // none: a revocation begun after this one was kept, covering it
+			r.retry = s.clock().Add(loadBackoff)
+		}
+		s.mu.Unlock()
 		return err
 	}
 	s.mu.Lock()
-	delete(s.pending, provider)
+	if r := s.pending[provider]; r != nil && r.seq == seq {
+		delete(s.pending, provider)
+	}
 	s.mu.Unlock()
 	if dropped > 0 {
 		s.logf("dropped %d bookings of %s: joining was turned off or its account left or changed", dropped, provider)

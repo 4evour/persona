@@ -20,8 +20,9 @@ import (
 //   - It reads each provider's binding when it needs it (live), never once for the whole sweep: its snapshots and
 //     commits see only what the bindings cover at that moment (scoped), and every ask to join, word to the owner and
 //     stop of the hold's wait passes gate then.
-//   - A write that fails stops the sweep there (wrote): nothing after it is decided on what was not kept. A revocation
-//     that cannot be kept stays pending instead (its provider blocked) and is tried again first in every sweep.
+//   - A write that fails stops the sweep there (wrote), also inside a step's loop: nothing after it is decided on what
+//     was not kept. A revocation that cannot be kept stays pending instead (its provider blocked) and is tried again
+//     first in the sweeps after loadBackoff, never waking the loop itself.
 
 // errStale: the state moved on since the sweep decided; the next sweep decides again.
 var errStale = errors.New("changed meanwhile")
@@ -97,19 +98,23 @@ func (sw *sweep) spend() bool {
 
 // revocations keeps the revocations still pending, and revokes what each provider's binding no longer covers: all of
 // one turned off, and whatever was made for another account or under another joining generation (a revocation whose
-// write failed, or never ran before a restart, is made here). One that cannot tell is left as it is. The waits to stop
-// stay until their provider says they let go (stopNow), whatever account it is for now.
+// write failed, or never ran before a restart, is made here). One that cannot tell is left as it is. One that failed
+// lately waits for its retry (paced), its provider blocked meanwhile. The waits to stop stay until their provider says
+// they let go (stopNow), whatever account it is for now.
 func (sw *sweep) revocations() {
 	s := sw.s
+	now := s.clock()
 	s.mu.Lock()
-	pending := slices.Collect(maps.Keys(s.pending))
+	pending := slices.Sorted(maps.Keys(s.pending))
 	s.mu.Unlock()
 	for _, p := range pending {
-		_ = s.Revoke(sw.ctx, p) // one that cannot be kept stays pending: its provider stays blocked
+		if s.revokeDue(p, now) {
+			_ = s.revoke(sw.ctx, p) // one that cannot be kept stays pending: its provider stays blocked
+		}
 	}
 	snap := s.kept() // what is revoked is out of sight of every other step: only here is it looked for
 	for id, bd := range s.bindings() {
-		if bd.b.State == meetingwire.BindingUnknown {
+		if bd.b.State == meetingwire.BindingUnknown || !s.revokeDue(id, now) {
 			continue
 		}
 		has := snap.holder != nil && snap.holder.Provider == id && revoked(bd, true, snap.holder.Account, snap.holder.Gen)
@@ -120,9 +125,17 @@ func (sw *sweep) revocations() {
 			has = has || (n.Provider == id && revoked(bd, true, n.Account, n.Gen))
 		}
 		if has {
-			_ = s.Revoke(sw.ctx, id) // one that cannot be kept stays pending: its provider stays blocked
+			_ = s.revoke(sw.ctx, id) // one that cannot be kept stays pending: its provider stays blocked
 		}
 	}
+}
+
+// revokeDue reports whether provider id may be revoked now: none of its revocations failed lately.
+func (s *Service) revokeDue(id meetingwire.MeetingProviderID, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.pending[id]
+	return r == nil || !now.Before(r.retry)
 }
 
 // ---- stopping waits ----
@@ -259,6 +272,10 @@ func (sw *sweep) holdState() {
 			default:
 				sw.wrote(s.giveUp(sw.ctx, *h, "booking_no_answer"))
 			}
+			return
+		case h.Booking == "" && s.asked(h.Key):
+			// The owner's join now, still being asked: its provider may not know it before it answers (settle).
+			sw.blocked = true
 			return
 		case h.Booking == "" || bk == nil:
 			// The owner's join now (its answer went to the owner: never asked again, so never waited for), or a
@@ -579,6 +596,9 @@ func (sw *sweep) reconcile() {
 	var lookups, series []meetingwire.MeetingBookingID
 	defer func() { sw.lookups, sw.series = lookups, series }()
 	for k, view := range sw.views {
+		if sw.failed {
+			return
+		}
 		byEvent := map[meetingwire.MeetingEventID]meetingwire.Occurrence{}
 		for _, o := range view {
 			byEvent[o.Event] = o
@@ -630,12 +650,18 @@ func (sw *sweep) reconcile() {
 	}
 }
 
-// followUps makes the reads the views left to make, with what is left of the sweep's budget.
+// followUps makes the reads the views left to make, with what is left of the sweep's budget, until a write fails.
 func (sw *sweep) followUps() {
 	for _, id := range sw.lookups {
+		if sw.failed {
+			return
+		}
 		sw.lookup(id)
 	}
 	for _, id := range sw.series {
+		if sw.failed {
+			return
+		}
 		sw.readSeries(id)
 	}
 }
@@ -905,12 +931,9 @@ func (sw *sweep) handOvers() {
 		if !snap.free() && snap.holder == nil {
 			return // a hold out of sight (revoked meanwhile, or its provider cannot tell): let go or asked first
 		}
-		s.mu.Lock()
-		pending := maps.Clone(s.pending)
-		s.mu.Unlock()
 		var due []*booking
 		for _, b := range snap.bookings {
-			if _, ok := sw.current(b); !ok || pending[b.Provider] || !b.acts() || !b.Next.known() ||
+			if _, ok := sw.current(b); !ok || s.revoking(b.Provider) || !b.acts() || !b.Next.known() ||
 				b.Next.Start.Add(-lead).After(now) || !s.paced(b.ID, now) {
 				continue
 			}
@@ -1033,9 +1056,9 @@ func (sw *sweep) markBehind() {
 
 // atMeeting reports whether hold h is the assistant at b's meeting m already: b's own hand-over of it, or of m as it is
 // now (moved or renumbered: the same event), or another's hold of that same calendar occurrence (another booking of
-// it, or a join now) at the same provider and account.
+// it, or a join now) at the same provider and account, under the same generation.
 func atMeeting(h *hold, b *booking, m instance) bool {
-	if h == nil || h.Provider != b.Provider || h.Account != b.Owner {
+	if h == nil || h.Provider != b.Provider || h.Account != b.Owner || h.Gen != b.Gen {
 		return false
 	}
 	if h.Booking == b.ID && sameInst(h.Inst, m) {
@@ -1241,8 +1264,8 @@ func (sw *sweep) handOver(c *booking) bool {
 	var bk booking
 	err := s.commit(sw.ctx, func(next *state) error {
 		b := next.bookings[c.ID]
-		if b == nil || !sameInst(b.Next, c.Next) || !next.free() {
-			return errStale // b is in sight only while its binding covers it now (scoped)
+		if b == nil || !sameInst(b.Next, c.Next) || !next.free() || next.refused(b.Provider, b.Owner, b.Gen) != nil {
+			return errStale // b's binding no longer covers it now (it cannot tell, or b is out of sight: scoped)
 		}
 		h = hold{Kind: kindHold, Key: key, Booking: b.ID, Seq: b.Seq, Provider: b.Provider, Account: b.Owner, Gen: b.Gen,
 			Inst: b.Next, Join: join, State: holdPending, Since: now}
@@ -1403,6 +1426,11 @@ func (sw *sweep) wake() time.Time {
 	for _, n := range snap.outbox {
 		soonest(n.RetryAt)
 	}
+	s.mu.Lock()
+	for _, r := range s.pending {
+		soonest(r.retry) // a revocation that failed: tried again then
+	}
+	s.mu.Unlock()
 	return later(wake, now.Add(minLoopWait))
 }
 

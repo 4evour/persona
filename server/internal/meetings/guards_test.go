@@ -5,13 +5,17 @@ import (
 	"go/parser"
 	"go/token"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
 // The checks below read this package's code: every action on a provider passes gate at the moment it acts, only a
-// revocation and its bookkeeping see what is revoked, and no write's answer is dropped (a sweep stops at one that
-// failed). A new action, a new unscoped read or a new write that does not follow them fails here.
+// revocation and its bookkeeping see what is revoked, no write's answer is dropped (a sweep stops at one that failed),
+// and a sweep's loop that writes stops at a failed write. A new action, a new unscoped read or a new write that does
+// not follow them fails here. They read names, not types: the Service is its receiver and whatever is assigned from it
+// (or from a sweep's sw.s), and a provider's method is looked for wherever it is called, and taken as a value from a
+// provider (a bound's p).
 
 // sourceFuncs parses the package's non-test files and gives each function with its name and receiver type.
 func sourceFuncs(t *testing.T) (*token.FileSet, []sourceFunc) {
@@ -35,15 +39,20 @@ func sourceFuncs(t *testing.T) (*token.FileSet, []sourceFunc) {
 			if !ok || fn.Body == nil {
 				continue
 			}
-			recv := ""
+			recv, recvName := "", ""
 			if fn.Recv != nil && len(fn.Recv.List) == 1 {
-				if star, ok := fn.Recv.List[0].Type.(*ast.StarExpr); ok {
-					if id, ok := star.X.(*ast.Ident); ok {
-						recv = id.Name
-					}
+				typ := fn.Recv.List[0].Type
+				if star, ok := typ.(*ast.StarExpr); ok {
+					typ = star.X
+				}
+				if id, ok := typ.(*ast.Ident); ok {
+					recv = id.Name
+				}
+				if names := fn.Recv.List[0].Names; len(names) == 1 {
+					recvName = names[0].Name
 				}
 			}
-			out = append(out, sourceFunc{name: fn.Name.Name, recv: recv, decl: fn})
+			out = append(out, sourceFunc{name: fn.Name.Name, recv: recv, decl: fn, svc: services(fn, recv, recvName)})
 		}
 	}
 	return fset, out
@@ -52,6 +61,56 @@ func sourceFuncs(t *testing.T) (*token.FileSet, []sourceFunc) {
 type sourceFunc struct {
 	name, recv string
 	decl       *ast.FuncDecl
+	svc        map[string]bool // the names the Service goes by in it
+}
+
+// key is the function as the allowlists name it: Type.name, or name.
+func (f sourceFunc) key() string {
+	if f.recv == "" {
+		return f.name
+	}
+	return f.recv + "." + f.name
+}
+
+// services are the names the Service goes by in fn: its receiver when it is the Service's, and every name assigned
+// the Service (s := sw.s, svc := s), whatever it is called.
+func services(fn *ast.FuncDecl, recv, recvName string) map[string]bool {
+	out := map[string]bool{}
+	if recv == "Service" && recvName != "" {
+		out[recvName] = true
+	}
+	for changed := true; changed; {
+		changed = false
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			a, ok := n.(*ast.AssignStmt)
+			if !ok || len(a.Lhs) != len(a.Rhs) {
+				return true
+			}
+			for i, rhs := range a.Rhs {
+				id, ok := a.Lhs[i].(*ast.Ident)
+				if !ok || id.Name == "_" || out[id.Name] || !isService(rhs, out) {
+					continue
+				}
+				out[id.Name], changed = true, true
+			}
+			return true
+		})
+	}
+	return out
+}
+
+// isService reports whether e is the Service: one of names, or a sweep's sw.s.
+func isService(e ast.Expr, names map[string]bool) bool {
+	switch x := e.(type) {
+	case *ast.Ident:
+		return names[x.Name]
+	case *ast.SelectorExpr:
+		id, ok := x.X.(*ast.Ident)
+		return ok && id.Name == "sw" && x.Sel.Name == "s"
+	case *ast.ParenExpr:
+		return isService(x.X, names)
+	}
+	return false
 }
 
 // calls are the calls in f's body whose callee is a selector named one of names, with the node that holds each.
@@ -88,17 +147,36 @@ type callAt struct {
 	parent ast.Node
 }
 
-// onService reports whether the call's receiver is the Service itself, s or a sweep's sw.s (s.Join is the owner's
-// route, not a provider's).
-func (c callAt) onService() bool {
-	switch x := c.sel.X.(type) {
-	case *ast.Ident:
-		return x.Name == "s"
-	case *ast.SelectorExpr:
-		id, ok := x.X.(*ast.Ident)
-		return ok && id.Name == "sw" && x.Sel.Name == "s"
+// onService reports whether the call's receiver is the Service itself in f (s.Join is the owner's route, not a
+// provider's).
+func (c callAt) onService(f sourceFunc) bool { return isService(c.sel.X, f.svc) }
+
+// named are the selectors in f's body named one of names, called or not (a method value: fn := s.kept).
+func named(f *ast.FuncDecl, names ...string) []*ast.SelectorExpr {
+	var out []*ast.SelectorExpr
+	ast.Inspect(f.Body, func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok && slices.Contains(names, sel.Sel.Name) {
+			out = append(out, sel)
+		}
+		return true
+	})
+	return out
+}
+
+// providerUses are the uses in f's body of a provider's methods named one of names: every call of one, and every one
+// taken as a value from a provider (fn := b.p.Join; a hold's Join field is not one).
+func providerUses(f *ast.FuncDecl, names ...string) []*ast.SelectorExpr {
+	called := map[*ast.SelectorExpr]bool{}
+	for _, c := range calls(f, names...) {
+		called[c.sel] = true
 	}
-	return false
+	var out []*ast.SelectorExpr
+	for _, sel := range named(f, names...) {
+		if x, ok := sel.X.(*ast.SelectorExpr); called[sel] || (ok && x.Sel.Name == "p") {
+			out = append(out, sel)
+		}
+	}
+	return out
 }
 
 // Every ask to join, word to the owner and stop of a wait goes to a provider through gate, at that moment: askJoin,
@@ -113,21 +191,21 @@ func TestEveryProviderActionPassesTheGate(t *testing.T) {
 	fset, funcs := sourceFuncs(t)
 	seen := 0
 	for _, f := range funcs {
-		for _, c := range calls(f.decl, "Join", "TellOwner", "StopJoin") {
-			if c.onService() {
+		for _, sel := range providerUses(f.decl, "Join", "TellOwner", "StopJoin") {
+			if isService(sel.X, f.svc) {
 				continue
 			}
 			seen++
-			pos := fset.Position(c.call.Pos())
+			pos := fset.Position(sel.Pos())
 			switch {
-			case gated[f.name]:
+			case gated[f.name] && f.recv == "Service":
 				gate := calls(f.decl, "gate")
-				if len(gate) == 0 || gate[0].call.Pos() > c.call.Pos() {
-					t.Errorf("%s: %s asks the provider (%s) before gate", pos, f.name, c.sel.Sel.Name)
+				if len(gate) == 0 || gate[0].call.Pos() > sel.Pos() {
+					t.Errorf("%s: %s asks the provider (%s) before gate", pos, f.name, sel.Sel.Name)
 				}
-			case byID[f.name] != "" && c.sel.Sel.Name == "StopJoin":
+			case byID[f.name] != "" && f.recv == "Service" && sel.Sel.Name == "StopJoin":
 			default:
-				t.Errorf("%s: %s asks the provider (%s) without gate; go through askJoin, tellOwner or stopHeld", pos, f.name, c.sel.Sel.Name)
+				t.Errorf("%s: %s asks the provider (%s) without gate; go through askJoin, tellOwner or stopHeld", pos, f.name, sel.Sel.Name)
 			}
 		}
 	}
@@ -137,55 +215,74 @@ func TestEveryProviderActionPassesTheGate(t *testing.T) {
 }
 
 // Only a revocation and the bookkeeping of what was let go or told see the whole state (kept, commitAll): every other
-// change and decision is scoped to what the providers' bindings allow at that moment.
+// change and decision is scoped to what the providers' bindings allow at that moment. Nothing goes around them: the
+// write under both is commit's and commitAll's only, and the state itself (s.st) is the store's.
 func TestOnlyARevocationSeesWhatIsRevoked(t *testing.T) {
 	allowed := map[string]string{
-		"Revoke":        "drops what the binding revokes",
-		"revocations":   "looks for what is revoked",
-		"letHoldGo":     "lets the hold go, a revoked one too",
-		"holdState":     "lets a revoked hold go before anything is decided",
-		"releaseIfFree": "lets a revoked hold go before a join now",
-		"tell":          "drops the notices revoked, never telling them",
-		"snapshotWith":  "scopes it",
+		"Service.revoke":        "drops what the binding revokes",
+		"sweep.revocations":     "looks for what is revoked",
+		"Service.letHoldGo":     "lets the hold go, a revoked one too",
+		"sweep.holdState":       "lets a revoked hold go before anything is decided",
+		"Service.releaseIfFree": "lets a revoked hold go before a join now",
+		"sweep.tell":            "drops the notices revoked, never telling them",
+		"Service.snapshotWith":  "scopes it",
+	}
+	store := map[string]string{
+		"Service.commit":    "the scoped write",
+		"Service.commitAll": "the whole write",
+		"Service.write":     "keeps what a commit made",
+		"Service.ready":     "the first read",
+		"Service.kept":      "the whole read",
 	}
 	fset, funcs := sourceFuncs(t)
-	seen := 0
+	seen, st := 0, 0
 	for _, f := range funcs {
-		for _, c := range calls(f.decl, "kept", "commitAll") {
+		for _, sel := range named(f.decl, "kept", "commitAll", "write") {
+			if !isService(sel.X, f.svc) {
+				continue
+			}
 			seen++
-			if allowed[f.name] == "" {
-				t.Errorf("%s: %s reads or writes the whole state (%s): use snapshot and commit, scoped", fset.Position(c.call.Pos()), f.name, c.sel.Sel.Name)
+			switch name := sel.Sel.Name; {
+			case name == "write" && f.key() != "Service.commit" && f.key() != "Service.commitAll":
+				t.Errorf("%s: %s writes around commit and commitAll", fset.Position(sel.Pos()), f.key())
+			case name != "write" && allowed[f.key()] == "":
+				t.Errorf("%s: %s reads or writes the whole state (%s): use snapshot and commit, scoped", fset.Position(sel.Pos()), f.key(), name)
+			}
+		}
+		for _, sel := range named(f.decl, "st") {
+			if !isService(sel.X, f.svc) {
+				continue
+			}
+			st++
+			if store[f.key()] == "" {
+				t.Errorf("%s: %s reads or writes the state itself (s.st): use snapshot and commit", fset.Position(sel.Pos()), f.key())
 			}
 		}
 	}
-	if seen == 0 {
+	if seen == 0 || st == 0 {
 		t.Fatal("no whole-state read was found: the check looks at nothing")
 	}
 }
 
-// No write's answer is dropped, and in a sweep each goes to wrote, which stops the sweep at one that failed. A
-// revocation that cannot be kept stays pending instead (its provider blocked) and is tried again first in every sweep.
+// writes are the Service's methods that write the bookings.
+var writes = []string{"write", "commit", "commitAll", "letHoldGo", "setHold", "giveUp", "settle", "gotInWhileStopping", "stopNow",
+	"Revoke", "revoke"}
+
+// No write's answer is dropped, and in a sweep each goes to wrote, which stops the sweep at one that failed: directly,
+// or through a variable that is given to wrote before it is assigned again. A revocation that cannot be kept stays
+// pending instead (its provider blocked) and is tried again by the next sweeps.
 func TestASweepLooksAtEveryWrite(t *testing.T) {
-	writes := []string{"commit", "commitAll", "letHoldGo", "setHold", "giveUp", "settle", "gotInWhileStopping", "stopNow", "Revoke"}
 	fset, funcs := sourceFuncs(t)
 	seen := 0
 	for _, f := range funcs {
-		wroteArgs := map[string]bool{}
-		for _, c := range calls(f.decl, "wrote") {
-			for _, a := range c.call.Args {
-				if id, ok := a.(*ast.Ident); ok {
-					wroteArgs[id.Name] = true
-				}
-			}
-		}
 		for _, c := range calls(f.decl, writes...) {
-			if !c.onService() {
+			if !c.onService(f) {
 				continue
 			}
 			seen++
 			pos := fset.Position(c.call.Pos())
 			name := c.sel.Sel.Name
-			if f.name == "revocations" && name == "Revoke" {
+			if f.key() == "sweep.revocations" && name == "revoke" {
 				continue // kept pending when it fails
 			}
 			switch p := c.parent.(type) {
@@ -208,7 +305,7 @@ func TestASweepLooksAtEveryWrite(t *testing.T) {
 					ok = true
 				}
 			case *ast.AssignStmt:
-				if id, isID := p.Lhs[0].(*ast.Ident); isID && wroteArgs[id.Name] {
+				if id, isID := p.Lhs[0].(*ast.Ident); isID && toWroteBeforeReassigned(f.decl, id.Name, p) {
 					ok = true
 				}
 			}
@@ -220,4 +317,115 @@ func TestASweepLooksAtEveryWrite(t *testing.T) {
 	if seen < 20 {
 		t.Fatalf("found %d writes: the check looks at nothing", seen)
 	}
+}
+
+// toWroteBeforeReassigned reports whether variable name, assigned a write's answer by assign, is given to wrote after
+// it and before name is assigned again.
+func toWroteBeforeReassigned(f *ast.FuncDecl, name string, assign *ast.AssignStmt) bool {
+	next := token.Pos(-1)
+	ast.Inspect(f.Body, func(n ast.Node) bool {
+		a, ok := n.(*ast.AssignStmt)
+		if !ok || a.Pos() <= assign.Pos() {
+			return true
+		}
+		for _, l := range a.Lhs {
+			if id, ok := l.(*ast.Ident); ok && id.Name == name && (next < 0 || a.Pos() < next) {
+				next = a.Pos()
+			}
+		}
+		return true
+	})
+	for _, c := range calls(f, "wrote") {
+		if c.call.Pos() <= assign.End() || (next >= 0 && c.call.Pos() >= next) {
+			continue
+		}
+		for _, a := range c.call.Args {
+			if id, ok := a.(*ast.Ident); ok && id.Name == name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// A sweep stops at the write that failed also inside a step: every loop of a sweep step that writes through wrote (or
+// through a step that does) looks at sw.failed before its first such write in each turn, so nothing after a failed
+// write is decided or kept in that sweep (followUps once went on with its next reads and their writes).
+func TestASweepStopsInsideItsLoops(t *testing.T) {
+	fset, funcs := sourceFuncs(t)
+	steps := map[string]*ast.FuncDecl{}
+	for _, f := range funcs {
+		if f.recv == "sweep" {
+			steps[f.name] = f.decl
+		}
+	}
+	// writing: the steps that call wrote, or a step that does.
+	writing := map[string]bool{"wrote": true}
+	for changed := true; changed; {
+		changed = false
+		for name, decl := range steps {
+			if !writing[name] && len(stepCalls(decl.Body, writing)) > 0 {
+				writing[name], changed = true, true
+			}
+		}
+	}
+	loops := 0
+	for name, decl := range steps {
+		ast.Inspect(decl.Body, func(n ast.Node) bool {
+			var body *ast.BlockStmt
+			switch l := n.(type) {
+			case *ast.ForStmt:
+				body = l.Body
+			case *ast.RangeStmt:
+				body = l.Body
+			case *ast.FuncLit:
+				return false // a commit's change writes nothing itself
+			default:
+				return true
+			}
+			w := stepCalls(body, writing)
+			if len(w) == 0 {
+				return true
+			}
+			loops++
+			looked := false
+			ast.Inspect(body, func(m ast.Node) bool {
+				if sel, ok := m.(*ast.SelectorExpr); ok && sel.Sel.Name == "failed" && sel.Pos() < w[0].Pos() {
+					if id, ok := sel.X.(*ast.Ident); ok && id.Name == "sw" {
+						looked = true
+					}
+				}
+				return true
+			})
+			if !looked {
+				t.Errorf("%s: a loop of sweep step %s writes (%s) without looking at sw.failed first", fset.Position(n.Pos()), name,
+					w[0].Fun.(*ast.SelectorExpr).Sel.Name)
+			}
+			return true
+		})
+	}
+	if loops < 3 {
+		t.Fatalf("found %d loops that write: the check looks at nothing", loops)
+	}
+}
+
+// stepCalls are the calls in n, outside a commit's change, to sw's methods named in names.
+func stepCalls(n ast.Node, names map[string]bool) []*ast.CallExpr {
+	var out []*ast.CallExpr
+	ast.Inspect(n, func(m ast.Node) bool {
+		if _, ok := m.(*ast.FuncLit); ok {
+			return false
+		}
+		c, ok := m.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		if sel, ok := c.Fun.(*ast.SelectorExpr); ok && names[sel.Sel.Name] {
+			if id, ok := sel.X.(*ast.Ident); ok && id.Name == "sw" {
+				out = append(out, c)
+			}
+		}
+		return true
+	})
+	return out
 }

@@ -37,10 +37,13 @@ import (
 //   - Every pick and wait carries the joining generation it was made under (joinGen: the host keeps it with the bot's
 //     settings and moves it in the same write that turns joining on or off or changes the owner). Every action of a
 //     pick or a wait passes one check at the moment it acts (joinsFor: joining on, for its owner, under its generation,
-//     all read then): asking Feishu to join, keeping what Feishu let it into (before its recording or any card), keeping
-//     a wait or a password, restoring a wait after a start, and telling the owner. One of another generation does
-//     nothing and tells nobody (errOwnerChanged), so a switch-off survives a restart, a failed write of the waits and a
-//     clock set back.
+//     all read then): asking Feishu to join, keeping what Feishu let it into, beginning its recording, posting the
+//     owner's card and its line in the meeting (each asked right before, keep), keeping a wait or a password, restoring
+//     a wait after a start, and telling the owner. One of another generation does nothing and tells nobody
+//     (errOwnerChanged), so a switch-off survives a restart, a failed write of the waits and a clock set back.
+//   - The kept joins are read once, one read at a time (loadWaiting): a pick made meanwhile waits for it, and nothing is
+//     written over them before a read succeeded (saveKept). While Feishu is asked to let the bot in, its join counts as
+//     waiting (feishuProvider.Holds), so the meetings layer never takes the bot for free meanwhile.
 //   - Stopping and dropping waits (StopWaits, ForgetOwner: dropRevoked) touches only what the joining read at that
 //     moment revokes: a wait asked for since, under a newer generation, is never ended or dropped, however late the
 //     switch-off's clean-up runs. Dropping the kept waits from the settings is only tidying up.
@@ -165,9 +168,14 @@ type joinOutcome struct {
 // joinBook is the service's joins the owner asked for: those waiting for their meeting, the password meetings the bot
 // is in, the last state of each, and what is cached of the owner they are for.
 type joinBook struct {
-	mu       sync.Mutex
-	saveMu   sync.Mutex // held across a snapshot and its write, so saves land in order
-	loaded   bool
+	mu     sync.Mutex
+	saveMu sync.Mutex // held across a snapshot and its write, so saves land in order
+	// loadMu is held across the read of the kept joins and their merge (loadWaiting): a pick that comes meanwhile
+	// waits for it, so nothing is ever kept over joins not read yet.
+	loadMu sync.Mutex
+	loaded bool // the kept joins were read (or there are none to read): saves write from then on
+	// unsaved: a save was skipped because the kept joins were not read yet; it is made once they are.
+	unsaved  bool
 	waiting  map[larkmeetingwire.LarkJoinRecordingID]*keptJoin
 	joined   map[larkmeetingwire.LarkJoinRecordingID]*keptJoin
 	outcomes map[larkmeetingwire.LarkJoinRecordingID]joinOutcome
@@ -617,29 +625,34 @@ func reasonMessage(lang i18n.Lang, reason larkmeetingwire.LarkMeetingJoinReason,
 
 // loadWaiting reads the kept joins once: a wait of the current owner and joining generation waits again (one whose
 // give-up passed long ago is dropped quietly), a joined one keeps its password for a restart's join, and one of another
-// owner, or a wait of another generation (joining was switched off since), is dropped.
+// owner, or a wait of another generation (joining was switched off since), is dropped. One read at a time, and every
+// caller waits for one under way (loadMu): they are taken for read only once a read succeeded and what it read is
+// merged, so a save never writes over joins not read yet (saveKept); a read that fails is made again next time.
 func (s *Service) loadWaiting(ctx context.Context) {
+	s.joins.loadMu.Lock()
+	defer s.joins.loadMu.Unlock()
 	s.joins.mu.Lock()
 	if s.joins.loaded {
 		s.joins.mu.Unlock()
 		return
 	}
-	s.joins.loaded = true
 	madeMeanwhile := len(s.joins.waiting)+len(s.joins.joined) > 0 // while the kept ones could not be read
 	s.joins.mu.Unlock()
 	store, ok := s.host.(joinStoreHost)
 	if !ok {
+		s.readKept()
 		return
 	}
 	var kept []keptJoin
-	if found, err := store.Setting(ctx, joinsKey, &kept); err != nil {
+	readCtx, cancel := context.WithTimeout(ctx, meetingCallTimeout)
+	found, err := store.Setting(readCtx, joinsKey, &kept)
+	cancel()
+	if err != nil {
 		s.logf("meetingbot: reading the joins the owner picked: %v (read again next time)", err)
-		s.joins.mu.Lock()
-		s.joins.loaded = false
-		s.joins.mu.Unlock()
 		return
-	} else if !found || len(kept) == 0 {
-		if madeMeanwhile {
+	}
+	if !found || len(kept) == 0 {
+		if s.readKept() || madeMeanwhile {
 			s.saveKept(ctx)
 		}
 		return
@@ -667,6 +680,7 @@ func (s *Service) loadWaiting(ctx context.Context) {
 		}
 		if k.Joined {
 			if s.joinGen() != gen {
+				s.readKept()
 				return // the owner or the feature changed meanwhile: what that change dropped stays dropped
 			}
 			s.joins.mu.Lock()
@@ -682,15 +696,27 @@ func (s *Service) loadWaiting(ctx context.Context) {
 	for _, w := range waits {
 		s.logf("meetingbot: waiting again for meeting_no=%s to start", larkmeetingwire.MeetingNoTail(w.MeetingNo))
 		if s.startWaiting(w) == nil {
+			s.readKept()
 			return // the generation moved meanwhile
 		}
 	}
 	if dropped > 0 {
 		s.logf("meetingbot: dropped %d kept joins of another owner, switched off since or long past", dropped)
 	}
-	if dropped > 0 || madeMeanwhile {
+	if s.readKept() || dropped > 0 || madeMeanwhile {
 		s.saveKept(ctx)
 	}
+}
+
+// readKept takes the kept joins for read (loadWaiting, loadMu held, once they are merged); whether a save was skipped
+// before (saveKept), to be made now.
+func (s *Service) readKept() bool {
+	s.joins.mu.Lock()
+	defer s.joins.mu.Unlock()
+	s.joins.loaded = true
+	skipped := s.joins.unsaved
+	s.joins.unsaved = false
+	return skipped
 }
 
 // revokedJoin reports whether kept join k is one the joining (on, owner, gen: read after k was seen) revokes: another
@@ -703,10 +729,12 @@ func revokedJoin(k *keptJoin, on bool, owner string, gen uint64) bool {
 // dropKept forgets the kept joins at a start with joining meetings off, without telling anyone: their loops stop and
 // their passwords are gone, those of the meetings the bot was in too (dropRevoked).
 func (s *Service) dropKept(ctx context.Context) {
+	s.joins.loadMu.Lock() // after a read under way, never merged after this
 	s.joins.mu.Lock()
 	s.joins.loaded = true
 	s.joins.outcomes = nil
 	s.joins.mu.Unlock()
+	s.joins.loadMu.Unlock()
 	s.nextOwnGen()
 	s.dropRevoked(ctx, true)
 }
@@ -829,7 +857,7 @@ func (s *Service) ForgetOwner(ctx context.Context) {
 
 // saveKept keeps the joins waiting now and the password meetings the bot is in (passwords sealed), or none. Saves are
 // serialized from the snapshot to the write, so an older snapshot never lands after a newer one. Nothing is written
-// over kept joins that could not be read yet (loadWaiting writes once it read them).
+// over kept joins that could not be read yet: loadWaiting saves once it read and merged them.
 func (s *Service) saveKept(ctx context.Context) {
 	store, ok := s.host.(joinStoreHost)
 	if !ok {
@@ -839,6 +867,7 @@ func (s *Service) saveKept(ctx context.Context) {
 	defer s.joins.saveMu.Unlock()
 	s.joins.mu.Lock()
 	if !s.joins.loaded {
+		s.joins.unsaved = true
 		s.joins.mu.Unlock()
 		s.logf("meetingbot: the joins kept could not be read yet; keeping these once they are")
 		return
@@ -1258,8 +1287,10 @@ func (s *Service) ownerName(ctx context.Context, client meetingClient, ownerOpen
 }
 
 // announce posts the bot's one line in the meeting chat after it joined a meeting the owner picked: whose assistant
-// it is, that it takes notes, and how not to be recorded. It is skipped, quietly, when the app lacks the permission.
-func (s *Service) announce(ctx context.Context, client meetingClient, meetingID, ownerName string) {
+// it is, that it takes notes, and how not to be recorded. It is skipped, quietly, when the app lacks the permission,
+// and when whoever the bot joined for no longer wants it there (keep, asked right before it is posted: the bot leaves
+// by its pick's own check, joinPicked).
+func (s *Service) announce(ctx context.Context, client meetingClient, meetingID, ownerName string, keep func() bool) {
 	mc, ok := client.(meetingMessageClient)
 	if !ok || strings.TrimSpace(meetingID) == "" {
 		return
@@ -1275,6 +1306,9 @@ func (s *Service) announce(ctx context.Context, client meetingClient, meetingID,
 	text := i18n.T(lang, "hub-meeting_join.notice_unnamed")
 	if ownerName != "" {
 		text = i18n.T(lang, "hub-meeting_join.notice", i18n.Args{"owner": ownerName})
+	}
+	if keep != nil && !keep() {
+		return
 	}
 	sendCtx, cancel := context.WithTimeout(ctx, meetingCallTimeout)
 	defer cancel()

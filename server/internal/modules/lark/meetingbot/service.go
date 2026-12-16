@@ -601,7 +601,8 @@ func (s *Service) join(ctx context.Context, spec joinSpec) (string, error) {
 	}
 	if spec.keep != nil && !spec.keep() {
 		// Whoever it joined for no longer wants it there (joining was switched off, or on again, or the owner changed
-		// while Feishu was asked): it leaves before its recording begins or any card is posted.
+		// while Feishu was asked): it leaves before its recording begins or any card is posted. Asked again before each
+		// of those (launchSession) and the line in the meeting, as the calls between take time.
 		s.releaseSlot(placeholder)
 		s.leaveBestEffort(runCtx, client, liveMeetingID)
 		return "", errOwnerChanged
@@ -626,15 +627,20 @@ func (s *Service) join(ctx context.Context, spec joinSpec) (string, error) {
 		inv.InviterOpenID = larkmeetingwire.OpenID(ownerOpenID)
 		inv.InviterName = s.ownerName(runCtx, client, ownerOpenID)
 	}
-	if err := s.launchSession(runCtx, placeholder, inv, botOpenID, existing); err != nil {
+	if err := s.launchSession(runCtx, placeholder, inv, botOpenID, existing, spec.keep); err != nil {
 		return "", err
 	}
 	if spec.byOwner {
+		if spec.keep != nil && !spec.keep() {
+			// Revoked once its recording began: it ends as it is (its card says so), nothing is said in the meeting.
+			placeholder.requestEnd("owner_stop")
+			return "", errOwnerChanged
+		}
 		// Nobody invited the bot from inside: it says in the meeting chat whose assistant it is (meeting_join.go).
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
-			s.announce(runCtx, client, liveMeetingID, inv.InviterName)
+			s.announce(runCtx, client, liveMeetingID, inv.InviterName, spec.keep)
 		}()
 	}
 	placeholder.mu.Lock()
@@ -853,12 +859,17 @@ func (s *Service) resolveMeetingPreferences(ctx context.Context) (transcription,
 	return transcription, attendance
 }
 
+// launchSession starts the capture session of the meeting the bot is in: its recording, the owner's card and the
+// session's loop. keep (an owner's pick: joinsFor; nil for an invite or a recovery) is asked again right before the
+// recording begins and right before the owner's card is posted: false makes the bot leave at once (a recording begun
+// is completed as it is, no card posted) and launchSession answer errOwnerChanged.
 func (s *Service) launchSession(
 	runCtx context.Context,
 	sess *session,
 	inv larkmeetingwire.Invite,
 	botOpenID string,
 	existing *recordingwire.ActiveCapture,
+	keep func() bool,
 ) error {
 	now := s.clock().UTC()
 	transcription, attendance := s.resolveMeetingPreferences(runCtx)
@@ -895,6 +906,10 @@ func (s *Service) launchSession(
 	}
 	cancelMeta()
 
+	if keep != nil && !keep() {
+		s.leaveRevoked(runCtx, sess, meetingID, false)
+		return errOwnerChanged
+	}
 	// Initial recording upload establishes transcription mode (falling back to device if hub is not ready),
 	// room attendance, calendar metadata, device="lark", and capture metadata.
 	put, err := sess.uploadState(runCtx, false)
@@ -943,6 +958,10 @@ func (s *Service) launchSession(
 		cancelArt()
 	}
 
+	if keep != nil && !keep() {
+		s.leaveRevoked(runCtx, sess, meetingID, true)
+		return errOwnerChanged
+	}
 	// Send the owner's live meeting card on join (or refresh the persisted card on restart recovery).
 	// Best-effort: failures are logged and retried by the background card loop without blocking capture.
 	_, _ = sess.syncLiveCard(runCtx, larkmeetingwire.MeetingCardRecording)
@@ -971,6 +990,42 @@ func (s *Service) launchSession(
 		}
 	}()
 	return nil
+}
+
+// leaveRevoked makes the bot leave the meeting it is launching a session in for someone who no longer wants it there
+// (launchSession's keep): the slot is let go, and a recording begun already (begun) is completed as it is, without any
+// card.
+func (s *Service) leaveRevoked(ctx context.Context, sess *session, meetingID string, begun bool) {
+	s.logf("meetingbot: joining was switched off or the owner changed while the session was launched meeting_id=%s; leaving", meetingID)
+	if begun {
+		doneCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), meetingCallTimeout)
+		if _, err := sess.uploadState(doneCtx, true); err != nil {
+			s.logf("meetingbot: completing the recording of meeting_id=%s after leaving: %v", meetingID, err)
+		}
+		cancel()
+	}
+	s.leaveBestEffort(ctx, sess.client, meetingID)
+	s.releaseSlot(sess)
+}
+
+// joiningByRecordingID reports whether Feishu is being asked to let the bot in for a join that took recording id
+// (its slot taken by meeting number, its meeting not known yet): the join holds the bot (feishuProvider.Holds).
+func (s *Service) joiningByRecordingID(recordingID string) bool {
+	id := strings.ToLower(strings.TrimSpace(recordingID))
+	if id == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, sess := range s.byMeetingNo {
+		sess.mu.Lock()
+		match := strings.EqualFold(sess.recordingID, id)
+		sess.mu.Unlock()
+		if match {
+			return true
+		}
+	}
+	return false
 }
 
 // recoverActive resumes or wraps up any unfinished Lark meeting captures persisted before a restart.
@@ -1095,7 +1150,7 @@ func (s *Service) recoverOne(
 
 	botOpenID := s.resolveBotOpenID(ctx, client, string(ac.Capture.BotOpenID), hostBotOpenID)
 	acCopy := ac
-	_ = s.launchSession(ctx, sess, larkmeetingwire.Invite{MeetingNo: meetingNo, MeetingID: larkmeetingwire.MeetingID(meetingID), Topic: topic}, botOpenID, &acCopy) // it logs its failure
+	_ = s.launchSession(ctx, sess, larkmeetingwire.Invite{MeetingNo: meetingNo, MeetingID: larkmeetingwire.MeetingID(meetingID), Topic: topic}, botOpenID, &acCopy, nil) // it logs its failure
 }
 
 func (s *Service) finalizeRecoveredEnded(

@@ -140,6 +140,33 @@ func TestEveryJoinActionIsChecked(t *testing.T) {
 	if len(keeps) == 0 || len(launches) == 0 || keeps[0].Pos() > launches[0].Pos() {
 		t.Error("join starts the meeting's recording before it asks keep")
 	}
+	// keep is asked again right before each thing of the meeting is begun or posted, with no call to Feishu or the
+	// recordings between: the recording (uploadState), the owner's card (syncLiveCard) and the line in the meeting
+	// (announce, BotMessage); join hands its keep to both.
+	for _, l := range launches {
+		if !passesKeep(l) {
+			t.Errorf("%s: join launches the session without its keep", fset.Position(l.Pos()))
+		}
+	}
+	for _, a := range callsNamed(join, "announce") {
+		if !passesKeep(a) {
+			t.Errorf("%s: join announces without its keep", fset.Position(a.Pos()))
+		}
+		checkKeptRightBefore(t, fset, join, a)
+	}
+	launch := funcs["service.go:launchSession"].decl
+	for _, action := range []string{"uploadState", "syncLiveCard"} {
+		calls := callsNamed(launch.Body, action)
+		if len(calls) == 0 {
+			t.Errorf("launchSession never calls %s: the check looks at nothing", action)
+			continue
+		}
+		checkKeptRightBefore(t, fset, launch, calls[0])
+	}
+	announce := funcs["meeting_join.go:announce"].decl
+	for _, c := range callsNamed(announce.Body, "BotMessage") {
+		checkKeptRightBefore(t, fset, announce, c)
+	}
 
 	// A wait is kept in the waits only by startWaiting, which checks before and after.
 	for key, f := range funcs {
@@ -162,6 +189,139 @@ func TestEveryJoinActionIsChecked(t *testing.T) {
 	}
 	if n := len(callsNamed(funcs["meeting_join.go:startWaiting"].decl.Body, "joinsFor")); n < 2 {
 		t.Errorf("startWaiting checks %d times; it checks before and after the wait is kept", n)
+	}
+}
+
+// remote are the calls that reach Feishu or the recordings (and so take time): keep is asked after them.
+var remote = map[string]bool{"MeetingGet": true, "uploadState": true, "syncLiveCard": true, "openFeed": true, "Artifacts": true,
+	"LiveSnapshot": true, "ActiveCaptures": true, "resolveBotOpenID": true, "ownerName": true, "BotJoin": true,
+	"BotJoinByNumber": true, "BotMessage": true, "SendUser": true, "launchSession": true}
+
+// checkKeptRightBefore fails unless fn asks keep before action, after every call of fn before action that reaches
+// Feishu or the recordings (remote, or any call on a client or a capture).
+func checkKeptRightBefore(t *testing.T, fset *token.FileSet, fn *ast.FuncDecl, action *ast.CallExpr) {
+	t.Helper()
+	var lastKeep, lastRemote token.Pos
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		c, ok := n.(*ast.CallExpr)
+		if !ok || c.Pos() >= action.Pos() {
+			return true
+		}
+		name := ""
+		switch f := c.Fun.(type) {
+		case *ast.SelectorExpr:
+			name = f.Sel.Name
+			if x := receiverName(f.X); x == "client" || x == "capture" || x == "capPort" || x == "nc" || x == "mc" {
+				lastRemote = max(lastRemote, c.Pos())
+			}
+		case *ast.Ident:
+			name = f.Name
+		}
+		switch {
+		case name == "keep":
+			lastKeep = max(lastKeep, c.Pos())
+		case remote[name]:
+			lastRemote = max(lastRemote, c.Pos())
+		}
+		return true
+	})
+	if lastKeep == 0 || lastKeep < lastRemote {
+		t.Errorf("%s: %s is not asked keep right before it (after its last call to Feishu or the recordings)",
+			fset.Position(action.Pos()), fn.Name.Name)
+	}
+}
+
+// receiverName is the last name of a call's receiver: client for sess.client, capPort for capPort.
+func receiverName(x ast.Expr) string {
+	switch r := x.(type) {
+	case *ast.Ident:
+		return r.Name
+	case *ast.SelectorExpr:
+		return r.Sel.Name
+	}
+	return ""
+}
+
+// passesKeep reports whether call c is given a keep (spec.keep, or keep).
+func passesKeep(c *ast.CallExpr) bool {
+	for _, a := range c.Args {
+		switch x := a.(type) {
+		case *ast.SelectorExpr:
+			if x.Sel.Name == "keep" {
+				return true
+			}
+		case *ast.Ident:
+			if x.Name == "keep" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// The kept joins are taken for read only once they were read and merged, one read at a time: loadWaiting holds loadMu
+// before it reads them, and loaded is set only by readKept (after the read, under loadMu) and by a start with joining
+// off (dropKept, which reads nothing and keeps nothing). A save before then writes nothing (saveKept).
+func TestKeptJoinsAreTakenForReadOnlyOnceRead(t *testing.T) {
+	fset, funcs := joinFuncs(t)
+	sets := 0
+	for key, f := range funcs {
+		ast.Inspect(f.decl.Body, func(n ast.Node) bool {
+			as, ok := n.(*ast.AssignStmt)
+			if !ok {
+				return true
+			}
+			for i, lhs := range as.Lhs {
+				sel, ok := lhs.(*ast.SelectorExpr)
+				if !ok || sel.Sel.Name != "loaded" || i >= len(as.Rhs) {
+					continue
+				}
+				if id, ok := as.Rhs[i].(*ast.Ident); ok && id.Name == "true" {
+					sets++
+					if key != "meeting_join.go:readKept" && key != "meeting_join.go:dropKept" {
+						t.Errorf("%s: %s takes the kept joins for read; only readKept (after the read) and dropKept do",
+							fset.Position(as.Pos()), f.decl.Name.Name)
+					}
+				}
+			}
+			return true
+		})
+	}
+	if sets == 0 {
+		t.Fatal("loaded is never set: the check looks at nothing")
+	}
+	load := funcs["meeting_join.go:loadWaiting"].decl
+	reads := callsNamed(load.Body, "Setting")
+	if len(reads) == 0 {
+		t.Fatal("loadWaiting reads nothing: the check looks at nothing")
+	}
+	locks := callsNamed(load.Body, "Lock")
+	if len(locks) == 0 || receiverName(locks[0].Fun.(*ast.SelectorExpr).X) != "loadMu" {
+		t.Errorf("loadWaiting does not hold loadMu first")
+	}
+	// Before the read only where there is nothing to read (no store: if !ok).
+	var noStore []*ast.BlockStmt
+	ast.Inspect(load.Body, func(n ast.Node) bool {
+		if is, ok := n.(*ast.IfStmt); ok {
+			if u, ok := is.Cond.(*ast.UnaryExpr); ok && u.Op == token.NOT {
+				if id, ok := u.X.(*ast.Ident); ok && id.Name == "ok" {
+					noStore = append(noStore, is.Body)
+				}
+			}
+		}
+		return true
+	})
+	for _, c := range callsNamed(load.Body, "readKept") {
+		inNoStore := slices.ContainsFunc(noStore, func(b *ast.BlockStmt) bool { return b.Pos() <= c.Pos() && c.End() <= b.End() })
+		if c.Pos() < reads[0].Pos() && !inNoStore {
+			t.Errorf("%s: loadWaiting takes the kept joins for read before it read them", fset.Position(c.Pos()))
+		}
+	}
+	for _, d := range []string{"meeting_join.go:dropKept"} {
+		locks := callsNamed(funcs[d].decl.Body, "Lock")
+		if len(locks) == 0 || receiverName(locks[0].Fun.(*ast.SelectorExpr).X) != "loadMu" {
+			t.Errorf("%s does not hold loadMu first", d)
+		}
 	}
 }
 

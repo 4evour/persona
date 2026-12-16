@@ -717,7 +717,7 @@ func TestNoticeSkippedQuietlyWithoutItsPermission(t *testing.T) {
 		t.Fatalf("a refused notice is skipped quietly:\n%s", host.logText())
 	}
 	// Another meeting within the hour: no second try.
-	svc.announce(t.Context(), feishu.client(), "7000111222333", "Alex Doe")
+	svc.announce(t.Context(), feishu.client(), "7000111222333", "Alex Doe", nil)
 	if n := feishu.messageCount(); n != 1 {
 		t.Fatalf("notice tried %d times, want once within the hour", n)
 	}

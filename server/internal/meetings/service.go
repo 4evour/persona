@@ -21,11 +21,12 @@
 //   - Nothing happens until lead before a meeting starts. Then the calendar is asked about that meeting again (a moved,
 //     cancelled or declined one is followed), and it is handed to the provider's join with an id chosen and kept first,
 //     so a restart asks again for the same join instead of another.
-//   - The assistant is in one meeting at a time, at any provider: one hold. Of overlapping booked meetings the one that
-//     starts first is joined (at the same start, the one booked first): a later one whose turn comes is skipped; an
-//     earlier one booked later takes over a wait that has not started, never a meeting the assistant is in. A meeting
-//     right after another waits until the first lets the assistant go. The hold lasts while the provider says the join
-//     waits or is in its meeting. The owner is told once of each meeting skipped.
+//   - The assistant is in one meeting at a time, at any provider: one hold, never let go while its join is still asked
+//     (asking: the provider may not know it before it answers). Of overlapping booked meetings the one that starts
+//     first is joined (at the same start, the one booked first): a later one whose turn comes is skipped; an earlier one
+//     booked later takes over a wait that has not started, never a meeting the assistant is in. A meeting right after
+//     another waits until the first lets the assistant go. The hold lasts while the provider says the join waits or is
+//     in its meeting. The owner is told once of each meeting skipped.
 //   - A series booking joins every occurrence not handed over or skipped; an occurrence that moves or is cancelled while
 //     its wait goes on stops that wait (and is joined at its new time). Skipped occurrences ahead are never forgotten.
 //   - A provider that fails is asked again later and later, and one sweep asks each provider a bounded number of times.
@@ -113,8 +114,13 @@ type Service struct {
 	st       *state
 	// cals are the calendars read, by provider and account: an account's are never another's.
 	cals map[calKey]*calCache
-	// pending are the revocations that could not be kept yet: nothing of those providers is handed over meanwhile.
-	pending map[meetingwire.MeetingProviderID]bool
+	// pending are the revocations under way or not kept yet, by provider: nothing of those providers is booked, handed
+	// over, joined or told meanwhile (gate).
+	pending map[meetingwire.MeetingProviderID]*revoking
+	revokes uint64 // numbers each revocation begun, so only the last one begun clears its provider's pending
+	// asking are the joins now being asked of a provider in this process, by hold key (Join): such a hold is never let
+	// go while it is asked, whatever the provider says of it meanwhile (it may not know the join before it answers).
+	asking map[string]bool
 	// backoff paces the reads and hand-overs of one booking that failed, by booking.
 	backoff map[meetingwire.MeetingBookingID]*pace
 
@@ -141,6 +147,12 @@ type seen struct {
 	at time.Time
 }
 
+// revoking is a provider's revocation under way or not kept yet.
+type revoking struct {
+	seq   uint64    // the last revocation of the provider begun: only its success clears this
+	retry time.Time // one that failed is tried again by the sweep from then (revocations)
+}
+
 // pace is how often something that failed is tried again.
 type pace struct {
 	fails int
@@ -161,7 +173,8 @@ func (p *pace) due(now time.Time) bool { return !now.Before(p.next) }
 // New is the meetings layer over host.
 func New(host Host) *Service {
 	return &Service{host: host, now: time.Now, kick: make(chan struct{}, 1), cals: map[calKey]*calCache{},
-		pending: map[meetingwire.MeetingProviderID]bool{}, backoff: map[meetingwire.MeetingBookingID]*pace{}}
+		pending: map[meetingwire.MeetingProviderID]*revoking{}, backoff: map[meetingwire.MeetingBookingID]*pace{},
+		asking: map[string]bool{}}
 }
 
 // SetClock replaces the clock (tests).
@@ -268,13 +281,24 @@ func (s *Service) gate(id meetingwire.MeetingProviderID, account string, gen uin
 	case bd.b.Account != account || bd.b.Gen != gen:
 		return bound{}, meetingwire.ErrAccountChanged
 	}
-	s.mu.Lock()
-	pending := s.pending[id]
-	s.mu.Unlock()
-	if pending {
+	if s.revoking(id) {
 		return bound{}, meetingwire.ErrNotReady
 	}
 	return bd, nil
+}
+
+// revoking reports whether a revocation of provider id is under way or not kept yet.
+func (s *Service) revoking(id meetingwire.MeetingProviderID) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.pending[id] != nil
+}
+
+// asked reports whether the join now that hold key names is being asked of its provider in this process.
+func (s *Service) asked(key string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.asking[key]
 }
 
 // askJoin asks provider to join order, through gate at that moment (the provider looks at order's account and
@@ -576,12 +600,19 @@ func (s *Service) Join(ctx context.Context, req meetingwire.MeetingJoinRequest) 
 	now := s.clock()
 	order.JoinID = meetingwire.MeetingJoinID(newID())
 	key := "now/" + string(order.JoinID)
+	// Asked from before its hold is kept until its answer is: while it is, nothing lets that hold go (releaseIfFree,
+	// holdState), as the provider may not know the join yet.
+	s.mu.Lock()
+	s.asking[key] = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.asking, key)
+		s.mu.Unlock()
+	}()
 	busy := false
 	err = s.commit(ctx, func(next *state) error {
-		s.mu.Lock()
-		revoking := s.pending[b.p.ID()]
-		s.mu.Unlock()
-		if revoking {
+		if s.revoking(b.p.ID()) {
 			return meetingwire.ErrNotReady // a revocation of that provider is not kept yet: nothing of it joins
 		}
 		if err := next.refused(b.p.ID(), b.b.Account, b.b.Gen); err != nil {
@@ -610,16 +641,17 @@ func (s *Service) Join(ctx context.Context, req meetingwire.MeetingJoinRequest) 
 	if err := s.settle(ctx, key, b.p.ID(), b.b.Account, j, jerr); err != nil {
 		s.logf("keeping the answer of a join now: %v (the sweep asks the provider where it is)", err)
 	}
+	s.Kick() // the sweep decides on the hold as it is now (a failed one: asked where its join is, at once)
 	if jerr != nil {
 		return meetingwire.MeetingJoin{}, jerr
 	}
-	s.Kick()
 	return j, nil
 }
 
 // releaseIfFree lets the hold go when its provider says it holds nothing, or when joining there is off, for another
 // account or under another generation (its join is kept to stop all the same: letHoldGo); whether it did. A pending
-// booking's hand-over is the sweep's to ask again; a join now whose answer was an error is asked where it is.
+// booking's hand-over is the sweep's to ask again, and a join now being asked (asked) waits for its answer; one whose
+// answer was an error, or never kept (a restart), is asked where it is.
 func (s *Service) releaseIfFree(ctx context.Context) bool {
 	snap := s.kept() // the hold as kept, whatever its generation: one revoked is let go here
 	if snap == nil || snap.holder == nil {
@@ -630,7 +662,7 @@ func (s *Service) releaseIfFree(ctx context.Context) bool {
 	if ok && b.b.State != meetingwire.BindingUnknown && revoked(b, true, h.Account, h.Gen) {
 		return s.letHoldGo(ctx, h) == nil
 	}
-	if !ok || b.b.State != meetingwire.BindingReady || (h.State == holdPending && h.Booking != "") {
+	if !ok || b.b.State != meetingwire.BindingReady || (h.State == holdPending && (h.Booking != "" || s.asked(h.Key))) {
 		return false
 	}
 	if b.p.Holds(ctx, h.Join) != meetingwire.HoldNone {
