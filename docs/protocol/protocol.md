@@ -8224,10 +8224,12 @@ chat tool (`chat`) and the owner's auto-join rules (`rule`) book through the sam
   and its notices carry the account, and the provider refuses one meant for another (`ErrAccountChanged`). A provider's
   binding is `ready` (with its account), `off`, or `unknown`: its settings cannot be read, it restores its waits and
   meetings after a start, or its bot is not connected yet. Unknown pauses everything of that provider, and is never
-  taken as off.
+  taken as off. Only the bookings of the account bound now are listed, ranked and joined; a hold another account
+  left is let go.
 - **Revocation.** Turning joining off (Feishu: Join online meetings, or the bot), the owner leaving (unpairing) or
-  changing revokes the provider's bookings at once and for good. Their waits are stopped, and turning joining on again
-  revives none (`Revoke`, kept as a count per provider). A revocation that cannot be written now stays pending: nothing
+  changing revokes the provider's bookings at once and for good. Their waits are stopped, a provider that is off now
+  is still asked to stop them, and turning joining on again revives none (`Revoke`, kept as a count per provider). A
+  meeting the assistant is in goes on. A revocation that cannot be written now stays pending: nothing
   of that provider is booked or handed over until it is. A provider left out of the build keeps its bookings untouched
   until it returns.
 - **What is kept.** The manager's settings key `meetings.bookings` holds one list of records, each with its `kind`:
@@ -8254,20 +8256,23 @@ chat tool (`chat`) and the owner's auto-join rules (`rule`) book through the sam
 - **Series.** A series booking joins every occurrence not handed over or skipped. A moved occurrence keeps its id and
   is joined at its new time; a cancelled or declined one is passed (declining one is not leaving the series). While a
   wait for an occurrence goes on, a move, a new number, a decline or a cancel of it stops that wait, and a moved one is
-  joined at its new time. With none in the view, the series' own occurrences (up to two years ahead, read page after
+  joined at its new time once the provider says the wait let go (nothing else is handed over until then). With none in the view, the series' own occurrences (up to two years ahead, read page after
   page to one ahead or to the last page) say whether one is further ahead. None left, or the series deleted or no
   longer the owner's (they left it), ends the booking and tells the owner. Skipped occurrences ahead are never
   forgotten; past 200, a skip is refused.
 - **One meeting at a time.** The assistant is in one meeting at a time, at any provider: one hold. Its order is the
-  meeting's start, then the order bookings were made (kept, so a restart keeps it):
+  meeting's start, then the order bookings were made (kept, so a restart keeps it; a booking of the first format, which
+  has none, takes its place by when it was made):
   - Of overlapping booked meetings, the first in that order is joined. A later one whose turn comes while the first
     holds the assistant is skipped.
   - An earlier one booked later takes over a wait that has not started: the wait is stopped first, and must have let
-    go. A meeting the assistant is in is never taken over.
+    go. When the two overlap, the later one is skipped; when they do not, the later one goes back to wait its turn
+    and is joined once the earlier one lets the assistant go. A meeting the assistant is in is never taken over.
   - A meeting right after another (they touch, not overlap) waits until the first lets the assistant go, and is then
-    joined late rather than skipped.
+    joined late rather than skipped. When the first goes on past its end, it is skipped, and the owner is told why.
   - The hold lasts as long as the provider says the join waits or is in its meeting, never an estimated length.
-  - Each skip is told to the owner once, on the provider's channel. The owner's join now is refused (`busy`) while
+  - Each skip is told to the owner once, on the provider's channel, a meeting that went by while another held the
+    assistant too (even when that is noticed only after a restart). The owner's join now is refused (`busy`) while
     another holds the assistant.
 - **Cancel and skip.** Cancelling names what the client showed the booking covers (`repeat`): a booking that is not
   that is refused (`booking_changed`), never cancelled wider than asked. Cancelling or skipping keeps the wait to stop
@@ -8396,8 +8401,10 @@ password sealed with the manager's key, which a key rotation re-seals), with the
 restart. It is dropped without a word to anyone:
 
 - when the owner unpairs, or another account pairs;
-- when a restart finds Join online meetings off;
+- when Join online meetings is turned off, or a restart finds it off (a meeting the bot is in goes on);
 - when its give-up passed more than an hour before a restart found it.
+
+A restart that cannot read the bot's settings yet neither drops nor revives the waits: it restores them once it can.
 
 A wait that ends `failed` in the background is also told to the owner in the bot's chat.
 

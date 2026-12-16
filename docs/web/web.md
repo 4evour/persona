@@ -4379,8 +4379,9 @@ the work; the page says so, and the first meeting on a computer asks once, `pers
     the hub can read, by day in this computer's time zone: **Today** and **Tomorrow** with their dates, then the date;
     one going on now is under today. Each row shows:
     - its times, and its title (up to two lines, the whole of it on hover), with a lock when private;
-    - where the assistant is in it, from the hub's `join_state`: **Waiting to start** or **Persona is in it**, and
-      **Now** only when there is no join of it. A wait and **Now** never show together.
+    - where the assistant is in it, from the hub's `join_state`: **Waiting to start** or **Persona is in it**
+      (**Joining…** while the hub has not answered the join asked here), and **Now** only when there is no join of
+      it. A wait and **Now** never show together.
     - the organizer when someone else organizes it;
     - one badge for what is booked of it: **Booked · every meeting**, **Booked · this one** (one meeting of a series)
       or **Booked**, else **Repeats** for a repeating one;
@@ -4431,7 +4432,8 @@ the work; the page says so, and the first meeting on a computer asks once, `pers
     passcode field for `passcode`, **Open settings** for `provider_settings`, and dismiss.
 
   While a join is asked, waits or is in its meeting, no other join now is asked from anywhere on the page: **Join now**
-  is off on every row, and a pasted meeting without a time says why. Booking ahead still works. A pasted meeting the
+  is off on every row, and a pasted meeting without a time says why. That holds for a join the hub reports on any
+  meeting or booking (`join_state`: asked on another device, or a booking's), not only the one asked here. Booking ahead still works. A pasted meeting the
   hub refuses leaves the card as it was.
 - **On a phone** the card's buttons and segments are about 44 px tall. `meetings_off` or `forbidden` takes the card
   away until the page loads again. On such a hub, **Sound** no longer offers the Feishu meeting below.
