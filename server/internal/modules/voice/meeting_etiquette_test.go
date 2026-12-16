@@ -273,6 +273,64 @@ func TestInterruptedMeetingAnswerResumesOrDropsAtGap(t *testing.T) {
 	}
 }
 
+func TestMeetingLiveStateVoiceTaintsSessionAndHandover(t *testing.T) {
+	var gotMachine, gotSession, gotVia string
+	srv := newTestMuxServer(t, map[string]http.HandlerFunc{
+		"GET /api/v1/recordings": func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"now": []map[string]any{{
+					"id":         "rec-live-taint",
+					"name":       "Budget Review",
+					"device":     "lark",
+					"started_at": time.Now().Add(-5 * time.Minute).UTC().Format(time.RFC3339),
+				}},
+			})
+		},
+		"GET /api/v1/recordings/rec-live-taint/live": func(w http.ResponseWriter, r *http.Request) {
+			gotMachine = r.URL.Query().Get("session_machine")
+			gotSession = r.URL.Query().Get("session_id")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"mentions": []map[string]any{
+					{"matched": "Alice", "speaker": "Bob", "text": "Alice approves the budget.", "kind": "owner_name"},
+				},
+			})
+		},
+		"POST /api/v1/sessions/srv/c-main/messages": func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			gotVia, _ = body["via"].(string)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		},
+	})
+
+	hc := newHubClient(srv.URL, "tok")
+	c := &conversation{
+		ctx:    context.Background(),
+		pl:     &Plugin{hub: hc},
+		lang:   "en",
+		target: &boundTarget{MachineID: "srv", SessionID: "c-main"},
+		log:    callLog{id: 1, opened: time.Now()},
+	}
+	out := c.toolOutput(event{name: "meeting_live_state", args: `{}`})
+	if !strings.Contains(out, "Budget Review") {
+		t.Fatalf("unexpected meeting_live_state output: %s", out)
+	}
+	if gotMachine != "srv" || gotSession != "c-main" {
+		t.Fatalf("GET /live query session = (%q, %q), want (srv, c-main)", gotMachine, gotSession)
+	}
+	if !c.isMeetingLiveTainted() {
+		t.Fatal("expected voice conversation to be marked tainted after meeting_live_state returned mentions")
+	}
+	tr := &tracker{c: c}
+	if err := tr.sendLogged(context.Background(), &voiceRun{ID: "voice-1", MachineID: "srv", SessionID: "c-main", message: "follow up"}, sendOpts{}); err != nil {
+		t.Fatalf("sendLogged: %v", err)
+	}
+	if gotVia != "meeting_live_state" {
+		t.Fatalf("handover via = %q, want meeting_live_state", gotVia)
+	}
+}
+
 type fakeUpLink struct{}
 
 func (*fakeUpLink) Read(context.Context) (websocket.MessageType, []byte, error) {

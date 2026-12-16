@@ -19,7 +19,7 @@ func PrepareMeetingRelayCard(
 	mode proto.OutboundVoiceGateMode,
 	id, machine, session, summary, rawText, sourceFacts string,
 	now time.Time,
-	initialWait time.Duration,
+	cardWait time.Duration,
 ) (proto.Interaction, *proto.VoiceLintReport) {
 	wireLint, rawLint, draftSHA := LintMessageSend(mode, rawText, sourceFacts, string(connectorwire.OutboundIdentityBot), nil, nil)
 	ix := proto.Interaction{
@@ -36,7 +36,7 @@ func PrepareMeetingRelayCard(
 		LintReport:    wireLint,
 		DraftSHA256:   draftSHA,
 		CreatedAt:     now,
-		ExpiresAt:     now.Add(initialWait),
+		ExpiresAt:     now.Add(cardWait),
 	}
 	return ix, rawLint
 }
@@ -87,7 +87,7 @@ func RunMeetingRelayConfirmation(
 	originKind connectorwire.SentOriginKind,
 	toneCard proto.ToneCardRef,
 	now func() time.Time,
-	initialWait time.Duration,
+	cardWait, initialWait time.Duration,
 	waitingText string,
 	frameFn func(string) string,
 	waitCard func(context.Context, proto.Interaction, approvalops.Operation) (approvalops.Outcome, error),
@@ -95,10 +95,11 @@ func RunMeetingRelayConfirmation(
 	setOutcome func(context.Context, int64, string) error,
 	apply func(context.Context, string) (string, string, error),
 ) (string, error) {
-	ix, rawLint := PrepareMeetingRelayCard(mode, cardID, machine, session, summary, rawText, meetingTitle, now(), initialWait)
+	ix, rawLint := PrepareMeetingRelayCard(mode, cardID, machine, session, summary, rawText, meetingTitle, now(), cardWait)
 	op := approvalops.Operation{
-		Denied:     "The owner declined the meeting relay: nothing was spoken or posted.",
-		Unanswered: "The meeting relay confirmation expired before the owner answered: nothing was spoken or posted.",
+		InitialWait: initialWait,
+		Denied:      "The owner declined the meeting relay: nothing was spoken or posted.",
+		Unanswered:  "The meeting relay confirmation expired before the owner answered: nothing was spoken or posted.",
 		Apply: func(applyCtx context.Context, res proto.Resolution) (string, error) {
 			effective, editedFrom, err := EffectiveMeetingRelayText(ix, res, meetingTitle)
 			if err != nil {

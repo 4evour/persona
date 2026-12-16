@@ -133,6 +133,16 @@ func (s *Recordings) meetingRoutes() {
 			lines, more := liveLines(l, from)
 			view.Lines, view.More = &lines, more
 		}
+		if sid := strings.TrimSpace(r.URL.Query().Get("session_id")); sid != "" {
+			hasExcerpts := (view.Mentions != nil && len(*view.Mentions) > 0) ||
+				(view.Highlights != nil && len(*view.Highlights) > 0) ||
+				(view.Lines != nil && len(*view.Lines) > 0)
+			if hasExcerpts {
+				if marker, ok := s.h.(externalDataTurnMarker); ok {
+					marker.MarkExternalDataTurn(strings.TrimSpace(r.URL.Query().Get("session_machine")), sid, toolMeetingLiveState)
+				}
+			}
+		}
 		if parts := r.URL.Query().Get("parts"); parts != "" {
 			apierr.WriteJSON(w, view.only(strings.Split(parts, ",")))
 			return

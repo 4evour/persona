@@ -570,6 +570,9 @@ func (s *Service) OnMinutesReady(ctx context.Context, rec recordingwire.Recordin
 	}
 
 	recID := string(rec.ID)
+	s.mu.Lock()
+	s.clearMentionStateForRecordingLocked(recID)
+	s.mu.Unlock()
 	capPort := s.host.Capture()
 	card := s.cardRec(recID)
 

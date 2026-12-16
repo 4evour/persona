@@ -569,6 +569,7 @@ type sendOpts struct {
 	ClearDraft    string
 	DismissNotice bool
 	OriginDevice  string
+	Via           string
 }
 
 func voiceOriginHeaders(device string) http.Header {
@@ -592,6 +593,9 @@ func (h *hubClient) send(ctx context.Context, machine, session, text, id string,
 		}
 		if o.OriginDevice != "" {
 			originDevice = o.OriginDevice
+		}
+		if o.Via != "" {
+			body["via"] = o.Via
 		}
 	}
 	return h.callWithHeaders(ctx, "POST", sessionPath(machine, session)+"/messages", body, nil, voiceOriginHeaders(originDevice))
@@ -642,16 +646,24 @@ func parseUserLocation(tz string) *time.Location {
 
 // startMain starts an assistant conversation with prompt as its first message and makes it the main one.
 func (h *hubClient) startMain(ctx context.Context, prompt string, originDevice ...string) (proto.Session, error) {
+	dev := ""
+	if len(originDevice) > 0 {
+		dev = originDevice[0]
+	}
+	return h.startMainWithVia(ctx, prompt, dev, "")
+}
+
+func (h *hubClient) startMainWithVia(ctx context.Context, prompt, originDevice, via string) (proto.Session, error) {
 	var out struct {
 		Session proto.Session `json:"session"`
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute) // the hub waits up to 110 s for the conversation to start
 	defer cancel()
-	dev := ""
-	if len(originDevice) > 0 {
-		dev = originDevice[0]
+	body := map[string]any{"prompt": prompt, "main": true}
+	if via != "" {
+		body["via"] = via
 	}
-	err := h.callWithHeaders(ctx, "POST", "/api/v1/assistant/conversations", map[string]any{"prompt": prompt, "main": true}, &out, voiceOriginHeaders(dev))
+	err := h.callWithHeaders(ctx, "POST", "/api/v1/assistant/conversations", body, &out, voiceOriginHeaders(originDevice))
 	return out.Session, err
 }
 
@@ -699,7 +711,20 @@ func (h *hubClient) recordingsNow(ctx context.Context) ([]liveRecordingNow, erro
 
 // recordingLive reads recording id's live topics, highlights, and recent owner mentions (GET /api/v1/recordings/{id}/live).
 func (h *hubClient) recordingLive(ctx context.Context, id string) (liveRecordingState, error) {
+	return h.recordingLiveForSession(ctx, id, "", "")
+}
+
+// recordingLiveForSession reads live meeting state and, when session is provided, forwards the calling
+// session identity so the server marks external-data turns when participant excerpts are returned.
+func (h *hubClient) recordingLiveForSession(ctx context.Context, id, machine, session string) (liveRecordingState, error) {
 	var out liveRecordingState
-	err := h.call(ctx, "GET", "/api/v1/recordings/"+url.PathEscape(id)+"/live?parts=topics,highlights,mentions", nil, &out)
+	q := "parts=topics,highlights,mentions"
+	if sid := strings.TrimSpace(session); sid != "" {
+		q += "&session_id=" + url.QueryEscape(sid)
+		if m := strings.TrimSpace(machine); m != "" {
+			q += "&session_machine=" + url.QueryEscape(m)
+		}
+	}
+	err := h.call(ctx, "GET", "/api/v1/recordings/"+url.PathEscape(id)+"/live?"+q, nil, &out)
 	return out, err
 }

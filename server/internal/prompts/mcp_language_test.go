@@ -41,7 +41,7 @@ func TestMCPLegacyBytes(t *testing.T) {
 	newTools = append(newTools, "persona_tools_search", "persona_tool_call")
 	// The voice model's quick read-only tools and the bound conversation's controls (#33179).
 	newTools = append(newTools, "voice_kb_get", "voice_todo_list", "voice_schedule_list", "voice_meeting_live_state", "voice_get_status", "voice_stop_target", "voice_answer_card")
-	newTools = append(newTools, "remain_silent", "change_look", "avatar_expression", "task_dispatch", "agent_send_advanced", "space_local_review", "meeting_artifacts", "meeting_read_doc", "channel_reply", "workspace_fork")
+	newTools = append(newTools, "remain_silent", "change_look", "avatar_expression", "task_dispatch", "agent_send_advanced", "space_local_review", "meeting_artifacts", "meeting_read_doc", "meeting_live_state", "meeting_relay", "channel_reply", "workspace_fork")
 	for _, name := range newTools {
 		if _, exists := expected[name]; exists {
 			t.Fatalf("%s is not a legacy tool", name)

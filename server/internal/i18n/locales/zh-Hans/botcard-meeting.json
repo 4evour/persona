@@ -75,6 +75,7 @@
   "mention_toast_joining": "好的，你进来期间暂停重复提醒。",
   "mention_toast_relay_empty": "请先输入一句要转达的话。",
   "relay_in_progress": "正在转达到会议中…",
+  "relay_already_different_text": "这条提醒已转达过「{prev}」。若还要再说「{next}」，请直接发「会议里说：{next}」。",
   "relay_frame_named": "{owner}让我转达一下：{text}",
   "relay_frame_unnamed": "替主人转达一下：{text}",
   "relay_done_spoken": "已在会里说完：{text}",

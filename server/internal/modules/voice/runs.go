@@ -612,7 +612,11 @@ func (t *tracker) send(ctx context.Context, r *voiceRun, message string) error {
 	}
 	if main == "" {
 		began := time.Now()
-		sess, err := hub.startMain(ctx, message, t.c.originDevice())
+		via := ""
+		if t.c.isMeetingLiveTainted() {
+			via = "meeting_live_state"
+		}
+		sess, err := hub.startMainWithVia(ctx, message, t.c.originDevice(), via)
 		t.c.logf("run %s: started a main conversation on %s: %s in %v", r.ID, machine, hubOutcome(err), logDur(time.Since(began)))
 		if err != nil {
 			return maybeSent(err)
@@ -637,7 +641,11 @@ func (t *tracker) send(ctx context.Context, r *voiceRun, message string) error {
 	sctx, cancel := context.WithTimeout(ctx, sendTimeout(sess))
 	defer cancel()
 	began := time.Now()
-	err = hub.send(sctx, machine, main, message, id, sendOpts{OriginDevice: t.c.originDevice()})
+	opts := sendOpts{OriginDevice: t.c.originDevice()}
+	if t.c.isMeetingLiveTainted() {
+		opts.Via = "meeting_live_state"
+	}
+	err = hub.send(sctx, machine, main, message, id, opts)
 	t.c.logf("run %s: sent to %s/%s as %s: %s in %v", r.ID, machine, main, id, hubOutcome(err), logDur(time.Since(began)))
 	if err != nil {
 		t.link.unwatch(key)

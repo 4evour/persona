@@ -3,10 +3,12 @@ package settings
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
 
+	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 )
@@ -124,12 +126,12 @@ func TestWatchListCurrentAndPrepareValidationAndConcurrency(t *testing.T) {
 		t.Fatalf("wrote before apply: %q", got)
 	}
 
-	// Concurrent edit via shared storage invalidates the stale proposal.
+	// Concurrent edit via shared storage invalidates the stale proposal with approvalops.ErrStale.
 	if err := st.PutSetting(ctx, RecordingWatchListKey, recordingwire.MeetingWatchList{Terms: []string{"SearchProxy"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := apply(ctx); err == nil {
-		t.Fatal("expected stale proposal error after concurrent update")
+	if _, err := apply(ctx); !errors.Is(err, approvalops.ErrStale) {
+		t.Fatalf("expected approvalops.ErrStale after concurrent update, got %v", err)
 	}
 
 	// Fresh proposal applies cleanly to the shared recordingwire.MeetingWatchList row.

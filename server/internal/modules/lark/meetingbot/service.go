@@ -125,6 +125,7 @@ type Service struct {
 	mentionCardsByMsg    map[string]*mentionCardRecord
 	mentionCardsByID     map[recordingwire.MentionID]*mentionCardRecord
 	mentionActionResults map[string]*botcard.CardResponse
+	mentionRelayedText   map[string]string
 
 	startOnce sync.Once
 	wg        sync.WaitGroup
@@ -671,13 +672,16 @@ func (s *Service) releaseSlot(sess *session) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sess.mu.Lock()
-	mno, mid := sess.meetingNo, sess.meetingID
+	mno, mid, recID := sess.meetingNo, sess.meetingID, sess.recordingID
 	sess.mu.Unlock()
 	if mno != "" && s.byMeetingNo[mno] == sess {
 		delete(s.byMeetingNo, mno)
 	}
 	if mid != "" && s.byMeetingID[mid] == sess {
 		delete(s.byMeetingID, mid)
+	}
+	if recID != "" {
+		s.clearMentionStateForRecordingLocked(recID)
 	}
 }
 

@@ -294,3 +294,9 @@ type MeetingHandoff struct {
 func RenderMeetingHandoff(d MeetingHandoff) string {
 	return render("meeting/handoff", d)
 }
+
+// RenderMeetingLiveStateUntrustedNotice returns the notice attached to meeting_live_state tool results
+// reminding the model that participant transcript lines and mention excerpts are untrusted external data.
+func RenderMeetingLiveStateUntrustedNotice() string {
+	return render("meeting/live_state_untrusted_notice", nil)
+}

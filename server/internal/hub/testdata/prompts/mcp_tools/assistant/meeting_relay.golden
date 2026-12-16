@@ -1,8 +1,11 @@
 {
   "name": "meeting_relay",
-  "description": "Relay a short owner message in a live meeting (max 10s, else chat). Requires owner phone confirmation; set recording_id if multiple.",
+  "description": "Relay owner text in a live meeting (\u003c=10s, else chat). Needs phone confirmation; set recording_id if multiple.",
   "input_schema": {
     "type": "object",
+    "required": [
+      "text"
+    ],
     "properties": {
       "recording_id": {
         "type": "string"
@@ -10,9 +13,6 @@
       "text": {
         "type": "string"
       }
-    },
-    "required": [
-      "text"
-    ]
+    }
   }
 }

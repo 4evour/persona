@@ -77,16 +77,23 @@ type Service struct {
 	now               func() time.Time
 	after             func(time.Duration, func()) func() bool
 
-	trans        transcribers
-	meetingModel recordingwire.Model
-	minutesModel recordingwire.Model
-	kbDir        string
-	kbOff        bool
-	data         memoryData
-	eng          *memoryKB
-	ctx          context.Context
-	stop         context.CancelFunc
-	logs         []string
+	trans             transcribers
+	meetingModel      recordingwire.Model
+	minutesModel      recordingwire.Model
+	kbDir             string
+	kbOff             bool
+	data              memoryData
+	eng               *memoryKB
+	ctx               context.Context
+	stop              context.CancelFunc
+	logs              []string
+	externalDataMarks [][3]string
+}
+
+func (s *Service) MarkExternalDataTurn(machine, session, reason string) {
+	s.mu.Lock()
+	s.externalDataMarks = append(s.externalDataMarks, [3]string{machine, session, reason})
+	s.mu.Unlock()
 }
 
 var errKBOff = errors.New("the knowledge base is off")

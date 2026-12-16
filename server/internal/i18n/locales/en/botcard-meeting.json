@@ -75,6 +75,7 @@
   "mention_toast_joining": "Got it, muting further alerts while you join.",
   "mention_toast_relay_empty": "Enter a short sentence to relay.",
   "relay_in_progress": "Relaying to the meeting…",
+  "relay_already_different_text": "Already relayed “{prev}” for this alert. To also say “{next}”, send “in the meeting say: {next}”.",
   "relay_frame_named": "{owner} asked me to share: {text}",
   "relay_frame_unnamed": "Relaying a message for the owner: {text}",
   "relay_done_spoken": "Spoken in the meeting: {text}",

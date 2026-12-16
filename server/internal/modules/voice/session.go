@@ -161,6 +161,9 @@ type conversation struct {
 	askCur  string
 	askTold bool
 	askGen  int
+	// meetingLiveTainted is set once meeting_live_state returns participant speech/mentions/highlights
+	// during this voice call so subsequent handovers mark the target session as an external-data turn.
+	meetingLiveTainted bool
 	// stopAt is when "Stop:" began to interrupt the bound conversation (zero: it did not, or that failed): a card
 	// that goes from then on was closed by it (asks.go).
 	stopAt time.Time

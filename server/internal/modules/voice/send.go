@@ -463,6 +463,9 @@ func (t *tracker) sendLogged(ctx context.Context, r *voiceRun, opts sendOpts) er
 	if opts.OriginDevice == "" {
 		opts.OriginDevice = t.c.originDevice()
 	}
+	if opts.Via == "" && t.c.isMeetingLiveTainted() {
+		opts.Via = "meeting_live_state"
+	}
 	err := t.c.pl.hub.send(ctx, r.MachineID, r.SessionID, r.message, r.ID, opts)
 	t.c.logf("run %s: sent to %s/%s: %s in %v%s", r.ID, r.MachineID, r.SessionID, hubOutcome(err), logDur(time.Since(began)), optsLog(opts))
 	return err

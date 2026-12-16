@@ -379,7 +379,10 @@ func (h recordingHost) ConfirmMeetingRelay(ctx context.Context, machine, session
 	if st, ok := h.s.store().(outboundAuditStore); ok {
 		recFn, outFn = st.RecordSentAsUser, st.SetSentAsUserOutcome
 	}
-	return outboundvoice.RunMeetingRelayConfirmation(ctx, "ix-relay-"+randomHex(8), machine, session, recordingID, meetingTitle, rawText, summary, outboundVoiceGateMode(h.s, ctx), classifySentOrigin(h.s, ctx, "", "meeting_relay", machine, session), h.s.tonecards().Spoken(session), time.Now, 2*time.Second, i18n.T(h.s.lang(ctx), "assistant-meeting.relay_confirm_sent"), frameFn, h.s.waitPreparedCard, recFn, outFn, apply)
+	return outboundvoice.RunMeetingRelayConfirmation(ctx, "ix-relay-"+randomHex(8), machine, session, recordingID, meetingTitle, rawText, summary, outboundVoiceGateMode(h.s, ctx), classifySentOrigin(h.s, ctx, "", "meeting_relay", machine, session), h.s.tonecards().Spoken(session), time.Now, settingCardWait, 2*time.Second, i18n.T(h.s.lang(ctx), "assistant-meeting.relay_confirm_sent"), frameFn, h.s.waitPreparedCard, recFn, outFn, apply)
+}
+func (h recordingHost) MarkExternalDataTurn(machine, session, reason string) {
+	h.s.autonomyEngine().MarkExternalDataTurn(h.s.canonical(machine), session, reason, time.Now())
 }
 
 // todosOfRecap names a day recap's action items to ActionTodos (the module's todosOfRecap).

@@ -449,6 +449,72 @@ func TestRelayMidSpeechFailureDoesNotRepostToChat(t *testing.T) {
 	})
 }
 
+func TestMentionCardRelayRetryAfterFailureDifferentTextAndCleanup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc, sess, _, aconn := newRelayTestEnv(t, true)
+		cb := context.Background()
+
+		// 1. Failed attempt (recording not yet bound) must not be cached so a retry runs fresh.
+		res1, err := svc.HandleMentionCardAction(cb, "rec-not-yet-bound", "mnt-retry", string(recordingwire.MentionActionRelay), "First try.")
+		if err != nil || res1 == nil || res1.Toast == nil || res1.Toast.Type != "error" {
+			t.Fatalf("first unbound attempt = (%+v, %v), want error toast", res1, err)
+		}
+		res2, err := svc.HandleMentionCardAction(cb, "rec-not-yet-bound", "mnt-retry", string(recordingwire.MentionActionRelay), "First try.")
+		if err != nil || res2 == nil || res2 == res1 {
+			t.Fatalf("failed relay must not be served from cache (res1=%p res2=%p err=%v)", res1, res2, err)
+		}
+
+		// 2. Successful relay caches exact wording, while a different wording for the same mention
+		//    returns an explicit warning naming both sentences instead of silently showing the old result.
+		svc.OnMentionAlert(cb, recordingwire.LiveMention{
+			ID:          "mnt-diff",
+			RecordingID: recordingwire.ID(sess.recordingID),
+			Title:       "Weekly Review",
+			Kind:        recordingwire.MentionOwnerQuestion,
+			Matched:     "Alice",
+			Text:        "Alice, are we shipping?",
+		})
+		okRes, err := svc.HandleMentionCardAction(cb, sess.recordingID, "mnt-diff", string(recordingwire.MentionActionRelay), "Sentence one.")
+		if err != nil || okRes == nil || okRes.Toast == nil || okRes.Toast.Type != "success" {
+			t.Fatalf("first relay = (%+v, %v), want success", okRes, err)
+		}
+		svc.wg.Wait()
+		before := aconn.pcmBytes
+		if before == 0 {
+			t.Fatal("expected audio spoken for Sentence one.")
+		}
+		// Exact replay returns cached success without speaking again.
+		replayRes, err := svc.HandleMentionCardAction(cb, sess.recordingID, "mnt-diff", string(recordingwire.MentionActionRelay), "Sentence one.")
+		if err != nil || replayRes != okRes || aconn.pcmBytes != before {
+			t.Fatalf("exact replay = (%p vs %p, err=%v, bytes=%d vs %d)", replayRes, okRes, err, aconn.pcmBytes, before)
+		}
+		// Different wording for the same mention tells the owner explicitly what was already relayed and quotes the new wording.
+		diffRes, err := svc.HandleMentionCardAction(cb, sess.recordingID, "mnt-diff", string(recordingwire.MentionActionRelay), "A different sentence two.")
+		if err != nil || diffRes == nil || diffRes.Toast == nil || diffRes.Toast.Type != "warning" {
+			t.Fatalf("different wording response = (%+v, %v), want warning toast", diffRes, err)
+		}
+		if !strings.Contains(diffRes.Toast.Content, "Sentence one.") || !strings.Contains(diffRes.Toast.Content, "A different sentence two.") {
+			t.Fatalf("different wording toast must quote both sentences, got %q", diffRes.Toast.Content)
+		}
+		if aconn.pcmBytes != before {
+			t.Fatalf("different wording unexpectedly spoke without confirmation: %d -> %d", before, aconn.pcmBytes)
+		}
+
+		// 3. Releasing the session clears mentionCardsByID, mentionCardsByMsg, mentionActionResults, and mentionRelayedText.
+		svc.releaseSlot(sess)
+		svc.mu.Lock()
+		cardsByID := len(svc.mentionCardsByID)
+		cardsByMsg := len(svc.mentionCardsByMsg)
+		actionResults := len(svc.mentionActionResults)
+		relayedText := len(svc.mentionRelayedText)
+		svc.mu.Unlock()
+		if cardsByID != 0 || cardsByMsg != 0 || actionResults != 0 || relayedText != 0 {
+			t.Fatalf("expected all mention tables cleared on releaseSlot, got id=%d msg=%d results=%d relayed=%d",
+				cardsByID, cardsByMsg, actionResults, relayedText)
+		}
+	})
+}
+
 type failWriteAudioConn struct{ relayFakeAudioConn }
 
 func (*failWriteAudioConn) WriteBinary(context.Context, []byte) error {

@@ -250,7 +250,11 @@ func (s *Service) startPreparedTimer(p *pending) {
 	}
 	a.decisionGen++
 	gen := a.decisionGen
-	wait := min(max(0, time.Until(a.decisionDeadline)), approvalInitialWait)
+	initWait := approvalInitialWait
+	if a.op.InitialWait > 0 {
+		initWait = min(initWait, a.op.InitialWait)
+	}
+	wait := min(max(0, time.Until(a.decisionDeadline)), initWait)
 	a.decisionTimer = time.AfterFunc(wait, func() {
 		s.expirePreparedGen(p, gen)
 	})

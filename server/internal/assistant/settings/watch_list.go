@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 
+	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
@@ -147,7 +149,7 @@ func PrepareWatchList(ctx context.Context, store func() WatchListStore, raw json
 			UpdateSetting(context.Context, string, func(json.RawMessage) (json.RawMessage, error)) (json.RawMessage, error)
 		})
 		if !ok {
-			return "", errors.New("recording.watch_list changes require an atomic settings store")
+			return "", fmt.Errorf("%w: recording.watch_list changes require an atomic settings store", approvalops.ErrNotApplied)
 		}
 		_, err := updater.UpdateSetting(ctx, RecordingWatchListKey, func(curRaw json.RawMessage) (json.RawMessage, error) {
 			var cur recordingwire.MeetingWatchList
@@ -157,7 +159,7 @@ func PrepareWatchList(ctx context.Context, store func() WatchListStore, raw json
 				}
 			}
 			if !slices.Equal(normalizeWatchListTerms(cur.Terms), old) {
-				return nil, errors.New("recording.watch_list changed during approval, read it again")
+				return nil, fmt.Errorf("%w: recording.watch_list changed during approval; nothing was written, read it again", approvalops.ErrStale)
 			}
 			return payload, nil
 		})

@@ -133,8 +133,32 @@ func (c *conversation) runTool(gen int, e event) {
 	go func() { answer(c.toolOutput(e)) }()
 }
 
+func (c *conversation) markMeetingLiveTainted() {
+	c.mu.Lock()
+	c.meetingLiveTainted = true
+	c.mu.Unlock()
+}
+
+func (c *conversation) isMeetingLiveTainted() bool {
+	c.mu.Lock()
+	v := c.meetingLiveTainted
+	c.mu.Unlock()
+	return v
+}
+
 func (c *conversation) toolOutput(e event) string {
-	return runTool(c.ctx, c.pl.hub, c.language(), e.name, e.args)
+	c.mu.Lock()
+	var targetMachine, targetSession string
+	if c.target != nil {
+		targetMachine, targetSession = c.target.MachineID, c.target.SessionID
+	}
+	alreadyTainted := c.meetingLiveTainted
+	c.mu.Unlock()
+	out, tainted := runToolWithSession(c.ctx, c.pl.hub, c.language(), e.name, e.args, targetMachine, targetSession, alreadyTainted)
+	if tainted {
+		c.markMeetingLiveTainted()
+	}
+	return out
 }
 
 // startTask hands a delegation the model made to the main conversation (mu held). Nothing is sent back on the

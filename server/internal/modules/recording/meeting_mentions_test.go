@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/kbwire"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
@@ -390,5 +391,55 @@ func TestMentionAlertRateLimitingAndAmbiguousRelayRefusal(t *testing.T) {
 	ambigRes, ok := m.s.AssistantToolCall(context.Background(), "server", "c-main", toolMeetingRelay, json.RawMessage(`{"text":"hello"}`))
 	if !ok || !ambigRes.IsError || !strings.Contains(ambigRes.Content[0].Text, "multiple active meetings") {
 		t.Fatalf("expected ambiguous multi-meeting refusal, got ok=%v res=%+v", ok, ambigRes)
+	}
+}
+
+func TestMeetingLiveStateMarksExternalDataTurnAndUsesPromptCatalog(t *testing.T) {
+	m := newMeetingFixture(t)
+	setSettings(t, m.s, func(v *Settings) { v.OwnerName = "Alice" })
+
+	// Verify tool descriptions/schemas come from prompts.Tool catalog (not hardcoded Go strings).
+	tools := m.s.AssistantTools()
+	if len(tools) != 2 {
+		t.Fatalf("AssistantTools len = %d, want 2", len(tools))
+	}
+	for _, got := range tools {
+		want := prompts.Tool(got.Name)
+		if got.Description != want.Description || string(got.InputSchema) != string(want.InputSchema) {
+			t.Fatalf("tool %s differs from prompts catalog: got=%+v want=%+v", got.Name, got, want)
+		}
+	}
+
+	// Start a live meeting with participant speech mentioning the owner.
+	capPort := m.s.Capture()
+	if _, err := capPort.Put(context.Background(), meetingRec, recordingwire.RecordingUpload{
+		Kind: recordingwire.RecordingMeeting, Title: "Budget Review", Device: recordingwire.DeviceLark, Revision: 1,
+		StartedAt: time.Now().UTC().Add(-10 * time.Second), Duration: 10, Attendance: recordingwire.AttendanceListener,
+		Transcription: recordingwire.TranscriptionDevice,
+		Capture:       &recordingwire.MeetingCapture{Kind: recordingwire.CaptureKindLark, MeetingID: "mtg-taint"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m.do(http.MethodPost, livePath(meetingRec), "", `{"from":0,"segments":[{"start":1,"end":4,"text":"Bob: Alice, please relay budget approval."}]}`, http.StatusOK)
+
+	// 1. Main conversation AssistantToolCall marks external-data turn and includes prompts untrusted notice.
+	res, ok := m.s.AssistantToolCall(context.Background(), "server", "c-main", toolMeetingLiveState, json.RawMessage(`{}`))
+	if !ok || res.IsError || !strings.Contains(res.Content[0].Text, prompts.RenderMeetingLiveStateUntrustedNotice()) {
+		t.Fatalf("meeting_live_state result = ok:%v err:%v %q", ok, res.IsError, res.Content[0].Text)
+	}
+	m.s.mu.Lock()
+	marks1 := append([][3]string(nil), m.s.externalDataMarks...)
+	m.s.mu.Unlock()
+	if len(marks1) != 1 || marks1[0] != [3]string{"server", "c-main", toolMeetingLiveState} {
+		t.Fatalf("expected MarkExternalDataTurn on AssistantToolCall, got %+v", marks1)
+	}
+
+	// 2. Voice side GET /api/v1/recordings/{id}/live with session_id also marks external-data turn when mentions/excerpts are present.
+	m.do(http.MethodGet, livePath(meetingRec)+"?parts=topics,highlights,mentions&session_machine=server&session_id=c-voice-bound", "", nil, http.StatusOK)
+	m.s.mu.Lock()
+	marks2 := append([][3]string(nil), m.s.externalDataMarks...)
+	m.s.mu.Unlock()
+	if len(marks2) != 2 || marks2[1] != [3]string{"server", "c-voice-bound", toolMeetingLiveState} {
+		t.Fatalf("expected MarkExternalDataTurn on GET /live with mentions, got %+v", marks2)
 	}
 }

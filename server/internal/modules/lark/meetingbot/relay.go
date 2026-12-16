@@ -2,7 +2,9 @@ package meetingbot
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -606,11 +608,22 @@ func (s *Service) finishMentionCardAction(
 	if updatedCard != nil {
 		resp.Card = updatedCard.Raw()
 	}
-	if s.mentionActionResults == nil {
-		s.mentionActionResults = map[string]*botcard.CardResponse{}
-	}
 	if mentionID != "" {
-		s.mentionActionResults[mentionActionKey(recID, mentionID, action)] = resp
+		key := mentionActionKey(recID, mentionID, action, cleanText)
+		if delivery == recordingwire.RelayDeliveryFailed {
+			delete(s.mentionActionResults, key)
+		} else {
+			if s.mentionActionResults == nil {
+				s.mentionActionResults = map[string]*botcard.CardResponse{}
+			}
+			s.mentionActionResults[key] = resp
+			if action == recordingwire.MentionActionRelay && cleanText != "" {
+				if s.mentionRelayedText == nil {
+					s.mentionRelayedText = map[string]string{}
+				}
+				s.mentionRelayedText[mentionRelayedKey(recID, mentionID)] = cleanText
+			}
+		}
 	}
 	s.mu.Unlock()
 
@@ -636,13 +649,62 @@ func (s *Service) finishMentionCardAction(
 	return resp
 }
 
-func mentionActionKey(recID string, mentionID recordingwire.MentionID, action recordingwire.MentionAction) string {
-	return recID + "|" + string(mentionID) + "|" + string(action)
+func normalizeRelayActionText(text string) string {
+	return strings.Join(strings.Fields(strings.TrimSpace(text)), " ")
+}
+
+func mentionRelayedKey(recID string, mentionID recordingwire.MentionID) string {
+	return recID + "|" + string(mentionID)
+}
+
+func mentionActionKey(recID string, mentionID recordingwire.MentionID, action recordingwire.MentionAction, text string) string {
+	if action != recordingwire.MentionActionRelay {
+		return recID + "|" + string(mentionID) + "|" + string(action)
+	}
+	norm := normalizeRelayActionText(text)
+	if norm == "" {
+		return recID + "|" + string(mentionID) + "|" + string(action)
+	}
+	sum := sha256.Sum256([]byte(norm))
+	return recID + "|" + string(mentionID) + "|" + string(action) + "|" + hex.EncodeToString(sum[:8])
+}
+
+// clearMentionStateForRecordingLocked removes cached mention cards and relay idempotency entries
+// belonging to recID once its meeting session ends (s.mu must be held).
+func (s *Service) clearMentionStateForRecordingLocked(recID string) {
+	if recID == "" {
+		return
+	}
+	for id, rec := range s.mentionCardsByID {
+		if rec != nil && string(rec.mention.RecordingID) == recID {
+			if rec.msgID != "" {
+				delete(s.mentionCardsByMsg, rec.msgID)
+			}
+			delete(s.mentionCardsByID, id)
+		}
+	}
+	for msgID, rec := range s.mentionCardsByMsg {
+		if rec != nil && string(rec.mention.RecordingID) == recID {
+			delete(s.mentionCardsByMsg, msgID)
+		}
+	}
+	prefix := recID + "|"
+	for k := range s.mentionActionResults {
+		if strings.HasPrefix(k, prefix) {
+			delete(s.mentionActionResults, k)
+		}
+	}
+	for k := range s.mentionRelayedText {
+		if strings.HasPrefix(k, prefix) {
+			delete(s.mentionRelayedText, k)
+		}
+	}
 }
 
 // HandleMentionCardAction handles Feishu card button/form callbacks on a live meeting mention card.
-// Actions are idempotent per (recID, mentionID, action). Relay runs on a detached 45 s service context
-// (asynchronously when the service is running so Feishu's 2.5 s callback returns immediately).
+// Actions are idempotent per (recID, mentionID, action, normalized text hash) for in-progress and
+// completed actions; failed attempts are never cached so the owner can retry. Relay runs on a detached
+// 45 s service context (asynchronously when the service is running so Feishu's 2.5 s callback returns immediately).
 func (s *Service) HandleMentionCardAction(ctx context.Context, recID, rawMentionID, rawAction, text string) (*botcard.CardResponse, error) {
 	if s == nil || s.host == nil {
 		return nil, nil
@@ -660,14 +722,31 @@ func (s *Service) HandleMentionCardAction(ctx context.Context, recID, rawMention
 		}, nil
 	}
 
-	// Idempotency: repeated presses or Feishu callback replays for the same (recID, mentionID, action)
-	// return the cached result without executing a second relay (M2).
-	key := mentionActionKey(recID, mentionID, action)
+	// Idempotency: repeated presses or Feishu callback replays for the same (recID, mentionID, action, text)
+	// return the cached in-progress or completed result without executing a second relay.
+	// Failed attempts are evicted so retries run fresh; a different sentence for an already-relayed
+	// mention is answered explicitly instead of silently returning the first sentence's result.
+	key := mentionActionKey(recID, mentionID, action, cleanText)
 	if mentionID != "" {
 		s.mu.Lock()
 		if prev, exists := s.mentionActionResults[key]; exists {
 			s.mu.Unlock()
 			return prev, nil
+		}
+		if action == recordingwire.MentionActionRelay {
+			if prevText, done := s.mentionRelayedText[mentionRelayedKey(recID, mentionID)]; done &&
+				normalizeRelayActionText(prevText) != normalizeRelayActionText(cleanText) {
+				s.mu.Unlock()
+				return &botcard.CardResponse{
+					Toast: &botcard.Toast{
+						Type: "warning",
+						Content: i18n.T(lang, "botcard-meeting.relay_already_different_text", i18n.Args{
+							"prev": prevText,
+							"next": cleanText,
+						}),
+					},
+				}, nil
+			}
 		}
 		if s.mentionActionResults == nil {
 			s.mentionActionResults = map[string]*botcard.CardResponse{}
@@ -695,23 +774,27 @@ func (s *Service) HandleMentionCardAction(ctx context.Context, recID, rawMention
 		if req.RelayID == "card-" {
 			req.RelayID = recordingwire.RelayID(fmt.Sprintf("card-%d", s.clock().UTC().UnixNano()))
 		}
+		evictKey := func() {
+			if mentionID == "" {
+				return
+			}
+			s.mu.Lock()
+			delete(s.mentionActionResults, key)
+			s.mu.Unlock()
+		}
 		runRelay := func(updateRemote bool) (*botcard.CardResponse, error) {
 			rctx, cancel := context.WithTimeout(baseCtx, relayTotalBudget)
 			defer cancel()
 			res, ok, err := s.RelayMessage(rctx, req)
 			if err != nil {
+				evictKey()
 				return nil, err
 			}
 			if !ok {
-				resp := &botcard.CardResponse{
+				evictKey()
+				return &botcard.CardResponse{
 					Toast: &botcard.Toast{Type: "error", Content: i18n.T(lang, "botcard-meeting.relay_failed_no_meeting")},
-				}
-				if mentionID != "" {
-					s.mu.Lock()
-					s.mentionActionResults[key] = resp
-					s.mu.Unlock()
-				}
-				return resp, nil
+				}, nil
 			}
 			toastMsg := formatRelayOwnerFeedback(lang, res, cleanText)
 			return s.finishMentionCardAction(rctx, recID, mentionID, action, cleanText, res.Delivery, toastMsg, updateRemote), nil
