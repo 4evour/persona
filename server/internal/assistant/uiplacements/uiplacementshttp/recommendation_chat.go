@@ -47,6 +47,7 @@ func globalChatBuckets() []assistantwire.UIPlacementBucket {
 				hostedPlacement("core/conversation.knowledge", more, "web", "android", "ios"),
 				hostedPlacement("core/conversation.ask-on-side", more, "web", "harmony"),
 				hostedPlacement("core/conversation.rename", more, "web", "android", "ios"),
+				web("core/conversation.auto-rename", hidden),
 				hostedPlacement("core/conversation.export", more, "web", "harmony"),
 				web("core/conversation.archive", more),
 				hostedPlacement(conversationTopics, more, "android", "harmony"),
@@ -127,6 +128,7 @@ func globalChatBuckets() []assistantwire.UIPlacementBucket {
 				web("core/conversation.goal-bar", pinned),
 				web("core/conversation.running-status-bar", pinned),
 				web("core/conversation.queue-strip", pinned),
+				web("core/conversation.leader-timeline", hidden),
 			},
 		},
 		{

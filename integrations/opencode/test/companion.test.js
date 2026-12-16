@@ -3402,3 +3402,821 @@ test('resumed session with liveMode=false retains cached transcript and toSeq on
     ['cached question', 'cached answer', 'recovered question', 'recovered answer'],
   )
 })
+
+test('companion handles /compact and /compact <instructions> as compaction notices without user bubbles, leaked instructions, or client_msg_id drift', async (t) => {
+  const sid = 'ses_compact_v2'
+  const v2db = new DatabaseSync(':memory:')
+  t.after(() => v2db.close())
+  v2db.exec(`
+    create table session_v2 (
+      id text primary key,
+      parent_id text,
+      directory text not null,
+      title text,
+      model text,
+      revert text,
+      time_created integer not null,
+      time_updated integer not null,
+      time_archived integer
+    );
+    create table session_message (
+      id text primary key,
+      session_id text not null,
+      seq integer not null,
+      type text not null,
+      data text not null,
+      time_updated integer not null
+    );
+  `)
+  v2db.prepare('insert into session_v2 values (?, null, ?, ?, null, null, ?, ?, null)')
+    .run(sid, '/work/proj', 'Compact chat', T0, T0)
+  v2db.prepare('insert into session_message values (?, ?, ?, ?, ?, ?)')
+    .run('m_u1', sid, 1, 'user', JSON.stringify({ text: 'initial question', time: { created: T0 } }), T0)
+  v2db.prepare('insert into session_message values (?, ?, ?, ?, ?, ?)')
+    .run('m_a1', sid, 2, 'assistant', JSON.stringify({ content: [{ type: 'text', text: 'initial answer' }], finish: 'stop', time: { created: T0 + 1, completed: T0 + 2 } }), T0 + 2)
+
+  const openDb = async () => ({
+    all: (sql, ...params) => v2db.prepare(sql).all(...params),
+    close() {},
+  })
+
+  const n = await startFakeNode(t)
+  const acp = new FakeAcpClient()
+  const seenPrompts = []
+  let compactMode = 'meta_completed'
+  acp.onPrompt = async (sessionId, blocks, client) => {
+    const text = blocks.find((b) => b.type === 'text')?.text ?? ''
+    seenPrompts.push({ text, hasImage: blocks.some((b) => b.type === 'image') })
+    if (text === '/compact' && blocks.length === 1) {
+      if (compactMode === 'meta_completed') {
+        client.emit('update', {
+          sessionId,
+          update: { sessionUpdate: 'session_info_update', _meta: { 'opencode/compaction': { status: 'started', messageId: 'cmp_1', reason: 'manual' } } },
+        })
+        client.emit('update', {
+          sessionId,
+          update: { sessionUpdate: 'session_info_update', _meta: { 'opencode/compaction': { status: 'completed', messageId: 'cmp_1', reason: 'manual' } } },
+        })
+        // Duplicate completion event with the same messageId must be ignored.
+        client.emit('update', {
+          sessionId,
+          update: { sessionUpdate: 'session_info_update', _meta: { 'opencode/compaction': { status: 'completed', messageId: 'cmp_1', reason: 'manual' } } },
+        })
+        return { stopReason: 'end_turn' }
+      }
+      if (compactMode === 'meta_failed') {
+        client.emit('update', {
+          sessionId,
+          update: {
+            sessionUpdate: 'session_info_update',
+            _meta: { 'opencode/compaction': { status: 'failed', messageId: 'cmp_fail', reason: 'manual', error: { message: 'template mismatch' } } },
+          },
+        })
+        return { stopReason: 'end_turn' }
+      }
+      if (compactMode === 'cancelled') {
+        return { stopReason: 'cancelled' }
+      }
+    }
+    if (text.startsWith('/compact ')) {
+      // Simulate an ACP server that does not emit _meta['opencode/compaction'] (fallback path).
+      return { stopReason: 'end_turn' }
+    }
+    if (text === 'trigger auto compact') {
+      client.emit('update', { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'working...' } } })
+      client.emit('update', {
+        sessionId,
+        update: { sessionUpdate: 'session_info_update', _meta: { 'opencode/compaction': { status: 'completed', messageId: 'cmp_auto', reason: 'auto' } } },
+      })
+      client.emit('update', { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done after auto' } } })
+      return { stopReason: 'end_turn' }
+    }
+    client.emit('update', { sessionId, update: { sessionUpdate: 'usage_update', used: 90_000, size: 200_000 } })
+    client.emit('update', { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `echo:${text}` } } })
+    return { stopReason: 'end_turn' }
+  }
+
+  const companion = createTestCompanion({
+    socketPath: n.path,
+    retryMs: 20,
+    pushDelayMs: 5,
+    home: '/home/u',
+    acpIdleMs: 0,
+    openDb,
+    acp,
+    discoverModels: async () => [],
+  })
+  t.after(() => companion.stop())
+  await companion.start()
+  await n.ready
+
+  const sendAndWait = async (params) => {
+    await n.peer.call('session.send', { session_id: sid, ...params })
+    await until('turn settled', () => !companion.live.get(sid)?.running && companion.live.get(sid)?.queued === 0)
+  }
+
+  // Warm contextTokens before bare /compact so we also verify contextTokens resets on completion.
+  await sendAndWait({ text: 'turn before compact', client_msg_id: 'cm_before' })
+  assert.equal(companion.live.get(sid).contextTokens, 90_000)
+  assert.equal(companion.live.get(sid).userInputCount, 2)
+
+  // 1) Bare /compact with client_msg_id and OpenCode 2.x _meta['opencode/compaction'].
+  compactMode = 'meta_completed'
+  await sendAndWait({ text: '  /compact  ', client_msg_id: 'cm_compact_1' })
+  assert.equal(companion.live.get(sid).userInputCount, 2, 'bare /compact must not increment userInputCount')
+  assert.equal(companion.live.get(sid).contextTokens, 0, 'completed compaction resets stale contextTokens')
+  assert.equal(seenPrompts.at(-1).text, '/compact')
+
+  let page = await n.peer.call('session.items', { session_id: sid, limit: 50 })
+  assert.equal(page.items.some((it) => it.role === 'user' && it.text?.includes('/compact')), false)
+  const bareNotices = page.items.filter((it) => it.role === 'system' && it.kind === 'notice')
+  assert.deepEqual(
+    bareNotices.map((it) => [it.text, it.compact, it.client_msg_id]),
+    [
+      ['压缩上下文', undefined, 'cm_compact_1'],
+      ['上下文已压缩', { trigger: 'manual' }, undefined],
+    ],
+  )
+
+  // 2) Hub automatic /compact <instructions> (standalone nodekit.CompactParams, no params.context; fallback completion without _meta).
+  const secretInstructions = 'keep open tasks and active decisions secret-instruction-token'
+  await sendAndWait({
+    text: `/compact ${secretInstructions}`,
+  })
+  assert.equal(companion.live.get(sid).userInputCount, 2, 'instruction /compact must not increment userInputCount')
+  assert.equal(seenPrompts.at(-1).text, `/compact ${secretInstructions}`)
+
+  page = await n.peer.call('session.items', { session_id: sid, limit: 50 })
+  assert.equal(page.items.some((it) => it.text?.includes(secretInstructions)), false, 'compaction instructions must never leak into chat items')
+  assert.equal(page.items.some((it) => it.role === 'user' && it.text?.includes('/compact')), false)
+  const boundaries = page.items.filter((it) => it.role === 'system' && it.kind === 'notice' && it.text === '上下文已压缩')
+  assert.equal(boundaries.length, 2)
+  assert.deepEqual(boundaries[1].compact, { trigger: 'manual' })
+
+  // 3) Failed compaction via _meta['opencode/compaction'] emits an error notice (no fake boundary) and keeps turnError empty.
+  compactMode = 'meta_failed'
+  await sendAndWait({ text: '/compact' })
+  assert.equal(companion.live.get(sid).turnError, '')
+  page = await n.peer.call('session.items', { session_id: sid, limit: 50 })
+  assert.equal(page.items.filter((it) => it.text === '上下文已压缩').length, 2, 'failed compaction must not append a compaction boundary')
+  assert.equal(page.items.at(-1).text, '出错了：template mismatch')
+
+  // 4) Cancelled /compact emits interrupted notice and no fake boundary.
+  compactMode = 'cancelled'
+  await sendAndWait({ text: '/compact' })
+  page = await n.peer.call('session.items', { session_id: sid, limit: 50 })
+  assert.equal(page.items.filter((it) => it.text === '上下文已压缩').length, 2, 'cancelled compaction must not append a compaction boundary')
+  assert.equal(page.items.at(-1).text, '已中断')
+
+  // 5) Subsequent normal message keeps exact userInputCount / client_msg_id alignment against OpenCode SQLite (which writes compaction rows, not user rows).
+  await sendAndWait({ text: 'after compact follow up', client_msg_id: 'cm_after_compact' })
+  assert.equal(companion.live.get(sid).userInputCount, 3)
+
+  // 6) /compactfoo and /compact with an attached image must remain ordinary user messages.
+  await sendAndWait({ text: '/compactfoo', client_msg_id: 'cm_foo' })
+  assert.equal(companion.live.get(sid).userInputCount, 4)
+  await sendAndWait({ text: '/compact', images: [{ mime: 'image/png', data: 'SU1H' }], client_msg_id: 'cm_img_compact' })
+  assert.equal(companion.live.get(sid).userInputCount, 5)
+
+  // 7) Mid-turn auto-compaction emits an auto compaction divider without blocking assistant text.
+  await sendAndWait({ text: 'trigger auto compact', client_msg_id: 'cm_auto_turn' })
+  assert.equal(companion.live.get(sid).userInputCount, 6)
+
+  page = await n.peer.call('session.items', { session_id: sid, limit: 50 })
+  assert.equal(page.items.find((it) => it.role === 'user' && it.text === '/compactfoo')?.client_msg_id, 'cm_foo')
+  assert.equal(page.items.find((it) => it.role === 'user' && it.kind === 'text' && it.text === '/compact')?.client_msg_id, 'cm_img_compact')
+  assert.ok(page.items.some((it) => it.role === 'system' && it.kind === 'notice' && it.text === '上下文已压缩' && it.compact?.trigger === 'auto'))
+
+  // Persist the corresponding OpenCode v2 DB rows (no user rows for /compact, only compaction rows) and trigger a DB reload via revert marker.
+  v2db.prepare('insert into session_message values (?, ?, ?, ?, ?, ?)')
+    .run('m_u2', sid, 3, 'user', JSON.stringify({ text: 'turn before compact', time: { created: T0 + 10 } }), T0 + 10)
+  v2db.prepare('insert into session_message values (?, ?, ?, ?, ?, ?)')
+    .run('m_c1', sid, 4, 'compaction', JSON.stringify({ status: 'completed', reason: 'manual', time: { created: T0 + 20 } }), T0 + 20)
+  v2db.prepare('insert into session_message values (?, ?, ?, ?, ?, ?)')
+    .run('m_u3', sid, 5, 'user', JSON.stringify({ text: 'after compact follow up', time: { created: T0 + 30 } }), T0 + 30)
+  v2db.prepare('insert into session_message values (?, ?, ?, ?, ?, ?)')
+    .run('m_u4', sid, 6, 'user', JSON.stringify({ text: '/compactfoo', time: { created: T0 + 40 } }), T0 + 40)
+  v2db.prepare('update session_v2 set revert = ? where id = ?').run('{"messageID":"reload_check"}', sid)
+
+  const reloaded = await n.peer.call('session.items', { session_id: sid, limit: 50 })
+  assert.equal(reloaded.items.find((it) => it.role === 'user' && it.text === 'turn before compact')?.client_msg_id, 'cm_before')
+  assert.deepEqual(
+    reloaded.items.find((it) => it.role === 'system' && it.kind === 'notice' && it.text === '上下文已压缩')?.compact,
+    { trigger: 'manual' },
+  )
+  assert.equal(reloaded.items.find((it) => it.role === 'user' && it.text === 'after compact follow up')?.client_msg_id, 'cm_after_compact')
+  assert.equal(reloaded.items.find((it) => it.role === 'user' && it.text === '/compactfoo')?.client_msg_id, 'cm_foo')
+
+  // 8) Assistant session: when Node attaches params.context (e.g. AwaitingFirstMessage or multiline /compact),
+  //    companion preserves params.context and treats the turn as an ordinary user message across both live and DB reload;
+  //    when Node omits params.context (standalone /compact <instructions> or single-line /compact), companion maps it to notices.
+  const asstDb = new DatabaseSync(':memory:')
+  t.after(() => asstDb.close())
+  asstDb.exec(`
+    create table session_v2 (
+      id text primary key,
+      parent_id text,
+      directory text not null,
+      title text,
+      model text,
+      revert text,
+      time_created integer not null,
+      time_updated integer not null,
+      time_archived integer
+    );
+    create table session_message (
+      id text primary key,
+      session_id text not null,
+      seq integer not null,
+      type text not null,
+      data text not null,
+      time_updated integer not null
+    );
+  `)
+  const asstPrompts = []
+  const asstAcp = new FakeAcpClient()
+  asstAcp.onPrompt = async (sessionId, blocks, client) => {
+    const promptText = blocks.find((b) => b.type === 'text')?.text ?? ''
+    asstPrompts.push(promptText)
+    if (promptText.startsWith('<persona-context>')) {
+      client.emit('update', { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'context preserved reply' } } })
+    }
+    return { stopReason: 'end_turn' }
+  }
+  const nAsst = await startFakeNode(t)
+  const asstCompanion = createTestCompanion({
+    socketPath: nAsst.path,
+    retryMs: 20,
+    pushDelayMs: 5,
+    home: '/home/u',
+    acpIdleMs: 0,
+    openDb: async () => ({
+      all: (sql, ...params) => asstDb.prepare(sql).all(...params),
+      close() {},
+    }),
+    acp: asstAcp,
+    discoverModels: async () => [],
+  })
+  t.after(() => asstCompanion.stop())
+  await asstCompanion.start()
+  await nAsst.ready
+  const started = await nAsst.peer.call('session.start', { cwd: '/home/u/.persona/assistant', assistant: true })
+  const asstSid = started.session.session_id
+
+  // 8a) With params.context (Node committed snapshot sections and did not call explicitRuntimeContextCompacted):
+  //     must forward <persona-context> intact, keep role='user', and increment userInputCount.
+  await nAsst.peer.call('session.send', {
+    session_id: asstSid,
+    text: '/compact\nkeep these details',
+    context: 'Current time: 2026-12-16',
+    client_msg_id: 'cm_asst_ctx',
+    assistant: true,
+  })
+  await until('assistant context turn settled', () => !asstCompanion.live.get(asstSid)?.running)
+  assert.equal(asstPrompts.length, 1)
+  assert.equal(asstPrompts[0], '<persona-context>\nCurrent time: 2026-12-16\n</persona-context>\n\n/compact\nkeep these details')
+  assert.equal(asstCompanion.live.get(asstSid).userInputCount, 1)
+
+  // 8b) Without params.context (standalone assistantCompactRuntime / single-line /compact):
+  //     must run as compaction notice without user bubble, leaked instructions, or userInputCount drift.
+  await nAsst.peer.call('session.send', {
+    session_id: asstSid,
+    text: '/compact summarize active work',
+    assistant: true,
+  })
+  await until('assistant compact settled', () => !asstCompanion.live.get(asstSid)?.running)
+  assert.equal(asstPrompts.length, 2)
+  assert.equal(asstPrompts[1], '/compact summarize active work')
+  assert.equal(asstCompanion.live.get(asstSid).userInputCount, 1)
+
+  // 8c) Follow-up user turn after standalone compact gets ordinal 2.
+  await nAsst.peer.call('session.send', {
+    session_id: asstSid,
+    text: 'next assistant question',
+    context: 'Updated time: 2026-12-16',
+    client_msg_id: 'cm_asst_next',
+    assistant: true,
+  })
+  await until('assistant next turn settled', () => !asstCompanion.live.get(asstSid)?.running)
+  assert.equal(asstCompanion.live.get(asstSid).userInputCount, 2)
+
+  const asstPage = await nAsst.peer.call('session.items', { session_id: asstSid, limit: 20 })
+  assert.equal(asstPage.items.some((it) => it.text?.includes('summarize active work')), false)
+  assert.deepEqual(
+    asstPage.items.map((it) => [it.role, it.kind, it.text, it.compact, it.client_msg_id]),
+    [
+      ['user', 'text', '/compact\nkeep these details', undefined, 'cm_asst_ctx'],
+      ['assistant', 'text', 'context preserved reply', undefined, undefined],
+      ['system', 'notice', '压缩上下文', undefined, undefined],
+      ['system', 'notice', '上下文已压缩', { trigger: 'manual' }, undefined],
+      ['user', 'text', 'next assistant question', undefined, 'cm_asst_next'],
+      ['assistant', 'text', 'context preserved reply', undefined, undefined],
+    ],
+  )
+
+  // 8d) DB reload of the same session keeps live/DB parity and exact client_msg_id ordinal alignment.
+  asstDb.prepare('insert into session_v2 values (?, null, ?, ?, null, ?, ?, ?, null)')
+    .run(asstSid, '/home/u/.persona/assistant', 'Asst chat', '{"messageID":"asst_reload"}', T0, T0)
+  asstDb.prepare('insert into session_message values (?, ?, ?, ?, ?, ?)')
+    .run('am_u1', asstSid, 1, 'user', JSON.stringify({ text: asstPrompts[0], time: { created: T0 } }), T0)
+  asstDb.prepare('insert into session_message values (?, ?, ?, ?, ?, ?)')
+    .run('am_a1', asstSid, 2, 'assistant', JSON.stringify({ content: [{ type: 'text', text: 'context preserved reply' }], finish: 'stop', time: { created: T0 + 1, completed: T0 + 2 } }), T0 + 2)
+  asstDb.prepare('insert into session_message values (?, ?, ?, ?, ?, ?)')
+    .run('am_c1', asstSid, 3, 'compaction', JSON.stringify({ status: 'completed', reason: 'manual', time: { created: T0 + 3 } }), T0 + 3)
+  asstDb.prepare('insert into session_message values (?, ?, ?, ?, ?, ?)')
+    .run('am_u2', asstSid, 4, 'user', JSON.stringify({ text: asstPrompts[2], time: { created: T0 + 4 } }), T0 + 4)
+
+  const asstReloaded = await nAsst.peer.call('session.items', { session_id: asstSid, limit: 20 })
+  assert.deepEqual(
+    asstReloaded.items.map((it) => [it.role, it.kind, it.text, it.compact, it.client_msg_id]),
+    [
+      ['user', 'text', '/compact\nkeep these details', undefined, 'cm_asst_ctx'],
+      ['assistant', 'text', 'context preserved reply', undefined, undefined],
+      ['system', 'notice', '上下文已压缩', { trigger: 'manual' }, undefined],
+      ['user', 'text', 'next assistant question', undefined, 'cm_asst_next'],
+    ],
+  )
+})
+
+test('rotated chain distinguishes transient SQLite read failures from unflushed non-root segments across snapshot meta and full reads', async (t) => {
+  const n = await startFakeNode(t)
+  const home = mkdtempSync(join(tmpdir(), 'opencode-chain-err-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const policyDir = join(home, 'policies')
+  mkdirSync(policyDir, { recursive: true })
+
+  const rootId = 'ses_chain_root'
+  const seg2Id = 'ses_chain_seg2'
+  const unflushedId = 'ses_chain_unflushed'
+  writeFileSync(join(policyDir, 'natives.json'), JSON.stringify({
+    kind: 'persona-opencode-natives',
+    version: 1,
+    sessions: {
+      [rootId]: {
+        chain: [rootId, seg2Id, unflushedId],
+        current: unflushedId,
+        policy: '0'.repeat(64),
+      },
+    },
+  }))
+
+  const v2db = new DatabaseSync(':memory:')
+  t.after(() => v2db.close())
+  v2db.exec(`
+    create table session_v2 (
+      id text primary key,
+      parent_id text,
+      directory text not null,
+      title text,
+      model text,
+      revert text,
+      time_created integer not null,
+      time_updated integer not null,
+      time_archived integer
+    );
+    create table session_message (
+      id text primary key,
+      session_id text not null,
+      seq integer not null,
+      type text not null,
+      data text not null,
+      time_updated integer not null
+    );
+  `)
+  const ts0 = Date.now() - 10_000
+  v2db.prepare('insert into session_v2 (id, parent_id, directory, title, model, revert, time_created, time_updated, time_archived) values (?,?,?,?,?,?,?,?,?)')
+    .run(rootId, null, '/w/project', 'Rotated Chain Session', null, null, ts0, ts0, null)
+  v2db.prepare('insert into session_message (id, session_id, seq, type, data, time_updated) values (?,?,?,?,?,?)')
+    .run('r_u1', rootId, 10, 'user', JSON.stringify({ text: 'root question' }), ts0)
+  v2db.prepare('insert into session_message (id, session_id, seq, type, data, time_updated) values (?,?,?,?,?,?)')
+    .run('r_a1', rootId, 20, 'assistant', JSON.stringify({ content: [{ type: 'text', text: 'root answer' }], finish: 'stop' }), ts0)
+
+  v2db.prepare('insert into session_v2 (id, parent_id, directory, title, model, revert, time_created, time_updated, time_archived) values (?,?,?,?,?,?,?,?,?)')
+    .run(seg2Id, null, '/w/project', 'Rotated Chain Session', null, '{"messageID":"seg2_rev1"}', ts0 + 1000, ts0 + 1000, null)
+  v2db.prepare('insert into session_message (id, session_id, seq, type, data, time_updated) values (?,?,?,?,?,?)')
+    .run('s2_u1', seg2Id, 5, 'user', JSON.stringify({ text: 'seg2 question' }), ts0 + 1000)
+  v2db.prepare('insert into session_message (id, session_id, seq, type, data, time_updated) values (?,?,?,?,?,?)')
+    .run('s2_a1', seg2Id, 15, 'assistant', JSON.stringify({ content: [{ type: 'text', text: 'seg2 answer' }], finish: 'stop' }), ts0 + 1000)
+  // Intentionally omit `unflushedId` from session_v2 to verify legitimate skipping of newly rotated unflushed segments.
+
+  let failSeg2Meta = false
+  let failSeg2Messages = false
+  let dbUnavailable = false
+  const openDb = async () => {
+    if (dbUnavailable === 'null') return null
+    if (dbUnavailable) throw new Error('SQLITE_CANTOPEN: unable to open database file')
+    return {
+      all(sql, ...params) {
+        if (dbUnavailable) throw new Error('database is closed')
+        if (failSeg2Meta && params.includes(seg2Id) && sql.includes('from session_v2')) {
+          throw new Error('SQLITE_BUSY: database is locked')
+        }
+        if (failSeg2Messages && params.includes(seg2Id) && sql.includes('from session_message')) {
+          throw new Error('SQLITE_BUSY: database is locked')
+        }
+        return v2db.prepare(sql).all(...params)
+      },
+      close() {},
+    }
+  }
+
+  const acp = new FakeAcpClient()
+  acp.onPrompt = async (sessionId, blocks, client) => {
+    const promptText = blocks.find((b) => b.type === 'text')?.text ?? ''
+    client.emit('update', { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `live:${promptText}` } } })
+    return { stopReason: 'end_turn' }
+  }
+
+  const companion = createTestCompanion({
+    socketPath: n.path,
+    retryMs: 20,
+    pushDelayMs: 5,
+    home,
+    policyDir,
+    acpIdleMs: 0,
+    openDb,
+    acp,
+    discoverModels: async () => [],
+  })
+  t.after(() => companion.stop())
+  await companion.start()
+  await n.ready
+
+  // 1) Normal read with legitimately missing unflushed non-root segment (`unflushedId`) merges root + seg2 cleanly.
+  const initialPage = await n.peer.call('session.items', { session_id: rootId, limit: 50 })
+  assert.equal(initialPage.to_seq, 35)
+  assert.deepEqual(
+    initialPage.items.map((it) => it.text),
+    ['root question', 'root answer', 'seg2 question', 'seg2 answer'],
+  )
+
+  // 2) Send a delayed-flush turn to enter liveMode=true with chain-wide dbRevert covering seg2.
+  await n.peer.call('session.send', { session_id: rootId, text: 'delayed live turn', client_msg_id: 'cm_live_1' })
+  await until('chain live turn settled', () => !companion.live.get(rootId)?.running && companion.live.get(rootId)?.queued === 0)
+  const liveState = companion.live.get(rootId)
+  assert.equal(liveState.liveMode, true)
+  assert.equal(liveState.dbRevert, `${seg2Id}:{"messageID":"seg2_rev1"}`)
+
+  const liveBeforeErr = await n.peer.call('session.items', { session_id: rootId, limit: 50 })
+  assert.match(liveBeforeErr.history, /:live:/)
+  assert.deepEqual(
+    liveBeforeErr.items.map((it) => it.text),
+    ['root question', 'root answer', 'seg2 question', 'seg2 answer', 'delayed live turn', 'live:delayed live turn'],
+  )
+  const liveSeqBeforeErr = liveBeforeErr.to_seq
+
+  // 3) Transient SQLite read failure on the non-root reverted segment during snapshot-meta check must NOT truncate
+  //    the revert key, must NOT misclassify as an external revert, and must preserve delayed-flush liveItems and liveMode=true.
+  failSeg2Meta = true
+  const duringSeg2MetaErr = await n.peer.call('session.items', { session_id: rootId, limit: 50 })
+  assert.equal(companion.live.get(rootId).liveMode, true)
+  assert.equal(companion.live.get(rootId).dbRevert, `${seg2Id}:{"messageID":"seg2_rev1"}`)
+  assert.equal(duringSeg2MetaErr.history, liveBeforeErr.history)
+  assert.equal(duringSeg2MetaErr.to_seq, liveSeqBeforeErr)
+  assert.deepEqual(
+    duringSeg2MetaErr.items.map((it) => it.text),
+    ['root question', 'root answer', 'seg2 question', 'seg2 answer', 'delayed live turn', 'live:delayed live turn'],
+  )
+  await n.peer.call('session.watch', { session_id: rootId, since_seq: 0 })
+  assert.equal(companion.live.get(rootId).liveMode, true)
+  failSeg2Meta = false
+
+  // 4) DB closed (`resetDbIfClosed`) and DB unavailable (`openDb` returning null) on liveMode=true also preserve liveItems and liveMode=true.
+  dbUnavailable = true
+  const duringClosed = await n.peer.call('session.items', { session_id: rootId, limit: 50 })
+  assert.equal(companion.live.get(rootId).liveMode, true)
+  assert.equal(duringClosed.history, liveBeforeErr.history)
+  assert.equal(duringClosed.to_seq, liveSeqBeforeErr)
+  assert.deepEqual(
+    duringClosed.items.map((it) => it.text),
+    ['root question', 'root answer', 'seg2 question', 'seg2 answer', 'delayed live turn', 'live:delayed live turn'],
+  )
+  dbUnavailable = 'null'
+  const duringUnavailable = await n.peer.call('session.items', { session_id: rootId, limit: 50 })
+  assert.equal(companion.live.get(rootId).liveMode, true)
+  assert.equal(duringUnavailable.history, liveBeforeErr.history)
+  assert.equal(duringUnavailable.to_seq, liveSeqBeforeErr)
+  assert.deepEqual(
+    duringUnavailable.items.map((it) => it.text),
+    ['root question', 'root answer', 'seg2 question', 'seg2 answer', 'delayed live turn', 'live:delayed live turn'],
+  )
+  dbUnavailable = false
+
+  // 5) A real external revert on the non-root segment still resets live state back to DB cleanly.
+  v2db.prepare('delete from session_message where id = ?').run('s2_a1')
+  v2db.prepare('update session_v2 set revert = ? where id = ?').run('{"messageID":"seg2_rev2"}', seg2Id)
+
+  const afterRealRevert = await n.peer.call('session.items', { session_id: rootId, limit: 50 })
+  assert.equal(companion.live.get(rootId).liveMode, false)
+  assert.equal(companion.live.get(rootId).dbRevert, `${seg2Id}:{"messageID":"seg2_rev2"}`)
+  assert.equal(afterRealRevert.to_seq, 25)
+  assert.deepEqual(
+    afterRealRevert.items.map((it) => it.text),
+    ['root question', 'root answer', 'seg2 question'],
+  )
+
+  // 6) Symmetric guard on readChainItems when liveMode=false: transient query failure on seg2's metadata or messages
+  //    must abort and return the cached full chain instead of a truncated root-only transcript or truncated dbRevert.
+  failSeg2Meta = true
+  const duringIdleMetaErr = await n.peer.call('session.items', { session_id: rootId, limit: 50 })
+  assert.equal(companion.live.get(rootId).dbRevert, `${seg2Id}:{"messageID":"seg2_rev2"}`)
+  assert.equal(duringIdleMetaErr.to_seq, 25)
+  assert.deepEqual(
+    duringIdleMetaErr.items.map((it) => it.text),
+    ['root question', 'root answer', 'seg2 question'],
+  )
+  failSeg2Meta = false
+
+  failSeg2Messages = true
+  const duringIdleMsgErr = await n.peer.call('session.items', { session_id: rootId, limit: 50 })
+  assert.equal(companion.live.get(rootId).dbRevert, `${seg2Id}:{"messageID":"seg2_rev2"}`)
+  assert.equal(duringIdleMsgErr.to_seq, 25)
+  assert.deepEqual(
+    duringIdleMsgErr.items.map((it) => it.text),
+    ['root question', 'root answer', 'seg2 question'],
+  )
+  failSeg2Messages = false
+})
+
+test('uncached cold reads return retryable busy instead of not_found on transient SQLite failures and recover cleanly', async (t) => {
+  const n = await startFakeNode(t)
+  const home = mkdtempSync(join(tmpdir(), 'opencode-cold-read-err-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const policyDir = join(home, 'policies')
+  mkdirSync(policyDir, { recursive: true })
+
+  const rootId = 'ses_cold_root'
+  const seg2Id = 'ses_cold_seg2'
+  writeFileSync(join(policyDir, 'natives.json'), JSON.stringify({
+    kind: 'persona-opencode-natives',
+    version: 1,
+    sessions: {
+      [rootId]: { chain: [rootId, seg2Id], current: seg2Id, policy: '0'.repeat(64) },
+    },
+  }))
+
+  const imgBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02])
+  const imgHash = createHash('sha256').update(imgBytes).digest('hex')
+
+  const v2db = new DatabaseSync(':memory:')
+  t.after(() => v2db.close())
+  v2db.exec(`
+    create table session_v2 (
+      id text primary key,
+      parent_id text,
+      directory text not null,
+      title text,
+      model text,
+      revert text,
+      time_created integer not null,
+      time_updated integer not null,
+      time_archived integer
+    );
+    create table session_message (
+      id text primary key,
+      session_id text not null,
+      seq integer not null,
+      type text not null,
+      data text not null,
+      time_updated integer not null
+    );
+    create table session_part (
+      session_id text not null,
+      message_id text not null,
+      ordinal integer not null,
+      type text not null,
+      data text not null
+    );
+    create table blob (
+      hash text primary key,
+      data blob not null
+    );
+    create table blob_ref (
+      hash text not null,
+      session_id text not null,
+      message_id text not null,
+      seq integer not null
+    );
+  `)
+  const ts0 = Date.now() - 10_000
+  v2db.prepare('insert into session_v2 (id, parent_id, directory, title, model, revert, time_created, time_updated, time_archived) values (?,?,?,?,?,?,?,?,?)')
+    .run(rootId, null, '/w/project', 'Cold Read Session', null, null, ts0, ts0, null)
+  v2db.prepare('insert into session_message (id, session_id, seq, type, data, time_updated) values (?,?,?,?,?,?)')
+    .run('r_u1', rootId, 1, 'user', JSON.stringify({ text: 'root q', files: [{ mime: 'image/png', uri: `media:${imgHash}` }] }), ts0)
+  v2db.prepare('insert into blob (hash, data) values (?, ?)').run(imgHash, imgBytes)
+  v2db.prepare('insert into blob_ref (hash, session_id, message_id, seq) values (?,?,?,?)').run(imgHash, rootId, 'r_u1', 1)
+
+  v2db.prepare('insert into session_v2 (id, parent_id, directory, title, model, revert, time_created, time_updated, time_archived) values (?,?,?,?,?,?,?,?,?)')
+    .run(seg2Id, null, '/w/project', 'Cold Read Session', null, null, ts0 + 1000, ts0 + 1000, null)
+  v2db.prepare('insert into session_message (id, session_id, seq, type, data, time_updated) values (?,?,?,?,?,?)')
+    .run('s2_a1', seg2Id, 1, 'assistant', JSON.stringify({ content: [], finish: 'stop' }), ts0 + 1000)
+  v2db.prepare('insert into session_part (session_id, message_id, ordinal, type, data) values (?,?,?,?,?)')
+    .run(seg2Id, 's2_a1', 0, 'text', JSON.stringify({ type: 'text', text: 'hydrated seg2 reply' }))
+
+  let failMode = ''
+  const openDb = async () => {
+    if (failMode === 'cantopen') throw new Error('SQLITE_CANTOPEN: unable to open database file')
+    return {
+      all(sql, ...params) {
+        if (failMode === 'closed') throw new Error('database is closed')
+        if (failMode === 'root_meta' && params.includes(rootId) && sql.includes('from session_v2')) {
+          throw new Error('SQLITE_BUSY: database is locked')
+        }
+        if (failMode === 'seg2_meta' && params.includes(seg2Id) && sql.includes('from session_v2')) {
+          throw new Error('SQLITE_BUSY: database is locked')
+        }
+        if (failMode === 'seg2_msg' && params.includes(seg2Id) && sql.includes('from session_message')) {
+          throw new Error('SQLITE_BUSY: database is locked')
+        }
+        if (failMode === 'seg2_part' && params.includes(seg2Id) && sql.includes('from session_part')) {
+          throw new Error('SQLITE_BUSY: database is locked')
+        }
+        if (failMode === 'blob' && sql.includes('from blob')) {
+          throw new Error('SQLITE_BUSY: database is locked')
+        }
+        return v2db.prepare(sql).all(...params)
+      },
+      close() {},
+    }
+  }
+
+  const acp = new FakeAcpClient()
+  acp.onPrompt = async (sessionId, blocks, client) => {
+    const promptText = blocks.find((b) => b.type === 'text')?.text ?? ''
+    client.emit('update', { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `reply:${promptText}` } } })
+    return { stopReason: 'end_turn' }
+  }
+
+  const companion = createTestCompanion({
+    socketPath: n.path,
+    retryMs: 20,
+    pushDelayMs: 5,
+    home,
+    policyDir,
+    acpIdleMs: 0,
+    openDb,
+    acp,
+    discoverModels: async () => [],
+  })
+  t.after(() => companion.stop())
+  await companion.start()
+  await n.ready
+
+  const isBusyDbError = (err) => err?.code === 'busy' && err?.data?.delivered === 'none' && err?.data?.retryable === true
+
+  for (const mode of ['root_meta', 'seg2_meta', 'seg2_msg', 'seg2_part']) {
+    failMode = mode
+    assert.equal(companion.live.has(rootId), false, `${mode}: session must start uncached`)
+    await assert.rejects(n.peer.call('session.items', { session_id: rootId, limit: 20 }), isBusyDbError, `${mode}: session.items`)
+    await assert.rejects(n.peer.call('session.send', { session_id: rootId, text: 'hello' }), isBusyDbError, `${mode}: session.send`)
+    await assert.rejects(n.peer.call('session.rename', { session_id: rootId, title: 'Renamed' }), isBusyDbError, `${mode}: session.rename`)
+    await assert.rejects(n.peer.call('session.modes', { session_id: rootId, permission_mode: 'acceptEdits' }), isBusyDbError, `${mode}: session.modes`)
+    assert.equal(companion.live.has(rootId), false, `${mode}: failed cold read must not cache partial live state`)
+  }
+
+  // Closed DB handle followed by non-ENOENT openDb failure also returns retryable busy, then recovers immediately.
+  failMode = 'closed'
+  await assert.rejects(n.peer.call('session.items', { session_id: rootId, limit: 20 }), isBusyDbError, 'closed handle: session.items')
+  failMode = 'cantopen'
+  await assert.rejects(n.peer.call('session.items', { session_id: rootId, limit: 20 }), isBusyDbError, 'SQLITE_CANTOPEN: session.items')
+  await assert.rejects(n.peer.call('session.send', { session_id: rootId, text: 'hello' }), isBusyDbError, 'SQLITE_CANTOPEN: session.send')
+
+  // Transient SQLITE_BUSY on blob query in session.image returns retryable busy instead of not_found.
+  failMode = 'blob'
+  await assert.rejects(n.peer.call('session.image', { session_id: rootId, item_id: '1#1' }), isBusyDbError, 'blob busy: session.image')
+
+  // Once the transient SQLite failure clears, all operations recover immediately.
+  failMode = ''
+  const recoveredPage = await n.peer.call('session.items', { session_id: rootId, limit: 20 })
+  assert.deepEqual(
+    recoveredPage.items.filter((it) => it.kind === 'text').map((it) => it.text),
+    ['root q', 'hydrated seg2 reply'],
+  )
+  const recoveredImg = await n.peer.call('session.image', { session_id: rootId, item_id: '1#1' })
+  assert.equal(recoveredImg.mime, 'image/png')
+  assert.equal(recoveredImg.data, imgBytes.toString('base64'))
+
+  // Truly missing session with a healthy DB still returns not_found across all endpoints.
+  const isNotFound = (err) => err?.code === 'not_found'
+  await assert.rejects(n.peer.call('session.items', { session_id: 'ses_truly_missing', limit: 20 }), isNotFound)
+  await assert.rejects(n.peer.call('session.send', { session_id: 'ses_truly_missing', text: 'hello' }), isNotFound)
+  await assert.rejects(n.peer.call('session.rename', { session_id: 'ses_truly_missing', title: 'Renamed' }), isNotFound)
+  await assert.rejects(n.peer.call('session.modes', { session_id: 'ses_truly_missing', permission_mode: 'acceptEdits' }), isNotFound)
+
+  // Uncached rename, modes, and send succeed after recovery.
+  await n.peer.call('session.rename', { session_id: rootId, title: 'Recovered Title' })
+  assert.equal(companion.live.get(rootId)?.title, 'Recovered Title')
+  await n.peer.call('session.modes', { session_id: rootId, permission_mode: 'acceptEdits' })
+  assert.equal(companion.live.get(rootId)?.mode, 'acceptEdits')
+  await n.peer.call('session.send', { session_id: rootId, text: 'after recovery' })
+  await until('recovered send settled', () => !companion.live.get(rootId)?.running && companion.live.get(rootId)?.queued === 0)
+  const afterSend = await n.peer.call('session.items', { session_id: rootId, limit: 20 })
+  assert.ok(afterSend.items.some((it) => it.text === 'reply:after recovery'))
+})
+
+test('uncached cold reads still return not_found when the opencode database file has never been created', async (t) => {
+  const n = await startFakeNode(t)
+  const home = mkdtempSync(join(tmpdir(), 'opencode-no-db-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const acp = new FakeAcpClient()
+  const companion = createTestCompanion({
+    socketPath: n.path,
+    retryMs: 20,
+    pushDelayMs: 5,
+    home,
+    dbPath: join(home, 'nonexistent', 'opencode.db'),
+    acpIdleMs: 0,
+    acp,
+    discoverModels: async () => [],
+  })
+  t.after(() => companion.stop())
+  await companion.start()
+  await n.ready
+
+  const isNotFound = (err) => err?.code === 'not_found'
+  await assert.rejects(n.peer.call('session.items', { session_id: 'ses_unknown', limit: 1 }), isNotFound)
+  await assert.rejects(n.peer.call('session.send', { session_id: 'ses_unknown', text: 'hello' }), isNotFound)
+  await assert.rejects(n.peer.call('session.rename', { session_id: 'ses_unknown', title: 'New' }), isNotFound)
+  await assert.rejects(n.peer.call('session.modes', { session_id: 'ses_unknown', permission_mode: 'acceptEdits' }), isNotFound)
+})
+
+test('resolveSession keeps nativesError assistant guard fail-closed when metadata query hits SQLITE_BUSY', async (t) => {
+  const n = await startFakeNode(t)
+  const home = mkdtempSync(join(tmpdir(), 'opencode-natives-busy-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const policyDir = join(home, 'policies')
+  const asstDir = join(home, '.persona', 'assistant')
+  mkdirSync(policyDir, { recursive: true })
+  mkdirSync(asstDir, { recursive: true })
+  // Corrupt natives.json so startup records nativesError.
+  writeFileSync(join(policyDir, 'natives.json'), '{"kind":"persona-opencode-natives","version":1,"sessions":{"a":{"chain":["b"],"current":"b"}}}')
+
+  const v2db = new DatabaseSync(':memory:')
+  t.after(() => v2db.close())
+  v2db.exec(`
+    create table session_v2 (
+      id text primary key,
+      parent_id text,
+      directory text not null,
+      title text,
+      model text,
+      revert text,
+      time_created integer not null,
+      time_updated integer not null,
+      time_archived integer
+    );
+    create table session_message (
+      id text primary key,
+      session_id text not null,
+      seq integer not null,
+      type text not null,
+      data text not null,
+      time_updated integer not null
+    );
+  `)
+  const ts0 = Date.now() - 5_000
+  v2db.prepare('insert into session_v2 (id, parent_id, directory, title, model, revert, time_created, time_updated, time_archived) values (?,?,?,?,?,?,?,?,?)')
+    .run('ses_asst_disk', null, asstDir, 'Assistant Session', null, null, ts0, ts0, null)
+
+  let failFirstMetaQuery = true
+  const openDb = async () => ({
+    all(sql, ...params) {
+      if (failFirstMetaQuery && params.includes('ses_asst_disk') && sql.includes('from session_v2')) {
+        failFirstMetaQuery = false
+        throw new Error('SQLITE_BUSY: database is locked')
+      }
+      return v2db.prepare(sql).all(...params)
+    },
+    close() {},
+  })
+
+  const acp = new FakeAcpClient()
+  const companion = createTestCompanion({
+    socketPath: n.path,
+    retryMs: 20,
+    pushDelayMs: 5,
+    home,
+    policyDir,
+    assistant: true,
+    acpIdleMs: 0,
+    openDb,
+    acp,
+    discoverModels: async () => [],
+  })
+  t.after(() => companion.stop())
+  await companion.start()
+  await n.ready
+
+  // First send hits SQLITE_BUSY during the nativesError metadata check: must fail closed with busy (not bypass the guard).
+  await assert.rejects(
+    n.peer.call('session.send', { session_id: 'ses_asst_disk', text: 'hello' }),
+    (err) => err?.code === 'busy' && err?.data?.delivered === 'none' && err?.data?.retryable === true,
+  )
+  assert.equal(companion.live.has('ses_asst_disk'), false)
+
+  // Next send (DB healthy) hits the nativesError supervision refusal as expected.
+  await assert.rejects(
+    n.peer.call('session.send', { session_id: 'ses_asst_disk', text: 'hello' }),
+    (err) => err?.code === 'assistant_supervision_runtime',
+  )
+})

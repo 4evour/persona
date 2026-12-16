@@ -23,9 +23,11 @@ func StreamFilter(w []string) bool {
 	case "head":
 		return stdinHeadTail(a, false)
 	case "tail":
-		return stdinHeadTail(a, true)
-	case "grep", "egrep", "fgrep", "rg":
-		return stdinGrep(a)
+		return StdinHeadTailArgs(a)
+	case "grep", "egrep", "fgrep":
+		return stdinGrep(a, false)
+	case "rg":
+		return stdinGrep(a, true)
 	case "jq":
 		return stdinJq(a)
 	case "sed":
@@ -77,36 +79,41 @@ func stdinWC(args []string) bool {
 	return true
 }
 
-func validHeadTailCount(v string, isTail bool) bool {
-	if isTail && strings.HasPrefix(v, "+") {
+func validHeadTailCount(v string, allowPlus bool) bool {
+	if allowPlus && strings.HasPrefix(v, "+") {
 		return digits(v[1:])
 	}
 	return digits(v)
 }
 
-func stdinHeadTail(args []string, isTail bool) bool {
+// StdinHeadTailArgs permits only counts (including +N) and quiet flags,
+// with no file operands or follow mode. StreamFilter restricts head to
+// unsigned counts, while gate projections accept +N for both commands.
+func StdinHeadTailArgs(args []string) bool { return stdinHeadTail(args, true) }
+
+func stdinHeadTail(args []string, allowPlus bool) bool {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch a {
 		case "-q", "--quiet", "--silent":
 			continue
 		case "-n", "-c", "--lines", "--bytes":
-			if i+1 >= len(args) || !validHeadTailCount(args[i+1], isTail) {
+			if i+1 >= len(args) || !validHeadTailCount(args[i+1], allowPlus) {
 				return false
 			}
 			i++
 			continue
 		}
-		if v, ok := strings.CutPrefix(a, "-n"); ok && validHeadTailCount(v, isTail) {
+		if v, ok := strings.CutPrefix(a, "-n"); ok && validHeadTailCount(v, allowPlus) {
 			continue
 		}
-		if v, ok := strings.CutPrefix(a, "-c"); ok && validHeadTailCount(v, isTail) {
+		if v, ok := strings.CutPrefix(a, "-c"); ok && validHeadTailCount(v, allowPlus) {
 			continue
 		}
-		if v, ok := strings.CutPrefix(a, "--lines="); ok && validHeadTailCount(v, isTail) {
+		if v, ok := strings.CutPrefix(a, "--lines="); ok && validHeadTailCount(v, allowPlus) {
 			continue
 		}
-		if v, ok := strings.CutPrefix(a, "--bytes="); ok && validHeadTailCount(v, isTail) {
+		if v, ok := strings.CutPrefix(a, "--bytes="); ok && validHeadTailCount(v, allowPlus) {
 			continue
 		}
 		if strings.HasPrefix(a, "-") && len(a) > 1 && digits(a[1:]) {
@@ -117,8 +124,11 @@ func stdinHeadTail(args []string, isTail bool) bool {
 	return true
 }
 
-func stdinGrep(args []string) bool {
-	const shortBool = "iqvncFEwohxsLl"
+func stdinGrep(args []string, isRG bool) bool {
+	shortBool := "iqvncFEwohxsLlHaP"
+	if isRG {
+		shortBool = "iqvncFwHoxsSNIPaUlb"
+	}
 	readVal := func(i int, val string, inline bool) (int, string, bool) {
 		if inline {
 			return i, val, val != ""
@@ -139,15 +149,35 @@ func stdinGrep(args []string) bool {
 			flag, val, inline := strings.Cut(a, "=")
 			switch flag {
 			case "--ignore-case", "--invert-match", "--line-number", "--count",
-				"--files-with-matches", "--quiet", "--silent", "--extended-regexp",
-				"--fixed-strings", "--word-regexp", "--line-regexp", "--only-matching",
-				"--no-filename", "--with-filename":
+				"--files-with-matches", "--quiet", "--fixed-strings", "--word-regexp",
+				"--line-regexp", "--only-matching", "--no-filename", "--with-filename",
+				"--text":
 				if inline {
 					return false
 				}
-			case "--color":
-				if !inline || (val != "never" && val != "auto") {
+			case "--silent", "--extended-regexp", "--perl-regexp":
+				if isRG || inline {
 					return false
+				}
+			case "--case-sensitive", "--smart-case", "--no-line-number", "--count-matches",
+				"--no-heading", "--trim", "--column", "--json", "--pcre2", "--multiline",
+				"--byte-offset":
+				if !isRG || inline {
+					return false
+				}
+			case "--color":
+				if isRG {
+					var ok bool
+					if i, val, ok = readVal(i, val, inline); !ok {
+						return false
+					}
+					if val != "never" && val != "auto" && val != "always" && val != "ansi" {
+						return false
+					}
+				} else {
+					if !inline || (val != "never" && val != "auto" && val != "always") {
+						return false
+					}
 				}
 			case "--regexp":
 				var ok bool
@@ -195,12 +225,17 @@ func stdinGrep(args []string) bool {
 	return patternSeen
 }
 
-func stdinAwk(args []string) bool {
+func stdinAwk(args []string) bool { return awkReadArgs(args, false) }
+
+// AwkReads reports whether awk args run a safe print-only program over stdin or file operands.
+func AwkReads(args []string) bool { return awkReadArgs(args, true) }
+
+func awkReadArgs(args []string, allowFiles bool) bool {
 	if len(args) == 0 {
 		return false
 	}
 	if args[0] == "-F" {
-		if len(args) != 3 || args[1] == "" || strings.ContainsRune(args[1], 0) {
+		if len(args) < 3 || args[1] == "" || strings.ContainsRune(args[1], 0) {
 			return false
 		}
 		args = args[2:]
@@ -210,16 +245,54 @@ func stdinAwk(args []string) bool {
 		}
 		args = args[1:]
 	}
-	return len(args) == 1 && awkSafePrintRe.MatchString(args[0])
+	afterEnd := false
+	if allowFiles && len(args) > 0 && args[0] == "--" {
+		afterEnd = true
+		args = args[1:]
+	}
+	if len(args) == 0 || !awkSafePrintRe.MatchString(args[0]) {
+		return false
+	}
+	files := args[1:]
+	if !allowFiles {
+		return len(files) == 0
+	}
+	for _, f := range files {
+		if !afterEnd && f == "--" {
+			afterEnd = true
+			continue
+		}
+		if !afterEnd && strings.HasPrefix(f, "-") && f != "-" {
+			return false
+		}
+		if strings.Contains(f, "=") || strings.ContainsRune(f, 0) {
+			return false
+		}
+	}
+	return true
 }
 
-func stdinSed(args []string) bool {
+func stdinSed(args []string) bool { return sedReadArgs(args, false) }
+
+// SedReads reports whether sed args run safe read-only filter scripts over stdin or file operands.
+func SedReads(args []string) bool { return sedReadArgs(args, true) }
+
+func sedReadArgs(args []string, allowFiles bool) bool {
 	var scripts []string
 	hasE := false
 	seenPos := false
+	hasFile := false
+	afterEnd := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
-		if !seenPos && strings.HasPrefix(a, "--") {
+		if allowFiles && !afterEnd && a == "--" {
+			afterEnd = true
+			continue
+		}
+		if !afterEnd && strings.HasPrefix(a, "--") {
+			if seenPos || hasFile {
+				return false
+			}
 			flag, val, inline := strings.Cut(a, "=")
 			switch flag {
 			case "--quiet", "--silent", "--regexp-extended", "--unbuffered":
@@ -241,7 +314,10 @@ func stdinSed(args []string) bool {
 			}
 			continue
 		}
-		if !seenPos && strings.HasPrefix(a, "-") && len(a) > 1 {
+		if !afterEnd && strings.HasPrefix(a, "-") && len(a) > 1 {
+			if seenPos || hasFile {
+				return false
+			}
 			for j := 1; j < len(a); j++ {
 				switch a[j] {
 				case 'n', 'E', 'r', 'u':
@@ -264,7 +340,11 @@ func stdinSed(args []string) bool {
 			continue
 		}
 		if seenPos || hasE {
-			return false
+			if !allowFiles {
+				return false
+			}
+			hasFile = true
+			continue
 		}
 		seenPos = true
 		scripts = append(scripts, a)
@@ -470,9 +550,19 @@ func isSafeSedFilterScript(s string) bool {
 		case '{':
 			depth++
 			i++
-		case 'p', 'P', 'd', 'D', 'q', 'Q', '=', 'n', 'N', 'h', 'H', 'g', 'G', 'x', 'z':
+		case 'p', 'P', 'd', 'D', '=', 'n', 'N', 'h', 'H', 'g', 'G', 'x', 'z':
 			cmdCount++
 			i = skipWS(i + 1)
+			if i < len(s) && s[i] != ';' && s[i] != '}' {
+				return false
+			}
+		case 'q', 'Q':
+			cmdCount++
+			i = skipWS(i + 1)
+			for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+				i++
+			}
+			i = skipWS(i)
 			if i < len(s) && s[i] != ';' && s[i] != '}' {
 				return false
 			}
