@@ -39,6 +39,10 @@ func (p *pending) interruptAuthorized() bool {
 func (p *pending) displayInteraction() proto.Interaction {
 	canSkip := p.codex && p.nativeCanSkip || !p.codex && p.ix.CanCancel
 	ix := codexq.DisplayInteraction(p.ix, p.answerDelivery, p.nativeTerminalOnly, p.nativeSourceUnknown, p.answerWaitReason, p.answerInterruptRequested, canSkip)
+	if p.ownerOnlyCached {
+		ix.OwnerOnly = p.ownerOnly || ix.Delegate != nil || ix.Private
+		return ix
+	}
 	return stampOwnerOnly(ix)
 }
 

@@ -194,11 +194,10 @@ func (s *Service) inboxVisibilityModelAllowed(ctx context.Context, it *InboxItem
 	}
 	b := &s.inbox
 	b.mu.Lock()
-	source := it.Source
 	if stored := b.items[it.ID]; stored != nil {
-		source = stored.Source
+		it = stored
 	}
-	allowed := inboxVisibilityAllowedLocked(b, it, cfg.Visibility, nil)
+	source, allowed := it.Source, inboxVisibilityAllowedLocked(b, it, cfg.Visibility, nil)
 	b.mu.Unlock()
 	if !s.inboxVisibilityProviderAllowed(cfg.Visibility, source) || !allowed {
 		s.quarantineInboxVisibility(ctx, cfg.Visibility)

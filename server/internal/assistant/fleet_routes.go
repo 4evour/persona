@@ -69,14 +69,15 @@ func (s *Service) fleetHandler(next http.Handler) http.Handler {
 			by = db.EndedByExtension
 		}
 		answerer, occurrence := cardanswer.Of(r.Header), expected // kept once taken, on the occurrence answered (#22663)
-		if ix, open := s.openForAnswer(id); open && occurrence == nil {
+		ix, open := s.openForAnswer(id)
+		if open && occurrence == nil {
 			occurrence = &ix.CreatedAt
 		}
 		if notOwner := cardanswer.NotOwner(r.Header); notOwner || fromVoice {
 			// An extension's token, scoped credential, or voice answer makes no standing grant and may only decline
 			// or dismiss an owner-only card before anything is claimed (owner_only_cards.go).
 			res.Always, res.AlwaysAllow = false, nil
-			if ix, open := s.openForAnswer(id); open {
+			if open {
 				if card := resolveOwnerOnlyRefused(ix, res, notOwner, fromVoice); card.ownerOnly() {
 					s.refuseOwnerOnly(w, r, ix, card, "resolve")
 					return

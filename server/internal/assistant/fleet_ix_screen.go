@@ -154,6 +154,7 @@ func (s *Service) createScreenInteraction(machine string, sess proto.Session) {
 	ix := screencard.CleanTitle(screencard.Interaction(machine, cur, text, d, time.Now().UTC()))
 	id := ix.ID
 	ix.DecisionClass = screenDecisionClass(ix)
+	ix = stampOwnerOnly(ix)
 	var approval *screen.CodexApprovalDialog
 	var rows map[string]*proto.Session
 	idle := d == nil && screen.LimitAutoContinue(text) // Claude Code waits out its usage limit and goes on by itself
@@ -211,7 +212,7 @@ func (s *Service) createScreenInteraction(machine string, sess proto.Session) {
 	}
 	back, rang, told := s.screenBackLocked(machine, sess.SessionID, id, d != nil, time.Now())
 	// Back from a detach: its predecessor's ring is carried (announced), and whether it was the user's (told).
-	p := &pending{ix: ix, announced: rang || !back && d != nil, told: told, local: func(_ context.Context, r proto.Resolution) error {
+	p := &pending{ix: ix, ownerOnly: ix.OwnerOnly, ownerOnlyCached: true, announced: rang || !back && d != nil, told: told, local: func(_ context.Context, r proto.Resolution) error {
 		if ix.TerminalOnly {
 			return errCodexTerminalReview
 		}

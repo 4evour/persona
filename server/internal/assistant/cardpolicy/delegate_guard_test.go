@@ -228,3 +228,25 @@ func TestAnswerLineJoinsPicksWithTheOwnersSeparator(t *testing.T) {
 		t.Errorf("clipped: %q", got)
 	}
 }
+
+// Voice's wider red-line vocabulary does not tighten main-conversation auto-delegation: ordinary coding
+// questions remain delegable through DelegateBlockedInteraction.
+func TestOrdinaryCodingCardsStayDelegable(t *testing.T) {
+	for _, tc := range []struct{ name, q, a, b string }{
+		{"remove_unused_import", "Should I remove the unused import in utils.go?", "Remove it", "Keep it"},
+		{"ship_as_one_pr", "Ship the refactor as one PR or split it?", "One PR", "Split"},
+		{"drop_debug_data", "Drop the debug data from the fixture file?", "Yes", "No"},
+		{"ja_public_api_docs", "公開APIのドキュメントも更新しますか？", "はい", "いいえ"}, // i18n-ignore: agent question text
+		{"ja_private_repo", "このリポジトリを非公開のままにしますか？", "はい", "いいえ"},    // i18n-ignore: agent question text
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ix := proto.Interaction{
+				ID: "ix_ord", MachineID: "mac", SessionID: "s1", Kind: proto.IxQuestion, ToolName: "AskUserQuestion",
+				Questions: []proto.Question{{Question: tc.q, Options: []proto.QuestionOption{{Label: tc.a}, {Label: tc.b}}}},
+			}
+			if DelegateBlockedInteraction(ix) {
+				t.Errorf("ordinary coding card hard-blocked from delegation: %q", tc.q)
+			}
+		})
+	}
+}

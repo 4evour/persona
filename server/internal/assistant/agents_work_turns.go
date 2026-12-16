@@ -641,7 +641,7 @@ func capacityUnavailableTurn(c proto.Session) bool {
 	return models.IsCapacityUnavailableSession(c, c.TurnError)
 }
 
-var riskyWords = cardredline.RiskyWords
+var riskyWords = cardredline.RiskyWords()
 
 func risky(texts ...string) bool     { return cardredline.Risky(texts...) }
 func riskyWordsIn(t string) []string { return cardredline.RiskyWordsIn(t) }

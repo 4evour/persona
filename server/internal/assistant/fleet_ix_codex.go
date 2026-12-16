@@ -158,7 +158,8 @@ func (s *Service) newCodexPending(machine string, ix proto.Interaction, intent *
 
 func (s *Service) codexPending(machine string, ix proto.Interaction) *pending {
 	ix.AlwaysHonored, ix.ToolTitle, ix.ToolNameTitle, ix.NoHandBack = nil, "", "", false
-	p := &pending{ix: ix, codex: true, nativeCanSkip: ix.CanCancel}
+	ix = stampOwnerOnly(ix)
+	p := &pending{ix: ix, ownerOnly: ix.OwnerOnly, ownerOnlyCached: true, codex: true, nativeCanSkip: ix.CanCancel}
 	p.local = func(answerCtx context.Context, r proto.Resolution) error {
 		return codexq.AnswerLocal(answerCtx, ix, r, codexAnswerTimeout, codexAskedAgain, codexCard{s, p, ix, machine})
 	}

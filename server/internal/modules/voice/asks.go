@@ -132,11 +132,11 @@ func (k *asker) inScope(key linkKey) bool {
 
 // isRemoteVoiceCard reports whether ix is a voice-answerable question card from an agent on another computer
 // eligible to be asked during a main-conversation call (#33376). Non-question cards, cards the assistant left to the
-// owner (Delegate != nil), red-line questions (using the shared cardredline predicate), and screen-confirm cards
-// (permissions, plans, deletes, outbound sends, deploys) are always excluded so voice stays fail-closed even against
-// an older manager.
+// owner (Delegate != nil), red-line questions (using the shared cardredline.CardOwnerOnly predicate), and
+// screen-confirm cards (permissions, plans, deletes, outbound sends, deploys) are always excluded so voice stays
+// fail-closed even against an older manager.
 func (k *asker) isRemoteVoiceCard(ix proto.Interaction) bool {
-	if !k.fleet || !k.on || !k.armed || ix.Delegate != nil || cardredline.HasRiskyOption(ix, nil) {
+	if !k.fleet || !k.on || !k.armed {
 		return false
 	}
 	key := keyOf(ix)
@@ -263,7 +263,7 @@ func (k *asker) look(ctx context.Context) {
 			k.queue = append(k.queue, ix)
 			continue
 		}
-		if requiresScreenConfirm(ix) || ix.OwnerOnlyForVoice() {
+		if requiresScreenConfirm(ix) || ix.OwnerOnlyForVoice() || cardredline.CardOwnerOnly(ix) {
 			outboundConfirm = true
 		}
 		card := cardOf(ix)
@@ -292,6 +292,7 @@ func (k *asker) look(ctx context.Context) {
 // (the question's body or an option's), not a sender identity or outbound text to confirm, and no duplicate answer keys.
 func voiceAnswerable(ix proto.Interaction) bool {
 	return ix.Kind == proto.IxQuestion && len(ix.Questions) > 0 && len(ix.Fields) == 0 && !ix.OwnerOnlyForVoice() &&
+		!cardredline.CardOwnerOnly(ix) &&
 		!ix.HasQuestionBody() && !ix.HasOptionPreview() && !requiresScreenConfirm(ix) && !proto.HasDuplicateQuestionText(ix.Questions)
 }
 
@@ -461,8 +462,8 @@ func (k *asker) answer(card, text, delegation string, gen int) {
 		k.answerOutboundApproval(cur, card, text, delegation, gen, reply)
 		return
 	}
-	remoteBlocked := !k.inScope(keyOf(cur.ix)) && (cur.ix.Delegate != nil || cardredline.HasRiskyOption(cur.ix, nil))
-	if cur.ix.Kind != proto.IxQuestion || !voiceAnswerable(cur.ix) || remoteBlocked {
+	cardBlocked := cardredline.CardOwnerOnly(cur.ix)
+	if cur.ix.Kind != proto.IxQuestion || !voiceAnswerable(cur.ix) || cardBlocked {
 		k.end(askReleased, "", false)
 		ref := prompts.VoiceRefused{
 			Lang:   string(c.language()),
@@ -470,7 +471,7 @@ func (k *asker) answer(card, text, delegation string, gen int) {
 			To:     k.to(),
 			Remote: k.remotePromptTarget(cur.ix),
 		}
-		if requiresScreenConfirm(cur.ix) || cur.ix.OwnerOnlyForVoice() || remoteBlocked {
+		if requiresScreenConfirm(cur.ix) || cur.ix.OwnerOnlyForVoice() || cardBlocked {
 			ref.Code = "failed"
 			ref.Reason = i18n.T(c.language(), "voice-session.outbound_approval_on_screen")
 		} else {

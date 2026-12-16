@@ -132,3 +132,80 @@ func TestVoiceResolveMarksAnsweredByVoiceAndHandlesOwnerOnlyRefusal(t *testing.T
 		t.Fatalf("resolveCard outcome = %+v, want failed+release with localized on-screen reason", out)
 	}
 }
+
+// Red-line remote cards whose options are all phrased like hold-offs ("No objection", "Don't cancel it", "不要停")
+// must never be asked or settled by voice.
+func TestRemoteHoldOffShapedRedLineIsNotAnsweredByVoice(t *testing.T) {
+	for _, tc := range []struct {
+		name, question, say string
+		options             []string
+	}{
+		{"control_yes_no", "Deploy v2 to production now?", "Yes", []string{"Yes", "No"}},
+		{"no_objection", "Deploy v2 to production now?", "No objection", []string{"No objection", "Not now"}},
+		{"dont_cancel", "The release tag push to production is queued. Cancel it?", "Don't cancel it", []string{"Cancel it", "Don't cancel it"}},
+		{"zh_dont_stop", "生产环境部署进行到一半，要停吗？", "不要停", []string{"不要停", "取消"}}, // i18n-ignore: agent question text
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now().UTC()
+			hub := newFakeHub(t)
+			hub.extraMachines = []proto.Machine{{ID: "m2", Name: "Linux Dev", Online: true}}
+			hub.sessions["remote1"] = &fakeSession{id: "remote1", machine: "m2", status: "needs_you",
+				look: func(s *proto.Session) { s.Title = "Release train"; s.Agent = "claude" }}
+			hub.sessions["remote2"] = &fakeSession{id: "remote2", machine: "m2", status: "needs_you",
+				look: func(s *proto.Session) { s.Title = "Cache refactor"; s.Agent = "claude" }}
+			risky := remoteQuestionCard(tc.question, tc.options...)
+			risky.ID, risky.MachineID, risky.SessionID, risky.Kind = "q_risky", "m2", "remote1", proto.IxQuestion
+			risky.CreatedAt, risky.ExpiresAt = now.Add(-2*time.Minute), now.Add(time.Hour)
+			safe := proto.Interaction{ID: "q_safe", MachineID: "m2", SessionID: "remote2", Kind: proto.IxQuestion,
+				CreatedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Hour),
+				Questions: []proto.Question{{Question: "Use Redis or in-memory?",
+					Options: []proto.QuestionOption{{Label: "Redis"}, {Label: "In-memory"}}}}}
+			hub.cards = []proto.Interaction{risky, safe}
+			up := boundUpstream(t, false)
+			pl := testPlugin(t, liveProvider(up), hub.server(t))
+			a := dialApp(t, pl, boundStart("main1", nil))
+			a.until(ofType("ready"))
+			marker := []rune(tc.question)
+			if len(marker) > 8 {
+				marker = marker[:8]
+			}
+			first := content(up.nextMatch("a remote question asked by voice", func(f map[string]any) bool {
+				return said(f) && (strings.Contains(content(f), string(marker)) || strings.Contains(content(f), "Use Redis"))
+			}))
+			if strings.Contains(first, string(marker)) {
+				a.send(map[string]any{"type": "text", "text": tc.say})
+				_ = up.nextMatch(on("dlg1"))
+				t.Fatalf("red-line card %q with hold-off-shaped options was asked by voice; resolutions=%+v", tc.question, hub.resolutions())
+			}
+		})
+	}
+}
+
+// Even in an agent-bound call talking to an older manager that does not stamp owner_only, voice enforces
+// cardredline.CardOwnerOnly locally and announces the red-line card as screen-only without asking or resolving it.
+func TestBoundCallOnOlderManagerRefusesRedLineCard(t *testing.T) {
+	hub := agentHub(t)
+	hub.sessions["a1"].status = "needs_you"
+	now := time.Now().UTC()
+	hub.cards = []proto.Interaction{{
+		ID: "q_bound", MachineID: "m", SessionID: "a1", Kind: proto.IxQuestion, ToolName: "AskUserQuestion",
+		CreatedAt: now, ExpiresAt: now.Add(time.Hour),
+		Questions: []proto.Question{{Question: "Deploy v2 to production now?", Options: []proto.QuestionOption{{Label: "Yes"}, {Label: "No"}}}},
+	}}
+	up := boundUpstream(t, false)
+	pl := testPlugin(t, liveProvider(up), hub.server(t))
+	a := dialApp(t, pl, boundStart("a1", nil))
+	a.until(ofType("ready"))
+	msg := content(up.nextMatch("screen-only notice for bound red-line card", func(f map[string]any) bool {
+		return said(f)
+	}))
+	if strings.Contains(msg, "Deploy v2 to production now?") {
+		t.Fatalf("voice read out a red-line bound card on an older manager: %s", msg)
+	}
+	if !strings.Contains(msg, i18n.T(i18n.ZhHans, "voice-session.outbound_approval_on_screen")) {
+		t.Fatalf("bound red-line notice missing on-screen confirmation guidance: %s", msg)
+	}
+	if res := hub.resolutions(); len(res) > 0 {
+		t.Fatalf("red-line bound card was resolved by voice: %+v", res)
+	}
+}

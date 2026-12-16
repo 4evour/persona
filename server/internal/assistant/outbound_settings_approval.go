@@ -229,8 +229,9 @@ func (s *Service) ownerSettingsCard(ctx context.Context, prefix, summary string,
 	if err := st.InsertInteraction(ctx, ix); err != nil {
 		return proto.Interaction{}, err
 	}
+	ix = stampOwnerOnly(ix)
 	s.fleet.mu.Lock()
-	p := &pending{ix: ix, done: make(chan proto.Resolution, 1)}
+	p := &pending{ix: ix, ownerOnly: ix.OwnerOnly, ownerOnlyCached: true, done: make(chan proto.Resolution, 1)}
 	s.ixMapLocked()[ix.ID] = p
 	s.orphanLocked(p) // a settings card has no hook; its own deadline governs recovery
 	s.fleet.mu.Unlock()

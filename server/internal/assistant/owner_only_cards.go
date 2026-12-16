@@ -103,40 +103,36 @@ func answerOnlyDeclines(r proto.Resolution) bool { return cardredline.AnswerOnly
 // extensionAnswerRefused says whether an answer r not the owner's (notOwnerAnswer) may not settle card ix, and why:
 // the card is owner-only and r does more than decline it. The zero ownerOnlyCard: it may.
 func extensionAnswerRefused(ix proto.Interaction, r proto.Resolution) ownerOnlyCard {
-	if answerOnlyDeclines(r) {
-		return ownerOnlyCard{}
-	}
-	return ownerOnlyCardOf(ix)
-}
-
-func voiceOwnerOnlyCard(ix proto.Interaction) ownerOnlyCard {
-	if c := ownerOnlyCardOf(ix); c.ownerOnly() {
-		return c
-	}
-	if cardredline.CardOwnerOnly(ix) {
-		return ownerOnlyApproval()
-	}
-	return ownerOnlyCard{}
+	return resolveOwnerOnlyRefused(ix, r, true, false)
 }
 
 func stampOwnerOnly(ix proto.Interaction) proto.Interaction {
-	ix.OwnerOnly = voiceOwnerOnlyCard(ix).ownerOnly()
+	ix.OwnerOnly = ownerOnlyCardOf(ix).ownerOnly() || cardredline.CardOwnerOnly(ix)
 	return ix
 }
 
-func resolveOwnerOnlyRefused(ix proto.Interaction, r proto.Resolution, notOwner, fromVoice bool) ownerOnlyCard {
-	if notOwner {
-		if c := extensionAnswerRefused(ix, r); c.ownerOnly() {
-			return c
-		}
+func (s *Service) stampCardOwnerOnly(ix proto.Interaction) proto.Interaction {
+	if ix.OwnerOnly {
+		return ix
 	}
-	if !fromVoice || answerOnlyDeclines(r) {
+	s.fleet.mu.Lock()
+	if p := s.fleet.interactions[ix.ID]; p != nil && p.ownerOnlyCached {
+		ix.OwnerOnly = p.ownerOnly || ix.Delegate != nil || ix.Private
+		s.fleet.mu.Unlock()
+		return ix
+	}
+	s.fleet.mu.Unlock()
+	return stampOwnerOnly(ix)
+}
+
+func resolveOwnerOnlyRefused(ix proto.Interaction, r proto.Resolution, notOwner, fromVoice bool) ownerOnlyCard {
+	if answerOnlyDeclines(r) {
 		return ownerOnlyCard{}
 	}
-	if c := voiceOwnerOnlyCard(ix); c.ownerOnly() {
+	if c := ownerOnlyCardOf(ix); (notOwner || fromVoice) && c.ownerOnly() {
 		return c
 	}
-	if ix.Kind == proto.IxQuestion && cardredline.PicksRisky(ix, r.Answers, nil) {
+	if fromVoice && cardredline.VoiceAnswerRisky(ix, r.Answers) {
 		return ownerOnlyApproval()
 	}
 	return ownerOnlyCard{}
