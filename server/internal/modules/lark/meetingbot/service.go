@@ -526,6 +526,9 @@ type joinSpec struct {
 	byOwner     bool
 	password    string
 	recordingID string
+	// keep is asked once Feishu let the bot in, before anything of the meeting is recorded or posted (an owner's pick:
+	// joinsFor); false makes the bot leave at once and join answer errOwnerChanged.
+	keep func() bool
 }
 
 var (
@@ -595,6 +598,13 @@ func (s *Service) join(ctx context.Context, spec joinSpec) (string, error) {
 	if !s.bindMeetingID(placeholder, liveMeetingID) {
 		s.releaseSlot(placeholder)
 		return s.activeRecordingID(liveMeetingID, ""), errJoinedAlready
+	}
+	if spec.keep != nil && !spec.keep() {
+		// Whoever it joined for no longer wants it there (joining was switched off, or on again, or the owner changed
+		// while Feishu was asked): it leaves before its recording begins or any card is posted.
+		s.releaseSlot(placeholder)
+		s.leaveBestEffort(runCtx, client, liveMeetingID)
+		return "", errOwnerChanged
 	}
 
 	botOpenID := s.resolveBotOpenID(runCtx, client, hostBotOpenID, string(inv.BotOpenID))

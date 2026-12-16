@@ -44,6 +44,7 @@ type joinHost struct {
 	putGate     chan struct{} // when set, the next PutSetting waits for it to close (and says so on putEntered)
 	putEntered  chan struct{}
 	asks        int
+	readFails   int // the next reads of the settings that fail, one each
 }
 
 func newJoinHost(t *testing.T, feishu *fakeFeishuServer, capPort *fakeCapturePort, runCtx context.Context) *joinHost {
@@ -56,6 +57,11 @@ func newJoinHost(t *testing.T, feishu *fakeFeishuServer, capPort *fakeCapturePor
 
 func (h *joinHost) Setting(_ context.Context, key string, out any) (bool, error) {
 	h.mu.Lock()
+	if h.readFails > 0 {
+		h.readFails--
+		h.mu.Unlock()
+		return false, errors.New("the settings cannot be read now")
+	}
 	raw, ok := h.settings[key]
 	h.mu.Unlock()
 	if !ok {

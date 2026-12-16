@@ -588,3 +588,24 @@ func TestWaitEndedJustAsItGotInLeaves(t *testing.T) {
 		})
 	}
 }
+
+// A read of the kept joins that fails at a start is made again the next time they are needed (a status, a pick), and
+// nothing is written over them meanwhile: the wait kept comes back once they can be read.
+func TestKeptJoinsThatCouldNotBeReadAreReadAgain(t *testing.T) {
+	now := time.Now().UTC()
+	feishu := newJoinFeishu(t)
+	feishu.joinErrCode = 121014
+	host := newJoinHost(t, feishu.fakeFeishuServer, newFakeCapturePort(true), t.Context())
+	host.keep(t, []keptJoin{{Recording: "r-mine", MeetingNo: "111222333", Owner: "ou_owner", Since: now, GiveUpAt: now.Add(time.Hour)}})
+	host.mu.Lock()
+	host.readFails = 1
+	host.mu.Unlock()
+	svc := joinService(t, host)
+	svc.saveKept(t.Context()) // anything kept now must not write over what could not be read
+	if got := host.kept(t); len(got) != 1 || got[0].Recording != "r-mine" {
+		t.Fatalf("the kept joins were written over before they were read: %+v", got)
+	}
+	if st, ok := svc.JoinStatus(t.Context(), "r-mine"); !ok || st.State != larkmeetingwire.LarkMeetingJoinStateWaiting {
+		t.Fatalf("the kept wait after its read failed once = %+v, %v; want waiting again", st, ok)
+	}
+}

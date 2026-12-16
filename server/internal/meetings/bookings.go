@@ -104,6 +104,9 @@ func (s *Service) Book(ctx context.Context, in BookingInput) (meetingwire.Meetin
 		if revoking {
 			return meetingwire.ErrNotReady
 		}
+		if err := next.refused(b.Provider, b.Owner, b.Gen); err != nil {
+			return err // joining there moved on since the order was made: never kept under an older generation
+		}
 		if same := sameIn(next, b); same != nil {
 			kept = same.ID
 			if b.passcode == "" {
@@ -112,7 +115,7 @@ func (s *Service) Book(ctx context.Context, in BookingInput) (meetingwire.Meetin
 			same.passcode, same.passcodeLost = b.passcode, false // used from its next hand-over
 			return nil
 		}
-		if len(next.bookings) >= maxBookings {
+		if next.count() >= maxBookings {
 			return meetingwire.ErrLimit
 		}
 		if b.series() {
@@ -127,7 +130,8 @@ func (s *Service) Book(ctx context.Context, in BookingInput) (meetingwire.Meetin
 				delete(next.bookings, id)
 			}
 			// An occurrence the assistant is at already (a once booking's hand-over, or a join now) is the series'
-			// handed over: it goes on from the one after.
+			// handed over: it goes on from the one after. Only a hold of this generation is in sight (scoped): a revoked
+			// one never is.
 			if h != nil && h.State != holdStopping && h.Provider == b.Provider && h.Account == b.Owner && h.Inst.Event != "" {
 				if h.Booking != "" && next.bookings[h.Booking] != nil && next.bookings[h.Booking].Series == b.Series && !b.done(h.Inst) {
 					b.Done = append(b.Done, mark{Event: h.Inst.Event, Start: h.Inst.Start})
@@ -208,7 +212,9 @@ func (s *Service) Cancel(ctx context.Context, id meetingwire.MeetingBookingID, e
 		return meetingwire.MeetingBookings{}, err
 	}
 	s.logf("the owner cancelled booking %s", id)
-	s.stopNow(ctx)
+	if err := s.stopNow(ctx); err != nil {
+		s.logf("keeping the waits stopped: %v (asked again by the next sweep)", err)
+	}
 	s.Kick()
 	out, _ := s.view()
 	return out, nil
@@ -269,7 +275,9 @@ func (s *Service) Skip(ctx context.Context, id meetingwire.MeetingBookingID, eve
 		return meetingwire.MeetingBooking{}, err
 	}
 	s.logf("the owner skipped one meeting of booking %s", id)
-	s.stopNow(ctx)
+	if err := s.stopNow(ctx); err != nil {
+		s.logf("keeping the waits stopped: %v (asked again by the next sweep)", err)
+	}
 	s.fillNext(ctx, id)
 	s.Kick()
 	return s.viewOf(id)
@@ -299,10 +307,10 @@ func (s *Service) Revoke(ctx context.Context, provider meetingwire.MeetingProvid
 	s.pending[provider] = true
 	s.mu.Unlock()
 	s.forget(provider, "")
-	bd, present := s.bindings()[provider]
 	now := s.clock()
 	dropped := 0
-	err := s.commit(ctx, func(next *state) error {
+	err := s.commitAll(ctx, func(next *state) error {
+		bd, present := s.live(provider) // as it is at the moment of the write
 		dropped = revokeIn(next, provider, bd, present, now)
 		return nil
 	})
@@ -317,7 +325,9 @@ func (s *Service) Revoke(ctx context.Context, provider meetingwire.MeetingProvid
 	if dropped > 0 {
 		s.logf("dropped %d bookings of %s: joining was turned off or its account left or changed", dropped, provider)
 	}
-	s.stopNow(ctx)
+	if err := s.stopNow(ctx); err != nil {
+		s.logf("keeping the waits stopped: %v (asked again by the next sweep)", err)
+	}
 	return nil
 }
 
@@ -356,21 +366,8 @@ func revokeIn(next *state, provider meetingwire.MeetingProviderID, bd bound, pre
 
 // ---- views ----
 
-// visibleTo reports whether booking b is the current account's at its provider (bs): only those are shown, overlapped
-// or ranked. unknown is set when b's provider cannot tell yet (what it holds is not shown meanwhile).
-func visibleTo(bs map[meetingwire.MeetingProviderID]bound, b *booking, unknown *bool) bool {
-	bd, ok := bs[b.Provider]
-	switch {
-	case !ok || !b.acts():
-		return false
-	case bd.b.State == meetingwire.BindingUnknown:
-		if unknown != nil {
-			*unknown = true
-		}
-		return false
-	}
-	return bd.b.State == meetingwire.BindingReady && bd.b.Account != "" && bd.b.Account == b.Owner && bd.b.Gen == b.Gen
-}
+// The owner sees what the providers' bindings cover now (a scoped snapshot, shown): the current account's bookings
+// under the current generation, and their hold; only those are shown, overlapped or ranked.
 
 // viewOf is booking id as the owner sees it now (the one it was folded into, or none when it ended at once).
 func (s *Service) viewOf(id meetingwire.MeetingBookingID) (meetingwire.MeetingBooking, error) {
@@ -379,29 +376,27 @@ func (s *Service) viewOf(id meetingwire.MeetingBookingID) (meetingwire.MeetingBo
 		return meetingwire.MeetingBooking{}, meetingwire.ErrNotReady
 	}
 	b := snap.bookings[id]
-	if b == nil {
+	if b == nil || !snap.shown(b) {
 		return meetingwire.MeetingBooking{}, meetingwire.ErrNotFound
 	}
-	bs := s.bindings()
-	if !visibleTo(bs, b, nil) {
-		return meetingwire.MeetingBooking{}, meetingwire.ErrNotFound
-	}
-	return viewIn(snap, b, bs, s.clock()), nil
+	return viewIn(snap, b, s.clock()), nil
 }
 
 // view is every booking of the account each provider of this build is for now, by its next meeting's start; unknown
 // is true when a provider that holds bookings cannot tell yet (its bookings are not shown meanwhile).
 func (s *Service) view() (out meetingwire.MeetingBookings, unknown bool) {
-	bs := s.bindings()
 	now := s.clock()
-	snap := s.snapshot()
+	snap, bs := s.snapshotWith()
 	out = meetingwire.MeetingBookings{Bookings: []meetingwire.MeetingBooking{}}
 	if snap == nil {
 		return out, false
 	}
 	for _, b := range snap.bookings {
-		if visibleTo(bs, b, &unknown) {
-			out.Bookings = append(out.Bookings, viewIn(snap, b, bs, now))
+		switch {
+		case snap.shown(b):
+			out.Bookings = append(out.Bookings, viewIn(snap, b, now))
+		case b.acts() && bs[b.Provider].b.State == meetingwire.BindingUnknown:
+			unknown = true
 		}
 	}
 	slices.SortFunc(out.Bookings, func(a, b meetingwire.MeetingBooking) int {
@@ -455,8 +450,8 @@ func (a rank) before(b rank) bool {
 }
 
 // viewIn is b as the owner sees it: the shown meeting's own details, its join, and the other bookings of the current
-// accounts (bs) whose meeting overlaps it (at any provider: the assistant is in one meeting at a time).
-func viewIn(st *state, b *booking, bs map[meetingwire.MeetingProviderID]bound, now time.Time) meetingwire.MeetingBooking {
+// accounts (st, scoped) whose meeting overlaps it (at any provider: the assistant is in one meeting at a time).
+func viewIn(st *state, b *booking, now time.Time) meetingwire.MeetingBooking {
 	m := shownOf(st, b)
 	names := m
 	if !names.known() {
@@ -480,7 +475,7 @@ func viewIn(st *state, b *booking, bs map[meetingwire.MeetingProviderID]bound, n
 	win := true
 	for _, o := range st.bookings {
 		om := shownOf(st, o)
-		if o.ID == b.ID || !visibleTo(bs, o, nil) || !om.overlaps(m) || sameMeeting(o, om, b, m) {
+		if o.ID == b.ID || !st.shown(o) || !om.overlaps(m) || sameMeeting(o, om, b, m) {
 			continue
 		}
 		v.Overlaps = append(v.Overlaps, o.ID)
@@ -501,16 +496,15 @@ func sameMeeting(a *booking, am instance, b *booking, bm instance) bool {
 
 // markBooked notes on the listed meetings (events, read as listed) the booking that covers each (and what it covers),
 // the other bookings of the current accounts whose meeting overlaps it, whether it is the one joined over those, and the
-// assistant's join of it.
-func (s *Service) markBooked(events []meetingwire.MeetingOccurrence, listed []meetingwire.Occurrence,
-	bs map[meetingwire.MeetingProviderID]bound, now time.Time) {
+// assistant's join of it: all as the providers' bindings cover them now (a scoped snapshot), never a revoked one's.
+func (s *Service) markBooked(events []meetingwire.MeetingOccurrence, listed []meetingwire.Occurrence, now time.Time) {
 	snap := s.snapshot()
 	if snap == nil {
 		return
 	}
 	covering := func(provider meetingwire.MeetingProviderID, o meetingwire.Occurrence) *booking {
 		for _, b := range snap.bookings {
-			if b.Provider != provider || !visibleTo(bs, b, nil) {
+			if b.Provider != provider || !snap.shown(b) {
 				continue
 			}
 			inst := instanceOf(o, time.Time{})
@@ -532,7 +526,7 @@ func (s *Service) markBooked(events []meetingwire.MeetingOccurrence, listed []me
 		}
 	}
 	for _, b := range snap.bookings {
-		if m := shownOf(snap, b); !b.calendar() && m.known() && visibleTo(bs, b, nil) {
+		if m := shownOf(snap, b); !b.calendar() && m.known() && snap.shown(b) {
 			booked = append(booked, taken{m, b})
 		}
 	}
@@ -543,7 +537,7 @@ func (s *Service) markBooked(events []meetingwire.MeetingOccurrence, listed []me
 		if own != nil {
 			events[i].BookingID, events[i].BookingRepeat, mine = own.ID, own.Repeat, rankOf(own, me)
 		}
-		if h := snap.holder; h != nil && h.Provider == events[i].Provider && h.Account == bs[h.Provider].b.Account &&
+		if h := snap.holder; h != nil && h.Provider == events[i].Provider && covers(snap.binds, h.Provider, h.Account, h.Gen) &&
 			h.Inst.Event == o.Event && o.Event != "" {
 			switch h.State {
 			case holdWaiting:
@@ -581,7 +575,7 @@ func (s *Service) fillNext(ctx context.Context, id meetingwire.MeetingBookingID)
 	read := c != nil && !c.read.IsZero()
 	s.mu.Unlock()
 	if !read {
-		bd, ok := s.bindings()[b.Provider]
+		bd, ok := s.live(b.Provider)
 		if !ok || bd.b.State != meetingwire.BindingReady || bd.b.Account != b.Owner {
 			return
 		}
@@ -602,7 +596,7 @@ func (s *Service) fillNext(ctx context.Context, id meetingwire.MeetingBookingID)
 	}
 	now := s.clock()
 	found := false
-	_ = s.commit(ctx, func(next *state) error {
+	if err := s.commit(ctx, func(next *state) error {
 		cur := next.bookings[id]
 		if cur == nil || cur.Next.known() {
 			found = true
@@ -614,12 +608,11 @@ func (s *Service) fillNext(ctx context.Context, id meetingwire.MeetingBookingID)
 		}
 		cur.Next, found = n, true
 		return nil
-	})
-	if found {
-		return
+	}); err != nil || found {
+		return // not kept: the loop finds it (it reads a series whose next is not known)
 	}
 	// None in the calendar view: the series' own occurrences (one read; the loop goes on from there).
-	bd, ok := s.bindings()[b.Provider]
+	bd, ok := s.live(b.Provider)
 	if !ok || bd.b.State != meetingwire.BindingReady || bd.b.Account != b.Owner {
 		return
 	}
@@ -630,7 +623,7 @@ func (s *Service) fillNext(ctx context.Context, id meetingwire.MeetingBookingID)
 		return
 	}
 	now = s.clock()
-	_ = s.commit(ctx, func(next *state) error {
+	if err := s.commit(ctx, func(next *state) error {
 		cur := next.bookings[id]
 		if cur == nil || cur.Next.known() {
 			return errUnchanged
@@ -641,7 +634,9 @@ func (s *Service) fillNext(ctx context.Context, id meetingwire.MeetingBookingID)
 		}
 		cur.Next, cur.SeriesRead = instanceOf(o, now), now
 		return nil
-	})
+	}); err != nil {
+		s.logf("keeping booking %s's next meeting: %v (the loop reads it again)", id, err)
+	}
 }
 
 // learn reads one occurrence of booking id's account by its id when nothing was read of it (best effort, no lock held).
@@ -658,7 +653,7 @@ func (s *Service) learn(ctx context.Context, id meetingwire.MeetingBookingID, ev
 	if _, ok := s.cached(k, event); ok {
 		return
 	}
-	bd, ok := s.bindings()[b.Provider]
+	bd, ok := s.live(b.Provider)
 	if !ok || bd.b.State != meetingwire.BindingReady || bd.b.Account != b.Owner {
 		return
 	}

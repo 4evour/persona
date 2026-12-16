@@ -11,6 +11,10 @@
 //     every sweep after whatever that could not keep), so turning it on again revives nothing, across a restart or a
 //     failed write. One that cannot tell (its settings unread, restoring after a start) pauses: nothing of it is decided,
 //     dropped or handed over until it can. A provider absent from the build keeps its bookings untouched.
+//   - Nothing of another generation is ever acted on or decided on, checked at the moment it would be: every ask to join,
+//     word to the owner and stop of the hold's wait passes gate, which reads the provider's binding then; every change
+//     and every view sees only what the bindings cover at that moment (store.go, scoped). Only a revocation, and the
+//     bookkeeping of what was let go or told, see the rest. A sweep whose write fails stops there.
 //   - Every release of the hold keeps its join to stop (state.letGo) until the provider says it let go.
 //   - Bookings are kept in the manager's settings (store.go); nothing changes until it is kept, and nothing is decided
 //     before they were read.
@@ -237,6 +241,76 @@ func (s *Service) forget(provider meetingwire.MeetingProviderID, account string)
 	}
 }
 
+// live is provider id's binding, read now; false when it is not in the build.
+func (s *Service) live(id meetingwire.MeetingProviderID) (bound, bool) {
+	for _, p := range s.providers() {
+		if p.ID() == id {
+			return bound{p, p.Binding()}, true
+		}
+	}
+	return bound{}, false
+}
+
+// gate is the one check every action of the meetings layer on a provider passes, at the moment it acts (askJoin,
+// tellOwner, stopHeld): provider id's binding, read then, covers what the action is for (account, under generation
+// gen), and no revocation of that provider is waiting to be kept. Otherwise nothing is done: meetingwire.ErrOff
+// (joining there is off), ErrAccountChanged (another account or generation: it is revoked), ErrNotReady (the provider
+// cannot tell yet, or its revocation is pending), ErrNotFound (not in the build).
+func (s *Service) gate(id meetingwire.MeetingProviderID, account string, gen uint64) (bound, error) {
+	bd, ok := s.live(id)
+	switch {
+	case !ok:
+		return bound{}, meetingwire.ErrNotFound
+	case bd.b.State == meetingwire.BindingUnknown:
+		return bound{}, meetingwire.ErrNotReady
+	case bd.b.State != meetingwire.BindingReady || bd.b.Account == "":
+		return bound{}, meetingwire.ErrOff
+	case bd.b.Account != account || bd.b.Gen != gen:
+		return bound{}, meetingwire.ErrAccountChanged
+	}
+	s.mu.Lock()
+	pending := s.pending[id]
+	s.mu.Unlock()
+	if pending {
+		return bound{}, meetingwire.ErrNotReady
+	}
+	return bd, nil
+}
+
+// askJoin asks provider to join order, through gate at that moment (the provider looks at order's account and
+// generation again itself).
+func (s *Service) askJoin(ctx context.Context, provider meetingwire.MeetingProviderID, order meetingwire.JoinOrder) (meetingwire.MeetingJoin, error) {
+	bd, err := s.gate(provider, order.Account, order.Gen)
+	if err != nil {
+		return meetingwire.MeetingJoin{}, err
+	}
+	callCtx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	return bd.p.Join(callCtx, order)
+}
+
+// tellOwner tells notice n to its account on its provider's channel, through gate at that moment: one revoked since it
+// was kept is never told (ErrOff, ErrAccountChanged), one whose provider cannot tell waits (ErrNotReady).
+func (s *Service) tellOwner(ctx context.Context, n notice) error {
+	bd, err := s.gate(n.Provider, n.Account, n.Gen)
+	if err != nil {
+		return err
+	}
+	return bd.p.TellOwner(ctx, n.Account, n.Text, n.Key)
+}
+
+// stopHeld asks the provider to stop hold h's wait, through gate at that moment, and answers where the provider says
+// h's join is then. HoldUnknown, nothing asked, when gate refuses: h is revoked (its revocation lets it go and keeps its
+// join to stop) or its provider cannot tell yet.
+func (s *Service) stopHeld(ctx context.Context, h hold) meetingwire.HoldState {
+	bd, err := s.gate(h.Provider, h.Account, h.Gen)
+	if err != nil {
+		return meetingwire.HoldUnknown
+	}
+	bd.p.StopJoin(ctx, h.Join)
+	return bd.p.Holds(ctx, h.Join)
+}
+
 // ready providers: those that can join meetings now, with their account.
 func readyOf(bs map[meetingwire.MeetingProviderID]bound) []bound {
 	var out []bound
@@ -406,7 +480,7 @@ func (s *Service) Upcoming(ctx context.Context, from time.Time, days int) (meeti
 			Start: o.Start, End: o.End, MeetingDisplay: o.Display, IsOrganizer: o.IsOrganizer, OrganizerName: o.OrganizerName,
 			InProgress: !o.Start.After(now), Private: o.Private, Repeating: o.Series != ""})
 	}
-	s.markBooked(out.Events, listed, bs, now)
+	s.markBooked(out.Events, listed, now)
 	slices.SortStableFunc(out.Events, func(a, b meetingwire.MeetingOccurrence) int {
 		if c := a.Start.Compare(b.Start); c != 0 {
 			return c
@@ -510,7 +584,10 @@ func (s *Service) Join(ctx context.Context, req meetingwire.MeetingJoinRequest) 
 		if revoking {
 			return meetingwire.ErrNotReady // a revocation of that provider is not kept yet: nothing of it joins
 		}
-		if next.holder != nil {
+		if err := next.refused(b.p.ID(), b.b.Account, b.b.Gen); err != nil {
+			return err // joining there moved on since the order was made
+		}
+		if !next.free() {
 			busy = true
 			return errUnchanged
 		}
@@ -529,10 +606,10 @@ func (s *Service) Join(ctx context.Context, req meetingwire.MeetingJoinRequest) 
 	} else if busy {
 		return s.Join(ctx, req) // the hold had let go: asked again, now free
 	}
-	callCtx, cancel := context.WithTimeout(ctx, callTimeout)
-	j, jerr := b.p.Join(callCtx, order)
-	cancel()
-	s.settle(ctx, key, b.p.ID(), b.b.Account, j, jerr)
+	j, jerr := s.askJoin(ctx, b.p.ID(), order)
+	if err := s.settle(ctx, key, b.p.ID(), b.b.Account, j, jerr); err != nil {
+		s.logf("keeping the answer of a join now: %v (the sweep asks the provider where it is)", err)
+	}
 	if jerr != nil {
 		return meetingwire.MeetingJoin{}, jerr
 	}
@@ -541,18 +618,19 @@ func (s *Service) Join(ctx context.Context, req meetingwire.MeetingJoinRequest) 
 }
 
 // releaseIfFree lets the hold go when its provider says it holds nothing, or when joining there is off, for another
-// account or under another generation (its join is kept to stop all the same: letHoldGo); whether it did.
+// account or under another generation (its join is kept to stop all the same: letHoldGo); whether it did. A pending
+// booking's hand-over is the sweep's to ask again; a join now whose answer was an error is asked where it is.
 func (s *Service) releaseIfFree(ctx context.Context) bool {
-	snap := s.snapshot()
+	snap := s.kept() // the hold as kept, whatever its generation: one revoked is let go here
 	if snap == nil || snap.holder == nil {
 		return true
 	}
 	h := *snap.holder
-	b, ok := s.bindings()[h.Provider]
+	b, ok := s.live(h.Provider)
 	if ok && b.b.State != meetingwire.BindingUnknown && revoked(b, true, h.Account, h.Gen) {
 		return s.letHoldGo(ctx, h) == nil
 	}
-	if !ok || b.b.State != meetingwire.BindingReady || h.State == holdPending {
+	if !ok || b.b.State != meetingwire.BindingReady || (h.State == holdPending && h.Booking != "") {
 		return false
 	}
 	if b.p.Holds(ctx, h.Join) != meetingwire.HoldNone {

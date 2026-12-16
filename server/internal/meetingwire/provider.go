@@ -178,7 +178,9 @@ type Provider interface {
 	// CheckPasscode refuses (ErrBadInput) a passcode the provider never takes.
 	CheckPasscode(passcode string) error
 	// Join sends the assistant into the meeting: joined, waiting (the provider tries until GiveUp) or failed, in the
-	// language of ctx (i18n.From). An order with a JoinID the provider follows already answers that join.
+	// language of ctx (i18n.From). An order with a JoinID the provider follows already answers that join. An order of
+	// another account or generation (Gen), also one that becomes so while the provider is asked, answers
+	// ErrAccountChanged, keeps nothing, leaves a meeting it got into and tells nobody.
 	Join(ctx context.Context, order JoinOrder) (MeetingJoin, error)
 	// JoinStatus is where a join the provider follows is; false when it does not know it.
 	JoinStatus(ctx context.Context, id MeetingJoinID) (MeetingJoin, bool)
@@ -190,5 +192,6 @@ type Provider interface {
 	Holds(ctx context.Context, id MeetingJoinID) HoldState
 
 	// TellOwner tells account text on the provider's own channel (its chat with them); key makes a repeat land once.
+	// ErrOff while joining there is off, ErrAccountChanged for another account: nothing is sent.
 	TellOwner(ctx context.Context, account, text, key string) error
 }

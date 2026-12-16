@@ -35,10 +35,15 @@ import (
 //   - A kept join never outlives its owner or the feature: a different owner, Join online meetings off at start, an
 //     unpairing (ForgetOwner) or a give-up long past drops it without telling anyone.
 //   - Every pick and wait carries the joining generation it was made under (joinGen: the host keeps it with the bot's
-//     settings and moves it in the same write that turns joining on or off or changes the owner). One of another
-//     generation never joins: it is checked before and after every ask of Feishu, when a wait is kept, and when the kept
-//     waits are read back after a start, so a switch-off survives a restart, a failed write of the waits and a clock
-//     set back. Dropping the kept waits from the settings is only tidying up.
+//     settings and moves it in the same write that turns joining on or off or changes the owner). Every action of a
+//     pick or a wait passes one check at the moment it acts (joinsFor: joining on, for its owner, under its generation,
+//     all read then): asking Feishu to join, keeping what Feishu let it into (before its recording or any card), keeping
+//     a wait or a password, restoring a wait after a start, and telling the owner. One of another generation does
+//     nothing and tells nobody (errOwnerChanged), so a switch-off survives a restart, a failed write of the waits and a
+//     clock set back.
+//   - Stopping and dropping waits (StopWaits, ForgetOwner: dropRevoked) touches only what the joining read at that
+//     moment revokes: a wait asked for since, under a newer generation, is never ended or dropped, however late the
+//     switch-off's clean-up runs. Dropping the kept waits from the settings is only tidying up.
 //   - A meeting with a password the bot is in keeps its sealed password until its recording ends, so a restart can join
 //     it again (recoverOne).
 //   - A join that fails in the background (after waiting) tells the owner in the bot's chat, so a refusal such as the
@@ -264,6 +269,14 @@ func (s *Service) joinsOn() bool {
 	return s != nil && s.host != nil && s.host.MeetingsEnabled() && !s.host.IsMember()
 }
 
+// joinsFor is the one check every action of a pick or a wait passes, at the moment it acts (TestEveryJoinActionIsChecked):
+// joining meetings is on, for owner, under joining generation gen, all read then. False: what the action is for was
+// revoked (joining switched off, or off and on again, or another owner), and nothing is done. Never called with
+// s.joins.mu held.
+func (s *Service) joinsFor(owner string, gen uint64) bool {
+	return s.joinsOn() && owner != "" && s.currentOwner() == owner && s.joinGen() == gen
+}
+
 // currentOwner is the paired owner's open id ("" with no bot or owner).
 func (s *Service) currentOwner() string {
 	_, owner, _, _, ok := s.host.BotClient()
@@ -320,7 +333,7 @@ func (s *Service) JoinByNumber(ctx context.Context, req larkmeetingwire.LarkMeet
 	ans, err := s.joinPicked(ctx, owner, gen, lang, pickSpec{meetingNo: meetingNo, password: password, event: event, title: title,
 		organizer: organizer, private: private, giveUp: giveUp})
 	if errors.Is(err, errOwnerChanged) {
-		return failedAnswer(lang, "", larkmeetingwire.LarkMeetingJoinReasonJoinFailed, organizer), nil
+		return failedAnswer(lang, "", larkmeetingwire.LarkMeetingJoinReasonJoinFailed, organizer), nil // the page's answer, nobody told
 	}
 	return ans, err
 }
@@ -342,7 +355,9 @@ type pickSpec struct {
 
 // joinPicked joins the meeting p names for owner under joining generation gen (as JoinByNumber and the meetings
 // layer's join, meeting_provider.go, do): joined, waiting (a wait kept for a meeting that has not started, or the one
-// kept for that number already), or failed with why. errOwnerChanged: the owner or the generation is another by now.
+// kept for that number already), or failed with why. errOwnerChanged: joining is off, or the owner or the generation
+// is another by now (joinsFor), before, during or after Feishu was asked: nothing is kept, a meeting the bot got into
+// is left at once, and nobody is told.
 func (s *Service) joinPicked(ctx context.Context, owner string, gen uint64, lang i18n.Lang, p pickSpec) (larkmeetingwire.LarkMeetingJoin, error) {
 	meetingNo, password, title, organizer := p.meetingNo, p.password, p.title, p.organizer
 	now := s.clock().UTC()
@@ -351,7 +366,7 @@ func (s *Service) joinPicked(ctx context.Context, owner string, gen uint64, lang
 
 	// Asked for an owner who is not the paired one any more, or under a generation that has moved on (joining was
 	// switched off, or on again, meanwhile): nothing is asked of Feishu.
-	if s.currentOwner() != owner || s.joinGen() != gen {
+	if !s.joinsFor(owner, gen) {
 		return larkmeetingwire.LarkMeetingJoin{}, errOwnerChanged
 	}
 	// A wait for this meeting kept under another generation is a stale one: it ends, and is never the answer.
@@ -386,16 +401,17 @@ func (s *Service) joinPicked(ctx context.Context, owner string, gen uint64, lang
 	}
 
 	recID, err := s.join(ctx, joinSpec{invite: larkmeetingwire.Invite{MeetingNo: meetingNo, Topic: title}, byOwner: true, password: password,
-		recordingID: string(p.recording)})
-	if s.currentOwner() != owner || s.joinGen() != gen {
+		recordingID: string(p.recording), keep: func() bool { return s.joinsFor(owner, gen) }})
+	if errors.Is(err, errOwnerChanged) || !s.joinsFor(owner, gen) {
 		// The owner changed or left, or joining meetings was switched off (the generation moved, before ForgetOwner or
-		// StopWaits ran), while Feishu was asked: nothing is kept, and a meeting the bot got into meanwhile is left at
-		// once. Asked again, it joins for whoever the owner is then, if joining is on.
+		// StopWaits ran), while Feishu was asked: nothing is kept, a meeting the bot got into meanwhile is left at once
+		// (before its recording when Feishu's answer saw it: join's keep), and nobody is told. Asked again, it joins
+		// for whoever the owner is then, if joining is on.
 		if err == nil {
 			s.leaveJoined(recID)
 		}
 		s.logf("meetingbot: the owner changed or joining was switched off while joining meeting_no=%s; not kept", larkmeetingwire.MeetingNoTail(meetingNo))
-		return failedAnswer(lang, "", larkmeetingwire.LarkMeetingJoinReasonJoinFailed, organizer), nil
+		return larkmeetingwire.LarkMeetingJoin{}, errOwnerChanged
 	}
 	switch {
 	case errors.Is(err, errJoinedAlready) && recID == "":
@@ -406,7 +422,7 @@ func (s *Service) joinPicked(ctx context.Context, owner string, gen uint64, lang
 			s.logf("meetingbot: joined the meeting the owner picked meeting_no=%s", larkmeetingwire.MeetingNoTail(meetingNo))
 			if !s.keepJoinedPassword(ctx, id, meetingNo, password, owner, gen) {
 				s.leaveJoined(recID)
-				return failedAnswer(lang, "", larkmeetingwire.LarkMeetingJoinReasonJoinFailed, organizer), nil
+				return larkmeetingwire.LarkMeetingJoin{}, errOwnerChanged
 			}
 		}
 		s.noteOutcome(id, joinOutcome{recording: id, state: larkmeetingwire.LarkMeetingJoinStateJoined, at: now})
@@ -426,7 +442,7 @@ func (s *Service) joinPicked(ctx context.Context, owner string, gen uint64, lang
 	w := s.startWaiting(&keptJoin{Recording: recording, MeetingNo: meetingNo, Event: p.event, Title: title,
 		Organizer: organizer, Private: p.private, Owner: owner, Since: now, GiveUpAt: p.giveUp, Gen: gen, password: password})
 	if w == nil {
-		return failedAnswer(lang, "", larkmeetingwire.LarkMeetingJoinReasonJoinFailed, organizer), nil // the generation moved meanwhile
+		return larkmeetingwire.LarkMeetingJoin{}, errOwnerChanged // the generation moved meanwhile
 	}
 	s.saveKept(ctx)
 	return s.waitingAnswer(w, lang), nil
@@ -561,8 +577,9 @@ func joinAffordance(reason larkmeetingwire.LarkMeetingJoinReason) (retryable boo
 // join, which would retry 121005 and drop the password.
 var errNoNumberJoin = errors.New("the bot's client cannot join a meeting by its number")
 
-// errOwnerChanged: a join was asked for an owner who is not the paired one any more; nothing was asked of Feishu.
-var errOwnerChanged = errors.New("the paired owner is not the one the join was asked for")
+// errOwnerChanged: a join was asked for an owner who is not the paired one any more, or under a joining generation that
+// moved on (joinsFor): nothing of it is kept, the bot is not left in its meeting, and nobody is told.
+var errOwnerChanged = errors.New("the paired owner or the joining generation is not the one the join was asked for")
 
 // keepsWaiting reports whether a wait's try that failed with err is tried again: the meeting has still not started,
 // Feishu asked to slow down, or the failure may pass (the network). Anything Feishu refused for good ends it, and so
@@ -608,27 +625,34 @@ func (s *Service) loadWaiting(ctx context.Context) {
 		return
 	}
 	s.joins.loaded = true
+	madeMeanwhile := len(s.joins.waiting)+len(s.joins.joined) > 0 // while the kept ones could not be read
 	s.joins.mu.Unlock()
 	store, ok := s.host.(joinStoreHost)
 	if !ok {
 		return
 	}
-	gen := s.joinGen()
 	var kept []keptJoin
 	if found, err := store.Setting(ctx, joinsKey, &kept); err != nil {
-		s.logf("meetingbot: reading the joins the owner picked: %v", err)
+		s.logf("meetingbot: reading the joins the owner picked: %v (read again next time)", err)
+		s.joins.mu.Lock()
+		s.joins.loaded = false
+		s.joins.mu.Unlock()
 		return
 	} else if !found || len(kept) == 0 {
+		if madeMeanwhile {
+			s.saveKept(ctx)
+		}
 		return
 	}
-	owner := s.currentOwner()
+	// The joining as it is after they were read: a join kept for a newer generation was kept after that one began.
+	gen, owner, on := s.joinGen(), s.currentOwner(), s.joinsOn()
 	now := s.clock()
 	dropped := 0
 	var waits []*keptJoin
 	for i := range kept {
 		k := kept[i]
-		if k.Recording == "" || k.MeetingNo == "" || owner == "" || k.Owner != owner ||
-			(!k.Joined && (k.Gen != gen || k.GiveUpAt.Add(staleWaitGrace).Before(now))) {
+		if k.Recording == "" || k.MeetingNo == "" || revokedJoin(&k, on, owner, gen) ||
+			(!k.Joined && k.GiveUpAt.Add(staleWaitGrace).Before(now)) {
 			dropped++
 			continue
 		}
@@ -663,68 +687,94 @@ func (s *Service) loadWaiting(ctx context.Context) {
 	}
 	if dropped > 0 {
 		s.logf("meetingbot: dropped %d kept joins of another owner, switched off since or long past", dropped)
+	}
+	if dropped > 0 || madeMeanwhile {
 		s.saveKept(ctx)
 	}
 }
 
-// dropKept forgets every kept join without telling anyone (the feature is off at a start, or the owner changed or
-// left): their loops stop and their passwords are gone.
-func (s *Service) dropKept(ctx context.Context) {
-	s.joins.mu.Lock()
-	waits := make([]*keptJoin, 0, len(s.joins.waiting))
-	for _, w := range s.joins.waiting {
-		waits = append(waits, w)
-	}
-	s.joins.waiting, s.joins.joined = nil, nil
-	s.joins.outcomes = nil
-	s.joins.loaded = true
-	s.joins.ownGen++
-	s.joins.mu.Unlock()
-	for _, w := range waits {
-		if w.stop != nil {
-			w.stop()
-		}
-	}
-	store, ok := s.host.(joinStoreHost)
-	if !ok {
-		return
-	}
-	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), meetingCallTimeout)
-	defer cancel()
-	var kept []keptJoin
-	if found, err := store.Setting(readCtx, joinsKey, &kept); err == nil && (!found || len(kept) == 0) && len(waits) == 0 {
-		return // nothing kept: no write
-	}
-	s.saveKept(ctx)
+// revokedJoin reports whether kept join k is one the joining (on, owner, gen: read after k was seen) revokes: another
+// owner's (or there is none), or a wait while joining is off or of another generation. A meeting with a password the
+// bot is in stays kept for its owner while they stay paired; at a start with joining off (all) it goes too.
+func revokedJoin(k *keptJoin, on bool, owner string, gen uint64) bool {
+	return owner == "" || k.Owner != owner || (!k.Joined && (!on || k.Gen != gen))
 }
 
-// StopWaits ends every join still waiting for its meeting, telling nobody (extmgr, when joining meetings is switched off
-// while the owner stays paired, after the settings that say so moved the joining generation): turned on again, none of
-// them joins. A pick or a wait under way already keeps nothing and joins nothing (its generation is an older one); the
-// waits running now end, then the waits kept in the settings go (also those never read since a start). A write of
-// those that fails loses nothing: a wait of an older generation is never restored. The password meetings the bot is in
-// stay kept.
+// dropKept forgets the kept joins at a start with joining meetings off, without telling anyone: their loops stop and
+// their passwords are gone, those of the meetings the bot was in too (dropRevoked).
+func (s *Service) dropKept(ctx context.Context) {
+	s.joins.mu.Lock()
+	s.joins.loaded = true
+	s.joins.outcomes = nil
+	s.joins.mu.Unlock()
+	s.nextOwnGen()
+	s.dropRevoked(ctx, true)
+}
+
+// StopWaits ends the joins still waiting for their meeting that the joining now revokes, telling nobody (extmgr, when
+// joining meetings is switched off while the owner stays paired, after the settings that say so moved the joining
+// generation): turned on again, none of them joins. A pick or a wait under way already keeps nothing and joins nothing
+// (its generation is an older one). The password meetings the bot is in stay kept. However late it runs, a wait asked
+// for since (joining on again) is never touched (dropRevoked).
 func (s *Service) StopWaits(ctx context.Context) {
 	if s == nil || s.host == nil {
 		return
 	}
+	s.nextOwnGen()
+	s.dropRevoked(ctx, false)
+}
+
+// nextOwnGen moves the joining generation of a host that keeps none (joinGen); one that keeps it moved it itself,
+// before StopWaits, ForgetOwner or a start's drop runs.
+func (s *Service) nextOwnGen() {
+	if _, ok := s.host.(joinGenHost); ok {
+		return
+	}
 	s.joins.mu.Lock()
 	s.joins.ownGen++
+	s.joins.mu.Unlock()
+}
+
+// dropRevoked ends and drops, telling nobody, every kept join the joining revokes (revokedJoin; all: a start with
+// joining off, which drops the password meetings the bot was in too), first those running now, then those kept in the
+// settings (also those never read since a start), and nothing else. Each is looked at against the joining read after
+// it was seen, so one asked for under a newer generation (which began before it was asked) is never taken for
+// revoked, however late this runs. It runs to its end whether or not the request that asked for it does; a write that
+// fails loses nothing (a wait of an older generation is never restored).
+func (s *Service) dropRevoked(ctx context.Context, all bool) {
+	revoked := func(k *keptJoin, on bool, owner string, gen uint64) bool {
+		return revokedJoin(k, on, owner, gen) || (all && !on)
+	}
+	s.joins.mu.Lock()
 	waits := make([]*keptJoin, 0, len(s.joins.waiting))
 	for _, w := range s.joins.waiting {
 		waits = append(waits, w)
 	}
-	s.joins.mu.Unlock()
-	for _, w := range waits {
-		s.logf("meetingbot: joining meetings was switched off; stopped waiting for meeting_no=%s", larkmeetingwire.MeetingNoTail(w.MeetingNo))
-		s.endWaiting(ctx, w, larkmeetingwire.LarkMeetingJoinStateCancelled, "", "")
+	joined := make([]*keptJoin, 0, len(s.joins.joined))
+	for _, k := range s.joins.joined {
+		joined = append(joined, k)
 	}
-	s.dropKeptWaits(ctx)
+	s.joins.mu.Unlock()
+	on, owner, gen := s.joinsOn(), s.currentOwner(), s.joinGen()
+	for _, w := range waits {
+		if revoked(w, on, owner, gen) {
+			s.logf("meetingbot: joining meetings was switched off or the owner changed; stopped waiting for meeting_no=%s", larkmeetingwire.MeetingNoTail(w.MeetingNo))
+			s.endWaiting(ctx, w, larkmeetingwire.LarkMeetingJoinStateCancelled, "", "")
+		}
+	}
+	s.joins.mu.Lock()
+	for _, k := range joined {
+		if revoked(k, on, owner, gen) && s.joins.joined[k.Recording] == k {
+			delete(s.joins.joined, k.Recording)
+		}
+	}
+	s.joins.mu.Unlock()
+	s.dropKeptRevoked(ctx, revoked)
 }
 
-// dropKeptWaits takes the waits out of the joins kept in the settings, keeping the password meetings the bot is in. It
-// runs to its end whether or not the request that asked for it does.
-func (s *Service) dropKeptWaits(ctx context.Context) {
+// dropKeptRevoked takes out of the joins kept in the settings those revoked (by the joining read after they were),
+// keeping every other record as it is (one this build cannot read too).
+func (s *Service) dropKeptRevoked(ctx context.Context, revoked func(k *keptJoin, on bool, owner string, gen uint64) bool) {
 	store, ok := s.host.(joinStoreHost)
 	if !ok {
 		return
@@ -736,45 +786,50 @@ func (s *Service) dropKeptWaits(ctx context.Context) {
 	var kept []json.RawMessage
 	found, err := store.Setting(storeCtx, joinsKey, &kept)
 	if err != nil {
-		s.logf("meetingbot: reading the joins kept, to drop their waits: %v", err)
+		s.logf("meetingbot: reading the joins kept, to drop those revoked: %v", err)
 		return
 	}
 	if !found {
 		return
 	}
+	on, owner, gen := s.joinsOn(), s.currentOwner(), s.joinGen()
 	left := make([]json.RawMessage, 0, len(kept))
 	for _, raw := range kept {
-		var k struct {
-			Joined bool `json:"joined"`
-		}
-		if json.Unmarshal(raw, &k) == nil && !k.Joined {
+		var k keptJoin
+		if json.Unmarshal(raw, &k) == nil && revoked(&k, on, owner, gen) {
 			continue
 		}
-		left = append(left, raw) // a meeting the bot is in (or a record this build cannot read): kept as it is
+		left = append(left, raw) // not revoked (or a record this build cannot read): kept as it is
 	}
 	if len(left) == len(kept) {
 		return
 	}
 	if err := store.PutSetting(storeCtx, joinsKey, left); err != nil {
-		s.logf("meetingbot: dropping the waits kept: %v (they are of an older generation: never restored)", err)
+		s.logf("meetingbot: dropping the joins revoked: %v (of an older generation or owner: never restored)", err)
 	}
 }
 
-// ForgetOwner ends every kept join and forgets what was cached of the owner, saying nothing to anyone: the paired owner
-// changed or left (extmgr's pairing and unpairing).
+// ForgetOwner ends every kept join of another owner than the paired one (or all, with none) and forgets what was cached
+// of the owner, saying nothing to anyone: the paired owner changed or left (extmgr's pairing and unpairing). However
+// late it runs, the joins of the owner paired now, under the generation now, are never touched (dropRevoked).
 func (s *Service) ForgetOwner(ctx context.Context) {
 	if s == nil || s.host == nil {
 		return
 	}
-	s.dropKept(ctx)
+	s.nextOwnGen()
+	s.dropRevoked(ctx, false)
+	owner := s.currentOwner()
 	s.joins.mu.Lock()
-	s.joins.forOwnerLocked("")
-	s.joins.loaded = false // the next owner's joins are read afresh (there are none: they were dropped)
+	if s.joins.owner != owner || owner == "" {
+		s.joins.forOwnerLocked("")
+		s.joins.outcomes = nil // the last owner's joins: not this one's to ask about
+	}
 	s.joins.mu.Unlock()
 }
 
 // saveKept keeps the joins waiting now and the password meetings the bot is in (passwords sealed), or none. Saves are
-// serialized from the snapshot to the write, so an older snapshot never lands after a newer one.
+// serialized from the snapshot to the write, so an older snapshot never lands after a newer one. Nothing is written
+// over kept joins that could not be read yet (loadWaiting writes once it read them).
 func (s *Service) saveKept(ctx context.Context) {
 	store, ok := s.host.(joinStoreHost)
 	if !ok {
@@ -783,6 +838,11 @@ func (s *Service) saveKept(ctx context.Context) {
 	s.joins.saveMu.Lock()
 	defer s.joins.saveMu.Unlock()
 	s.joins.mu.Lock()
+	if !s.joins.loaded {
+		s.joins.mu.Unlock()
+		s.logf("meetingbot: the joins kept could not be read yet; keeping these once they are")
+		return
+	}
 	kept := make([]keptJoin, 0, len(s.joins.waiting)+len(s.joins.joined))
 	for _, set := range []map[larkmeetingwire.LarkJoinRecordingID]*keptJoin{s.joins.waiting, s.joins.joined} {
 		for _, w := range set {
@@ -813,7 +873,7 @@ func (s *Service) saveKept(ctx context.Context) {
 // or is seen.
 func (s *Service) keepJoinedPassword(ctx context.Context, id larkmeetingwire.LarkJoinRecordingID, meetingNo, password, owner string, gen uint64) bool {
 	if id == "" || password == "" {
-		return s.joinGen() == gen
+		return s.joinsFor(owner, gen)
 	}
 	k := &keptJoin{Recording: id, MeetingNo: meetingNo, Owner: owner, Since: s.clock().UTC(), Joined: true, Gen: gen, password: password}
 	s.joins.mu.Lock()
@@ -822,7 +882,7 @@ func (s *Service) keepJoinedPassword(ctx context.Context, id larkmeetingwire.Lar
 	}
 	s.joins.joined[id] = k
 	s.joins.mu.Unlock()
-	if s.joinGen() != gen {
+	if !s.joinsFor(owner, gen) {
 		s.joins.mu.Lock()
 		if s.joins.joined[id] == k {
 			delete(s.joins.joined, id)
@@ -924,7 +984,7 @@ func (s *Service) waitingForLocked(meetingNo string) *keptJoin {
 // dropped, when the joining generation is not w's (the owner changed or left, or joining was switched off): w is kept
 // first and the generation looked at after, so StopWaits or ForgetOwner either ends it or it ends itself.
 func (s *Service) startWaiting(w *keptJoin) *keptJoin {
-	if s.joinGen() != w.Gen {
+	if !s.joinsFor(w.Owner, w.Gen) {
 		return nil
 	}
 	ctx, stop := context.WithCancel(s.baseContext(nil))
@@ -948,7 +1008,7 @@ func (s *Service) startWaiting(w *keptJoin) *keptJoin {
 	w.stop = stop
 	s.joins.waiting[w.Recording] = w
 	s.joins.mu.Unlock()
-	if s.joinGen() != w.Gen {
+	if !s.joinsFor(w.Owner, w.Gen) {
 		s.takeWaiting(w, nil) // the generation moved while it was kept: it never waits
 		return nil
 	}
@@ -987,7 +1047,7 @@ func (s *Service) waitLoop(ctx context.Context, w *keptJoin) {
 		if ctx.Err() != nil {
 			return
 		}
-		if !s.joinsOn() || s.currentOwner() != w.Owner || s.joinGen() != w.Gen {
+		if !s.joinsFor(w.Owner, w.Gen) {
 			s.endWaiting(ctx, w, larkmeetingwire.LarkMeetingJoinStateCancelled, "", "")
 			return
 		}
@@ -998,13 +1058,17 @@ func (s *Service) waitLoop(ctx context.Context, w *keptJoin) {
 		password := w.password
 		s.joins.mu.Unlock()
 		recID, err := s.join(ctx, joinSpec{invite: larkmeetingwire.Invite{MeetingNo: w.MeetingNo, Topic: w.Title}, byOwner: true,
-			password: password, recordingID: string(w.Recording)})
+			password: password, recordingID: string(w.Recording), keep: func() bool { return s.joinsFor(w.Owner, w.Gen) }})
 		if ctx.Err() != nil {
 			// Cancelled (or the hub stopping) while trying: a join that got in meanwhile leaves again at once, so the
 			// bot never stays in a meeting the owner stopped waiting for.
 			if err == nil && !s.stillWaiting(w) {
 				s.leaveJoined(recID)
 			}
+			return
+		}
+		if errors.Is(err, errOwnerChanged) {
+			s.endWaiting(ctx, w, larkmeetingwire.LarkMeetingJoinStateCancelled, "", "") // revoked while Feishu was asked: left, nobody told
 			return
 		}
 		if err == nil || errors.Is(err, errJoinedAlready) {
@@ -1016,7 +1080,7 @@ func (s *Service) waitLoop(ctx context.Context, w *keptJoin) {
 			if gotIn != nil {
 				gotIn()
 			}
-			if s.currentOwner() != w.Owner || s.joinGen() != w.Gen {
+			if !s.joinsFor(w.Owner, w.Gen) {
 				// Joining was switched off, or the owner changed, while Feishu was asked: the bot leaves at once.
 				if err == nil {
 					s.leaveJoined(recID)
@@ -1142,8 +1206,12 @@ func (s *Service) stopWaitingJoin(ctx context.Context, id string) bool {
 }
 
 // tellOwnerJoinFailed tells the owner who asked, in the bot's chat, that a join that waited could not get in, and why:
-// nobody may be looking at the page that asked for it any more. Another owner is told nothing.
+// nobody may be looking at the page that asked for it any more. Only while joining is on for that owner under the
+// join's generation (joinsFor, at that moment): a revoked one, or another owner, is told nothing.
 func (s *Service) tellOwnerJoinFailed(ctx context.Context, w *keptJoin, reason larkmeetingwire.LarkMeetingJoinReason) {
+	if !s.joinsFor(w.Owner, w.Gen) {
+		return
+	}
 	client, ownerOpenID, _, _, ok := s.host.BotClient()
 	if !ok || client == nil || ownerOpenID == "" || ownerOpenID != w.Owner {
 		return

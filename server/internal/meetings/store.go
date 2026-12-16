@@ -24,6 +24,12 @@ import (
 //     made under. The provider keeps its generation itself, in the same write that turns joining off or on or changes
 //     its account: whatever carries an older one is revoked (never handed over, joined or told), even when the write
 //     that drops it here failed or never ran (a restart between the two).
+//   - Every change and every decision sees only what the providers' bindings allow at that moment (scoped: their
+//     bindings are read inside the commit, under its lock): a booking, the hold or a notice of another generation or
+//     account, of a provider that is off, or of one absent from the build, is out of sight, never decided on, changed
+//     or shown, and written back as it was. What a provider that cannot tell yet holds stays in sight, as it is: nothing
+//     of it acts or is shown until it can tell (gate, shown). Only a revocation and the bookkeeping of what was let go
+//     or told see it all (commitAll, kept).
 //
 //   - Nothing changes until it is kept: every change is made on a copy, sealed and written whole, and only a write that
 //     succeeded becomes the state (commit). A seal or a write that fails changes nothing and the caller is told.
@@ -259,6 +265,10 @@ type state struct {
 	stops    []*stop
 	outbox   []*notice
 	unknown  []json.RawMessage // records of a kind this build does not know
+	// hidden is what a scoped state keeps out of sight (scoped): written back as it was (whole); binds are the
+	// bindings it was scoped by.
+	hidden *state
+	binds  map[meetingwire.MeetingProviderID]bound
 }
 
 func newState() *state {
@@ -299,6 +309,103 @@ func (st *state) clone() *state {
 		out.outbox = append(out.outbox, &c)
 	}
 	return out
+}
+
+// covers reports whether provider's binding (bs, read now) covers what was made for account under generation gen: the
+// provider is in the build and joins meetings for that very account, under that generation. Only what it covers is
+// decided on, acted on or shown; anything else waits for its revocation (off, another account or generation), for its
+// provider to tell (unknown), or for its provider to be in the build again (absent), as it is.
+func covers(bs map[meetingwire.MeetingProviderID]bound, provider meetingwire.MeetingProviderID, account string, gen uint64) bool {
+	bd, ok := bs[provider]
+	return ok && bd.b.State == meetingwire.BindingReady && bd.b.Account != "" && bd.b.Account == account && bd.b.Gen == gen
+}
+
+// inSight reports whether what was made for account under generation gen at provider is in sight of the changes and
+// decisions made with bindings bs: its provider is in the build, and its binding covers it or cannot tell yet (it is
+// not taken for revoked: it pauses, and gate lets nothing of it act).
+func inSight(bs map[meetingwire.MeetingProviderID]bound, provider meetingwire.MeetingProviderID, account string, gen uint64) bool {
+	bd, ok := bs[provider]
+	return ok && (bd.b.State == meetingwire.BindingUnknown || covers(bs, provider, account, gen))
+}
+
+// scoped is st as the bindings bs allow it: its bookings, hold and notices in sight (inSight); the rest (revoked, or of
+// a provider absent from the build) is kept out of sight in hidden, so no change made on it and no decision made from
+// it ever sees, changes or acts on any of that.
+func (st *state) scoped(bs map[meetingwire.MeetingProviderID]bound) *state {
+	out := &state{meta: st.meta, bookings: map[meetingwire.MeetingBookingID]*booking{}, stops: st.stops, unknown: st.unknown,
+		hidden: &state{bookings: map[meetingwire.MeetingBookingID]*booking{}}, binds: bs}
+	for id, b := range st.bookings {
+		if inSight(bs, b.Provider, b.Owner, b.Gen) {
+			out.bookings[id] = b
+		} else {
+			out.hidden.bookings[id] = b
+		}
+	}
+	if h := st.holder; h != nil && inSight(bs, h.Provider, h.Account, h.Gen) {
+		out.holder = h
+	} else if h != nil {
+		out.hidden.holder = h
+	}
+	for _, n := range st.outbox {
+		if inSight(bs, n.Provider, n.Account, n.Gen) {
+			out.outbox = append(out.outbox, n)
+		} else {
+			out.hidden.outbox = append(out.hidden.outbox, n)
+		}
+	}
+	return out
+}
+
+// shown reports whether booking b of scoped state st is shown to the owner, overlapped or ranked: its provider's
+// binding covers it (one that cannot tell yet shows nothing of it meanwhile).
+func (st *state) shown(b *booking) bool {
+	return b.acts() && covers(st.binds, b.Provider, b.Owner, b.Gen)
+}
+
+// whole is scoped st with what it kept out of sight back as it was. errStale when a change took the hold while a hold
+// out of sight is kept (the assistant is in one meeting at a time: that one is let go first, by its revocation).
+func (st *state) whole() (*state, error) {
+	x := st.hidden
+	if x == nil {
+		return st, nil
+	}
+	out := &state{meta: st.meta, bookings: maps.Clone(st.bookings), holder: st.holder, stops: st.stops,
+		outbox: append(slices.Clone(st.outbox), x.outbox...), unknown: st.unknown}
+	maps.Copy(out.bookings, x.bookings)
+	if x.holder != nil {
+		if st.holder != nil {
+			return nil, errStale
+		}
+		out.holder = x.holder
+	}
+	return out, nil
+}
+
+// refused is why what is made for account under generation gen at provider is not covered by the bindings scoped
+// state st was made with (nil: it is): meetingwire.ErrOff, or ErrNotReady (the provider cannot tell, or moved on since:
+// asked again, it is made for the binding as it is then).
+func (st *state) refused(provider meetingwire.MeetingProviderID, account string, gen uint64) error {
+	if covers(st.binds, provider, account, gen) {
+		return nil
+	}
+	if bd, ok := st.binds[provider]; ok && bd.b.State == meetingwire.BindingOff {
+		return meetingwire.ErrOff
+	}
+	return meetingwire.ErrNotReady
+}
+
+// free reports whether nothing holds the assistant, in sight or not.
+func (st *state) free() bool {
+	return st.holder == nil && (st.hidden == nil || st.hidden.holder == nil)
+}
+
+// count is how many bookings are kept, in sight or not.
+func (st *state) count() int {
+	n := len(st.bookings)
+	if st.hidden != nil {
+		n += len(st.hidden.bookings)
+	}
+	return n
 }
 
 // addStop keeps a join to stop (once), whose wait gives up by itself at giveUp (zero: not known).
@@ -551,25 +658,47 @@ func (s *Service) encode(st *state) (json.RawMessage, error) {
 	return json.Marshal(records)
 }
 
-// commit makes change on a copy of the state, keeps it, and only then makes it the state. change answering
-// errUnchanged writes nothing (and commit answers nil); any other error, a seal or a write that fails, changes nothing
-// and is answered. Commits run one at a time, each on the state the last left.
+// commit makes change on a copy of the state as the providers' bindings cover it at that moment (scoped: read under
+// the commit's lock, never a snapshot taken before), keeps it with what that kept out of sight as it was, and only then
+// makes it the state. change answering errUnchanged writes nothing (and commit answers nil); any other error, a seal or
+// a write that fails, changes nothing and is answered. Commits run one at a time, each on the state the last left.
 func (s *Service) commit(ctx context.Context, change func(next *state) error) error {
+	return s.write(ctx, true, change)
+}
+
+// commitAll is commit on the whole state, out of sight included: only a revocation, and the hold let go and the
+// notices told, are kept this way (TestOnlyARevocationSeesWhatIsRevoked).
+func (s *Service) commitAll(ctx context.Context, change func(next *state) error) error {
+	return s.write(ctx, false, change)
+}
+
+func (s *Service) write(ctx context.Context, scoped bool, change func(next *state) error) error {
 	if err := s.ready(ctx); err != nil {
 		return err
 	}
 	s.commitMu.Lock()
 	defer s.commitMu.Unlock()
+	var bs map[meetingwire.MeetingProviderID]bound
+	if scoped {
+		bs = s.bindings()
+	}
 	s.mu.Lock()
 	next := s.st.clone()
 	s.mu.Unlock()
 	if next.meta.Schema > storeSchema {
 		return fmt.Errorf("%w: %w", meetingwire.ErrNotReady, errNewerFormat)
 	}
+	if scoped {
+		next = next.scoped(bs)
+	}
 	if err := change(next); err != nil {
 		if errors.Is(err, errUnchanged) {
 			return nil
 		}
+		return err
+	}
+	next, err := next.whole()
+	if err != nil {
 		return err
 	}
 	raw, err := s.encode(next)
@@ -589,8 +718,26 @@ func (s *Service) commit(ctx context.Context, change func(next *state) error) er
 	return nil
 }
 
-// snapshot is a copy of the state as it is now (nil before the first read).
+// snapshot is a copy of the state as the providers' bindings, read now, cover it (scoped; nil before the first read):
+// what every decision and every view is made from.
 func (s *Service) snapshot() *state {
+	st, _ := s.snapshotWith()
+	return st
+}
+
+// snapshotWith is snapshot with the bindings it was scoped by.
+func (s *Service) snapshotWith() (*state, map[meetingwire.MeetingProviderID]bound) {
+	bs := s.bindings()
+	st := s.kept()
+	if st == nil {
+		return nil, bs
+	}
+	return st.scoped(bs), bs
+}
+
+// kept is a copy of the whole state as kept, out of sight included (nil before the first read): only for a revocation,
+// the hold to let go and the notices to tell (TestOnlyARevocationSeesWhatIsRevoked), and the tests.
+func (s *Service) kept() *state {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.st == nil {

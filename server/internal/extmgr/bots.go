@@ -345,12 +345,13 @@ func (h *Manager) saveBotSettingsLocked() error {
 	}
 	// A committed owner no longer needs setup guidance. Restore it on a rejected write so callers such as
 	// manual redemption can roll back their own owner/code transaction without losing the previous diagnosis.
-	previousConfigure := h.bots.set.Configure
+	previousConfigure, previousGen := h.bots.set.Configure, h.bots.set.MeetingJoinGen
 	if h.bots.set.Owner != nil {
 		h.bots.set.Configure = nil
 	}
 	// Joining meetings turned on or off, or for another owner: a new joining generation, kept in this same write, so
-	// nothing waiting or under way from before ever joins (a caller that rolls back on a failed write rolls it back too).
+	// nothing waiting or under way from before ever joins. A write that fails puts it back, whatever the caller rolls
+	// back itself: the generation is only ever one that was kept (nobody sees it meanwhile: h.bots.mu is held).
 	joins := meetingJoinsFor(h.bots.set)
 	if joins != h.bots.keptJoins && h.bots.set.MeetingJoinGen <= h.bots.keptGen {
 		h.bots.set.MeetingJoinGen = h.bots.keptGen + 1
@@ -363,7 +364,7 @@ func (h *Manager) saveBotSettingsLocked() error {
 	defer cancel()
 	if err := h.store.PutSetting(ctx, botSettingsKey, h.bots.set); err != nil {
 		h.logf("bots: save settings: %v", err)
-		h.bots.set.Configure = previousConfigure
+		h.bots.set.Configure, h.bots.set.MeetingJoinGen = previousConfigure, previousGen
 		return err
 	}
 	h.bots.keptJoins, h.bots.keptGen = joins, h.bots.set.MeetingJoinGen

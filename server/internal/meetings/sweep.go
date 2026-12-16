@@ -16,6 +16,12 @@ import (
 // The sweep brings the bookings up to date and hands over those whose time came. It runs one at a time, but never
 // holds a lock while it asks a provider anything: it decides on a snapshot, asks, and keeps what it learned in a commit
 // that checks the state is still what it decided on. The owner's changes (Book, Cancel, Skip, Revoke) never wait for it.
+//
+//   - It reads each provider's binding when it needs it (live), never once for the whole sweep: its snapshots and
+//     commits see only what the bindings cover at that moment (scoped), and every ask to join, word to the owner and
+//     stop of the hold's wait passes gate then.
+//   - A write that fails stops the sweep there (wrote): nothing after it is decided on what was not kept. A revocation
+//     that cannot be kept stays pending instead (its provider blocked) and is tried again first in every sweep.
 
 // errStale: the state moved on since the sweep decided; the next sweep decides again.
 var errStale = errors.New("changed meanwhile")
@@ -23,12 +29,13 @@ var errStale = errors.New("changed meanwhile")
 type sweep struct {
 	s     *Service
 	ctx   context.Context
-	bs    map[meetingwire.MeetingProviderID]bound
 	calls int // reads this sweep may still make
 	// views are the calendars read in this sweep.
 	views map[calKey][]meetingwire.Occurrence
 	// blocked: the hold's provider cannot tell where it is: nothing is handed over.
 	blocked bool
+	// failed: a write of this sweep failed: it does nothing more (wrote).
+	failed bool
 	// lookups and series are the reads the views left to make (a once meeting missing from its view, a series with
 	// none in it): made after the hand-overs, so those that are due come first in the sweep's budget.
 	lookups, series []meetingwire.MeetingBookingID
@@ -43,22 +50,30 @@ func (s *Service) Sweep(ctx context.Context) time.Time {
 		return s.clock().Add(loadBackoff)
 	}
 	sw := &sweep{s: s, ctx: ctx, calls: sweepCalls, views: map[calKey][]meetingwire.Occurrence{}}
-	sw.bs = s.bindings()
-	sw.revocations()
-	s.stopNow(ctx)
-	sw.holdState()
-	sw.reads()
-	sw.reconcile()
-	sw.checkHold()
-	sw.handOvers()
-	sw.followUps()
-	s.stopNow(ctx)
-	sw.tell()
+	for _, step := range []func(){sw.revocations, sw.stopWaits, sw.holdState, sw.reads, sw.reconcile, sw.checkHold,
+		sw.handOvers, sw.followUps, sw.stopWaits, sw.tell} {
+		if sw.failed {
+			break // a write failed: the next sweep starts over from what was kept
+		}
+		step()
+	}
 	return sw.wake()
 }
 
+// wrote looks at what a write of this sweep answered, and whether it was kept: one that failed (anything but the state
+// having moved on meanwhile, which is decided again) ends the sweep, so nothing after it is decided on what was not
+// kept (TestASweepLooksAtEveryWrite).
+func (sw *sweep) wrote(err error) bool {
+	if err != nil && !errors.Is(err, errStale) {
+		sw.failed = true
+		sw.s.logf("a sweep stopped: %v", err)
+	}
+	return err == nil
+}
+
+// ready is provider id's binding, read now, while it joins meetings (for account, when not "").
 func (sw *sweep) ready(id meetingwire.MeetingProviderID, account string) (bound, bool) {
-	b, ok := sw.bs[id]
+	b, ok := sw.s.live(id)
 	return b, ok && b.b.State == meetingwire.BindingReady && b.b.Account != "" && (account == "" || b.b.Account == account)
 }
 
@@ -90,10 +105,10 @@ func (sw *sweep) revocations() {
 	pending := slices.Collect(maps.Keys(s.pending))
 	s.mu.Unlock()
 	for _, p := range pending {
-		_ = s.Revoke(sw.ctx, p)
+		_ = s.Revoke(sw.ctx, p) // one that cannot be kept stays pending: its provider stays blocked
 	}
-	snap := s.snapshot()
-	for id, bd := range sw.bs {
+	snap := s.kept() // what is revoked is out of sight of every other step: only here is it looked for
+	for id, bd := range s.bindings() {
 		if bd.b.State == meetingwire.BindingUnknown {
 			continue
 		}
@@ -105,21 +120,25 @@ func (sw *sweep) revocations() {
 			has = has || (n.Provider == id && revoked(bd, true, n.Account, n.Gen))
 		}
 		if has {
-			_ = s.Revoke(sw.ctx, id)
+			_ = s.Revoke(sw.ctx, id) // one that cannot be kept stays pending: its provider stays blocked
 		}
 	}
 }
 
 // ---- stopping waits ----
 
+// stopWaits is stopNow in a sweep.
+func (sw *sweep) stopWaits() { sw.wrote(sw.s.stopNow(sw.ctx)) }
+
 // stopNow stops the waits kept to stop: a provider that says the join waits no more (or is in its meeting, which goes
-// on) lets it go; one that cannot tell yet, or still waits, is asked again later.
-func (s *Service) stopNow(ctx context.Context) {
+// on) lets it go; one that cannot tell yet, or still waits, is asked again later. A stop names the join it stops by
+// that join's own id, whatever generation it was made under (stopping a revoked one is what revoking is): it never
+// reaches another join.
+func (s *Service) stopNow(ctx context.Context) error {
 	snap := s.snapshot()
 	if snap == nil || len(snap.stops) == 0 {
-		return
+		return nil
 	}
-	bs := s.bindings()
 	now := s.clock()
 	type result struct {
 		join  meetingwire.MeetingJoinID
@@ -131,7 +150,7 @@ func (s *Service) stopNow(ctx context.Context) {
 		if now.Before(x.RetryAt) {
 			continue
 		}
-		b, ok := bs[x.Provider]
+		b, ok := s.live(x.Provider)
 		switch {
 		case !ok:
 			continue // absent from the build: kept as it is
@@ -158,9 +177,9 @@ func (s *Service) stopNow(ctx context.Context) {
 		}
 	}
 	if len(results) == 0 {
-		return
+		return nil
 	}
-	_ = s.commit(ctx, func(next *state) error {
+	return s.commit(ctx, func(next *state) error {
 		for _, r := range results {
 			i := slices.IndexFunc(next.stops, func(x *stop) bool { return x.Join == r.join })
 			if i < 0 {
@@ -192,35 +211,35 @@ func (x *stop) moot(now time.Time) bool {
 
 // holdState asks the hold's provider where its join is: still waiting or in the meeting keeps it, nothing held lets it
 // go; a pending one (the answer was never kept) is asked again with the same join id. A provider that cannot tell
-// blocks every hand-over of this sweep.
+// blocks every hand-over of this sweep. It looks at the hold as kept, whatever its generation: one revoked, or of a
+// provider no longer in the build, is let go here, before anything else is decided.
 func (sw *sweep) holdState() {
 	s := sw.s
-	snap := s.snapshot()
+	snap := s.kept()
 	h := snap.holder
 	if h == nil {
 		return
 	}
-	b, present := sw.bs[h.Provider]
+	b, present := s.live(h.Provider)
 	switch {
 	case !present:
-		_ = s.letHoldGo(sw.ctx, *h) // its provider left the build: nothing of it holds the assistant (its join is kept to stop)
+		sw.wrote(s.letHoldGo(sw.ctx, *h)) // its provider left the build: nothing of it holds the assistant (its join is kept to stop)
 		return
 	case b.b.State == meetingwire.BindingUnknown:
 		sw.blocked = true
 		return
 	case revoked(b, true, h.Account, h.Gen):
-		_ = s.letHoldGo(sw.ctx, *h) // joining there is off, for another account or another generation
+		sw.wrote(s.letHoldGo(sw.ctx, *h)) // joining there is off, for another account or another generation
 		return
 	}
 	now := s.clock()
 	if h.State == holdStopping {
 		// Its meeting changed: the wait is asked to stop until the provider says it let go.
-		b.p.StopJoin(sw.ctx, h.Join)
-		switch b.p.Holds(sw.ctx, h.Join) {
+		switch s.stopHeld(sw.ctx, *h) {
 		case meetingwire.HoldNone:
-			_ = s.letHoldGo(sw.ctx, *h)
+			sw.wrote(s.letHoldGo(sw.ctx, *h))
 		case meetingwire.HoldInMeeting:
-			s.gotInWhileStopping(sw.ctx, *h) // the meeting began before it let go: the assistant stays in it
+			sw.wrote(s.gotInWhileStopping(sw.ctx, *h)) // the meeting began before it let go: the assistant stays in it
 		default:
 			sw.blocked = true
 		}
@@ -228,46 +247,45 @@ func (sw *sweep) holdState() {
 	}
 	if h.State == holdPending {
 		bk := snap.bookings[h.Booking]
-		if h.Booking != "" && bk != nil && !h.Inst.until().After(now) {
+		switch {
+		case h.Booking != "" && bk != nil && !h.Inst.until().After(now):
 			// Its meeting ended before the provider answered: given up now, never held past it waiting for the next
 			// try (the meeting after it is not kept waiting), unless the provider says the assistant is in it after all.
 			switch b.p.Holds(sw.ctx, h.Join) {
 			case meetingwire.HoldInMeeting:
-				_ = s.setHold(sw.ctx, h.Key, holdJoined)
+				sw.wrote(s.setHold(sw.ctx, h.Key, holdJoined))
 			case meetingwire.HoldUnknown:
 				sw.blocked = true
 			default:
-				s.giveUp(sw.ctx, *h, "booking_no_answer")
+				sw.wrote(s.giveUp(sw.ctx, *h, "booking_no_answer"))
 			}
 			return
-		}
-		if now.Before(h.RetryAt) {
-			sw.blocked = true
-			return
-		}
-		if h.Booking == "" || bk == nil {
-			// The owner's join now, or a booking cancelled meanwhile: where the provider has it says it all.
+		case h.Booking == "" || bk == nil:
+			// The owner's join now (its answer went to the owner: never asked again, so never waited for), or a
+			// booking cancelled meanwhile: where the provider has it says it all, at once.
 			switch b.p.Holds(sw.ctx, h.Join) {
 			case meetingwire.HoldNone:
-				_ = s.letHoldGo(sw.ctx, *h)
+				sw.wrote(s.letHoldGo(sw.ctx, *h))
 			case meetingwire.HoldWaiting:
-				_ = s.setHold(sw.ctx, h.Key, holdWaiting)
+				sw.wrote(s.setHold(sw.ctx, h.Key, holdWaiting))
 			case meetingwire.HoldInMeeting:
-				_ = s.setHold(sw.ctx, h.Key, holdJoined)
+				sw.wrote(s.setHold(sw.ctx, h.Key, holdJoined))
 			default:
 				sw.blocked = true
 			}
 			return
-		}
-		if bk.passcodeLost {
+		case now.Before(h.RetryAt):
+			sw.blocked = true
+			return
+		case bk.passcodeLost:
 			// Its passcode can no longer be read: never asked again without it. A join the provider took before keeps.
 			switch b.p.Holds(sw.ctx, h.Join) {
 			case meetingwire.HoldWaiting:
-				_ = s.setHold(sw.ctx, h.Key, holdWaiting)
+				sw.wrote(s.setHold(sw.ctx, h.Key, holdWaiting))
 			case meetingwire.HoldInMeeting:
-				_ = s.setHold(sw.ctx, h.Key, holdJoined)
+				sw.wrote(s.setHold(sw.ctx, h.Key, holdJoined))
 			case meetingwire.HoldNone:
-				s.giveUp(sw.ctx, *h, "booking_passcode_unreadable")
+				sw.wrote(s.giveUp(sw.ctx, *h, "booking_passcode_unreadable"))
 			default:
 				sw.blocked = true
 			}
@@ -275,25 +293,25 @@ func (sw *sweep) holdState() {
 		}
 		// Asked before and never answered (cut off by a restart, or the provider did not answer): the same id again.
 		s.logf("booking %s's hand-over was not answered; asking the %s join again", h.Booking, h.Provider)
-		callCtx, cancel := context.WithTimeout(i18n.With(sw.ctx, s.host.UserLang()), callTimeout)
-		j, err := b.p.Join(callCtx, orderOf(*h, bk))
-		cancel()
-		s.settle(sw.ctx, h.Key, h.Provider, h.Account, j, err)
-		if s.snapshot().holder != nil && s.snapshot().holder.State == holdPending {
+		j, err := s.askJoin(i18n.With(sw.ctx, s.host.UserLang()), h.Provider, orderOf(*h, bk))
+		if !sw.wrote(s.settle(sw.ctx, h.Key, h.Provider, h.Account, j, err)) {
+			return
+		}
+		if cur := s.kept().holder; cur != nil && cur.State == holdPending {
 			sw.blocked = true
 		}
 		return
 	}
 	switch b.p.Holds(sw.ctx, h.Join) {
 	case meetingwire.HoldNone:
-		_ = s.letHoldGo(sw.ctx, *h)
+		sw.wrote(s.letHoldGo(sw.ctx, *h))
 	case meetingwire.HoldWaiting:
 		if h.State != holdWaiting {
-			_ = s.setHold(sw.ctx, h.Key, holdWaiting)
+			sw.wrote(s.setHold(sw.ctx, h.Key, holdWaiting))
 		}
 	case meetingwire.HoldInMeeting:
 		if h.State != holdJoined {
-			_ = s.setHold(sw.ctx, h.Key, holdJoined)
+			sw.wrote(s.setHold(sw.ctx, h.Key, holdJoined))
 		}
 	default:
 		sw.blocked = true
@@ -320,9 +338,9 @@ func (s *Service) setHold(ctx context.Context, key, st string) error {
 
 // gotInWhileStopping keeps that stopping hold h's wait got into its meeting before it let go: the assistant stays in
 // it, and it is its booking's meeting again (no longer its next: a series goes on to the one after).
-func (s *Service) gotInWhileStopping(ctx context.Context, h hold) {
+func (s *Service) gotInWhileStopping(ctx context.Context, h hold) error {
 	now := s.clock()
-	_ = s.commit(ctx, func(next *state) error {
+	return s.commit(ctx, func(next *state) error {
 		cur := next.holder
 		if cur == nil || cur.Key != h.Key || cur.State != holdStopping {
 			return errUnchanged
@@ -355,10 +373,11 @@ func (s *Service) gotInWhileStopping(ctx context.Context, h hold) {
 }
 
 // letHoldGo lets hold h go while it is still the hold (state.letGo: its join kept to stop until the provider says it
-// let go): a once booking whose meeting that was ends with it.
+// let go): a once booking whose meeting that was ends with it. It sees the hold whatever its generation (commitAll):
+// a revoked one is let go here.
 func (s *Service) letHoldGo(ctx context.Context, h hold) error {
 	now := s.clock()
-	return s.commit(ctx, func(next *state) error {
+	return s.commitAll(ctx, func(next *state) error {
 		if next.holder == nil || next.holder.Key != h.Key {
 			return errUnchanged
 		}
@@ -373,7 +392,7 @@ func (s *Service) letHoldGo(ctx context.Context, h hold) error {
 // settle keeps the provider's answer to the join hold key asked: waiting or joined keeps the hold (with the provider's
 // own give-up), a failure lets it go (a booking's: the provider told the owner), and a provider that did not answer is
 // asked again later with the same id. An answer for a hold that is gone meanwhile (cancelled, revoked) stops its wait.
-func (s *Service) settle(ctx context.Context, key string, provider meetingwire.MeetingProviderID, account string, j meetingwire.MeetingJoin, jerr error) {
+func (s *Service) settle(ctx context.Context, key string, provider meetingwire.MeetingProviderID, account string, j meetingwire.MeetingJoin, jerr error) error {
 	now := s.clock()
 	err := s.commit(ctx, func(next *state) error {
 		h := next.holder
@@ -406,6 +425,10 @@ func (s *Service) settle(ctx context.Context, key string, provider meetingwire.M
 		case errors.Is(jerr, meetingwire.ErrBadInput):
 			tell("booking_not_joinable") // its number is not one the provider can join
 			end()
+		case jerr != nil && h.Booking == "":
+			// The owner's join now: the error was their answer, and it is never asked again. Kept pending until the
+			// provider says where its join is (holdState, releaseIfFree), which the next sweep or join asks at once.
+			h.Tries++
 		case jerr != nil:
 			h.Tries++
 			p := pace{fails: h.Tries - 1}
@@ -435,6 +458,7 @@ func (s *Service) settle(ctx context.Context, key string, provider meetingwire.M
 	if err != nil {
 		s.logf("keeping a join's answer: %v", err)
 	}
+	return err
 }
 
 // ---- the calendars ----
@@ -559,7 +583,7 @@ func (sw *sweep) reconcile() {
 		for _, o := range view {
 			byEvent[o.Event] = o
 		}
-		_ = s.commit(sw.ctx, func(next *state) error {
+		ok := sw.wrote(s.commit(sw.ctx, func(next *state) error {
 			for id, b := range next.bookings {
 				if b.Provider != k.provider || b.Owner != k.account || !b.acts() {
 					continue
@@ -599,7 +623,10 @@ func (sw *sweep) reconcile() {
 				}
 			}
 			return nil
-		})
+		}))
+		if !ok {
+			return
+		}
 	}
 }
 
@@ -663,7 +690,7 @@ func (sw *sweep) lookup(id meetingwire.MeetingBookingID) bool {
 	}
 	s.okOn(id)
 	lang := s.host.UserLang()
-	_ = s.commit(sw.ctx, func(next *state) error {
+	sw.wrote(s.commit(sw.ctx, func(next *state) error {
 		cur := next.bookings[id]
 		if cur == nil || cur.Event != b.Event {
 			return errUnchanged
@@ -682,7 +709,7 @@ func (sw *sweep) lookup(id meetingwire.MeetingBookingID) bool {
 			s.remember(calKey{cur.Provider, cur.Owner}, o, now)
 		}
 		return nil
-	})
+	}))
 	return true
 }
 
@@ -712,7 +739,7 @@ func (sw *sweep) readSeries(id meetingwire.MeetingBookingID) {
 	}
 	s.okOn(id)
 	lang := s.host.UserLang()
-	_ = s.commit(sw.ctx, func(next *state) error {
+	sw.wrote(s.commit(sw.ctx, func(next *state) error {
 		cur := next.bookings[id]
 		if cur == nil || cur.Series != b.Series {
 			return errUnchanged
@@ -745,7 +772,7 @@ func (sw *sweep) readSeries(id meetingwire.MeetingBookingID) {
 		}
 		next.tell(cur, noticeKey(cur, "ended", instance{}), noticeText(lang, "booking_series_ended", name, instance{}), now)
 		return nil
-	})
+	}))
 }
 
 // checkHold asks again about the meeting a booking's wait is for, while it waits: moved, renumbered, declined or gone,
@@ -795,24 +822,27 @@ func (sw *sweep) checkHold() {
 	}
 	same := found && !o.Declined && o.Start.Equal(h.Inst.Start) && o.Meeting == h.Inst.Meeting
 	if same {
-		_ = s.commit(sw.ctx, func(next *state) error {
+		sw.wrote(s.commit(sw.ctx, func(next *state) error {
 			if next.holder == nil || next.holder.Key != h.Key || next.holder.State != holdWaiting {
 				return errUnchanged
 			}
 			next.holder.Inst = instanceOf(o, now)
 			return nil
-		})
+		}))
 		return
 	}
 	s.logf("booking %s's meeting changed while its wait went on; the wait is stopped", h.Booking)
-	bd.p.StopJoin(sw.ctx, h.Join)
-	held := bd.p.Holds(sw.ctx, h.Join)
-	if held == meetingwire.HoldInMeeting {
-		_ = s.setHold(sw.ctx, h.Key, holdJoined) // the meeting began first: the assistant is in it, and stays
+	held := s.stopHeld(sw.ctx, *h)
+	switch held {
+	case meetingwire.HoldInMeeting:
+		sw.wrote(s.setHold(sw.ctx, h.Key, holdJoined)) // the meeting began first: the assistant is in it, and stays
+		return
+	case meetingwire.HoldUnknown:
+		sw.blocked = true // revoked since, or its provider cannot tell: its revocation, or the next sweep, sees to it
 		return
 	}
 	lang := s.host.UserLang()
-	_ = s.commit(sw.ctx, func(next *state) error {
+	sw.wrote(s.commit(sw.ctx, func(next *state) error {
 		cur := next.holder
 		if cur == nil || cur.Key != h.Key || cur.State != holdWaiting {
 			return errUnchanged
@@ -844,7 +874,7 @@ func (sw *sweep) checkHold() {
 			}
 		}
 		return nil
-	})
+	}))
 	if held != meetingwire.HoldNone {
 		sw.blocked = true
 	}
@@ -866,12 +896,15 @@ func (sw *sweep) handOvers() {
 	sw.markBehind()
 	defer sw.markBehind()
 	for range 2 * sweepCalls {
-		if sw.blocked {
+		if sw.blocked || sw.failed {
 			return
 		}
 		now := s.clock()
 		lead := s.leadTime()
 		snap := s.snapshot()
+		if !snap.free() && snap.holder == nil {
+			return // a hold out of sight (revoked meanwhile, or its provider cannot tell): let go or asked first
+		}
 		s.mu.Lock()
 		pending := maps.Clone(s.pending)
 		s.mu.Unlock()
@@ -974,16 +1007,16 @@ func (sw *sweep) markBehind() {
 	var marks []marked
 	for _, b := range snap.bookings {
 		m := b.Next
-		if _, present := sw.bs[b.Provider]; !present || !b.acts() || !m.known() || m.Start.Add(-lead).After(now) ||
-			atMeeting(h, b, m) || !h.Since.Before(m.until()) || (b.Behind.of(m) && sameInst(b.Behind.Other, h.Inst)) {
+		if !b.acts() || !m.known() || m.Start.Add(-lead).After(now) || atMeeting(h, b, m) || !h.Since.Before(m.until()) ||
+			(b.Behind.of(m) && sameInst(b.Behind.Other, h.Inst)) {
 			continue
 		}
 		marks = append(marks, marked{b.ID, m})
 	}
-	if len(marks) == 0 {
+	if len(marks) == 0 || sw.failed {
 		return
 	}
-	_ = s.commit(sw.ctx, func(next *state) error {
+	sw.wrote(s.commit(sw.ctx, func(next *state) error {
 		cur := next.holder
 		if cur == nil || cur.Key != h.Key {
 			return errUnchanged
@@ -995,7 +1028,7 @@ func (sw *sweep) markBehind() {
 			}
 		}
 		return nil
-	})
+	}))
 }
 
 // atMeeting reports whether hold h is the assistant at b's meeting m already: b's own hand-over of it, or of m as it is
@@ -1060,12 +1093,7 @@ func tellMissed(next *state, b *booking, m instance, lang i18n.Lang, now time.Ti
 // told. False when the wait did not let go.
 func (sw *sweep) yield(h hold) bool {
 	s := sw.s
-	bd, ok := sw.ready(h.Provider, h.Account)
-	if !ok {
-		return false
-	}
-	bd.p.StopJoin(sw.ctx, h.Join)
-	if bd.p.Holds(sw.ctx, h.Join) != meetingwire.HoldNone {
+	if s.stopHeld(sw.ctx, h) != meetingwire.HoldNone {
 		return false
 	}
 	now := s.clock()
@@ -1087,7 +1115,7 @@ func (sw *sweep) yield(h hold) bool {
 	if err == nil {
 		s.logf("booking %s's early wait was stopped for a meeting that comes before it; it is handed over again later", h.Booking)
 	}
-	return err == nil
+	return sw.wrote(err)
 }
 
 // confirm asks the calendar about c's next meeting right before its hand-over; false when it could not.
@@ -1106,7 +1134,7 @@ func (sw *sweep) confirm(c *booking) bool {
 			return false
 		}
 		lang := sw.s.host.UserLang()
-		_ = sw.s.commit(sw.ctx, func(next *state) error {
+		return sw.wrote(sw.s.commit(sw.ctx, func(next *state) error {
 			cur := next.bookings[c.ID]
 			if cur == nil || cur.Next.Event != c.Next.Event {
 				return errUnchanged
@@ -1123,8 +1151,7 @@ func (sw *sweep) confirm(c *booking) bool {
 				cur.Next = n
 			}
 			return nil
-		})
-		return true
+		}))
 	}
 	return sw.lookup(c.ID)
 }
@@ -1135,7 +1162,7 @@ func (sw *sweep) pass(c *booking, notice string, other *hold) {
 	s := sw.s
 	now := s.clock()
 	lang := s.host.UserLang()
-	_ = s.commit(sw.ctx, func(next *state) error {
+	sw.wrote(s.commit(sw.ctx, func(next *state) error {
 		b := next.bookings[c.ID]
 		if b == nil || !sameInst(b.Next, c.Next) {
 			return errUnchanged
@@ -1163,7 +1190,7 @@ func (sw *sweep) pass(c *booking, notice string, other *hold) {
 			b.Next = n
 		}
 		return nil
-	})
+	}))
 	if other != nil {
 		s.logf("booking %s skipped a meeting that overlaps one the assistant is held by", c.ID)
 	}
@@ -1173,12 +1200,7 @@ func (sw *sweep) pass(c *booking, notice string, other *hold) {
 // wait let go; h's booking then passes that meeting (told once). False when it did not let go.
 func (sw *sweep) preempt(h hold, c *booking) bool {
 	s := sw.s
-	bd, ok := sw.ready(h.Provider, h.Account)
-	if !ok {
-		return false
-	}
-	bd.p.StopJoin(sw.ctx, h.Join)
-	if bd.p.Holds(sw.ctx, h.Join) != meetingwire.HoldNone {
+	if s.stopHeld(sw.ctx, h) != meetingwire.HoldNone {
 		return false
 	}
 	now := s.clock()
@@ -1205,17 +1227,13 @@ func (sw *sweep) preempt(h hold, c *booking) bool {
 	if err == nil {
 		s.logf("booking %s's wait was stopped for booking %s, which starts first", h.Booking, c.ID)
 	}
-	return err == nil
+	return sw.wrote(err)
 }
 
 // handOver hands c's next meeting to its provider's join: the hold is kept first (with the join's id), then the
 // provider is asked, then its answer is kept (settle). False when the hold could not be kept.
 func (sw *sweep) handOver(c *booking) bool {
 	s := sw.s
-	bd, ok := sw.current(c)
-	if !ok {
-		return false
-	}
 	now := s.clock()
 	join := meetingwire.MeetingJoinID(newID())
 	key := fmt.Sprintf("%s/%s/%d", c.ID, c.Next.Event, c.Next.Start.Unix())
@@ -1223,8 +1241,8 @@ func (sw *sweep) handOver(c *booking) bool {
 	var bk booking
 	err := s.commit(sw.ctx, func(next *state) error {
 		b := next.bookings[c.ID]
-		if b == nil || !sameInst(b.Next, c.Next) || next.holder != nil || b.Gen != bd.b.Gen {
-			return errStale
+		if b == nil || !sameInst(b.Next, c.Next) || !next.free() {
+			return errStale // b is in sight only while its binding covers it now (scoped)
 		}
 		h = hold{Kind: kindHold, Key: key, Booking: b.ID, Seq: b.Seq, Provider: b.Provider, Account: b.Owner, Gen: b.Gen,
 			Inst: b.Next, Join: join, State: holdPending, Since: now}
@@ -1246,17 +1264,15 @@ func (sw *sweep) handOver(c *booking) bool {
 		if !errors.Is(err, errStale) {
 			s.failedOn(c.ID, now)
 		}
+		sw.wrote(err)
 		return false
 	}
 	s.logf("booking %s's meeting starts soon; handing it to the %s join", c.ID, c.Provider)
-	callCtx, cancel := context.WithTimeout(i18n.With(sw.ctx, s.host.UserLang()), callTimeout)
-	j, jerr := bd.p.Join(callCtx, orderOf(h, &bk))
-	cancel()
+	j, jerr := s.askJoin(i18n.With(sw.ctx, s.host.UserLang()), c.Provider, orderOf(h, &bk))
 	if jerr != nil {
 		s.logf("booking %s: %v", c.ID, jerr)
 	}
-	s.settle(sw.ctx, key, c.Provider, c.Owner, j, jerr)
-	return true
+	return sw.wrote(s.settle(sw.ctx, key, c.Provider, c.Owner, j, jerr))
 }
 
 // ---- telling the owner ----
@@ -1291,11 +1307,12 @@ func meetingName(lang i18n.Lang, m instance) string {
 	return i18n.T(lang, "hub-meetings.meeting_unnamed", nil)
 }
 
-// tell tells the owner what is kept to tell, each on its provider's channel for the account it is for; one for an
-// account the provider no longer has is dropped; one that fails is told again later, up to maxTries times.
+// tell tells the owner what is kept to tell, each on its provider's channel for the account it is for, through gate at
+// that moment (tellOwner): one revoked since (joining there off, another account or generation) is dropped, never told;
+// one whose provider cannot tell yet waits; one that fails is told again later, up to maxTries times.
 func (sw *sweep) tell() {
 	s := sw.s
-	snap := s.snapshot()
+	snap := s.kept() // revoked ones too: those are dropped here
 	if len(snap.outbox) == 0 {
 		return
 	}
@@ -1310,18 +1327,12 @@ func (sw *sweep) tell() {
 		if now.Before(n.RetryAt) {
 			continue
 		}
-		b, ok := sw.bs[n.Provider]
+		err := s.tellOwner(sw.ctx, *n)
 		switch {
-		case !ok || b.b.State == meetingwire.BindingUnknown:
-			continue
-		case revoked(b, true, n.Account, n.Gen):
-			results = append(results, result{key: n.Key, drop: true}) // revoked since: never told
-			continue
-		}
-		err := b.p.TellOwner(sw.ctx, n.Account, n.Text, n.Key)
-		switch {
+		case errors.Is(err, meetingwire.ErrNotReady), errors.Is(err, meetingwire.ErrNotFound):
+			continue // its provider cannot tell yet, its revocation is pending, or it is not in the build: kept
 		case err == nil, errors.Is(err, meetingwire.ErrAccountChanged), errors.Is(err, meetingwire.ErrOff):
-			results = append(results, result{key: n.Key, drop: true})
+			results = append(results, result{key: n.Key, drop: true}) // told, or revoked since: never told
 		case n.Tries+1 >= maxTries:
 			s.logf("telling the owner a notice failed %d times; given up: %v", maxTries, err)
 			results = append(results, result{key: n.Key, drop: true})
@@ -1334,7 +1345,7 @@ func (sw *sweep) tell() {
 	if len(results) == 0 {
 		return
 	}
-	_ = s.commit(sw.ctx, func(next *state) error {
+	sw.wrote(s.commitAll(sw.ctx, func(next *state) error {
 		for _, r := range results {
 			i := slices.IndexFunc(next.outbox, func(n *notice) bool { return n.Key == r.key })
 			if i < 0 {
@@ -1348,7 +1359,7 @@ func (sw *sweep) tell() {
 			next.outbox[i].RetryAt = r.retry
 		}
 		return nil
-	})
+	}))
 }
 
 // ---- the next run ----
@@ -1435,10 +1446,10 @@ func adopt(h *hold, j meetingwire.MeetingJoin) {
 
 // giveUp lets hold h go without its meeting (it cannot be joined: notice says why, told once): a once booking ends, a
 // series goes on to its next.
-func (s *Service) giveUp(ctx context.Context, h hold, notice string) {
+func (s *Service) giveUp(ctx context.Context, h hold, notice string) error {
 	now := s.clock()
 	lang := s.host.UserLang()
-	_ = s.commit(ctx, func(next *state) error {
+	return s.commit(ctx, func(next *state) error {
 		if next.holder == nil || next.holder.Key != h.Key {
 			return errUnchanged
 		}

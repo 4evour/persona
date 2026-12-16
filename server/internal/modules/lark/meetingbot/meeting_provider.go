@@ -27,6 +27,8 @@ import (
 //   - A join the meetings layer hands over carries its id (the recording id): asked again with it, the same join answers.
 //   - The binding's generation is the joining generation (joinGen): an order of another one is refused, and the wait it
 //     makes carries it, so nothing booked or asked before joining was switched off, or the owner changed, ever joins.
+//     A join revoked while Feishu was asked answers ErrAccountChanged and tells nobody; a word to the owner (TellOwner,
+//     a background failure) goes only while joining is on for that owner (joinsFor), read when it is sent.
 
 // FeishuProvider is the provider's id.
 const FeishuProvider meetingwire.MeetingProviderID = "feishu"
@@ -368,16 +370,16 @@ func (p feishuProvider) Join(ctx context.Context, order meetingwire.JoinOrder) (
 		private: order.Private, giveUp: giveUp, recording: larkmeetingwire.LarkJoinRecordingID(order.JoinID)})
 	switch {
 	case errors.Is(err, errOwnerChanged):
-		return meetingwire.MeetingJoin{}, meetingwire.ErrAccountChanged
+		return meetingwire.MeetingJoin{}, meetingwire.ErrAccountChanged // revoked before, during or after the ask: nobody told
 	case errors.Is(err, larkmeetingwire.ErrJoinOff):
 		return meetingwire.MeetingJoin{}, meetingwire.ErrOff
 	case err != nil:
 		return meetingwire.MeetingJoin{}, err
 	}
 	if order.Background && ans.State == larkmeetingwire.LarkMeetingJoinStateFailed {
-		// Nobody is looking at a page: the owner is told as a wait's failure is.
+		// Nobody is looking at a page: the owner is told as a wait's failure is (only while the order is current).
 		s.tellOwnerJoinFailed(context.WithoutCancel(ctx), &keptJoin{Recording: larkmeetingwire.LarkJoinRecordingID(order.JoinID), MeetingNo: no,
-			Title: order.Title, Organizer: order.Organizer, Private: order.Private, Owner: order.Account}, ans.Reason)
+			Title: order.Title, Organizer: order.Organizer, Private: order.Private, Owner: order.Account, Gen: order.Gen}, ans.Reason)
 	}
 	return meetingJoin(ans), nil
 }
@@ -434,8 +436,12 @@ func (p feishuProvider) Holds(_ context.Context, id meetingwire.MeetingJoinID) m
 	return meetingwire.HoldNone
 }
 
-// TellOwner tells account text in the bot's chat, while account is the paired owner.
+// TellOwner tells account text in the bot's chat, while joining meetings is on and account is the paired owner (both
+// read when it is sent): ErrOff, ErrAccountChanged otherwise, and nothing is sent.
 func (p feishuProvider) TellOwner(ctx context.Context, account, text, key string) error {
+	if err := p.expect(account); err != nil {
+		return err
+	}
 	client, owner, _, _, ok := p.s.host.BotClient()
 	if !ok || client == nil || owner == "" {
 		return meetingwire.ErrOff

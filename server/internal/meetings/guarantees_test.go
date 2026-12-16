@@ -1476,7 +1476,7 @@ func TestABookingOfAProviderLeftOutIsNeverMarkedBehind(t *testing.T) {
 	r.host.mu.Unlock()
 	r.at(a.Add(-4 * time.Minute))
 	r.at(a.Add(28 * time.Minute))
-	if b := r.svc.snapshot().bookings[ob.ID]; b == nil || b.Behind != nil {
+	if b := r.svc.kept().bookings[ob.ID]; b == nil || b.Behind != nil {
 		t.Fatalf("the left-out provider's booking was changed: %+v", b)
 	}
 }

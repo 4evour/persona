@@ -316,6 +316,7 @@ type fakeHost struct {
 	settings  map[string][]byte
 	logs      []string
 	failPut   bool
+	failPuts  int // the next writes that fail, one each
 	failSeal  bool
 	failReads int
 	readGate  chan struct{} // a read waits for it when set
@@ -351,7 +352,8 @@ func (h *fakeHost) Setting(_ context.Context, key string, out any) (bool, error)
 func (h *fakeHost) PutSetting(_ context.Context, key string, v any) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.failPut {
+	if h.failPut || h.failPuts > 0 {
+		h.failPuts = max(h.failPuts-1, 0)
 		return errors.New("the settings cannot be written")
 	}
 	raw, err := json.Marshal(v)
