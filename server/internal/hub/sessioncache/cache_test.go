@@ -568,6 +568,13 @@ func TestCachePreservesTailBranchesAndCommittedToSeq(t *testing.T) {
 	}
 }
 
+func TestPageMarshalJSONPreservesHTML(t *testing.T) {
+	raw, err := Page{items: []proto.Item{{ID: "t1#0", Seq: 1, Role: "assistant", Kind: proto.KindText, Text: "<b>&amp;</b>"}}}.MarshalJSON()
+	if err != nil || !strings.Contains(string(raw), `<b>&amp;</b>`) || strings.Contains(string(raw), `\u003c`) {
+		t.Fatalf("encoded page = %s, err=%v", raw, err)
+	}
+}
+
 func TestQueryFrom(t *testing.T) {
 	q := QueryFrom(url.Values{
 		"strict": {"1"}, "user_inputs": {"1"}, "include_before_clear": {"1"}, "through_seq": {"5"},

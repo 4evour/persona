@@ -12,6 +12,7 @@
 package sessioncache
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -162,9 +163,12 @@ func (p *Page) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-// MarshalJSON writes the hub/node items wire shape, including the additive stale marker.
+// MarshalJSON writes the hub/node items wire shape, including the additive stale marker, without HTML escaping.
 func (p Page) MarshalJSON() ([]byte, error) {
-	return json.Marshal(struct {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(struct {
 		Items          []proto.Item          `json:"items"`
 		TailBranches   []proto.BranchSummary `json:"tail_branches,omitempty"`
 		HasMore        bool                  `json:"has_more"`
@@ -184,7 +188,10 @@ func (p Page) MarshalJSON() ([]byte, error) {
 		More: p.more, StrictRead: p.strictRead, Partial: p.partial, Fallback: p.fallback, Stale: p.stale,
 		CommittedToSeq: p.committedToSeq, History: p.span.history, FromSeq: p.span.fromSeq, ToSeq: p.span.toSeq,
 		ClearFloorSeq: p.span.clearFloorSeq,
-	})
+	}); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
 // Query is the cache-relevant part of a session.items HTTP query.
