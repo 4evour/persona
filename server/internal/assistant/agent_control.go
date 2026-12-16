@@ -1109,16 +1109,7 @@ func criteriaWords(list []string, v *Supervision) string {
 	return strconv.Quote(strings.Join(list, "; "))
 }
 
-// reportBody is a report feed item's body (feedReport).
-type reportBody struct {
-	Kind     string   `json:"kind"`
-	Text     string   `json:"text"`
-	Evidence []string `json:"evidence,omitempty"`
-	Step     int      `json:"step,omitempty"`
-	Steps    int      `json:"steps,omitempty"`
-	// Later: a question deferred without waking the supervisor (the main briefing queue or a reporting conversation's feed).
-	Later bool `json:"later,omitempty"`
-}
+type reportBody = assistantwire.FeedReportBody
 
 // ---- report_to_supervisor ----
 
@@ -1368,7 +1359,7 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		// report advances the pipeline, sends it back for rework, or is refused; the report itself goes on. Every
 		// done/blocked report must pass here even without contract fields, so a Summary stage advances and a
 		// Commit/Artifact/Verdict stage refuses the missing field instead of waking the supervisor.
-		out := s.rolePipelineReport(ctx, t, a.Kind, a.Head, a.ArtifactRef, a.Verdict, text, a.Evidence, nil, now)
+		out := s.rolePipelineReport(ctx, t, machine, session, a.Kind, a.Head, a.ArtifactRef, a.Verdict, text, a.Evidence, nil, now)
 		if out.Handled {
 			if out.Refused {
 				return out.Note, nil

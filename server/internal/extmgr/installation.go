@@ -18,9 +18,11 @@ import (
 )
 
 type Installation struct {
-	host     *Manager
-	provider *extension.Extension
-	epoch    uint64
+	host       *Manager
+	provider   *extension.Extension
+	epoch      uint64
+	runtime    *hubExtension
+	generation uint64
 }
 
 type installationHTTP struct{}
@@ -32,7 +34,8 @@ func (manager *Manager) BuiltinInstallation(ctx context.Context, id string) (Ins
 	if !manager.ready(ctx) || manager.extensions == nil {
 		return Installation{}, storage.ErrUnavailable
 	}
-	slot, reason := manager.snapshotBuiltinInstallation(ctx, id)
+	provider, epoch := manager.extensions.reg.SnapshotExactWithSettingsEpoch(id)
+	slot, reason := manager.verifiedInstallation(ctx, provider, epoch)
 	if reason == assistantwire.CapabilityReasonCodeModuleLoadFailed {
 		return Installation{}, extension.ErrIdentity
 	}
@@ -42,10 +45,81 @@ func (manager *Manager) BuiltinInstallation(ctx context.Context, id string) (Ins
 	return slot, nil
 }
 
+// ResolveInstallation also admits disabled installations for host-owned history.
+func ResolveInstallation(ctx context.Context, source any, id string) (Installation, bool) {
+	host, ok := source.(interface {
+		BuiltinInstallation(context.Context, string) (Installation, error)
+	})
+	if !ok {
+		return Installation{}, false
+	}
+	slot, err := host.BuiltinInstallation(ctx, id)
+	return slot, err == nil
+}
+
+// BindInstallation pins an adapter request to the enabled provider and its
+// running process. A restart can change the process without changing the package.
+func BindInstallation(ctx context.Context, source any, id string) (Installation, bool) {
+	slot, ok := ResolveInstallation(ctx, source, id)
+	if !ok || ctx.Err() != nil {
+		return Installation{}, false
+	}
+	slot.runtime = slot.currentRuntime()
+	if slot.runtime == nil {
+		return Installation{}, false
+	}
+	slot.generation = slot.runtime.proc.Generation()
+	return slot, true
+}
+
+// Current rechecks the original binding before the host accepts a result.
+func (slot Installation) Current(ctx context.Context) bool {
+	if slot.runtime == nil || ctx.Err() != nil {
+		return false
+	}
+	live, err := slot.host.BuiltinInstallation(ctx, slot.provider.Record.ID)
+	return err == nil && live.Enabled() && slot.SamePackage(live) && slot.epoch == live.epoch && slot.activeRuntime() != nil
+}
+
+// currentRuntime also admits a starting or lazy program. Readiness and
+// the process generation matter once the caller needs a serving run.
+func (slot Installation) currentRuntime() *hubExtension {
+	if !slot.Enabled() {
+		return nil
+	}
+	row, programs := slot.provider.Record, slot.host.extensions
+	runtime := programs.runtimeAt(row.ID)
+	if runtime == nil || runtime.proc == nil || !runtime.recallNotBefore.Equal(row.InstalledAt) ||
+		runtime.settingsEpoch != nil && *runtime.settingsEpoch != slot.epoch ||
+		!runtime.matchesSettings(programs.reg, slot.provider, slot.epoch) {
+		return nil
+	}
+	return runtime
+}
+
+// Check the committed revision and reject an in-progress or superseded
+// snapshot. An installation binding also pins the epoch at process start.
+func (runtime *hubExtension) matchesSettings(reg *extension.Registry, provider *extension.Extension, epoch uint64) bool {
+	return runtime.recordUpdatedAt.Equal(provider.Record.UpdatedAt) && !reg.SettingsMoved(provider.Record.ID, epoch)
+}
+
+func (slot Installation) activeRuntime() *hubExtension {
+	runtime := slot.currentRuntime()
+	if runtime == nil || !runtime.proc.Ready() || !slot.matchesRun(runtime) {
+		return nil
+	}
+	return runtime
+}
+
+// Ordinary installation requests may start a lazy program. Bound requests
+// must never dispatch to its successor.
+func (slot Installation) matchesRun(runtime *hubExtension) bool {
+	return slot.runtime == nil || slot.runtime == runtime && slot.generation != 0 && slot.generation == runtime.proc.Generation()
+}
+
 // The caller checks manager availability. Keep the reason tied to the same
 // snapshot as the switch, without exposing a raw bootstrap error to clients.
-func (manager *Manager) snapshotBuiltinInstallation(ctx context.Context, id string) (Installation, assistantwire.CapabilityReasonCode) {
-	provider, epoch := manager.extensions.reg.SnapshotExactWithSettingsEpoch(id)
+func (manager *Manager) verifiedInstallation(ctx context.Context, provider *extension.Extension, epoch uint64) (Installation, assistantwire.CapabilityReasonCode) {
 	switch {
 	case epoch%2 != 0 || provider == nil:
 		return Installation{}, assistantwire.CapabilityReasonCodeReadFailed
@@ -81,7 +155,7 @@ func (slot Installation) ArchiveGeneration() *time.Time {
 func (slot Installation) Enabled() bool { return slot.provider != nil && slot.provider.Record.Enabled }
 
 func (manager *Manager) SwitchModuleAlias(ctx context.Context, change assistantwire.ModuleSwitchUpdate, actor string) error {
-	if manager == nil || !slices.Contains(manager.opts.BuiltinModuleAliases, change.Module) || !change.State.Valid() {
+	if manager == nil || !manager.isModuleAlias(change.Module) || !change.State.Valid() {
 		return extension.ErrIdentity
 	}
 	slot, err := manager.BuiltinInstallation(ctx, change.Module)
@@ -96,7 +170,7 @@ func (manager *Manager) ReplaceModuleAliases(ctx context.Context, approved exten
 		return errAssistantOffline
 	}
 	for id := range changes {
-		if !slices.Contains(manager.opts.BuiltinModuleAliases, id) {
+		if !manager.isModuleAlias(id) {
 			return extension.ErrIdentity
 		}
 	}
@@ -111,14 +185,17 @@ func (manager *Manager) ReplaceModuleAliases(ctx context.Context, approved exten
 	return nil
 }
 
+// OffersAPI checks the effective manifest after the owner's switches.
+func (slot Installation) OffersAPI(id string) bool {
+	return slot.Enabled() && slot.provider.Manifest != nil && slices.Contains(slot.provider.Manifest.Items("api"), id)
+}
+
 // BindAPI scopes work using an active API contribution to its current process.
-// The manifest here is the effective one, after the owner's switches.
 func (slot Installation) BindAPI(ctx context.Context, id string) (context.Context, context.CancelFunc, bool) {
-	p := slot.provider
-	if p == nil || p.Manifest == nil || !slices.Contains(p.Manifest.Items("api"), id) || slot.host.extensions.reg.SettingsMoved(p.Record.ID, slot.epoch) {
+	if !slot.OffersAPI(id) {
 		return nil, nil, false
 	}
-	runtime := slot.host.aliasRuntime(p.Record)
+	runtime := slot.activeRuntime()
 	if runtime == nil {
 		return nil, nil, false
 	}
@@ -170,17 +247,18 @@ func (slot Installation) Archive(ctx context.Context, key string, reference func
 }
 
 func (slot Installation) Dispatch(out http.ResponseWriter, req *http.Request, path string) error {
+	return slot.dispatch(out, req, path)
+}
+
+func (slot *Installation) dispatch(out http.ResponseWriter, req *http.Request, path string) error {
 	forward, err := slot.host.installationRequest(req, path)
 	if err != nil {
 		return err
 	}
 	row, programs := slot.provider.Record, slot.host.extensions
 	unlock := programs.lockRuntime(row.ID)
-	runtime := programs.runtimeAt(row.ID)
-	if !row.Enabled || runtime == nil || runtime.proc == nil || runtime.proxy == nil ||
-		!runtime.recallNotBefore.Equal(row.InstalledAt) || !runtime.recordUpdatedAt.Equal(row.UpdatedAt) ||
-		runtime.settingsEpoch != nil && *runtime.settingsEpoch != slot.epoch ||
-		programs.reg.SettingsMoved(row.ID, slot.epoch) {
+	runtime := slot.currentRuntime()
+	if runtime == nil || runtime.proxy == nil {
 		unlock()
 		return storage.ErrStale
 	}
@@ -201,7 +279,12 @@ func (slot Installation) Dispatch(out http.ResponseWriter, req *http.Request, pa
 	if err := runtime.proc.Wait(ctx); err != nil {
 		return err
 	}
-	if programs.runtimeAt(row.ID) != runtime || programs.reg.SettingsMoved(row.ID, slot.epoch) {
+	// An installation can be resolved during startup. Capture the first
+	// serving generation on this call's copy, never replace an existing one.
+	if slot.runtime != nil && slot.generation == 0 {
+		slot.generation = runtime.proc.Generation()
+	}
+	if programs.runtimeAt(row.ID) != runtime || programs.reg.SettingsMoved(row.ID, slot.epoch) || !slot.matchesRun(runtime) {
 		return storage.ErrStale
 	}
 	slot.host.setCallerHeaders(forward)
@@ -254,7 +337,7 @@ func (slot Installation) CallJSON(ctx context.Context, method, path string, data
 	}
 	req.Header.Set("If-Match", condition)
 	answer := &bufferedAnswer{header: make(http.Header)}
-	if err := slot.Dispatch(answer, req, path); err != nil {
+	if err := slot.dispatch(answer, req, path); err != nil {
 		return "", err
 	}
 	if answer.status == http.StatusConflict {
@@ -263,5 +346,9 @@ func (slot Installation) CallJSON(ctx context.Context, method, path string, data
 	if answer.status != http.StatusOK || answer.over {
 		return "", fmt.Errorf("extension request failed: %d", answer.status)
 	}
-	return answer.header.Get("ETag"), json.Unmarshal(answer.body.Bytes(), result)
+	err = json.Unmarshal(answer.body.Bytes(), result)
+	if slot.runtime != nil && !slot.Current(ctx) {
+		return "", extension.ErrSettingsMoved
+	}
+	return answer.header.Get("ETag"), err
 }

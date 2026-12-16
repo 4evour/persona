@@ -26,6 +26,30 @@ const error = {
   } },
 }
 
+test('two consecutive ten-minute stream errors stall only the affected transcript (#31201)', () => {
+  const message = 'API error (attempt 1): request failed: stream idle timeout (10m0s): context deadline exceeded'
+  const first = { step_index: 1, type: 'ERROR_MESSAGE', status: 'DONE', error: message }
+  const next = { ...input, step_index: 3, content: '/compact' }
+  const last = nativeErrorStep({ ...error, errorMessage: { error: { modelErrorMessage: message } } }, 5)
+  const failed = { step_index: 4, type: 'PLANNER_RESPONSE', status: 'ERROR' }
+  const steps = [input, first, next, failed, last]
+  for (const summaryOnly of [true, false]) {
+    const { turnError } = stepsToItems(steps, { summaryOnly })
+    assert.equal(turnError.turn_error_code, 'context_stalled')
+    assert.equal(turnError.turn_error_kind, 'user')
+    assert.equal(turnError.turn_error, message)
+  }
+  const code = steps => stepsToItems(steps).turnError?.turn_error_code
+  assert.equal(code([input, last]), undefined)
+  assert.equal(code([input, first, first]), undefined)
+  assert.equal(code([input, { ...first, error: message.replace('10m0s', '5m0s') }, last]), undefined)
+  for (const boundary of [
+    { type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Finished.' },
+    { type: 'CHECKPOINT' },
+    { type: 'ERROR_MESSAGE', error: 'Connection lost' },
+  ]) assert.equal(code([input, first, { step_index: 2, ...boundary }, next, last]), undefined)
+})
+
 test('native errors preserve structured subscription limits and their actual timestamp', () => {
   const step = nativeErrorStep(error, 1)
   const parsed = stepsToItems([input, step])
@@ -488,6 +512,11 @@ test('active ticks reuse the same export after a prior turn recorded a cancellat
   await until('next prompt held', () => calls().filter(call => call.method === 'session/prompt').length === 2)
   const tick = ticks.at(-1)
   tick()
+  const query = { session_id: SESSION, turns: 2, lazy_images: true }
+  const live = await node.peer.call('session.items', query)
+  assert.equal(live.items.at(-1).text, 'Next request.')
+  assert.equal(live.items.filter(item => item.kind === 'notice').length, 1)
+  assert.deepEqual(live, await node.peer.call('session.items', { ...query, strict_read: true }))
 
   // Count projection passes over the real exported steps. Other item and ACP arrays are outside this meter.
   let projections = 0

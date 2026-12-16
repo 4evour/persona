@@ -23,6 +23,7 @@ import (
 	"github.com/nwverse/persona/server/internal/larkmeetingwire"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/recordinghost"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 	"github.com/nwverse/persona/server/internal/secretkey"
 )
 
@@ -66,7 +67,9 @@ func (h *joinE2ERecordingHost) MeetingGlossary(context.Context) []string { retur
 func (h *joinE2ERecordingHost) MeetingGuard(context.Context) (time.Duration, time.Duration, bool) {
 	return 0, 0, false
 }
-func (h *joinE2ERecordingHost) KB(context.Context) (*kb.Engine, error)             { return h.eng, nil }
+func (h *joinE2ERecordingHost) MeetingStore(context.Context) (recordingwire.MeetingStore, error) {
+	return h.eng, nil
+}
 func (h *joinE2ERecordingHost) KBOff(error) bool                                   { return false }
 func (h *joinE2ERecordingHost) KBWake()                                            {}
 func (h *joinE2ERecordingHost) KBReadOnly(context.Context) bool                    { return false }
@@ -84,7 +87,7 @@ func (h *joinE2ERecordingHost) ChannelsPushed(string, string, string, string)   
 func (h *joinE2ERecordingHost) FeishuPushKeyed(context.Context, string, string, string, string, string) error {
 	return nil
 }
-func (h *joinE2ERecordingHost) Model(string) kb.Model                     { return nil }
+func (h *joinE2ERecordingHost) MeetingAnswerModel() recordingwire.Model   { return nil }
 func (h *joinE2ERecordingHost) ModelUnavailable(error) bool               { return false }
 func (h *joinE2ERecordingHost) ActionTodo(context.Context, string) string { return "" }
 func (h *joinE2ERecordingHost) TranscriptionReadyAwait() bool             { return false }
@@ -270,7 +273,7 @@ func TestLarkMeetingJoinEndToEndWithPostgresAndKeyRotation(t *testing.T) {
 	eng := &kb.Engine{Store: st, Logf: t.Logf, TranscriptionReady: func() bool { return false }, ModelFor: func(string) kb.Model { return nil }}
 	recHost.eng = eng
 	eng.HookRecording(layer.Hook)
-	layer.Routes(func(http.ResponseWriter, *http.Request) *kb.Engine { return eng })
+	layer.Routes(func(http.ResponseWriter, *http.Request) recordingwire.SyncStore { return eng })
 	t.Cleanup(func() {
 		stopRecording()
 		wctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

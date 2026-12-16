@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/feedwindow"
 	"github.com/nwverse/persona/server/internal/assistant/managedworkspace"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/rolepipeline"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/task/planproposal"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
@@ -1010,12 +1011,12 @@ func (s *Service) pureReadOnlyRolePipeline(ctx context.Context, t PlanTask) bool
 	if !s.rolePipelineOn(ctx) {
 		return false
 	}
-	in, enabled := rolePipelineStartRequest(t.RolePipeline, s.collaborationRoles(ctx))
+	in, enabled := rolepipeline.StartRequest(t.RolePipeline, s.collaborationRoles(ctx))
 	if !enabled || len(in.Stages) == 0 {
 		return false
 	}
 	for _, st := range in.Stages {
-		role, ok := collaborationRoleFor(s.collaborationRoles(ctx), string(st.Role))
+		role, ok := rolepipeline.Find(s.collaborationRoles(ctx), string(st.Role))
 		if !ok {
 			return false
 		}

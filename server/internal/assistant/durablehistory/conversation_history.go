@@ -16,7 +16,8 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/reqbody"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logread"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -52,8 +53,8 @@ var ErrGenerationUnavailable = errors.New("runtime did not provide a history gen
 type PageStore interface {
 	ConversationHistory(context.Context, string, string) (*db.ConversationHistory, error)
 	PutConversationPage(context.Context, db.ConversationPage) error
-	ConversationItems(context.Context, string, string, string, int, int, int, bool) ([]conversationlog.Item, error)
-	ConversationItem(context.Context, string, string, string, string) (*conversationlog.Item, error)
+	ConversationItems(context.Context, string, string, string, int, int, int, bool) ([]logwire.Item, error)
+	ConversationItem(context.Context, string, string, string, string) (*logwire.Item, error)
 	PutConversationSummary(context.Context, string, string, string, int64, string) error
 	ConversationHistoryStats(context.Context) (db.ConversationHistoryStats, error)
 }
@@ -319,7 +320,7 @@ func (s *Component) Answer(ctx context.Context, machine, method string, raw json
 	frozenEnd, frozenCovered := 0, false
 	if h != nil {
 		frozenEnd, frozenCovered = histguard.FrozenCovered(ctx, h.History, func(from, through int) bool {
-			return conversationlog.Covers(h.Coverage, from, through)
+			return logread.Covers(h.Coverage, from, through)
 		})
 	}
 	if method == assistantwire.DeviceSessionItems && p.UserInputs {
@@ -602,7 +603,7 @@ func isIncompleteExternalToolRow(it proto.Item) bool {
 	return it.Kind == proto.KindToolResult && transcript.IsAntigravityExternalOutputNotice(it.Text)
 }
 
-func historyItem(row conversationlog.Item, h *db.ConversationHistory) proto.Item {
+func historyItem(row logwire.Item, h *db.ConversationHistory) proto.Item {
 	it := row.Item
 	if row.Complete && isIncompleteExternalToolRow(it) {
 		it.FullSize = max(it.FullSize, len(it.Text))
@@ -635,7 +636,7 @@ func (c *Component) historyPage(ctx context.Context, st PageStore, h *db.Convers
 	if !validWindow {
 		return nil, false, false, false
 	}
-	var span *conversationlog.Range
+	var span *logwire.Range
 	for _, r := range h.Coverage {
 		back := newest && (r.From < through || (through == 0 && r.From == 0)) && r.Through >= through
 		forward := !newest && r.From <= from && (r.Through > from || (from == *h.TailSeq && r.Through == from))
@@ -689,7 +690,7 @@ func (c *Component) historyPage(ctx context.Context, st PageStore, h *db.Convers
 	for _, row := range windowRows {
 		incomplete := !row.Complete || isIncompleteExternalToolRow(row.Item)
 		payloadIncomplete = payloadIncomplete || incomplete
-		if histguard.NeedsLiveImageHydration(h.SessionID, p.LazyImages, row.Complete, row.SourceBytes, conversationlog.MaxItemBytes, row.Item) {
+		if histguard.NeedsLiveImageHydration(h.SessionID, p.LazyImages, row.Complete, row.SourceBytes, logwire.MaxItemBytes, row.Item) {
 			return nil, false, false, false
 		}
 		items = append(items, historyItem(row, h))
@@ -704,7 +705,7 @@ func (c *Component) historyPage(ctx context.Context, st PageStore, h *db.Convers
 		}
 	}
 	hasMore := pageFrom > 0
-	coveragePartial = unknownTail || !conversationlog.Covers(h.Coverage, 0, *h.TailSeq)
+	coveragePartial = unknownTail || !logread.Covers(h.Coverage, 0, *h.TailSeq)
 	answer := Page{Items: items, History: h.History, ToSeq: &pageTo,
 		Partial: coveragePartial}
 	if newest {
@@ -720,6 +721,15 @@ func (c *Component) historyPage(ctx context.Context, st PageStore, h *db.Convers
 	answer.Items = FinalizeItems(answer.Items, p)
 	out, err = json.Marshal(answer)
 	return out, coveragePartial, payloadIncomplete, err == nil
+}
+
+type compactInputIndex interface {
+	Add([]proto.Item)
+	Index(string) proto.UserInputIndex
+}
+
+type highlightStore interface {
+	ConversationHighlights(context.Context, string, string, string, int, []string, []string) (proto.UserInputIndex, error)
 }
 
 // historyUserInputs serves user_inputs=1 directly from durable conversation_items
@@ -746,21 +756,34 @@ func (s *Component) historyUserInputs(ctx context.Context, st PageStore, h *db.C
 		}
 		end = *p.Before - 1
 	}
-	if !conversationlog.Covers(h.Coverage, 0, end) {
+	if !logread.Covers(h.Coverage, 0, end) {
 		return nil, false
+	}
+	read, cancel := s.DurableRead(ctx)
+	defer cancel()
+	if projected, ok := st.(highlightStore); ok && p.MetaOnly && p.Highlights {
+		index, err := projected.ConversationHighlights(read, h.MachineID, h.SessionID, h.History, end, p.PendingToolUseIDs, p.StarredItemIDs)
+		if err != nil {
+			s.historyDurableReadFailed(ctx, read, h, "user inputs", err)
+			return nil, false
+		}
+		out, err := json.Marshal(index)
+		return out, err == nil
 	}
 	const (
 		batchLimit = 5000
 		maxBatches = 20
 	)
-	var (
-		compact    transcript.CompactInputIndex
-		all        []proto.Item
-		useCompact = p.MetaOnly && !p.Highlights
-	)
+	var compact compactInputIndex
+	if p.MetaOnly {
+		if p.Highlights {
+			compact = transcript.NewCompactHighlightIndex(p.PendingToolUseIDs, p.StarredItemIDs)
+		} else {
+			compact = &transcript.CompactInputIndex{}
+		}
+	}
+	var all []proto.Item
 	after := 0
-	read, cancel := s.DurableRead(ctx) // one bound for every batch: the reader waits for all of them
-	defer cancel()
 	for batch := 0; after < end; batch++ {
 		if batch >= maxBatches {
 			return nil, false
@@ -775,15 +798,12 @@ func (s *Component) historyUserInputs(ctx context.Context, st PageStore, h *db.C
 		}
 		chunk := make([]proto.Item, 0, len(rows))
 		for _, row := range rows {
-			if row.Item.Fold != nil {
-				return nil, false
-			}
-			if !row.Complete && !userInputRowSafe(row, useCompact) {
+			if !logread.UserInputRowSafe(row, p.MetaOnly && !p.Highlights) {
 				return nil, false
 			}
 			chunk = append(chunk, row.Item)
 		}
-		if useCompact {
+		if compact != nil {
 			compact.Add(chunk)
 		} else {
 			all = append(all, chunk...)
@@ -799,10 +819,10 @@ func (s *Component) historyUserInputs(ctx context.Context, st PageStore, h *db.C
 	}
 	var index proto.UserInputIndex
 	switch {
-	case useCompact:
+	case compact != nil:
 		index = compact.Index(h.History)
 	case p.Highlights:
-		positions := transcript.UserInputPositionsWithHighlights(all, p.MetaOnly, p.PendingToolUseIDs, p.StarredItemIDs)
+		positions := transcript.UserInputPositionsWithHighlights(all, false, p.PendingToolUseIDs, p.StarredItemIDs)
 		if positions == nil {
 			positions = []proto.UserInputPosition{}
 		}
@@ -816,23 +836,6 @@ func (s *Component) historyUserInputs(ctx context.Context, st PageStore, h *db.C
 	}
 	out, err := json.Marshal(index)
 	return out, err == nil
-}
-
-// userInputRowSafe reports whether an incomplete durable row still preserves every
-// field required by CompactInputIndex (meta_only) or UserInputPositions (full).
-func userInputRowSafe(row conversationlog.Item, metaOnly bool) bool {
-	it := row.Item
-	lazyImageOnly := it.Kind == proto.KindImage && it.FullSize == 0 && row.SourceBytes <= conversationlog.MaxItemBytes
-	if it.Role == "user" && (it.Kind == proto.KindText || it.Kind == proto.KindImage) && it.ToolUseID == "" {
-		return lazyImageOnly
-	}
-	if metaOnly {
-		return true
-	}
-	if it.Role == "assistant" && it.Kind == proto.KindText && it.ToolUseID == "" {
-		return false
-	}
-	return true
 }
 
 // Remember stores only coverage the source page proves. No content-equality deduplication.
@@ -897,7 +900,7 @@ func (c *Component) Remember(ctx context.Context, st PageStore, machine, sid str
 		}
 		// Full source text below the storage limit is worth recovering; oversized
 		// output remains a reference and cannot turn a page into an unbounded fetch.
-		if (it.FullSize > 0 && it.FullSize <= conversationlog.MaxItemBytes || it.FullSize == 0 && isIncompleteExternalToolRow(*it)) && upgrades < 16 && upgradeCtx.Err() == nil {
+		if (it.FullSize > 0 && it.FullSize <= logwire.MaxItemBytes || it.FullSize == 0 && isIncompleteExternalToolRow(*it)) && upgrades < 16 && upgradeCtx.Err() == nil {
 			upgrades++
 			var full proto.Item
 			if err := c.Source(upgradeCtx, machine, "session.item", map[string]any{"session_id": sid, "item_id": it.ID}, &full); err == nil && full.ID == it.ID && full.Seq == it.Seq && !isIncompleteExternalToolRow(full) {
@@ -923,7 +926,7 @@ func (c *Component) Handoff(ctx context.Context, st PageStore, h *db.Conversatio
 	if h.TailSeq == nil {
 		return nil, false
 	}
-	partial := !h.SummaryKnown || !conversationlog.Covers(h.Coverage, 0, *h.TailSeq)
+	partial := !h.SummaryKnown || !logread.Covers(h.Coverage, 0, *h.TailSeq)
 	if partial && !allowPartial {
 		return nil, false
 	}
@@ -1117,7 +1120,7 @@ func (s *Component) sweepConversation(ctx context.Context, st PageStore, machine
 		// Retired sources remain readable for frozen history, but their tails do
 		// not revise the logical generation. Keep their original durable keys.
 		matches := 0
-		var matched conversationlog.Segment
+		var matched logwire.Segment
 		for _, seg := range root.Segments {
 			if seg.SessionID == c.SessionID && s.host.SameMachine(seg.MachineID, source) {
 				source = seg.MachineID
@@ -1129,7 +1132,7 @@ func (s *Component) sweepConversation(ctx context.Context, st PageStore, machine
 		if !skip && matched.State == "retired" && matched.FrozenEnd != nil && matched.SourceHistory != "" {
 			if h, err := st.ConversationHistory(ctx, source, c.SessionID); err == nil && h != nil &&
 				h.History == matched.SourceHistory && h.SummaryKnown &&
-				conversationlog.Covers(h.Coverage, 0, *matched.FrozenEnd) {
+				logread.Covers(h.Coverage, 0, *matched.FrozenEnd) {
 				return "", nil
 			}
 		}
@@ -1279,7 +1282,7 @@ func (s *Component) Sync(ctx context.Context, st PageStore, machine string, c pr
 			return err
 		}
 		revision := c.Rev
-		if !force && h != nil && revision > 0 && h.Revision == revision && h.TailSeq != nil && conversationlog.Covers(h.Coverage, 0, *h.TailSeq) {
+		if !force && h != nil && revision > 0 && h.Revision == revision && h.TailSeq != nil && logread.Covers(h.Coverage, 0, *h.TailSeq) {
 			s.history.mu.Lock()
 			if s.history.settled == nil {
 				s.history.settled = map[searchKey]historySettled{}

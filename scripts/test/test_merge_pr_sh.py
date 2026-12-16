@@ -33,7 +33,9 @@ CONFIG_ENV = set(_privacy_check.CONFIG_ENV)
 sys.path.insert(0, str(SCRIPTS / "operations"))
 import pr_watch_merge  # noqa: E402
 sys.path.insert(0, str(SCRIPTS / "test"))
-from fake_gh import FAKE_GH, rows  # noqa: E402
+import fake_exe  # noqa: E402
+import fake_gh  # noqa: E402
+from fake_gh import rows  # noqa: E402
 sys.path.insert(0, str(SCRIPTS / "hooks"))
 import pr_text_check  # noqa: E402
 
@@ -55,8 +57,7 @@ class MergePrTests(unittest.TestCase):
         self.repo, self.home, self.origin, bin_dir = root / "repo", root / "home", root / "origin.git", root / "bin"
         for d in (self.repo, self.home, bin_dir):
             d.mkdir()
-        (bin_dir / "gh").write_text("#!" + sys.executable + "\n" + FAKE_GH, encoding="utf-8")
-        (bin_dir / "gh").chmod(0o755)
+        fake_gh.write(bin_dir)
         self.state, self.log = root / "state.json", root / "gh.log"
         self.env = {k: v for k, v in os.environ.items()
                     if not k.startswith(("GIT_", "GH_", "PYTHON")) and k not in CONFIG_ENV}
@@ -88,7 +89,7 @@ class MergePrTests(unittest.TestCase):
                     "schema/core-paths.txt", "schema/module-classification.txt", "android/settings.gradle.kts"):
             (self.repo / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(SCRIPTS.parent / rel, self.repo / rel)  # what core-change-check.py reads
-        (self.repo / "config.example.json").write_text("{}\n", encoding="utf-8")
+        (self.repo / "config.example.json").write_text("{}\n", encoding="utf-8", newline="\n")
         self.git("add", ".")
         self.git("commit", "-q", "-m", "Initial")
         self.git("push", "-q", "origin", "main")
@@ -106,7 +107,7 @@ class MergePrTests(unittest.TestCase):
         files = files or {"notes.md": content}
         for path, text in files.items():
             (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
-            (self.repo / path).write_text(text, encoding="utf-8")
+            (self.repo / path).write_text(text, encoding="utf-8", newline="\n")
         self.git("add", "--", *files)
         self.git("commit", "-q", "-m", message)
         self.git("push", "-q", "origin", "+HEAD:refs/pull/7/head")
@@ -190,7 +191,7 @@ class MergePrTests(unittest.TestCase):
     def test_a_rename_out_of_a_core_path_counts(self):
         self.git("checkout", "-q", "main")
         (self.repo / "web/src/lib").mkdir(parents=True)
-        (self.repo / "web/src/lib/model-config.ts").write_text("export const a = 1;\n" * 20, encoding="utf-8")
+        (self.repo / "web/src/lib/model-config.ts").write_text("export const a = 1;\n" * 20, encoding="utf-8", newline="\n")
         self.git("add", ".")
         self.git("commit", "-q", "-m", "A headless file")
         self.git("push", "-q", "origin", "main")
@@ -286,7 +287,7 @@ class MergePrTests(unittest.TestCase):
         """A fixed sleep the PR adds to a Go test stops the merge (changed_ratchets.py); marked sleep-ok, it merges."""
         self.git("checkout", "-q", "main")
         for name in ("sleep_baseline.json", "web_font_baseline.json"):
-            (self.repo / "scripts/ci" / name).write_text("{}\n", encoding="utf-8")
+            (self.repo / "scripts/ci" / name).write_text("{}\n", encoding="utf-8", newline="\n")
         self.git("add", "scripts/ci")
         self.git("commit", "-q", "-m", "Baselines")
         self.git("push", "-q", "origin", "main")
@@ -337,9 +338,9 @@ class MergePrTests(unittest.TestCase):
         wait = "package demo\n\nfunc TestWait(t *testing.T) {\n%s}\n"
         self.git("checkout", "-q", "main")
         (self.repo / GO_TEST).parent.mkdir(parents=True, exist_ok=True)
-        (self.repo / GO_TEST).write_text(wait % "\ttime.Sleep(time.Second)\n", encoding="utf-8")
-        (self.repo / "scripts/ci/sleep_baseline.json").write_text(json.dumps({GO_TEST: 1}) + "\n", encoding="utf-8")
-        (self.repo / "scripts/ci/web_font_baseline.json").write_text("{}\n", encoding="utf-8")
+        (self.repo / GO_TEST).write_text(wait % "\ttime.Sleep(time.Second)\n", encoding="utf-8", newline="\n")
+        (self.repo / "scripts/ci/sleep_baseline.json").write_text(json.dumps({GO_TEST: 1}) + "\n", encoding="utf-8", newline="\n")
+        (self.repo / "scripts/ci/web_font_baseline.json").write_text("{}\n", encoding="utf-8", newline="\n")
         self.git("add", "scripts/ci", GO_TEST)
         self.git("commit", "-q", "-m", "Baselines")
         self.git("push", "-q", "origin", "main")
@@ -409,7 +410,7 @@ class MergePrTests(unittest.TestCase):
         tokens = "apple/PersonaTests/TokenBaseline.json"
         self.git("checkout", "-q", "main")
         (self.repo / tokens).parent.mkdir(parents=True, exist_ok=True)
-        (self.repo / tokens).write_text(json.dumps({"Persona/App/A.swift": {"padding": 2}}) + "\n", encoding="utf-8")
+        (self.repo / tokens).write_text(json.dumps({"Persona/App/A.swift": {"padding": 2}}) + "\n", encoding="utf-8", newline="\n")
         self.git("add", tokens)
         self.git("commit", "-q", "-m", "Token baseline")
         self.git("push", "-q", "origin", "main")
@@ -442,7 +443,7 @@ class MergePrTests(unittest.TestCase):
         gate.write_text("import json, os, sys\n"
                         "with open(%r, 'a', encoding='utf-8') as f:\n"
                         "    f.write(json.dumps([os.fsencode(a).decode('utf-8') for a in sys.argv[1:]]) + '\\n')\n"
-                        "sys.exit(%d)\n" % (str(record), code), encoding="utf-8")
+                        "sys.exit(%d)\n" % (str(record), code), encoding="utf-8", newline="\n")
         return record
 
     def test_a_release_pr_waits_for_the_release_gate(self):
@@ -489,12 +490,11 @@ class MergePrTests(unittest.TestCase):
         head = self.open_pr()
         base = self.git("rev-parse", "main")
         real_git = shutil.which("git")
-        wrapper = Path(self.env["PATH"].split(os.pathsep)[0]) / "git"
-        wrapper.write_text("#!/bin/sh\n\"%s\" \"$@\"\nstatus=$?\n"
-                           "case \" $* \" in\n"
-                           "  (*\" fetch \"*\" refs/heads/main\"*) \"%s\" -C \"%s\" fetch -q origin pull/7/head ;;\n"
-                           "esac\nexit $status\n" % (real_git, real_git, self.repo), encoding="utf-8")
-        wrapper.chmod(0o755)
+        wrapper = fake_exe.write(Path(self.env["PATH"].split(os.pathsep)[0]) / "git",
+                                 "#!/bin/sh\n\"%s\" \"$@\"\nstatus=$?\n"
+                                 "case \" $* \" in\n"
+                                 "  (*\" fetch \"*\" refs/heads/main\"*) \"%s\" -C \"%s\" fetch -q origin pull/7/head ;;\n"
+                                 "esac\nexit $status\n" % (real_git, real_git, self.repo))
         try:
             result, calls = self.merge_pr(self.view(head), extra_args=["--expect-head", head, "--expect-base", base])
         finally:

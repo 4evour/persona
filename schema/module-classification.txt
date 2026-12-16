@@ -134,6 +134,7 @@ go server/internal/assistant/agenthighlights/agenthighlightstest core
 go server/internal/assistant/agentlistview core
 go server/internal/assistant/agentlistview/agentlistviewadapt core
 go server/internal/assistant/agentnaming core
+go server/internal/assistant/agentprefs core
 go server/internal/assistant/agentswitch core
 go server/internal/assistant/answerlang core
 go server/internal/assistant/appointments core
@@ -160,6 +161,7 @@ go server/internal/assistant/attentionmetrics core
 go server/internal/assistant/attentionmetrics/integration core
 go server/internal/assistant/attentionmode core
 go server/internal/assistant/authrelay core
+go server/internal/assistant/autocompact core
 go server/internal/assistant/autofresh core
 go server/internal/assistant/autonomy core
 go server/internal/assistant/autonomy/integration core
@@ -182,8 +184,11 @@ go server/internal/assistant/cardburst/integration core
 go server/internal/assistant/cardpolicy core
 go server/internal/assistant/cardreceipt core
 go server/internal/assistant/channelimages core
+go server/internal/assistant/channelpace core
 go server/internal/assistant/channelroute core
 go server/internal/chatsearch core
+go server/internal/chatsearch/searchtext core
+go server/internal/assistant/checkpointfork core
 go server/internal/assistant/checkup core
 go server/internal/assistant/coalesce core
 go server/internal/assistant/codereview core
@@ -229,6 +234,8 @@ go server/internal/assistant/donealert core
 go server/internal/assistant/duphints core
 go server/internal/assistant/durablehistory core
 go server/internal/assistant/entitylinks core
+go server/internal/assistant/entries core
+go server/internal/assistant/entrysources core
 go server/internal/assistant/externalbinding core
 go server/internal/assistant/externalbinding/externalbindingadapt core
 go server/internal/assistant/externalsources core
@@ -268,6 +275,7 @@ go server/internal/assistant/inboxreconcile core
 go server/internal/assistant/inboxtranslate core
 go server/internal/assistant/inboxview core
 go server/internal/assistant/inboxvisibility core
+go server/internal/assistant/infoaccess core
 go server/internal/assistant/infotag core
 go server/internal/assistant/infotagwait core
 go server/internal/assistant/instprep core
@@ -277,6 +285,7 @@ go server/internal/assistant/inturn core
 go server/internal/assistant/isolatedreview core
 go server/internal/assistant/kblark core
 go server/internal/assistant/kbsent core
+go server/internal/assistant/kbtools core
 go server/internal/assistant/keptwatch core
 go server/internal/assistant/keptwatch/integration core
 go server/internal/assistant/kernel core
@@ -396,12 +405,14 @@ go server/internal/assistant/requestrole core
 go server/internal/assistant/reviewgate core
 go server/internal/assistant/reviews core
 go server/internal/assistant/reworkescalation core
+go server/internal/assistant/rolepipeline core
 go server/internal/assistant/routinecheck core
 go server/internal/assistant/rulebooks core
 go server/internal/assistant/runtimebusy core
 go server/internal/assistant/safetyrefusal core
 go server/internal/assistant/saved core
 go server/internal/assistant/savedplaces core
+go server/internal/assistant/sceneuse core
 go server/internal/assistant/schedule core
 go server/internal/assistant/schedulebackoff core
 go server/internal/assistant/scheduledrun core
@@ -421,6 +432,7 @@ go server/internal/assistant/settingcard core
 go server/internal/assistant/settings core
 go server/internal/assistant/settings/integration core
 go server/internal/assistant/settingsmeta core
+go server/internal/assistant/setuproutes core
 go server/internal/assistant/sharedelegation core
 go server/internal/assistant/sharedresources core
 go server/internal/assistant/sidebar core
@@ -484,6 +496,8 @@ go server/internal/assistant/todo/state/stateadapt core
 go server/internal/assistant/todo/statestore core
 go server/internal/assistant/todo/topology core
 go server/internal/assistant/todo/timeline core
+go server/internal/assistant/todo/timeline/history core
+go server/internal/assistant/todo/timeline/timelinewire core
 go server/internal/assistant/todo/visual core
 go server/internal/assistant/todo/visual/integration core
 go server/internal/assistant/todopush core
@@ -561,6 +575,8 @@ go server/internal/connector/proc core
 go server/internal/connector/serve core
 go server/internal/connectorwire core
 go server/internal/conversationlog core
+go server/internal/conversationlog/logread core
+go server/internal/conversationlog/logwire core
 go server/internal/cronrule core
 go server/internal/db core
 go server/internal/db/dbtest core
@@ -597,9 +613,13 @@ go server/internal/extension/sourcevalidate core
 go server/internal/extension/uistream core
 go server/internal/extmgr core
 go server/internal/extmgr/aggregatecursor core
+go server/internal/extmgr/eventbus core
 go server/internal/extmgr/hostmodule core
+go server/internal/extmgr/jobrunner core
 go server/internal/extmgr/mailhost core
+go server/internal/extmgr/nodecallback core
 go server/internal/extmgr/storage core
+go server/internal/extmgr/xcall core
 go server/internal/extwire core
 go server/internal/githubwire core
 go server/internal/imessagewire core
@@ -612,11 +632,13 @@ go server/internal/hub/clientop core
 go server/internal/hub/clientop/clientoptest core
 go server/internal/hub/federation core
 go server/internal/hub/httpauth core
+go server/internal/hub/peercount core
 go server/internal/hub/publicshare core
 go server/internal/hub/pushburst core
 go server/internal/hub/reviewshares core
 go server/internal/hub/reviewshares/reviewtest core
 go server/internal/hub/rewind core
+go server/internal/hub/setuproutestest core
 go server/internal/hub/storeguard core
 go server/internal/hub/todocreate core
 go server/internal/hub/todoids core
@@ -669,8 +691,14 @@ go server/internal/netaddr core
 go server/internal/netproxy core
 go server/internal/netshape core
 go server/internal/node core
+go server/internal/node/agypanebind core
+go server/internal/node/agyplan core
+go server/internal/node/agysubagent core
+go server/internal/node/bgmatch core
 go server/internal/node/checkpointrewind core
 go server/internal/node/clipshare core
+go server/internal/node/codexdesktop core
+go server/internal/node/codexrewrite core
 go server/internal/node/codexsandbox core
 go server/internal/node/diskmap core
 go server/internal/node/engineport core
@@ -684,9 +712,11 @@ go server/internal/node/machdiag core
 go server/internal/node/managedworkspace core
 go server/internal/node/mcpcatalog core
 go server/internal/node/nodekit core
+go server/internal/node/opencodeusage core
 go server/internal/node/orcahost core
 go server/internal/node/orcahost/orcaisotest core
 go server/internal/node/peerrelaytest core
+go server/internal/node/planstarttest core
 go server/internal/node/readonlyguard core
 go server/internal/node/runtimeextras core
 go server/internal/node/screenport core
@@ -749,6 +779,8 @@ go server/internal/scriptcli core
 go server/internal/secretkey core
 go server/internal/selfprofile core
 go server/internal/sessionhistory core
+go server/internal/sessionhistory/historyread core
+go server/internal/sessionhistory/historywire core
 go server/internal/sessionhost core
 go server/internal/sessionhost/handover core
 go server/internal/sessionlist core

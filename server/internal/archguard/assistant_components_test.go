@@ -114,6 +114,15 @@ var componentHooks = []struct {
 	{"internal/assistant/nativearchive/hooks.go", 4},
 	// the root's reversible settings test: which cards an extension's token is not shown (#7891)
 	{"internal/assistant/feed/hooks.go", 1},
+	// the root's ledger tests: the node's answer to the same-machine proof (#7891)
+	{"internal/assistant/entries/hooks.go", 1},
+	// the root's meeting room test: the recordings at a calendar item (#7891)
+	{"internal/assistant/kbtools/hooks.go", 1},
+	// the root's Agents display, list view, naming, highlights and Lark card tests: the six settings keys they seed
+	// and read; its Agent-introduced Unread tests: the quiet mode's cache they read and set (#7891)
+	{"internal/assistant/agentprefs/hooks.go", 8},
+	// the root's card decision tests: a card's scope, tags and expiry, and how long a decision is kept (#7891)
+	{"internal/assistant/entrysources/hooks.go", 2},
 }
 
 const componentHooksHint = "move the test that needs it into the component's own package and delete the hook " +

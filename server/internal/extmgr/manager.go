@@ -35,6 +35,8 @@ import (
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/devicecontrol"
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/extmgr/guestdm"
+	"github.com/nwverse/persona/server/internal/extmgr/jobrunner"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
@@ -100,7 +102,10 @@ type Options struct {
 	// AssistantEvent tells the assistant an event the hub used to send it (feishu.owner).
 	AssistantEvent func(event string, params json.RawMessage)
 	WorkspaceTurns func() WorkspaceTurns
-	ScopedReview   scopedReviewer
+	// GuestDM is the neutral one-to-one visitor-DM service. The composition root
+	// injects the concrete extmgr/larkxdm service; nil uses a fail-closed nop.
+	GuestDM      guestdm.Service
+	ScopedReview scopedReviewer
 	// AssistantSocket serves the assistant's WebSocket routes (assistantwire.SocketRoutes: a meeting's audio socket),
 	// which the hub relays here over a relay stream like the extensions' routes; nil: they are 404 (tests).
 	AssistantSocket http.HandlerFunc
@@ -273,6 +278,10 @@ type Manager struct {
 	collabLark collabLark
 	channels   channelsHub
 	chans      struct{ in inbound }
+	// guestDM is the domain-neutral visitor-DM port. The composition root
+	// injects the concrete extmgr/larkxdm service; the fail-closed nop keeps
+	// managers assembled without that component (tests, relayed managers) safe.
+	guestDM guestdm.Service
 	// clarificationProofs are one-time owner-question attestations issued after
 	// a fresh channel action, never reusable approval capabilities.
 	clarificationProofs clarificationProofBook
@@ -309,6 +318,10 @@ type Manager struct {
 
 	// schedules is the extension job arm/pause loop (#13402, schedules.go); created in New and started from Run.
 	schedules *scheduler
+	// jobRunner dispatches due pending storage queue jobs for queues that
+	// explicitly opt in with dispatch: true (extension_jobrunner.go). It stays
+	// disabled by default until explicitly enabled.
+	jobRunner *jobrunner.Runner
 
 	reportMu            sync.Mutex
 	reportSent          []byte
@@ -357,8 +370,12 @@ func New(opts Options) *Manager {
 	}
 	modules := opts.Modules
 	opts.Modules = moduleswitch.Set{}
+	guestDM := opts.GuestDM
+	if guestDM == nil {
+		guestDM = guestdm.NopService{}
+	}
 	h := &Manager{opts: opts, cfg: cfg, version: opts.Build.Version, build: opts.Build, store: opts.Store,
-		logger: log.New(logWriter(opts.Logf), "", 0)}
+		logger: log.New(logWriter(opts.Logf), "", 0), guestDM: guestDM}
 	if prepare := usageProvider.Load(); prepare != nil {
 		h.localUsage.prepare = *prepare
 	}
@@ -369,6 +386,7 @@ func New(opts Options) *Manager {
 	h.started = make(chan struct{})
 	h.stopped = make(chan struct{})
 	h.schedules = newScheduler(h)
+	h.jobRunner = h.newJobRunner()
 	h.extTokens.dropped = h.tellHubDropped
 	h.droppedWait = time.Second
 	h.avatars = newAvatars(cfg.dir, h.avatarDoH, opts.Logf)

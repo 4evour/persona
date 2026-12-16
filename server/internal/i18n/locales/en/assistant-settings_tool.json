@@ -296,12 +296,15 @@
   "admission_hub_working": "Agents working at once, the computer running the Persona server",
   "admission_disk": "Free disk space an Agent’s start needs, every computer",
   "admission_disk_none": "no line",
+  "admission_disk_exempt": "no line (exempt)",
+  "admission_dedicated_none": "shared (any task)",
   "admission_runtime_busy_wait": "Longest wait for a busy Agent runtime, in minutes",
   "admission_machine_memory": "Free memory an Agent’s start needs, {machine}",
   "admission_machine_working": "Agents working at once, {machine}",
   "admission_machine_load": "Load per core, {machine}",
   "admission_machine_swap": "Swap in use that stops new Agents, {machine}",
   "admission_machine_disk": "Free disk space an Agent’s start needs, {machine}",
+  "admission_machine_dedicated": "Dedicated capabilities, {machine}",
   "admission_direction": "Agents running in one direction",
   "admission_direction_named": "Agents running, direction {name}",
   "admission_direction_project": "Agents running, project {name}",
@@ -503,5 +506,6 @@
   "discovered_opt_in_source_desktop_app": "desktop app",
   "title_cross_space_borrow": "Let the main conversation borrow from private spaces",
   "change_cross_space_borrow": "“Let the main conversation borrow from private spaces”: {before} → {after}",
-  "title_rework_escalation": "Escalate the model on rework"
+  "title_rework_escalation": "Escalate the model on rework",
+  "change_rework_escalation": "Rework-driven model escalation: {before} → {after}. The ladder applies to subsequent task reviews."
 }

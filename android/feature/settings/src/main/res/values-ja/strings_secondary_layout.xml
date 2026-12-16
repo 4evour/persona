@@ -98,4 +98,23 @@
     <string name="settings_layout_show">表示</string>
     <string name="settings_layout_move_to_more">その他に移動</string>
     <string name="settings_layout_restore_page">%1$s を既定に戻す</string>
+    <string name="settings_layout_action_select_messages">メッセージを複数選択</string>
+    <string name="settings_layout_action_export_image">選択したメッセージを画像として書き出す</string>
+    <string name="settings_layout_page_calendar">ToDo カレンダーのメニュー</string>
+    <string name="settings_layout_page_published">公開ページのカード</string>
+    <string name="settings_layout_page_delivery">メッセージ送信のショートカット</string>
+    <string name="settings_layout_action_task_workspace">タスクのワークスペースを開く</string>
+    <string name="settings_layout_action_include_hidden">非表示のセッションを含める</string>
+    <string name="settings_layout_action_device_events">スマートフォンの予定を表示</string>
+    <string name="settings_layout_action_page_data">ページデータを管理</string>
+    <string name="settings_layout_action_page_delete">ページを完全に削除</string>
+    <string name="settings_layout_action_stop_background">バックグラウンドタスクを停止して送信</string>
+    <string name="settings_layout_action_chat_agent_share_title">会話を共有</string>
+    <string name="settings_layout_action_chat_menu_fork">新しいチャットに分岐</string>
+    <string name="settings_layout_action_files_open_terminal_here">ここでターミナルを開く</string>
+    <string name="settings_layout_action_files_download_folder_zip">このフォルダを ZIP でダウンロード</string>
+    <string name="settings_layout_action_files_compress">圧縮</string>
+    <string name="settings_layout_action_files_share">共有</string>
+    <string name="settings_layout_action_chat_link_lark_app">Larkで開く</string>
+    <string name="settings_layout_action_chat_link_share">共有</string>
 </resources>

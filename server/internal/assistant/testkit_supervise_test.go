@@ -18,7 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -864,10 +864,8 @@ func newBackgroundServiceOn(t *testing.T, st Store) (*Service, *fakeHub, Todo) {
 // permission for that task. Tests of legacy model, decision and review behavior use this rather than bypassing the gate.
 func tellLegacyBackground(t *testing.T, s *Service, f *fakeHub, todoID, background string) {
 	t.Helper()
-	s.signal(superviseSignal{Todo: todoID, Kind: sigStalled, Key: "legacy-notice", To: background, Minutes: 50, At: time.Now()})
-	waitFor(t, "the legacy background notification", func() bool {
-		return strings.Contains(strings.Join(f.noticesTo(background), "\n"), todoID)
-	})
+	s.signal(superviseSignal{Todo: todoID, Kind: sigInterrupted, Key: "legacy-notice", To: background, At: time.Now()})
+	waitFor(t, "the legacy background notification", func() bool { return strings.Contains(strings.Join(f.noticesTo(background), "\n"), todoID) })
 	// Visibility precedes deliverDigest's grant defer. Use the production read barrier before inspecting or restarting.
 	if !s.legacyBackgroundNotice(context.Background(), background, todoID) {
 		t.Fatal("the visible legacy notice did not publish its closeout grant")
@@ -1031,7 +1029,7 @@ func (st *logicalHistoryMemStore) BeginConversationSwitch(context.Context, strin
 	return nil
 }
 
-func (st *logicalHistoryMemStore) PrepareConversationSegment(context.Context, string, string, string, conversationlog.Segment, db.SegmentRoute, int) error {
+func (st *logicalHistoryMemStore) PrepareConversationSegment(context.Context, string, string, string, logwire.Segment, db.SegmentRoute, int) error {
 	return nil
 }
 

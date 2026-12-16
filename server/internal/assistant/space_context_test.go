@@ -54,7 +54,7 @@ func TestContextOfATrackConversationIsItsOwn(t *testing.T) {
 	if got := text("m1"); !strings.HasPrefix(got, "**这是主对话**") || !strings.Contains(got, "- Agents：") {
 		t.Errorf("the main conversation lost its snapshot:\n%s", got)
 	}
-	if got := text("side"); !strings.Contains(got, "- Agents：") || strings.Contains(got, "空间的对话") {
+	if got := text("side"); strings.Contains(got, "- Agents：") || !strings.Contains(got, "- 在线的电脑：") || strings.Contains(got, "空间的对话") {
 		t.Errorf("a side conversation of the main space lost its snapshot:\n%s", got)
 	}
 }
@@ -62,7 +62,7 @@ func TestContextOfATrackConversationIsItsOwn(t *testing.T) {
 func assertSpaceContextOutput(t *testing.T, label, space, got string) {
 	t.Helper()
 	if space == "" {
-		if !strings.Contains(got, "- Agents：") || strings.Contains(got, "空间的对话") {
+		if !strings.Contains(got, "- 在线的电脑：") || strings.Contains(got, "空间的对话") {
 			t.Fatalf("%s: expected main snapshot, got:\n%s", label, got)
 		}
 		return
@@ -118,7 +118,7 @@ func TestSpaceFirstMessageContextDuringStart(t *testing.T) {
 			const sid = "00000000-0000-4000-8000-000000000757"
 			var cwd string
 			queried := false
-			s.hub = &firstToolsTimingHub{Hub: hub, beforeCall: func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+			s.hub = &hubOver{Hub: hub, deviceCall: func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 				if p.Method == DeviceAssistantPrepare {
 					var in struct {
 						Dir string `json:"dir"`
@@ -195,7 +195,7 @@ func TestSpaceConcurrentStartsContextIsolation(t *testing.T) {
 
 	entered := make(chan string, 2)
 	release := make(chan struct{})
-	s.hub = &firstToolsTimingHub{Hub: hub, beforeCall: func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+	s.hub = &hubOver{Hub: hub, deviceCall: func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 		if p.Method == DeviceAssistantPrepare {
 			var in struct {
 				Dir string `json:"dir"`
@@ -287,7 +287,7 @@ func TestSpaceFailedStartClearsInFlightSpace(t *testing.T) {
 	ctx := context.Background()
 	s, hub, _ := spaceMDService(t)
 	refused := errors.New("runtime refused to start")
-	s.hub = &firstToolsTimingHub{Hub: hub, beforeCall: func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+	s.hub = &hubOver{Hub: hub, deviceCall: func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 		if p.Method == DeviceAssistantPrepare {
 			var in struct {
 				Dir string `json:"dir"`

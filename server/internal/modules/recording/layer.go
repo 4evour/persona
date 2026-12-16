@@ -7,17 +7,21 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/modules/recording/writers"
-	"github.com/nwverse/persona/server/internal/recordingwire"
-
-	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
 // What the core asks of the module (internal/recordinghost.Layer).
 
-// Routes registers the module's HTTP routes; engine is the knowledge base for a route.
-func (s *Recordings) Routes(engine func(http.ResponseWriter, *http.Request) *kb.Engine) {
-	s.recordingRoutes(engine)
+// Routes registers the module's HTTP routes; the host checks access for each request.
+func (s *Recordings) Routes(access func(http.ResponseWriter, *http.Request) recordingwire.SyncStore) {
+	s.recordingRoutes(func(w http.ResponseWriter, r *http.Request) *recordingRequest {
+		e := access(w, r)
+		if e == nil {
+			return nil
+		}
+		return &recordingRequest{sync: e, read: e.RecordingCore(), writers: writersOf(e)}
+	})
 }
 
 // AudioSocket serves GET /api/v1/recordings/{id}/audio.
@@ -40,17 +44,28 @@ func (s *Recordings) Hook(core recordingwire.Core, summaries recordingwire.Write
 
 // writersOf uses the installed writers. A read-only knowledge base gets request-local writers
 // over its storage port so reads work and writes return the store's read-only error.
-func writersOf(e *kb.Engine) *writers.Writers {
+func writersOf(e recordingwire.UploadStore) *writers.Writers {
 	if w := writers.Of(e.RecordingProvider()); w != nil {
 		return w
 	}
-	return writers.New(kb.RecordingCore(e), nil)
+	return writers.New(e.RecordingCore(), nil)
 }
 
-func (s *Recordings) AttendResume(e *kb.Engine)                    { s.attendResume(e) }
-func (s *Recordings) FinalPasses(ctx context.Context)              { s.finalPasses(ctx) }
-func (s *Recordings) RoomsSweep(ctx context.Context, e *kb.Engine) { s.meetingRoomsSweep(ctx, e) }
-func (s *Recordings) HubSweep(e *kb.Engine)                        { s.hubSweep(e) }
+// Bind the transcript read and writes to the same knowledge base for a live or final pass.
+func transcriptionOf(e recordingwire.UploadStore) transcriptionStore {
+	return transcriptionStore{read: e.RecordingCore(), writers: writersOf(e), hubTranscript: e.HubTranscript}
+}
+
+func followupOf(e recordingwire.MeetingStore) followupStore {
+	return followupStore{
+		writers:     writersOf(e),
+		readMinutes: e.RecordingCore().ReadMinutes,
+		photoTexts:  e.PhotoTexts,
+		segments:    e.RecordingSegments,
+	}
+}
+
+func (s *Recordings) FinalPasses(ctx context.Context) { s.finalPasses(ctx) }
 
 // TranscriptionChanged: the meeting transcription the owner chose, or whether it is ready, changed: the live jobs of
 // a choice no longer standing are ended (transcriptionJobsCheck), never under the caller's locks.

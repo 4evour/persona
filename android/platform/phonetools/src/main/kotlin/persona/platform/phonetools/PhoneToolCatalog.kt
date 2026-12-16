@@ -17,6 +17,8 @@ enum class PhoneSource(@StringRes val title: Int, @StringRes val detail: Int, in
     Notifications(R.string.phonetools_source_notifications, R.string.phonetools_source_notifications_detail, "notifications", "通知"),  // i18n-ignore: named so in tool results for the model
     Calls(R.string.phonetools_source_calls, R.string.phonetools_source_calls_detail, "calls", "电话"),  // i18n-ignore: named so in tool results for the model
     Messages(R.string.phonetools_source_messages, R.string.phonetools_source_messages_detail, "messages", "短信"),  // i18n-ignore: named so in tool results for the model
+    Alarms(R.string.phonetools_source_alarms, R.string.phonetools_source_alarms_detail, "alarms", "闹钟"),  // i18n-ignore: named so in tool results for the model
+    Media(R.string.phonetools_source_media, R.string.phonetools_source_media_detail, "media", "音乐"),  // i18n-ignore: named so in tool results for the model
 }
 
 /** A confirmation's text, written out with the resources of the language the phone shows. */
@@ -43,6 +45,7 @@ internal object PhoneToolCatalog {
     val confirmedWriteNames = setOf(
         "phone_calendar_create_event", "phone_calendar_update_event", "phone_calendar_delete_event",
         "phone_contacts_create", "phone_contacts_update", "phone_call_start",
+        "phone_alarm_create", "phone_timer_start", "phone_alarm_cancel",
     )
     /**
      * The hub's phoneConfirmedTools (server/internal/hub/hub.go), including tools only iOS offers today, so the check
@@ -370,6 +373,55 @@ internal object PhoneToolCatalog {
                     string("A phone number or email address.")),
                 "body" to string("The message text."),
             ), listOf("recipients", "body"), foreground = true),
+        // The clock app sets them after Persona's card (AlarmsTool.kt); iOS uses AlarmKit. Android cannot read the clock's
+        // alarms back, so phone_alarms_list, phone_alarm_pause and phone_alarm_resume stay iOS only.
+        tool("phone_alarm_create",
+            "Set an alarm that rings like the Clock app's, even in silent mode or Focus. `time` is either HH:mm " +
+                "(24-hour, the next time it comes, or on the `repeat` days) or an ISO 8601 date and time with a " +
+                "timezone for one exact moment. The user must approve on the phone. Returns the alarm's id.",
+            PhoneSource.Alarms, mapOf(
+                "time" to string("HH:mm (24-hour), or ISO 8601 date-time with a timezone."),
+                "repeat" to array("Days it repeats on, with HH:mm: mon, tue, wed, thu, fri, sat, sun. Default: once.",
+                    string("A weekday.", AlarmRequest.WEEKDAYS)),
+                "label" to string("What the alarm is for, shown when it rings."),
+            ), listOf("time"), foreground = true, confirmation = { args -> AlarmsTool.alarmConfirmation(args) }),
+        tool("phone_timer_start",
+            "Start a countdown timer that rings when it ends, even in silent mode or Focus. The user must approve on " +
+                "the phone. Returns the timer's id (pause, resume and cancel it with that id).",
+            PhoneSource.Alarms, mapOf(
+                "seconds" to integer("Length in seconds, 1–86400.", 1, 86_400),
+                "label" to string("What the timer is for."),
+            ), listOf("seconds"), foreground = true, confirmation = { args -> AlarmsTool.timerConfirmation(args) }),
+        tool("phone_alarm_cancel",
+            "Cancel (delete) an alarm or timer Persona set: pass its id from phone_alarms_list. The user must approve " +
+                "on the phone.",
+            PhoneSource.Alarms, mapOf(
+                "id" to string("Alarm or timer id from phone_alarms_list."),
+            ), listOf("id"), foreground = true, confirmation = { args -> AlarmsTool.cancelConfirmation(args) }),
+        // Control and play go to the app with the active media session (MediaTool.kt); iOS drives Apple Music's player.
+        // No Persona card, as on iOS. Android declares no music library tools (phone_music_create_playlist,
+        // phone_music_snapshot): it has no shared API for a music app's library or playlists.
+        tool("phone_media_play",
+            "Search Apple Music and play the best match in the Music app on the iPhone: a song (default), an album or a " +
+                "playlist. Needs an Apple Music subscription to play from the catalog; without one the tool says so. " +
+                "Returns what was queued and whether it is playing.",
+            PhoneSource.Media, mapOf(
+                "query" to string("What to play, e.g. a song and artist, an album, or a mood such as focus coding."),
+                "kind" to string("song (default), album or playlist.", listOf("song", "album", "playlist")),
+            ), listOf("query")),
+        tool("phone_media_control",
+            "Control the Music app's player on the iPhone: play, pause, next, previous, or status (what is playing).",
+            PhoneSource.Media, mapOf(
+                "action" to string("play, pause, next, previous or status.", listOf("play", "pause", "next", "previous", "status")),
+            ), listOf("action")),
+        tool("phone_media_open",
+            "Open a search in Spotify or YouTube (their app when installed, otherwise the web page). This only opens " +
+                "the search: nothing plays until the user picks something, so say it was opened, not that it is " +
+                "playing. Persona must be open on the iPhone.",
+            PhoneSource.Media, mapOf(
+                "service" to string("spotify or youtube.", listOf("spotify", "youtube")),
+                "query" to string("What to search for."),
+            ), listOf("service", "query"), foreground = true),
         tool("phone_notify",
             "Post a notification on the phone. Use it to tell the user about something that happened while they were not " +
                 "looking (a long task finished, a build failed). delay_seconds schedules it a few seconds or minutes later; " +

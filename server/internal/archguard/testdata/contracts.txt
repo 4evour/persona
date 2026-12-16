@@ -12,12 +12,14 @@ extensions/mail/internal/wire
 internal/agentviewwire
 internal/aiwire
 internal/assistant/askround/askroundwire
+internal/assistant/todo/timeline/timelinewire
 internal/assistantwire
 internal/buswire
 internal/changelogwire
 internal/cliwire
 internal/collabwire
 internal/connectorwire
+internal/conversationlog/logwire
 internal/devicewire
 internal/dialogwire
 internal/extension/hostmodule
@@ -41,6 +43,7 @@ internal/recordingwire
 internal/relayproto
 internal/repositorywire
 internal/rpc
+internal/sessionhistory/historywire
 internal/sessionhost
 internal/wireids
 github.com/nwverse/persona/sdk/go/history

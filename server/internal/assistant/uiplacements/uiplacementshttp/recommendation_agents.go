@@ -18,6 +18,7 @@ func globalAgentBuckets() []assistantwire.UIPlacementBucket {
 				hostedPlacement("core/agents.directory-terminal-history", pinned, "web", "android"),
 				hostedPlacement("core/agents.directory-new-in-group", pinned, "web", "android", "harmony", "ios"),
 				hostedPlacement("core/agents.directory-group-actions", more, "web", "android", "harmony", "ios"),
+				hostedPlacement("core/agents.directory-include-hidden", hidden, "android"),
 			},
 		},
 		{
@@ -39,6 +40,8 @@ func globalAgentBuckets() []assistantwire.UIPlacementBucket {
 				hostedPlacement("core/agents.row-archive", more, "web", "android"),
 				hostedPlacement("core/agents.row-close", more, "web", "android", "harmony", "ios"),
 				hostedPlacement("core/agents.row-delete", more, "web", "android", "harmony", "ios"),
+				hostedPlacement("core/agents.row-share", hidden, "android"),
+				hostedPlacement("core/agents.row-fork", hidden, "android"),
 			},
 		},
 		{

@@ -8,8 +8,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logread"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 var ErrConversationHistoryChanged = errors.New("conversation history changed during read")
@@ -19,7 +21,7 @@ var ErrConversationHistoryChanged = errors.New("conversation history changed dur
 type ConversationHistory struct {
 	MachineID, SessionID, History string
 	Revision                      int64
-	Coverage                      []conversationlog.Range
+	Coverage                      []logwire.Range
 	TailSeq                       *int
 	Summary                       string
 	SummaryKnown                  bool
@@ -75,7 +77,7 @@ func prepareConversationPageRows(p ConversationPage) ([]preparedConversationItem
 		if it.Seq <= p.FromSeq || it.Seq > p.ThroughSeq || it.Fold != nil {
 			return nil, false, errors.New("conversation page contains an out-of-range or folded item")
 		}
-		row, err := conversationlog.Bound(it)
+		row, err := logread.Bound(it)
 		if err != nil {
 			return nil, false, err
 		}
@@ -143,7 +145,7 @@ func (d *DB) PutConversationPage(ctx context.Context, p ConversationPage) error 
 		if old != p.ExpectedHistory {
 			return ErrConversationHistoryChanged
 		}
-		var ranges []conversationlog.Range
+		var ranges []logwire.Range
 		if err := json.Unmarshal(coverage, &ranges); err != nil {
 			return err
 		}
@@ -165,7 +167,7 @@ func (d *DB) PutConversationPage(ctx context.Context, p ConversationPage) error 
 				return err
 			}
 		}
-		ranges = conversationlog.MergeRanges(ranges, conversationlog.Range{From: p.FromSeq, Through: p.ThroughSeq})
+		ranges = logread.MergeRanges(ranges, logwire.Range{From: p.FromSeq, Through: p.ThroughSeq})
 		if len(ranges) > 128 {
 			return errors.New("too many disjoint conversation ranges; synchronize the missing prefix")
 		}
@@ -256,32 +258,21 @@ func conversationItemsQuery(newest bool) string {
 
 // ConversationItems returns bounded ordered rows of the expected generation.
 // A changed generation is an error, never a mixture of old and new items.
-func (d *DB) ConversationItems(ctx context.Context, machine, session, history string, after, through, limit int, newest bool) ([]conversationlog.Item, error) {
+func (d *DB) ConversationItems(ctx context.Context, machine, session, history string, after, through, limit int, newest bool) ([]logwire.Item, error) {
 	if limit <= 0 || limit > 10000 {
 		return nil, errors.New("conversation item limit must be between 1 and 10000")
 	}
 	query := conversationItemsQuery(newest)
-	var out []conversationlog.Item
-	err := pgx.BeginTxFunc(ctx, d.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		var current string
-		if err := tx.QueryRow(ctx, `SELECT history FROM conversation_histories WHERE machine_id=$1 AND session_id=$2`, machine, session).Scan(&current); err != nil {
-			return err
-		}
-		if current != history {
-			return ErrConversationHistoryChanged
-		}
+	var out []logwire.Item
+	err := d.readConversationHistory(ctx, machine, session, history, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, query, machine, session, history, after, through, limit)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var row conversationlog.Item
-			var raw []byte
-			if err := rows.Scan(&raw, &row.Complete, &row.SourceBytes); err != nil {
-				return err
-			}
-			if err := json.Unmarshal(raw, &row.Item); err != nil {
+			row, err := logread.ScanItem(rows)
+			if err != nil {
 				return err
 			}
 			out = append(out, row)
@@ -291,19 +282,8 @@ func (d *DB) ConversationItems(ctx context.Context, machine, session, history st
 	return out, err
 }
 
-// ConversationItemsContaining returns up to limit durable items of the expected generation
-// in (after, through] whose stored JSON payload contains needle, ordered newest-first.
-// It scans conversation_items_sequence backwards without a join so Postgres cannot pick a
-// nested-loop semi-join when table statistics lag behind a new or busy conversation.
-func (d *DB) ConversationItemsContaining(ctx context.Context, machine, session, history string, after, through int, needle []byte, limit int) ([]conversationlog.Item, error) {
-	if limit <= 0 || limit > 1000 {
-		return nil, errors.New("conversation item search limit must be between 1 and 1000")
-	}
-	if len(needle) == 0 || through <= after {
-		return nil, nil
-	}
-	var out []conversationlog.Item
-	err := pgx.BeginTxFunc(ctx, d.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+func (d *DB) readConversationHistory(ctx context.Context, machine, session, history string, read func(pgx.Tx) error) error {
+	return pgx.BeginTxFunc(ctx, d.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var current string
 		if err := tx.QueryRow(ctx, `SELECT history FROM conversation_histories WHERE machine_id=$1 AND session_id=$2`, machine, session).Scan(&current); err != nil {
 			return err
@@ -311,6 +291,75 @@ func (d *DB) ConversationItemsContaining(ctx context.Context, machine, session, 
 		if current != history {
 			return ErrConversationHistoryChanged
 		}
+		return read(tx)
+	})
+}
+
+// conversationHighlightsQuery selects candidates for the compact timeline, in source order.
+// Keep keys, not payloads, in the CTE so a result can match a call anywhere in the range.
+// Drive indexed lookups from the candidates. A semi-join can rescan the CTE per row
+// when statistics do not know this conversation yet (#19453).
+// Include incomplete text for the caller's safety check and legacy supervision text for
+// ParseInjected. The suffix match includes namespaced tools. The transcript classifier makes the final decision.
+// Postgres cannot decode escaped NULs. Replace them only in the filter, never in the returned bytes.
+const conversationHighlightsQuery = `WITH meta AS MATERIALIZED (
+		SELECT i.item_id, i.seq, i.position, x.kind, x.tool_use_id,
+			x.kind = 'tool_use' AND x.tool_name LIKE ANY($4) AS relevant,
+			(x.role = 'user' AND x.kind IN ('text','image'))
+				OR (x.kind = 'text' AND (NOT i.complete OR position('persona-supervision'::bytea IN i.payload)>0))
+				OR x.wake OR x.supervision_user OR x.injected IS NOT NULL OR x.fold IS NOT NULL
+				OR i.item_id = ANY($6) OR (x.kind = 'tool_use' AND x.tool_use_id = ANY($5)) AS keep
+		FROM conversation_items i
+		CROSS JOIN LATERAL json_to_record(replace(convert_from(i.payload,'UTF8'),'\u0000','\ufffd')::json)
+			AS x(role text, kind text, tool_use_id text, tool_name text, wake bool, supervision_user bool, injected json, fold json)
+		WHERE i.machine_id=$1 AND i.session_id=$2 AND i.seq<=$3
+	)
+	SELECT i.payload,i.complete,i.source_bytes FROM meta m
+	CROSS JOIN LATERAL (
+		SELECT payload,complete,source_bytes FROM conversation_items
+		WHERE machine_id=$1 AND session_id=$2 AND seq=m.seq AND position=m.position AND item_id=m.item_id LIMIT 1
+	) i
+	WHERE m.keep OR m.relevant OR
+		(m.kind='tool_result' AND m.tool_use_id IN (SELECT tool_use_id FROM meta WHERE relevant))
+	ORDER BY m.seq,m.position,m.item_id`
+
+// ConversationHighlights accumulates compact events in a single snapshot. Only
+// the classifier sees a candidate's body, and no caller holds the connection.
+func (d *DB) ConversationHighlights(ctx context.Context, machine, session, history string, through int, pending, starred []string) (proto.UserInputIndex, error) {
+	tools := transcript.HighlightToolNames()
+	patterns := make([]string, len(tools))
+	for i, tool := range tools {
+		patterns[i] = "%" + tool
+	}
+	var index *transcript.CompactHighlightIndex
+	err := d.readConversationHistory(ctx, machine, session, history, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, conversationHighlightsQuery, machine, session, through, patterns, pending, starred)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		index, err = logread.Highlights(rows, pending, starred)
+		return err
+	})
+	if err != nil {
+		return proto.UserInputIndex{}, err
+	}
+	return index.Index(history), nil
+}
+
+// ConversationItemsContaining returns up to limit durable items of the expected generation
+// in (after, through] whose stored JSON payload contains needle, ordered newest-first.
+// It scans conversation_items_sequence backwards without a join so Postgres cannot pick a
+// nested-loop semi-join when table statistics lag behind a new or busy conversation.
+func (d *DB) ConversationItemsContaining(ctx context.Context, machine, session, history string, after, through int, needle []byte, limit int) ([]logwire.Item, error) {
+	if limit <= 0 || limit > 1000 {
+		return nil, errors.New("conversation item search limit must be between 1 and 1000")
+	}
+	if len(needle) == 0 || through <= after {
+		return nil, nil
+	}
+	var out []logwire.Item
+	err := d.readConversationHistory(ctx, machine, session, history, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT payload,complete,source_bytes FROM conversation_items
 			WHERE machine_id=$1 AND session_id=$2 AND seq>$3 AND seq<=$4 AND position($5::bytea in payload)>0
 			ORDER BY seq DESC,position DESC,item_id DESC LIMIT $6`,
@@ -320,12 +369,8 @@ func (d *DB) ConversationItemsContaining(ctx context.Context, machine, session, 
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var row conversationlog.Item
-			var raw []byte
-			if err := rows.Scan(&raw, &row.Complete, &row.SourceBytes); err != nil {
-				return err
-			}
-			if err := json.Unmarshal(raw, &row.Item); err != nil {
+			row, err := logread.ScanItem(rows)
+			if err != nil {
 				return err
 			}
 			out = append(out, row)
@@ -346,7 +391,7 @@ func dropConversationHistoryTx(ctx context.Context, tx pgx.Tx, machine, session 
 // PutConversationSummary checkpoints the source engine's compaction result, without
 // calling a model. Both generation and revision must still match the source read.
 func (d *DB) PutConversationSummary(ctx context.Context, machine, session, history string, revision int64, summary string) error {
-	if len(summary) > conversationlog.MaxItemBytes {
+	if len(summary) > logwire.MaxItemBytes {
 		return errors.New("conversation summary exceeds item limit")
 	}
 	return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
@@ -402,8 +447,8 @@ func (d *DB) ConversationItemMeta(ctx context.Context, machine, session, history
 	return out, rows.Err()
 }
 
-func (d *DB) ConversationItem(ctx context.Context, machine, session, history, id string) (*conversationlog.Item, error) {
-	var row conversationlog.Item
+func (d *DB) ConversationItem(ctx context.Context, machine, session, history, id string) (*logwire.Item, error) {
+	var row logwire.Item
 	var raw []byte
 	err := d.pool.QueryRow(ctx, `SELECT i.payload,i.complete,i.source_bytes FROM conversation_items i
 		JOIN conversation_histories h USING(machine_id,session_id)

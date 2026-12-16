@@ -15,7 +15,7 @@
   },
   {
     "name": "ask_user",
-    "description": "Ask multiple-choice questions. internal scope leaves execution choices to the supervisor; unanswered asks grant no authority. Owner decisions need why_owner or owner_action; personal_unlock is an in-app action. Never ask for credentials. Non-action owner decisions need prior_decision, new_context and recommend per question. wait=true (default) holds; new input withdraws and queued input may release after two minutes; wait=false returns now. Never default outward, spending, personal or irreversible actions. Task acceptance/visual checks use task_review(needs_user)+visual_evidence; output-inspection asks are refused.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "Multiple-choice questions. internal=supervisor execution choices; unanswered grants no authority. Owner needs why_owner/owner_action (personal_unlock is in-app); non-action decisions also need prior_decision, new_context, recommend. No credentials. wait=true (default) holds (new input withdraws; queued input may release after 2m); wait=false returns now. Never default outward/spending/personal/irreversible actions. Task acceptance/visual checks: task_review(needs_user)+visual_evidence (output checks refused).\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -30,8 +30,7 @@
           "enum": [
             "internal",
             "owner"
-          ],
-          "description": "internal or owner"
+          ]
         },
         "why_owner": {
           "type": "string",
@@ -42,7 +41,7 @@
             "visible_to_others",
             "irreversible"
           ],
-          "description": "Why the owner decides."
+          "description": "Owner reason"
         },
         "owner_action": {
           "type": "string",
@@ -53,31 +52,31 @@
             "experience_check",
             "spending"
           ],
-          "description": "Personal owner action; no credentials."
+          "description": "Owner action; no credentials"
         },
         "prior_decision": {
           "type": "string",
-          "description": "earlier owner position and date, or \"none\"."
+          "description": "Prior stance/date or none"
         },
         "new_context": {
           "type": "string",
-          "description": "what changed or why that decision does not cover this."
+          "description": "Change or gap since prior decision"
         },
         "wait": {
           "type": "boolean",
-          "description": "False returns immediately."
+          "description": "false: return now"
         },
         "deadline": {
           "type": "string",
-          "description": "Duration or RFC3339, 1m–30d; needs reversible and recommend."
+          "description": "1m–30d duration/RFC3339; needs reversible+recommend"
         },
         "reversible": {
           "type": "boolean",
-          "description": "True permits the default; false for deletion, external sends, spending or production changes."
+          "description": "true allows default; false for delete/external/spend/prod"
         },
         "context_view": {
           "type": "object",
-          "description": "Read-only view (≤32 KiB) with plain-text fallback; no HTML or inputs.",
+          "description": "Read-only view ≤32 KiB + text fallback; no HTML/inputs",
           "required": [
             "fallback"
           ],
@@ -102,16 +101,16 @@
             "properties": {
               "question": {
                 "type": "string",
-                "description": "Headline in 1–2 sentences. Used as the answer key."
+                "description": "1–2 sentence headline (answer key)"
               },
               "body": {
                 "type": "string",
                 "maxLength": 16384,
-                "description": "Multiline draft or rationale. Up to 16 KiB UTF-8 without NUL."
+                "description": "Multiline draft/rationale (≤16 KiB UTF-8, no NUL)"
               },
               "body_format": {
                 "type": "string",
-                "description": "Use markdown for formatting. Other values mean plain text."
+                "description": "markdown formats; else plain text"
               },
               "header": {
                 "type": "string",
@@ -122,7 +121,7 @@
               },
               "recommend": {
                 "type": "string",
-                "description": "Option label."
+                "description": "Option label"
               },
               "options": {
                 "type": "array",
@@ -142,7 +141,7 @@
                     },
                     "grants_execute": {
                       "type": "boolean",
-                      "description": "Set true only when the owner explicitly chooses to let a read-only task continue writably. It records an execute grant for the strict continuation gate; spending, personal unlocks, outward writes and irreversible choices still require the dedicated Start/approval flow."
+                      "description": "true only on explicit owner choice for read-only task writable continuation (records strict continuation-gate execute grant; spending/personal unlock/outward/irreversible still need Start/approval)"
                     }
                   }
                 }
@@ -2486,26 +2485,26 @@
         },
         "grant_scope": {
           "type": "boolean",
-          "description": "Guided mode only. On the first boolean extension switch in a staged plan, ask the owner to allow up to 8 further switches of this key in this conversation over 24 hours. Omit on later calls."
+          "description": "Guided mode only. On first boolean extension switch in a staged plan, request up to 8 more switches of this key here within 24h. Omit later."
         },
         "scope": {
           "type": "string",
           "enum": [
             "device"
           ],
-          "description": "Preferences kept by a browser or desktop app."
+          "description": "Browser/desktop local preferences"
         },
         "target": {
           "type": "string",
-          "description": "The selected target ID from the device settings list."
+          "description": "Target ID from device list"
         },
         "category": {
           "type": "string",
-          "description": "list only: a category name shown in the list. Omit to search all categories."
+          "description": "list only: category name (omit for all)"
         },
         "query": {
           "type": "string",
-          "description": "list only: search by setting key, title, or description. Use more specific words to narrow a long list."
+          "description": "list only: search key, title, or description"
         },
         "value": {
           "type": [
@@ -2517,7 +2516,7 @@
             "array",
             "null"
           ],
-          "description": "new value, provider ID, or item"
+          "description": "value, provider ID, or item"
         },
         "id": {
           "type": "string",
@@ -2561,7 +2560,7 @@
             },
             "additionalProperties": false
           },
-          "description": "atomic batch changes in one card"
+          "description": "atomic batch (one card)"
         },
         "reason": {
           "type": "string"
@@ -3071,7 +3070,7 @@
   },
   {
     "name": "conversations_switch",
-    "description": "Preview switches. `fresh_segment` needs idle (else `busy`); busy chats wait. Returns batch/restore IDs. Handoff switches run asynchronously: `switching`/`queued` (`settled: false`) is not done—poll `batch_id` until `outcome: \"switched\"` (`settled: true`, `phase: \"accepted\"`); report `refused` (`phase: \"rejected\"`) with `reason`.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "Preview switches. `fresh_segment` queues behind a turn. Pending decisions block it. If queued here, end this turn. Poll `batch_id` later for `outcome: \"switched\"` (`settled: true`, `phase: \"accepted\"`); report `refused` (`phase: \"rejected\"`) with `reason`.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "input_schema": {
       "type": "object",
       "properties": {

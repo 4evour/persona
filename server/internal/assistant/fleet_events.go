@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/cardreceipt"
+	"github.com/nwverse/persona/server/internal/assistant/larkxdm"
 	"github.com/nwverse/persona/server/internal/assistant/mcpdedup"
 	"github.com/nwverse/persona/server/internal/assistant/meetingtools"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -34,11 +35,13 @@ func (s *Service) nodeEvent(machine, event string, params json.RawMessage) bool 
 		s.resumeSetupRelays(context.Background(), machine, "", false)
 		return false
 	}
-	check, cancel := context.WithTimeout(context.Background(), nodeEventCheckWait)
-	err := s.conversationParamsAvailable(check, machine, params)
-	cancel()
-	if err != nil {
-		return false
+	if !assistantwire.IsListNodeEvent(event) {
+		check, cancel := context.WithTimeout(context.Background(), nodeEventCheckWait)
+		err := s.conversationParamsAvailable(check, machine, params)
+		cancel()
+		if err != nil {
+			return false
+		}
 	}
 	var hook map[string]any
 	if event == "hook.event" && json.Unmarshal(params, &hook) == nil {
@@ -56,9 +59,7 @@ func (s *Service) nodeEvent(machine, event string, params json.RawMessage) bool 
 	}
 	switch event {
 	case "sessions.changed":
-		// The devices took this very list just before passing the event on (Machine.onEvent, and BusUp's replay of
-		// it): a copy of theirs, not a second decode of the whole list on every change. Its nested slices are shared
-		// with theirs, as decorated's are: never written into.
+		// Reuse devices' decoded list instead of re-decoding the payload; nested slices are read-only.
 		if s.devs != nil {
 			if list, ok := s.devs.Sessions(machine); ok {
 				s.setSessions(machine, list)
@@ -588,6 +589,12 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 			executed = true
 			if id, handoff, err := s.handoffOf(ctx, machine, p.SessionID()); err == nil && handoff {
 				return s.larkModule().HandoffToolCall(ctx, id, p.Name(), p.Args())
+			}
+			if key, dm, err := larkxDMGuestOf(s, ctx, machine, p.SessionID()); err == nil && dm {
+				if p.Name() != larkxdm.ReplyTool {
+					return (&s.guests.dm).WorkspaceRead(ctx, key, p.SessionID(), p.Name(), p.Args())
+				}
+				return larkxDMReplyCall(s, ctx, key, p.SessionID(), p.Name(), p.Args())
 			}
 			if key, group, err := s.groupGuestOf(ctx, machine, p.SessionID()); err == nil && group {
 				lark := s.larkModule()

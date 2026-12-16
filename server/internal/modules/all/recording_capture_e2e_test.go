@@ -121,8 +121,10 @@ func (h *captureE2EHost) MeetingGlossary(context.Context) []string             {
 func (h *captureE2EHost) MeetingGuard(context.Context) (time.Duration, time.Duration, bool) {
 	return 0, 0, false
 }
-func (h *captureE2EHost) KB(context.Context) (*kb.Engine, error) { return h.eng, nil }
-func (h *captureE2EHost) KBOff(error) bool                       { return false }
+func (h *captureE2EHost) MeetingStore(context.Context) (recordingwire.MeetingStore, error) {
+	return h.eng, nil
+}
+func (h *captureE2EHost) KBOff(error) bool { return false }
 func (h *captureE2EHost) KBWake() {
 	select {
 	case h.wakeCh <- struct{}{}:
@@ -153,11 +155,11 @@ func (h *captureE2EHost) FeishuPushKeyed(context.Context, string, string, string
 func (h *captureE2EHost) ChannelPushTo(context.Context, string, string, string, string, string, func(string) bool) (map[string]error, error) {
 	return nil, nil
 }
-func (h *captureE2EHost) ActionTodos(context.Context, []kb.MinutesAction, []string, string, string, int, func(kb.MinutesAction) string) ([]any, map[string]string, map[string]string, error) {
+func (h *captureE2EHost) ActionTodos(context.Context, []recordingwire.MinutesAction, []string, string, string, int, func(recordingwire.MinutesAction) string) ([]any, map[string]string, map[string]string, error) {
 	return nil, nil, nil, nil
 }
 func (h *captureE2EHost) ActionTodo(context.Context, string) string { return "" }
-func (h *captureE2EHost) Model(string) kb.Model                     { return h.model }
+func (h *captureE2EHost) MeetingAnswerModel() recordingwire.Model   { return h.model }
 func (h *captureE2EHost) ModelUnavailable(error) bool               { return false }
 
 func (h *captureE2EHost) TranscriptionTarget(context.Context) (string, string, error) {
