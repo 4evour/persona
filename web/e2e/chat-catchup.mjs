@@ -140,6 +140,10 @@ async function capture(theme, moment) {
     const text = (value) => transcript.getByText(value, { exact: true });
     const empty = text(noReply);
     const timeout = 10_000;
+    // The IndexedDB chunk waits for the full catalog, which startup holds until the first messages,
+    // user input, or a 10-second timeout. Release the gate before waiting for the transcript.
+    await transcript.waitFor({ state: "attached", timeout });
+    await page.keyboard.press("Shift");
     await text(question).waitFor({ timeout });
     await transcript.locator('[data-work-group="live"]').first().waitFor({ timeout });
     check(`${tag} starts on the working turn`, reads.working > 0 && await empty.count() === 0 && !await text(answer).isVisible());
@@ -162,10 +166,12 @@ async function capture(theme, moment) {
       await page.waitForTimeout(20_000);
       const atMs = [...reads.duringWaitMs];
       const newestReads = atMs.length;
-      const shown = { answer: await text(answer).isVisible(), followUp: await text(followUp).isVisible(), noReply: await empty.count() > 0 };
-      check(`${tag} transcript after 20 seconds`, navigations === 0 && (side === "before" ||
-        (shown.answer && shown.followUp && !shown.noReply)), { ...shown, navigations });
-      check(`${tag} newest-page reads during the wait`, side === "before" || (newestReads > 0 && newestReads <= 6),
+      const shown = { answer: await text(answer).isVisible(), followUp: await text(followUp).isVisible(), noReply: await empty.first().isVisible() };
+      const expectedTranscript = side === "before"
+        ? !shown.answer && !shown.followUp && shown.noReply
+        : shown.answer && shown.followUp && !shown.noReply;
+      check(`${tag} transcript after 20 seconds`, navigations === 0 && expectedTranscript, { ...shown, navigations });
+      check(`${tag} newest-page reads during the wait`, side === "before" ? newestReads === 0 : newestReads > 0 && newestReads <= 6,
         { newestReads, atMs });
     }
     await crop(page, transcript, join(out, `${side}-${tag}.png`), 0);

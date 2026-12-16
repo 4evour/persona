@@ -753,13 +753,15 @@ nothing and Esc leaves the panel open, which is what the pair of each shot shows
 MOCK_MANAGERS=1 MOCK_ASSISTANT_WORKING=1 web/e2e/capture/before-after.sh <before worktree> <after worktree> web/e2e/chat-catchup.mjs <out directory>
 ```
 
-Use `e1ed7f0cce` for the before worktree. The switches select the mock hub's built-in manager and start its main chat
-working. The browser supplies one unanswered turn with narration, then an idle update. Once the chat confirms
-**No response returned**, only a newest-page read can reveal the final reply and a later owner message. The before run
-records the state after 20 seconds, when the warning is expected to still be visible. The after run requires both
-messages, the warning gone, and at most six newest-page reads in that window. The chat stays open throughout the wait
-and the hub receives no writes. Each side adds light and dark desktop transcript crops at confirmation and after the
-wait, plus its checks and read counts in `results.json`.
+For the merged #33472 comparison, use `dc8f56a563` before and `da55b11c79` after. Append `--skip-build` to reuse
+existing builds of the two revisions. The switches select the mock hub's built-in manager and start its main chat
+working. The script presses Shift after the chat mounts to let IndexedDB hydration finish. The browser supplies one
+unanswered turn with narration, then an idle update. Once the chat confirms **No response returned**, only a newest-page
+read can reveal the final reply and a later owner message.
+After 20 seconds, the before run requires the warning to remain visible with zero newest-page reads during the wait.
+The after run requires both messages, the warning gone, and one to six newest-page reads. The chat stays open
+throughout the wait and the hub receives no writes. Each side adds light and dark desktop transcript crops at
+confirmation and after the wait, plus its checks and read counts in `results.json`.
 
 ## The Terminal page and My terminals (#24421)
 
