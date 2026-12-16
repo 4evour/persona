@@ -16,9 +16,11 @@ import (
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/agentprompt"
+	"github.com/nwverse/persona/server/internal/assistant/admissionline"
 	"github.com/nwverse/persona/server/internal/assistant/agentwait"
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistant/channelroute"
+	"github.com/nwverse/persona/server/internal/assistant/checkpointfork"
 	"github.com/nwverse/persona/server/internal/assistant/custody"
 	"github.com/nwverse/persona/server/internal/assistant/decisionbrief"
 	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
@@ -34,6 +36,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/ownerwait"
 	"github.com/nwverse/persona/server/internal/assistant/ownerwords/source"
 	"github.com/nwverse/persona/server/internal/assistant/pushgrade"
+	"github.com/nwverse/persona/server/internal/assistant/rolepipeline"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/spacereview"
 	"github.com/nwverse/persona/server/internal/assistant/supervisors/supervisionstore"
@@ -85,15 +88,15 @@ func (s *Service) Tools(ctx context.Context) []proto.Tool {
 	if s.storeFn.Load() != nil {
 		cfg = s.settings(ctx)
 	}
-	tools := prompts.WireTools(toolNames, cfg.collaborationRolesOn())
-	if coveredByTaskOn(cfg) {
-		// The default-off covered_by_task switch adds covered_by_todo_id to task_review's schema (#31238).
-		for i := range tools {
-			if tools[i].Name == "task_review" {
-				tr := prompts.TaskReviewTool(s.toolLanguage(ctx), true)
-				tools[i].Description, tools[i].InputSchema = tr.Description, tr.InputSchema
-				break
-			}
+	tools := prompts.WireToolsWithWorkspaceFork(toolNames, cfg.collaborationRolesOn(), cfg.workspaceCheckpointRewindOn())
+	for i := range tools {
+		switch {
+		case tools[i].Name == "task_plan" && s.poolsOn():
+			plan := prompts.TaskPlanWithPools(s.toolLanguage(ctx), cfg.collaborationRolesOn())
+			tools[i].Description, tools[i].InputSchema = plan.Description, plan.InputSchema
+		case tools[i].Name == "task_review" && coveredByTaskOn(cfg):
+			tr := prompts.TaskReviewTool(s.toolLanguage(ctx), true)
+			tools[i].Description, tools[i].InputSchema = tr.Description, tr.InputSchema
 		}
 	}
 	// The history importer's tools are listed while its module is in the build and switched on. The importer's own
@@ -245,6 +248,8 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		return s.knowledge.HistoryTool(ctx, name, args)
 	}
 	switch name {
+	case checkpointfork.ToolName:
+		return s.checkpointFork().Tool(ctx, machine, self, args)
 	case "decision_record", "decisions_query":
 		return s.toolEntries(ctx, machine, self, name, args)
 	case "rulebook_read":
@@ -1146,9 +1151,9 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		a.Pool = strings.TrimSpace(a.Pool)
 		var rolePipeline *assistantwire.RolePipelineStartRequest
 		if a.RolePipeline != nil && a.RolePipeline.Enabled && s.rolePipelineOn(ctx) {
-			in, enabled := rolePipelineStartRequest(a.RolePipeline, s.collaborationRoles(ctx))
+			in, enabled := rolepipeline.StartRequest(a.RolePipeline, s.collaborationRoles(ctx))
 			if enabled {
-				preview, err := normalizeRolePipeline("agent-start", a.Prompt, in, maxReworkRoundsOf(s.settings(ctx)), time.Now(), s.collaborationRoles(ctx))
+				preview, err := rolepipeline.Normalize("agent-start", a.Prompt, in, maxReworkRoundsOf(s.settings(ctx)), time.Now(), s.collaborationRoles(ctx))
 				if err != nil {
 					return "", fmt.Errorf("the role pipeline is not valid; no agent was started: %w", err)
 				}
@@ -1350,7 +1355,14 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		launcher := s.models().StartLauncher(ctx, picked)
 		alt, note, moved := am, "", false
 		if a.Pool == "" && !proto.IsAgyAccountLauncher(launcher) {
-			alt, note, moved = s.models().HealthDetour(ctx, am, launcher)
+			admCfg := s.admissionSettings(sctx)
+			alt, note, moved = s.models().HealthDetour(ctx, am, launcher, func(cand Device) bool {
+				if key, args, err := admissionline.CheckTaskDedicatedMachine(firstNonEmpty(cand.Name, cand.ID), admCfg, cand.ID, s.canonical, nil); err != nil {
+					s.placementHit(ctx, cand.ID, key, args)
+					return false
+				}
+				return true
+			})
 		}
 		decision.Reason = note
 		if moved {
@@ -1633,7 +1645,14 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 				warning += " The role pipeline was not recorded: " + clip(oneLine(perr.Error()), 160) + "."
 			} else if saved != nil && len(saved.Stages) > 0 {
 				st := saved.Stages[0]
-				s.bindRoleStageSession(ctx, task.ID, 0, am.ID, res.Session.SessionID, cmp.Or(res.Session.Agent, fit.Snapshot), st.Model, a.Cwd, st.ReadOnly, st.Worktree, time.Now())
+				launcher, model, effort := "", st.Model, ""
+				if tierChoice != nil {
+					launcher, model, effort = tierChoice.Tier.Launcher, cmp.Or(tierChoice.Tier.Model, model), tierChoice.Tier.Effort
+				}
+				s.bindRoleStageSession(ctx, task.ID, assistantwire.RolePipelineStageSession{StageIndex: 0,
+					MachineID: assistantwire.RolePipelineMachineID(am.ID), SessionID: assistantwire.RolePipelineSessionID(res.Session.SessionID),
+					Agent: cmp.Or(res.Session.Agent, fit.Snapshot), Launcher: launcher, Model: model, Effort: effort,
+					Cwd: a.Cwd, ReadOnly: st.ReadOnly, Worktree: st.Worktree}, time.Now())
 			}
 		}
 		return finish(fmt.Sprintf("Started on %s in %s: session %s, a task of this conversation (its card is in the conversation; "+
@@ -1718,9 +1737,9 @@ func startResultUnknown(err error) bool {
 		return p.Code == "operation_unknown"
 	}
 	var re *rpc.Error
-	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
+	return nodeDelivered(err) != "none" && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
 		errors.Is(err, rpc.ErrClosed) || errors.As(err, &re) &&
-		(re.Message == rpc.ErrClosed.Error() || re.Code == proto.CodeStartOutcomeUnknown)
+		(re.Message == rpc.ErrClosed.Error() || re.Code == proto.CodeStartOutcomeUnknown))
 }
 
 // linkStartedAgentTask attaches a confirmed session to its prepared task. If the user closed that card while the start

@@ -109,7 +109,7 @@ func TestMemoryEntryStaysSensitiveWithoutTagging(t *testing.T) {
 		t.Fatal(err)
 	}
 	info = s.memoryEntryUses(ctx, src.entries)
-	if u := info(entryQAUntagged); strings.Join(u.Categories, ",") != "finance" || !u.sensitive() {
+	if u := info(entryQAUntagged); strings.Join(u.Categories, ",") != "finance" || !u.Sensitive() {
 		t.Errorf("said in a conversation tagged finance, no tagging: %+v, want finance", u)
 	}
 }
@@ -277,7 +277,7 @@ func TestMemoryDecisionsQueryIsARecall(t *testing.T) {
 	}
 }
 
-// entriesMemStore is the fake ledger as the manager database's entries (entriesStore) on the info categories' store, for the tools that read it.
+// entriesMemStore is the fake ledger as the manager database's entries (entries.Ledger) on the info categories' store, for the tools that read it.
 type entriesMemStore struct {
 	*infoCategoryMemStore
 	entries []proto.AssistantEntry

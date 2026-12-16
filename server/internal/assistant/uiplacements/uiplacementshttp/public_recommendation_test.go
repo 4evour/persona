@@ -58,7 +58,7 @@ func TestPublicRecommendationInitializesWebCatalog(t *testing.T) {
 			core/message.copy=pinned core/message.fork=pinned core/message.quote=pinned core/message.translate=pinned core/message.turn-usage=pinned
 			core/message.pin=more core/message.forward=more core/message.share-image=more core/message.star=more core/message.save-as-prompt=more
 			core/message.edit=pinned core/message.select-text=more core/message.scroll-to-top=pinned core/message.use-as-context=more
-			core/message.rewind-conversation=more core/message.rewind-code=more core/message.delete=more`},
+			core/message.rewind-conversation=more core/message.rewind-code=more core/message.rewind-fork=hidden core/message.delete=more`},
 		{"core/message.more", `
 			core/message.read-side-threads=hidden core/message.send-to-parent=hidden core/message.promote-side-question=hidden
 			core/message.publish-review=hidden core/message.pick-for-forward=hidden`},
@@ -283,7 +283,11 @@ func TestPublicRecommendationPreservesNativeFooterComposerAndTabDefaults(t *test
 		{"ios", []assistantwire.UIPlacementScope{"ios:compact", "ios:regular"}, `
 			core/message.copy=more core/message.fork=more core/message.quote=more core/message.translate=pinned core/message.turn-usage=pinned
 			core/message.forward=more core/message.share-image=more core/message.star=more core/message.edit=more core/message.select-text=more
-			core/message.rewind-conversation=more core/message.rewind-code=more core/message.delete=more`, composer},
+			core/message.rewind-conversation=more core/message.rewind-code=more core/message.delete=more
+			core/message.select-messages=hidden`, composer + `
+			core/composer.reference-knowledge=hidden core/composer.reference-todo=hidden core/composer.reference-inbox=hidden
+			core/composer.camera=hidden core/composer.scan-document=hidden module/glasses/photo=hidden
+			core/composer.extension-prompts=hidden module/voice/call=hidden core/composer.pin-conversation-model=hidden`},
 		{"macos", []assistantwire.UIPlacementScope{"macos:regular"}, "", ""},
 	} {
 		for _, scope := range tc.scopes {

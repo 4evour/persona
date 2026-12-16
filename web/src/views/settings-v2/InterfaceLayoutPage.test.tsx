@@ -435,6 +435,11 @@ describe("InterfaceLayout composition-root reconciliation & pure model", () => {
       "core/conversation.copy-session-id": "more",
       "core/conversation.delete": "more",
     });
+    const detailRegion = WORKBENCH_REGIONS.find((r) => r.id === "core/tasks.detail-toolbar")!;
+    expect(Object.fromEntries(detailRegion.items.filter((i) => !i.hostProtected).map((i) => [i.id, i.defaultVisibility]))).toMatchObject({
+      "core/tasks.role-pipeline": "hidden",
+      "core/tasks.watch-info": "pinned",
+    });
     const footerRegion = WORKBENCH_REGIONS.find((r) => r.id === "core/message.footer")!;
     const footerDefaults = Object.fromEntries(footerRegion.items.filter((i) => !i.hostProtected).map((i) => [i.id, i.defaultVisibility]));
     expect(footerDefaults).toMatchObject({
@@ -2323,7 +2328,7 @@ describe("InterfaceLayoutPage runtime behavior", () => {
 
     const hiddenToggle = host.querySelector<HTMLButtonElement>('[data-testid="uil-show-hidden-toggle"]')!;
     // Organize chats (#32854) joins the default-hidden entries
-    expect(hiddenToggle.textContent).toContain("(8)");
+    expect(hiddenToggle.textContent).toContain("(10)");
     expect(host.querySelector('[data-vis-btn="core/composer.follow-up-mode:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
     expect(host.querySelector('[data-vis-btn="core/conversation.direction-handoff:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
     expect(host.querySelector(`[data-vis-btn="${CONVERSATION_CHAT_WIDTH}:hidden"]`)?.getAttribute("aria-pressed")).toBe("true");

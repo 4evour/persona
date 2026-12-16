@@ -97,6 +97,20 @@ type RolePipelineStageContract struct {
 	Summary bool `json:"summary,omitempty"`
 }
 
+// RolePipelineVerifySeat is one read-only seat of a parallel verification stage. The stage locks the exact upstream
+// commit in Head; State is the closed set generated from schema/wire/task-core.schema.json.
+type RolePipelineVerifySeat struct {
+	Role      CollaborationRoleSlug `json:"role"`
+	State     RolePipelineSeatState `json:"state"`
+	SessionID RolePipelineSessionID `json:"session_id,omitempty"`
+	MachineID RolePipelineMachineID `json:"machine_id,omitempty"`
+	Head      string                `json:"head,omitempty"`
+	Summary   string                `json:"summary,omitempty"`
+	Findings  []string              `json:"findings,omitempty"`
+	// StartedAt: when this seat's read-only Agent was started, for the bounded timeout.
+	StartedAt time.Time `json:"started_at,omitzero"`
+}
+
 // RolePipelineStage is one ordered stage of a to-do's pipeline.
 type RolePipelineStage struct {
 	ID       RolePipelineStageID   `json:"id"`
@@ -111,6 +125,11 @@ type RolePipelineStage struct {
 	ReadOnly bool                      `json:"readonly,omitempty"`
 	Prompt   string                    `json:"prompt,omitempty"`
 	Contract RolePipelineStageContract `json:"contract"`
+	// ParallelRoles: optional read-only verification seats (2 to 4 unique @roles) for a review or verify stage.
+	// Every seat is forced read-only and worktree-free and checks the same upstream commit.
+	ParallelRoles []CollaborationRoleSlug `json:"parallel_roles,omitempty"`
+	// VerifySeats: the persisted per-seat state of this stage's parallel verification group.
+	VerifySeats []RolePipelineVerifySeat `json:"verify_seats,omitempty"`
 }
 
 // RolePipelineReceipt is one stage's report. A manager accepts it only when the stage's contract holds; the
@@ -127,6 +146,8 @@ type RolePipelineReceipt struct {
 	// ReworkToStage: an explicit earlier stage a changes verdict returns to. Omitted: the nearest preceding
 	// commit-producing stage, else the stage before it.
 	ReworkToStage *int `json:"rework_to_stage,omitempty"`
+	// SeatRole: the parallel verification seat this receipt belongs to, when it is not sent from the seat's session.
+	SeatRole CollaborationRoleSlug `json:"seat_role,omitempty"`
 }
 
 // RolePipelineAttempt is one receipt and what the manager decided about it.
@@ -205,12 +226,17 @@ type RolePipelineStageSession struct {
 	StageIndex int                   `json:"stage_index"`
 	MachineID  RolePipelineMachineID `json:"machine_id"`
 	SessionID  RolePipelineSessionID `json:"session_id"`
-	Agent      string                `json:"agent,omitempty"`
-	Model      string                `json:"model,omitempty"`
-	Cwd        string                `json:"cwd,omitempty"`
-	ReadOnly   bool                  `json:"readonly,omitempty"`
-	Worktree   bool                  `json:"worktree,omitempty"`
-	At         time.Time             `json:"at"`
+	// Agent is the runtime that answered; Launcher is the configured launcher it was started on, which can be an
+	// alias that runs the same agent.
+	Agent    string    `json:"agent,omitempty"`
+	Launcher string    `json:"launcher,omitempty"`
+	Model    string    `json:"model,omitempty"`
+	Effort   string    `json:"effort,omitempty"`
+	Channel  string    `json:"channel,omitempty"`
+	Cwd      string    `json:"cwd,omitempty"`
+	ReadOnly bool      `json:"readonly,omitempty"`
+	Worktree bool      `json:"worktree,omitempty"`
+	At       time.Time `json:"at"`
 }
 
 // RolePipelinePlanSpec is a planned task's request for a pipeline, from task_plan or the plan card's edit. Stages
@@ -255,6 +281,8 @@ type RolePipelineDecision struct {
 	WaitReview  bool              `json:"wait_review,omitempty"`
 	State       RolePipelineState `json:"state"`
 	ReworkRound int               `json:"rework_round,omitempty"`
+	// Waiting: a parallel verification seat's receipt was recorded and the group still waits for other seats.
+	Waiting bool `json:"waiting,omitempty"`
 }
 
 // RolePipelineResponse is the pipeline read and every write's answer.
@@ -264,22 +292,29 @@ type RolePipelineResponse struct {
 }
 
 // CollaborationRole is one resolved role of the catalog (Settings › Models › Collaboration roles): the display name
-// and the runtime/model a stage using it starts on by default.
+// and the real launcher/runtime/channel/model/effort a stage using it starts on, projected from the live worker
+// roles of /model-roles. PipelineKind, PipelineWorktree and PipelineContract are that role's stage defaults.
 type CollaborationRole struct {
-	Role            CollaborationRoleSlug     `json:"role"`
-	Name            string                    `json:"name"`
-	Purpose         string                    `json:"purpose"`
-	Avoid           string                    `json:"avoid,omitempty"`
-	Kind            RolePipelineStageKind     `json:"kind"`
-	Capability      string                    `json:"capability"`
-	DefaultKind     RolePipelineStageKind     `json:"default_kind"`
-	Runtime         string                    `json:"runtime"`
-	Model           string                    `json:"model,omitempty"`
-	DelegationMode  string                    `json:"delegation_mode,omitempty"`
-	ReadOnly        bool                      `json:"readonly"`
-	Worktree        bool                      `json:"worktree"`
-	DefaultContract RolePipelineStageContract `json:"default_contract"`
-	Custom          bool                      `json:"custom,omitempty"`
+	Role             CollaborationRoleSlug     `json:"role"`
+	Name             string                    `json:"name"`
+	Purpose          string                    `json:"purpose"`
+	Avoid            string                    `json:"avoid,omitempty"`
+	Kind             RolePipelineStageKind     `json:"kind"`
+	Capability       string                    `json:"capability"`
+	DefaultKind      RolePipelineStageKind     `json:"default_kind"`
+	Launcher         string                    `json:"launcher,omitempty"`
+	Runtime          string                    `json:"runtime"`
+	Channel          string                    `json:"channel,omitempty"`
+	Model            string                    `json:"model,omitempty"`
+	Effort           string                    `json:"effort,omitempty"`
+	DelegationMode   string                    `json:"delegation_mode,omitempty"`
+	ReadOnly         bool                      `json:"readonly"`
+	Worktree         bool                      `json:"worktree"`
+	DefaultContract  RolePipelineStageContract `json:"default_contract"`
+	PipelineKind     RolePipelineStageKind     `json:"pipeline_kind"`
+	PipelineWorktree bool                      `json:"pipeline_worktree"`
+	PipelineContract RolePipelineStageContract `json:"pipeline_contract"`
+	Custom           bool                      `json:"custom,omitempty"`
 }
 
 // CollaborationRoleConfig is the owner's saved definition of one collaboration role. Nil capability fields are the
