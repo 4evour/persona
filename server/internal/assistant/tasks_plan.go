@@ -373,7 +373,7 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 				return "", fmt.Errorf("task %d: %w", i+1, err)
 			}
 			t.Attachments, t.Mentioned, t.AttachFrom = atts, s.mentionedAttachments(ctx, machine, sessionID, t.Prompt+"\n\n"+t.Context, atts), ""
-			t.Project = s.archived.projects.Inherited(ctx, convProjectHost{s}, sessionID, t.Project) // #31854
+			t.Project = s.inheritedProject(ctx, sessionID, t.Project) // #31854
 			if t.Project, err = s.todoProject(ctx, t.Project); err != nil {
 				return "", fmt.Errorf("task %d: %w", i+1, err)
 			}
@@ -826,11 +826,11 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 	}
 	started, err := s.startPlanWithReleaseOptions(ctx, p.ID, nil, false, &automaticPlanRelease{replacement: replacement, checkStanding: true}, startOpts)
 	if errors.Is(err, errStandingRequiresCard) {
+		if existing, lerr := s.loadPlan(ctx, p.ID); lerr == nil && existing.State == planOpen {
+			p = existing
+			return waitCard()
+		}
 		if replacement != nil {
-			if existing, lerr := s.loadPlan(ctx, p.ID); lerr == nil && existing.State == planOpen {
-				p = existing
-				return waitCard()
-			}
 			p.ID, p.State, p.CreatedAt, p.UpdatedAt = "plan_"+randomHex(6), planOpen, now, now
 			if serr := s.savePlan(ctx, p); serr != nil {
 				return "", serr

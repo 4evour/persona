@@ -94,7 +94,7 @@ func (policy scope) safeReadonlySegment(words []string, cwd string) bool {
 				afterEnd = true
 				continue
 			}
-			if !afterEnd && (words[i] == "-L" || words[i] == "-I" || words[i] == "-P") {
+			if !afterEnd && shellread.TreeFlagTakesNext(words[i]) {
 				i++
 				continue
 			}
@@ -1901,7 +1901,8 @@ func stdinStage(w []string) bool {
 		return w[0] == "tr" || len(a) == 0
 	case "yq":
 		return shellread.YqQuery(w)
-	case "paste", "expand", "unexpand", "sort", "uniq", "cut", "nl", "tac", "fold", "fmt":
+	case "paste", "expand", "unexpand", "sort", "uniq", "cut", "nl", "tac", "fold", "fmt",
+		"sha1sum", "sha256sum", "sha512sum", "md5sum", "shasum":
 		return scope{stdinOnly: true}.safeReadonlySegment(w, "")
 	}
 	return shellread.StreamFilter(w)
