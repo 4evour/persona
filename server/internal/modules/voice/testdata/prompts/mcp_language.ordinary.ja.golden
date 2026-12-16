@@ -87,6 +87,20 @@
   },
   {
     "type": "function",
+    "name": "meeting_live_state",
+    "description": "Read the live state of ongoing meetings (current topic, highlights, and whether the owner or watched topics were recently mentioned). Use this when the user asks how a meeting is going or whether they were mentioned, and answer in two or three short spoken sentences.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "recording_id": {
+          "type": "string",
+          "description": "Optional live recording ID; omit to read all ongoing meetings."
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
     "name": "list_agents",
     "description": "ユーザーの各コンピュータ上のコーディング Agent（Claude Code / Codex）を一覧表示します。コンピュータ、タイトル、状態（対応待ち／作業中／完了・未読／待機中）、最後の発言を返します。\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "parameters": {

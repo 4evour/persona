@@ -664,3 +664,42 @@ func randomID() string {
 	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:])
 }
+
+type liveRecordingNow struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Device    string    `json:"device"`
+	StartedAt time.Time `json:"started_at"`
+}
+
+type liveRecordingState struct {
+	Topics []struct {
+		Title string `json:"title"`
+		State string `json:"state"`
+	} `json:"topics"`
+	Highlights []struct {
+		Text string `json:"text"`
+	} `json:"highlights"`
+	Mentions []struct {
+		Matched string `json:"matched"`
+		Speaker string `json:"speaker"`
+		Text    string `json:"text"`
+		Kind    string `json:"kind"`
+	} `json:"mentions"`
+}
+
+// recordingsNow reads meetings currently being recorded (GET /api/v1/recordings?now=1).
+func (h *hubClient) recordingsNow(ctx context.Context) ([]liveRecordingNow, error) {
+	var out struct {
+		Now []liveRecordingNow `json:"now"`
+	}
+	err := h.call(ctx, "GET", "/api/v1/recordings?now=1", nil, &out)
+	return out.Now, err
+}
+
+// recordingLive reads recording id's live topics, highlights, and recent owner mentions (GET /api/v1/recordings/{id}/live).
+func (h *hubClient) recordingLive(ctx context.Context, id string) (liveRecordingState, error) {
+	var out liveRecordingState
+	err := h.call(ctx, "GET", "/api/v1/recordings/"+url.PathEscape(id)+"/live?parts=topics,highlights,mentions", nil, &out)
+	return out, err
+}

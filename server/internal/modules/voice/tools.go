@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -19,11 +20,11 @@ import (
 // The function tools the voice model may call (live dialect with tools): what Persona knows and the agents on the
 // user's machines, through the hub's API. Their descriptions are prompts (prompts/mcp/voice), and so is what they
 // answer (prompts/voice/tool_result.md, prompts/voice/refused.md).
-var toolNames = []string{"search_knowledge", "kb_get", "todo_list", "schedule_list", "list_agents", "send_to_agent", "ask_persona"}
+var toolNames = []string{"search_knowledge", "kb_get", "todo_list", "schedule_list", "meeting_live_state", "list_agents", "send_to_agent", "ask_persona"}
 
 // readTools are the quick tools that only read (#33179): their result goes straight back to the model on its call, never
 // held to the user-speech gate (gate.go: reading is not gated) nor sent to a conversation.
-var readTools = []string{"search_knowledge", "kb_get", "todo_list", "schedule_list", "list_agents"}
+var readTools = []string{"search_knowledge", "kb_get", "todo_list", "schedule_list", "meeting_live_state", "list_agents"}
 
 // controlTools are the bound conversation's controls (#33179), in place of the "Status:" / "Stop:" / "Answer:" marks a
 // delegation starts with (send.go, which still reads them): get_status reads its live state (not gated), stop_target
@@ -38,18 +39,19 @@ var boundTools = slices.Concat(readTools, controlTools, []string{"delegate_task"
 // other scenes' tools too (mcp/kb, mcp/todo), and every prompt's name is reserved for extensions' MCP tools
 // (extmgr), so the generic names stay off that list.
 var toolPrompts = map[string]string{"kb_get": "voice_kb_get", "todo_list": "voice_todo_list", "schedule_list": "voice_schedule_list",
-	"get_status": "voice_get_status", "stop_target": "voice_stop_target", "answer_card": "voice_answer_card"}
+	"meeting_live_state": "voice_meeting_live_state", "get_status": "voice_get_status", "stop_target": "voice_stop_target", "answer_card": "voice_answer_card"}
 
 // toolLabels are what the app shows while a tool runs.
 var toolLabels = map[string]string{
-	"search_knowledge": "查知识库",
-	"kb_get":           "读知识库",
-	"todo_list":        "看待办",
-	"schedule_list":    "看提醒",
-	"list_agents":      "看 Agents",
-	"send_to_agent":    "发给 Agent",
-	"ask_persona":      "交给 Persona",
-	"delegate_task":    "交给对话",
+	"search_knowledge":   "查知识库",
+	"kb_get":             "读知识库",
+	"todo_list":          "看待办",
+	"schedule_list":      "看提醒",
+	"meeting_live_state": "看会议进展",
+	"list_agents":        "看 Agents",
+	"send_to_agent":      "发给 Agent",
+	"ask_persona":        "交给 Persona",
+	"delegate_task":      "交给对话",
 }
 
 // toolDecls declares the named tools, in toolNames' order, then controlTools' (delegate_task, remain_silent,
@@ -76,23 +78,25 @@ func toolDecls(names []string, meeting bool, language ...string) []toolDecl {
 func runTool(ctx context.Context, hub *hubClient, l i18n.Lang, name, args string) string {
 	res := prompts.VoiceToolResult{Lang: string(l), Tool: name}
 	var in struct {
-		Query     string `json:"query"`
-		Kind      string `json:"kind"` // search_knowledge: one kind only, as kb_search takes it (recordings for meetings)
-		MachineID string `json:"machine_id"`
-		SessionID string `json:"session_id"`
-		Text      string `json:"text"`
-		ID        string `json:"id"`
+		Query       string `json:"query"`
+		Kind        string `json:"kind"` // search_knowledge: one kind only, as kb_search takes it (recordings for meetings)
+		MachineID   string `json:"machine_id"`
+		SessionID   string `json:"session_id"`
+		Text        string `json:"text"`
+		ID          string `json:"id"`
+		RecordingID string `json:"recording_id"`
 	}
 	if strings.TrimSpace(args) != "" && json.Unmarshal([]byte(args), &in) != nil {
-		if slices.Contains([]string{"kb_get", "todo_list", "schedule_list"}, name) {
+		if slices.Contains([]string{"kb_get", "todo_list", "schedule_list", "meeting_live_state"}, name) {
 			return prompts.RenderVoiceReadResult(prompts.VoiceReadResult{Tool: name, Code: "bad_args"})
 		}
 		res.Code = "bad_args"
 		return prompts.RenderVoiceToolResult(res)
 	}
 	switch name {
-	case "kb_get", "todo_list", "schedule_list":
-		return readTool(ctx, hub, name, strings.TrimSpace(in.Kind), strings.TrimSpace(in.ID), strings.TrimSpace(in.Query))
+	case "kb_get", "todo_list", "schedule_list", "meeting_live_state":
+		targetID := cmp.Or(strings.TrimSpace(in.RecordingID), strings.TrimSpace(in.ID))
+		return readTool(ctx, hub, name, strings.TrimSpace(in.Kind), targetID, strings.TrimSpace(in.Query))
 	case "search_knowledge":
 		if strings.TrimSpace(in.Query) == "" {
 			res.Code = "bad_args"
@@ -252,6 +256,69 @@ func readTool(ctx context.Context, hub *hubClient, name, kind, id, query string)
 		}
 		for _, f := range matched {
 			res.Followups = append(res.Followups, prompts.VoiceFollowup{Title: clipRunes(oneLine(f.Title), 120), At: spokenTime(f.At, loc)})
+		}
+	case "meeting_live_state":
+		now := time.Now()
+		var targets []liveRecordingNow
+		if id != "" {
+			targets = []liveRecordingNow{{ID: id}}
+		} else {
+			list, err := hub.recordingsNow(ctx)
+			if err != nil {
+				res.Code, res.Reason = "failed", hubReason(err)
+				break
+			}
+			targets = list
+		}
+		if len(targets) > 4 {
+			targets = targets[:4]
+		}
+		for _, rec := range targets {
+			st, err := hub.recordingLive(ctx, rec.ID)
+			if err != nil {
+				if id != "" {
+					res.Code, res.Reason = "failed", hubReason(err)
+				}
+				continue
+			}
+			m := prompts.VoiceLiveMeeting{
+				Title: clipRunes(oneLine(firstNonEmpty(rec.Name, rec.ID)), 80),
+			}
+			if !rec.StartedAt.IsZero() && now.After(rec.StartedAt) {
+				mins := int(now.Sub(rec.StartedAt).Minutes())
+				if mins > 0 {
+					m.Elapsed = fmt.Sprintf("%dm", mins)
+				}
+			}
+			for _, t := range st.Topics {
+				if t.State == "current" && strings.TrimSpace(t.Title) != "" {
+					m.Topic = clipRunes(oneLine(t.Title), 80)
+					break
+				}
+			}
+			if m.Topic == "" && len(st.Topics) > 0 {
+				m.Topic = clipRunes(oneLine(st.Topics[len(st.Topics)-1].Title), 80)
+			}
+			for i, h := range st.Highlights {
+				if i == 3 {
+					break
+				}
+				if txt := clipRunes(oneLine(h.Text), 140); txt != "" {
+					m.Highlights = append(m.Highlights, txt)
+				}
+			}
+			startM := max(0, len(st.Mentions)-3)
+			for _, mn := range st.Mentions[startM:] {
+				line := clipRunes(oneLine(mn.Text), 120)
+				if mn.Speaker != "" {
+					line = clipRunes(oneLine(mn.Speaker), 32) + ": " + line
+				}
+				if mn.Matched != "" {
+					line = "[" + clipRunes(oneLine(mn.Matched), 32) + "] " + line
+				}
+				m.Mentions = append(m.Mentions, line)
+			}
+			res.Meetings = append(res.Meetings, m)
 		}
 	}
 	return prompts.RenderVoiceReadResult(res)

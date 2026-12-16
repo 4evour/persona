@@ -69,9 +69,11 @@ func (c *conversation) speaker() {
 		c.maybePause(time.Now()) // suspend.go
 		c.maybeNudge(time.Now()) // nudge.go
 		c.mu.Lock()
-		if now := time.Now(); c.user != nil && now.Sub(c.userAt) >= captionQuiet && now.Sub(c.pace.voice) >= captionQuiet {
+		now := time.Now()
+		if c.user != nil && now.Sub(c.userAt) >= captionQuiet && now.Sub(c.pace.voice) >= captionQuiet {
 			c.closeUser()
 		}
+		c.maybeResumeInterruptedMeetingLocked(now)
 		c.mu.Unlock()
 	}
 }

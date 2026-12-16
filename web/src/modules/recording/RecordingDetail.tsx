@@ -23,6 +23,7 @@ import { MeetingAttendance, MeetingPrivate, RecordingConversation, useRecordingM
 import { RecordingDayRecap } from "./RecordingDayRecap";
 import { RecordingHandoffDialog, RecordingHandoffRow, useRecordingHandoff, type MeetingHandoff } from "./RecordingHandoff";
 import { RecordingLiveView } from "./RecordingLiveView";
+import { MeetingWatchRelay } from "./MeetingWatchRelay";
 import { RecordingMinutes } from "./RecordingMinutes";
 import { DeleteSpeakersConfirmDialog, RecordingSpeakersDialog, useRecordingSpeakers } from "./RecordingSpeakersDialog";
 import { RecordingTranscript } from "./RecordingTranscript";
@@ -129,6 +130,7 @@ export function RecordingDetail({ kind, id, query, detail: d, entry: e, auth, cu
         />}
         {/* While a room meeting records (phase 2): its topics and newest live lines, above its conversation. */}
         <RecordingLiveView rec={rec} meeting={meeting} />
+        <MeetingWatchRelay id={id} rec={rec} isMeeting={meeting.meeting} auth={auth} />
         <RecordingConversation detail={d} rec={rec} meeting={meeting} auth={auth} current={current} manager={manager} />
         {/* A room meeting's questions are in its thread; a #2981 meeting's stay here. */}
         {!meeting.roomMeeting && <RecordingAsks detail={d} rec={rec} auth={auth} current={current} />}

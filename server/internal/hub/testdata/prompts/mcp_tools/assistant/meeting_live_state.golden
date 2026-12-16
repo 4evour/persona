@@ -1,0 +1,12 @@
+{
+  "name": "meeting_live_state",
+  "description": "Read active meetings' topic, highlights, and recent owner mentions. Answer in 2-3 short sentences.",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "recording_id": {
+        "type": "string"
+      }
+    }
+  }
+}

@@ -550,6 +550,7 @@ func (sess *session) runAudioAttempt(
 			}
 			sess.advanceAudioSamples(len(data))
 			sess.noteAudioReceived()
+			sess.observeDownlinkPCM(data)
 			if tap := sess.audioTap(); tap != nil {
 				tap(data)
 			}

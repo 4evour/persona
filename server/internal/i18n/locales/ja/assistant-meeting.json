@@ -64,5 +64,8 @@
   "speaker_run_reused": "この話者タイムラインの run id は別のタイムラインですでに使われています。",
   "too_many_speaker_turns": "1 回のインポートは最大 {max} 件の話者区間までです。",
   "bad_attendance": "attendance は participant（参加）または listener（聴講）にしてください。",
-  "phone_confirm_sent": "オーナーのスマートフォンに確認を送りました。待たずに会議を続けてください（再送信しないでください）。"
+  "phone_confirm_sent": "オーナーのスマートフォンに確認を送りました。待たずに会議を続けてください（再送信しないでください）。",
+  "mention_default_title": "進行中の会議",
+  "mention_push_title": "{title} で言及されました：{matched}",
+  "mention_question_push_title": "{title} であなたへの質問があります"
 }

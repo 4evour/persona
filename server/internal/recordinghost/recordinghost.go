@@ -12,6 +12,7 @@ package recordinghost
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -222,4 +223,44 @@ func CaptureOf(l Layer) Capture {
 		return nil
 	}
 	return l.Capture()
+}
+
+// assistantToolProvider is optionally implemented by Layer to expose owner-facing meeting MCP tools
+// (meeting_live_state, meeting_relay) to the main conversation without breaking existing Layer mocks.
+type assistantToolProvider interface {
+	AssistantTools() []proto.Tool
+	AssistantToolCall(ctx context.Context, name string, args json.RawMessage) (proto.ToolResult, bool)
+}
+
+// AssistantToolsOf returns l's owner-facing meeting MCP tools, or nil when l is nil or provides none.
+func AssistantToolsOf(l Layer) []proto.Tool {
+	if p, ok := l.(assistantToolProvider); ok && l != nil {
+		return p.AssistantTools()
+	}
+	return nil
+}
+
+// CallAssistantTool dispatches an owner-facing meeting MCP tool on l; ok is false when l does not own name.
+func CallAssistantTool(ctx context.Context, l Layer, name string, args json.RawMessage) (string, error, bool) {
+	p, ok := l.(assistantToolProvider)
+	if !ok || l == nil {
+		return "", nil, false
+	}
+	res, ran := p.AssistantToolCall(ctx, name, args)
+	if !ran {
+		return "", nil, false
+	}
+	var text string
+	for _, b := range res.Content {
+		if b.Type == "text" && b.Text != "" {
+			if text != "" {
+				text += "\n"
+			}
+			text += b.Text
+		}
+	}
+	if res.IsError {
+		return "", errors.New(text), true
+	}
+	return text, nil, true
 }

@@ -7,5 +7,9 @@
   "categories": ["apps", "voice_media"],
   "tier": "featured",
   "hot_reload": false,
-  "feature": "module.recording"
+  "feature": "module.recording",
+  "mcp_tools": [
+    "meeting_live_state",
+    "meeting_relay"
+  ]
 }

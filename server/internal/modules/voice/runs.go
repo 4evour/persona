@@ -496,6 +496,22 @@ func (t *tracker) finish(r *voiceRun, res *channel.Result, look channel.Look) {
 		t.c.tell(r, plainWords(prompts.RenderVoiceReport(prompts.VoiceReport{Lang: l, To: to, Status: "failed", Tasks: r.Tasks,
 			Folded: r.foldedCalls > 0, Failure: r.failure, Observed: r.Observed})), true, false)
 	default:
+		if !empty && !r.Observed {
+			t.c.mu.Lock()
+			tooLate, elapsed, topicMoved := t.c.meetingAnswerTooLateLocked(time.Now(), r.Started)
+			if tooLate {
+				t.c.deferLateMeetingAnswerLocked(r.Delegation, r.Gen, res.Answer, elapsed, topicMoved)
+				t.c.mu.Unlock()
+				told = false
+				break
+			}
+			question := ""
+			if len(r.Tasks) > 0 {
+				question = r.Tasks[len(r.Tasks)-1]
+			}
+			t.c.recordMeetingAnswerTextLocked(question, res.Answer)
+			t.c.mu.Unlock()
+		}
 		rep := prompts.VoiceReport{Lang: l, To: to, Status: "done", Tasks: r.Tasks, Folded: r.foldedCalls > 0, Stopped: res.Stopped, Again: r.Held,
 			Observed: r.Observed}
 		if res.Held {

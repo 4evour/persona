@@ -393,12 +393,13 @@ func RenderVoiceToolResult(d VoiceToolResult) string { return render("voice/tool
 // kb_get (Entry), todo_list (Todos) and schedule_list (Followups). Everything read from the user's data sits inside
 // <agent_output> after the measured framing (docs/lessons/voice.md row 5).
 type VoiceReadResult struct {
-	Tool string // kb_get | todo_list | schedule_list
+	Tool string // kb_get | todo_list | schedule_list | meeting_live_state
 	// Code: "" it worked; bad_args; not_found (kb_get); failed (Reason: the hub's words, when it said).
 	Code, Reason string
 	Entry        *VoiceEntry
 	Todos        []VoiceTodo
 	Followups    []VoiceFollowup
+	Meetings     []VoiceLiveMeeting
 }
 
 // VoiceEntry is a knowledge base entry read in full: its kind, title, summary and the start of its text.
@@ -406,6 +407,15 @@ type VoiceEntry struct{ Kind, Title, Summary, Text string }
 
 // VoiceFollowup is something Persona has scheduled: its title and when it runs next, in the user's words for the time.
 type VoiceFollowup struct{ Title, At string }
+
+// VoiceLiveMeeting is one ongoing meeting's live topic, highlights, and recent owner mentions for spoken updates.
+type VoiceLiveMeeting struct {
+	Title      string
+	Elapsed    string
+	Topic      string
+	Highlights []string
+	Mentions   []string
+}
 
 func RenderVoiceReadResult(d VoiceReadResult) string { return render("voice/read_result", d) }
 

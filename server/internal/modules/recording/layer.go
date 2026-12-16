@@ -37,7 +37,7 @@ func (s *Recordings) Hook(core recordingwire.Core, summaries recordingwire.Write
 		return s.dayRecapWritten(ctx, otherRecaps, r, d)
 	})
 	w.OnMinutesFailed(s.minutesFailed)
-	w.OnLive(s.meetingKick)
+	w.OnLive(s.onLiveUpdated)
 	w.OnSpeakersChanged(func(string) { s.kbWake() })
 	return recordingwire.Hooks{Provider: w, MeetingChanged: s.meetingLiveChanged, DayRecordingName: s.dayRecordingName}
 }
@@ -132,6 +132,7 @@ func (s *Recordings) RoomToolNames() []string { return meetingRoomToolNames() }
 // Wait ends the live hub transcription runs and waits until the module's background work has ended (hub
 // transcription's goroutines, the questions being answered), or ctx ends: the service stops.
 func (s *Recordings) Wait(ctx context.Context) error {
+	s.stopMentionTimers()
 	s.hubTr.mu.Lock()
 	runs := make([]*hubRun, 0, len(s.hubTr.by))
 	for _, r := range s.hubTr.by {

@@ -66,5 +66,8 @@
   "speaker_run_reused": "This speaker timeline run id was already used for a different timeline.",
   "too_many_speaker_turns": "At most {max} speaker turns per import.",
   "bad_attendance": "attendance must be participant or listener.",
-  "phone_confirm_sent": "Sent to the owner’s phone for confirmation. Continue the meeting without waiting or retrying."
+  "phone_confirm_sent": "Sent to the owner’s phone for confirmation. Continue the meeting without waiting or retrying.",
+  "mention_default_title": "Live meeting",
+  "mention_push_title": "Mentioned in {title}: {matched}",
+  "mention_question_push_title": "Question for you in {title}"
 }

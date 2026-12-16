@@ -87,6 +87,20 @@
   },
   {
     "type": "function",
+    "name": "meeting_live_state",
+    "description": "Read the live state of ongoing meetings (current topic, highlights, and whether the owner or watched topics were recently mentioned). Use this when the user asks how a meeting is going or whether they were mentioned, and answer in two or three short spoken sentences.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "recording_id": {
+          "type": "string",
+          "description": "Optional live recording ID; omit to read all ongoing meetings."
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
     "name": "list_agents",
     "description": "列出用户各台电脑上的编程 Agent（Claude Code / Codex）：在哪台机器、标题、状态（需要你处理 / 工作中 / 完成未看 / 空闲）、最后说的话。",
     "parameters": {

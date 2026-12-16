@@ -124,6 +124,18 @@ func (c *conversation) handOverBoundAs(name, kind, task, rest, delegation string
 	acted := time.Now()
 	voiced := c.pace.voice // the app's audio last had a voice in it, as the model acted (the soft gate)
 	if continuousMeeting {
+		if c.shouldSuppressOwnerAskedDelegationLocked() {
+			c.logf("meeting owner-asked suppressed: not answering a question directed at the owner")
+			if delegation != "" && gen == c.gen && c.up != nil && c.w != nil && c.ready {
+				if rw, ok := c.w.(realtimeWire); ok {
+					up := c.up
+					go func() {
+						_ = c.writeUp(up, rw.reply(delegation, "That question was for the owner, not for you. Stay silent.", false, ""))
+					}()
+				}
+			}
+			return
+		}
 		c.noteMeetingDelegationLocked(acted)
 	}
 	proceed := func(spoken bool) {

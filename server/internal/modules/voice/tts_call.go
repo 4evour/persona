@@ -417,6 +417,11 @@ func (c *conversation) ttsCutLocked(now time.Time, sendClear bool) {
 		}
 	}
 	c.ttsCutAt = now
+	var rem string
+	if c.tts != nil {
+		rem = c.tts.CancelAndRemaining()
+	}
+	c.captureInterruptedMeetingAnswerLocked(now, rem)
 	c.cancelTTSLocked(sendClear)
 }
 

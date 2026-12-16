@@ -119,6 +119,12 @@ type Service struct {
 	// joins: the meetings the owner picked for the bot, those waiting to start and how each went (meeting_join.go).
 	joins joinBook
 
+	// relay & mention alerts (relay.go).
+	relayCfg          relayConfig
+	relayCfgSet       bool
+	mentionCardsByMsg map[string]*mentionCardRecord
+	mentionCardsByID  map[recordingwire.MentionID]*mentionCardRecord
+
 	startOnce sync.Once
 	wg        sync.WaitGroup
 }
@@ -157,6 +163,10 @@ func (s *Service) ensureMinutesHandler(capPort recordingwire.Capture) {
 	capPort.RegisterMinutesHandler(recordingwire.CaptureKindLark, s.OnMinutesReady)
 	capPort.RegisterDocReader(recordingwire.CaptureKindLark, s.readDocForRoom)
 	capPort.RegisterWaitStopper(recordingwire.CaptureKindLark, s.stopWaitingJoin)
+	if reg, ok := capPort.(recordingwire.CaptureProxyRegistrar); ok {
+		reg.RegisterRelayHandler(recordingwire.CaptureKindLark, s.RelayMessage)
+		reg.RegisterMentionHandler(recordingwire.CaptureKindLark, s.OnMentionAlert)
+	}
 }
 
 type userSharedDocClient interface {

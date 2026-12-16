@@ -1,0 +1,350 @@
+package meetingbot
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/botcard"
+	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/larkmeetingwire"
+	"github.com/nwverse/persona/server/internal/recordingwire"
+)
+
+type relayFakeClient struct {
+	mu           sync.Mutex
+	chatMsgs     []string
+	userMsgs     []string
+	chatErr      error
+	nextMsgSeq   int
+}
+
+func (c *relayFakeClient) AppID() string                                        { return "app-test" }
+func (c *relayFakeClient) Domain() string                                       { return "feishu.cn" }
+func (c *relayFakeClient) BotInfo(context.Context) (botcard.BotInfo, error)     { return botcard.BotInfo{Name: "Persona"}, nil }
+func (c *relayFakeClient) BotJoin(context.Context, string, string) (string, error) { return "mtg-1", nil }
+func (c *relayFakeClient) BotLeave(context.Context, string) error               { return nil }
+func (c *relayFakeClient) BotEvents(context.Context, string, string, int) (larkmeetingwire.EventsPage, error) {
+	return larkmeetingwire.EventsPage{}, nil
+}
+func (c *relayFakeClient) MeetingGet(context.Context, string) (larkmeetingwire.MeetingInfo, error) {
+	return larkmeetingwire.MeetingInfo{}, nil
+}
+func (c *relayFakeClient) RealtimeEndpoint(context.Context, string) (larkmeetingwire.RealtimeEndpoint, error) {
+	return larkmeetingwire.RealtimeEndpoint{}, nil
+}
+func (c *relayFakeClient) ReadSharedDoc(context.Context, string, larkmeetingwire.DocObjType, larkmeetingwire.DocToken) (larkmeetingwire.SharedDoc, error) {
+	return larkmeetingwire.SharedDoc{}, nil
+}
+func (c *relayFakeClient) Resource(context.Context, string, string, string, int64) ([]byte, string, error) {
+	return nil, "", nil
+}
+func (c *relayFakeClient) Send(context.Context, string, string, string, string, string) (string, error) {
+	return "om-send", nil
+}
+func (c *relayFakeClient) SendUser(_ context.Context, _, _, content, _ string) (string, string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.nextMsgSeq++
+	c.userMsgs = append(c.userMsgs, content)
+	return fmt.Sprintf("om-user-%d", c.nextMsgSeq), "oc-owner", nil
+}
+func (c *relayFakeClient) UpdateCard(context.Context, string, string) error { return nil }
+func (c *relayFakeClient) UserName(context.Context, string) (string, error) { return "Alice", nil }
+func (c *relayFakeClient) BotMessage(_ context.Context, _, text, _ string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.chatErr != nil {
+		return c.chatErr
+	}
+	c.chatMsgs = append(c.chatMsgs, text)
+	return nil
+}
+
+type relayFakeAudioConn struct {
+	mu      sync.Mutex
+	frames  []string
+	pcmBytes int
+}
+
+func (c *relayFakeAudioConn) Read(context.Context) (bool, []byte, error) { return false, nil, errors.New("eof") }
+func (c *relayFakeAudioConn) WriteText(_ context.Context, data []byte) error {
+	c.mu.Lock()
+	c.frames = append(c.frames, string(data))
+	c.mu.Unlock()
+	return nil
+}
+func (c *relayFakeAudioConn) WriteBinary(_ context.Context, data []byte) error {
+	c.mu.Lock()
+	c.pcmBytes += len(data)
+	c.mu.Unlock()
+	return nil
+}
+func (c *relayFakeAudioConn) Close() error { return nil }
+
+type relayFakeHost struct {
+	client       *relayFakeClient
+	ownerName    string
+	ownerAliases []string
+	lang         i18n.Lang
+	speakPCM     []byte
+	speakRate    int
+	speakErr     error
+	mu           sync.Mutex
+	logs         []string
+}
+
+func (h *relayFakeHost) BotClient() (meetingClient, string, string, string, bool) {
+	return h.client, "ou-owner", "oc-owner", "ou-bot", true
+}
+func (h *relayFakeHost) MeetingsEnabled() bool                                       { return true }
+func (h *relayFakeHost) Capture() recordingwire.Capture                              { return nil }
+func (h *relayFakeHost) HasMeetingAudio(string) bool                                 { return true }
+func (h *relayFakeHost) DialMeetingAudio(context.Context, string) (meetingAudioConn, error) { return nil, errors.New("unused") }
+func (h *relayFakeHost) DialVoice(context.Context) (meetingVoiceConn, error)         { return nil, errors.New("unused") }
+func (h *relayFakeHost) MeetingPreferences(context.Context) (string, string)         { return "hub", "listener" }
+func (h *relayFakeHost) RunContext() context.Context                                 { return context.Background() }
+func (h *relayFakeHost) Logf(format string, args ...any) {
+	h.mu.Lock()
+	h.logs = append(h.logs, fmt.Sprintf(format, args...))
+	h.mu.Unlock()
+}
+func (h *relayFakeHost) UserLang() i18n.Lang             { return h.lang }
+func (h *relayFakeHost) UserLocation() *time.Location    { return time.UTC }
+func (h *relayFakeHost) WebBase() string                 { return "https://hub.example.test" }
+func (h *relayFakeHost) DecorateOwnerCard(_ context.Context, c string) string { return c }
+func (h *relayFakeHost) Audit(context.Context, string, map[string]any)        {}
+func (h *relayFakeHost) IsMember() bool                                       { return false }
+func (h *relayFakeHost) VoiceSpeak(_ context.Context, _, _ string) ([]byte, int, error) {
+	if h.speakErr != nil {
+		return nil, 0, h.speakErr
+	}
+	return h.speakPCM, h.speakRate, nil
+}
+func (h *relayFakeHost) OwnerAliases(context.Context) (string, []string) {
+	return h.ownerName, h.ownerAliases
+}
+
+func makeSpeechPCM(sampleRate int, dur time.Duration, amp int16) []byte {
+	n := int(int64(sampleRate) * int64(dur) / int64(time.Second))
+	buf := make([]byte, n*2)
+	for i := range n {
+		v := amp
+		if i%2 == 1 {
+			v = -amp
+		}
+		binary.LittleEndian.PutUint16(buf[i*2:], uint16(v))
+	}
+	return buf
+}
+
+func newRelayTestEnv(t *testing.T, withUplink bool) (*Service, *session, *relayFakeHost, *relayFakeAudioConn) {
+	t.Helper()
+	client := &relayFakeClient{}
+	host := &relayFakeHost{
+		client:       client,
+		ownerName:    "Alice",
+		ownerAliases: []string{"Ali"},
+		lang:         i18n.En,
+		speakPCM:     makeSpeechPCM(24000, 2*time.Second, 1500),
+		speakRate:    24000,
+	}
+	svc := NewService(host)
+	svc.SetRelayTimings(80*time.Millisecond, 260*time.Millisecond, 20*time.Millisecond, 10*time.Second)
+	svc.SetRelayPacing(false)
+
+	sess := newSession(svc, client, nil, "123456789", "mtg-1", "Weekly Stability Review")
+	sess.attendance = recordingwire.AttendanceListener
+	var aconn *relayFakeAudioConn
+	if withUplink {
+		aconn = &relayFakeAudioConn{}
+		var writeMu sync.Mutex
+		sess.audioUplink = newAudioUplink(aconn, &writeMu, nil, extwire.MeetingAudioFrame{
+			Type:       extwire.MAFReady,
+			Protocol:   extwire.MeetingAudioProtocolV2,
+			SampleRate: 24000,
+		})
+	}
+	svc.mu.Lock()
+	svc.byMeetingID["mtg-1"] = sess
+	svc.mu.Unlock()
+	return svc, sess, host, aconn
+}
+
+func TestRelayWaitsForSilenceGapAndFramesAsOwner(t *testing.T) {
+	svc, sess, host, aconn := newRelayTestEnv(t, true)
+
+	// Simulate active speech right now so relay must wait for a silence gap (~80ms).
+	sess.observeDownlinkPCM(makeSpeechPCM(16000, 40*time.Millisecond, 4000))
+
+	res, ok, err := svc.RelayMessage(context.Background(), recordingwire.CaptureRelayRequest{
+		RecordingID: recordingwire.ID(sess.recordingID),
+		RelayID:     "rly-1",
+		OwnerName:   "Alice",
+		Text:        "Agree with plan B, ETA Friday.",
+	})
+	if err != nil || !ok {
+		t.Fatalf("RelayMessage: ok=%v err=%v", ok, err)
+	}
+	if res.Delivery != recordingwire.RelayDeliverySpoken {
+		t.Fatalf("expected spoken delivery, got %+v", res)
+	}
+	if res.WaitedMS < 50 {
+		t.Fatalf("expected relay to wait for silence gap, waited_ms=%d", res.WaitedMS)
+	}
+	if !strings.Contains(res.FramedText, "Alice") || !strings.Contains(res.FramedText, "Agree with plan B") {
+		t.Fatalf("expected owner-relay framing, got %q", res.FramedText)
+	}
+	if aconn.pcmBytes == 0 || len(aconn.frames) < 2 {
+		t.Fatalf("expected SpeakStart + audio + SpeakEnd on uplink, got frames=%d pcm=%d", len(aconn.frames), aconn.pcmBytes)
+	}
+
+	// Privacy: logs must not carry relayed text, owner name, or meeting title.
+	host.mu.Lock()
+	joinedLogs := strings.Join(host.logs, "\n")
+	host.mu.Unlock()
+	for _, secret := range []string{"Agree with plan B", "Alice", "Weekly Stability Review"} {
+		if strings.Contains(joinedLogs, secret) {
+			t.Fatalf("log leaked %q: %s", secret, joinedLogs)
+		}
+	}
+}
+
+func TestRelayFallbacksNoGapTooLongAndNoAudio(t *testing.T) {
+	t.Run("no silence gap within bounded wait falls back to chat", func(t *testing.T) {
+		svc, sess, host, _ := newRelayTestEnv(t, true)
+		loud := makeSpeechPCM(16000, 20*time.Millisecond, 5000)
+		sess.observeDownlinkPCM(loud)
+		stopTalk := make(chan struct{})
+		go func() {
+			tk := time.NewTicker(15 * time.Millisecond)
+			defer tk.Stop()
+			for {
+				select {
+				case <-stopTalk:
+					return
+				case <-tk.C:
+					sess.observeDownlinkPCM(loud)
+				}
+			}
+		}()
+		defer close(stopTalk)
+
+		res, ok, err := svc.RelayMessage(context.Background(), recordingwire.CaptureRelayRequest{
+			RecordingID: recordingwire.ID(sess.recordingID),
+			RelayID:     "rly-nogap",
+			OwnerName:   "Alice",
+			Text:        "Please keep IndexService canary at 5%.",
+		})
+		if err != nil || !ok {
+			t.Fatalf("RelayMessage: ok=%v err=%v", ok, err)
+		}
+		if res.Delivery != recordingwire.RelayDeliveryChat || res.Reason != recordingwire.RelayReasonNoSilenceGap {
+			t.Fatalf("expected chat fallback for no_silence_gap, got %+v", res)
+		}
+		host.client.mu.Lock()
+		defer host.client.mu.Unlock()
+		if len(host.client.chatMsgs) != 1 || !strings.Contains(host.client.chatMsgs[0], "Alice") {
+			t.Fatalf("expected framed message in meeting chat, got %v", host.client.chatMsgs)
+		}
+	})
+
+	t.Run("over 10s audio cap falls back to meeting chat", func(t *testing.T) {
+		svc, sess, host, aconn := newRelayTestEnv(t, true)
+		host.speakPCM = makeSpeechPCM(24000, 12*time.Second, 1500)
+
+		res, ok, err := svc.RelayMessage(context.Background(), recordingwire.CaptureRelayRequest{
+			RecordingID: recordingwire.ID(sess.recordingID),
+			RelayID:     "rly-long",
+			OwnerName:   "Alice",
+			Text:        "A very long explanation exceeding ten seconds.",
+		})
+		if err != nil || !ok {
+			t.Fatalf("RelayMessage: ok=%v err=%v", ok, err)
+		}
+		if res.Delivery != recordingwire.RelayDeliveryChat || res.Reason != recordingwire.RelayReasonTooLongForVoice {
+			t.Fatalf("expected chat fallback for too_long_for_voice, got %+v", res)
+		}
+		if aconn.pcmBytes != 0 {
+			t.Fatalf("must not stream >10s audio to uplink, got %d bytes", aconn.pcmBytes)
+		}
+	})
+
+	t.Run("no microphone permission falls back immediately to meeting chat", func(t *testing.T) {
+		svc, sess, host, _ := newRelayTestEnv(t, false)
+		sess.setSpeakUnavailable(recordingwire.SpeakRealtimeRefused)
+
+		res, ok, err := svc.RelayMessage(context.Background(), recordingwire.CaptureRelayRequest{
+			RecordingID: recordingwire.ID(sess.recordingID),
+			RelayID:     "rly-noaudio",
+			OwnerName:   "Alice",
+			Text:        "I am joining in 2 minutes.",
+		})
+		if err != nil || !ok {
+			t.Fatalf("RelayMessage: ok=%v err=%v", ok, err)
+		}
+		if res.Delivery != recordingwire.RelayDeliveryChat || res.Reason != recordingwire.RelayReasonNoAudioPermission {
+			t.Fatalf("expected chat fallback for no_audio_permission, got %+v", res)
+		}
+		host.client.mu.Lock()
+		defer host.client.mu.Unlock()
+		if len(host.client.chatMsgs) != 1 {
+			t.Fatalf("expected 1 chat message, got %v", host.client.chatMsgs)
+		}
+	})
+}
+
+func TestMentionCardDMReplyAndDeferredLateAnswer(t *testing.T) {
+	svc, sess, host, _ := newRelayTestEnv(t, true)
+
+	// 1. Send mention card and verify quote-reply + explicit DM relay command.
+	m := recordingwire.LiveMention{
+		ID:          "mnt-1",
+		RecordingID: recordingwire.ID(sess.recordingID),
+		Title:       "Weekly Stability Review",
+		Kind:        recordingwire.MentionOwnerQuestion,
+		Matched:     "Alice",
+		Speaker:     "Bob",
+		Text:        "Alice, is the IndexService patch ready?",
+		Before:      []recordingwire.MentionLine{{Speaker: "Bob", Text: "Looking at latency now."}},
+		After:       []recordingwire.MentionLine{{Speaker: "Carol", Text: "Waiting on Alice."}},
+		AfterReady:  true,
+		Status:      recordingwire.MentionStatusPending,
+	}
+	svc.OnMentionAlert(context.Background(), m)
+
+	reply, handled := svc.HandleOwnerProxyDM(context.Background(), "om-user-1", "answer for me: Patch is merged and rolling out.")
+	if !handled || !strings.Contains(reply, "Spoken in the meeting") {
+		t.Fatalf("HandleOwnerProxyDM reply to mention card: handled=%v reply=%q", handled, reply)
+	}
+
+	reply2, handled2 := svc.HandleOwnerProxyDM(context.Background(), "", "in the meeting say: Thanks everyone, joining shortly.")
+	if !handled2 || !strings.Contains(reply2, "Spoken in the meeting") {
+		t.Fatalf("HandleOwnerProxyDM explicit command: handled=%v reply=%q", handled2, reply2)
+	}
+
+	// 2. Late answer routing: posts to meeting chat when allowed, falls back to owner DM when chat fails.
+	sess.handleDeferredVoiceAnswer(context.Background(), "The canary threshold is 2 percent.")
+	host.client.mu.Lock()
+	chatCount := len(host.client.chatMsgs)
+	host.client.chatErr = errors.New("chat write denied")
+	beforeDM := len(host.client.userMsgs)
+	host.client.mu.Unlock()
+	if chatCount != 1 {
+		t.Fatalf("expected late answer posted to meeting chat, got %d", chatCount)
+	}
+
+	sess.handleDeferredVoiceAnswer(context.Background(), "Only for owner when chat fails.")
+	host.client.mu.Lock()
+	afterDM := len(host.client.userMsgs)
+	host.client.mu.Unlock()
+	if afterDM != beforeDM+1 {
+		t.Fatalf("expected late answer fallback to owner DM, before=%d after=%d", beforeDM, afterDM)
+	}
+}

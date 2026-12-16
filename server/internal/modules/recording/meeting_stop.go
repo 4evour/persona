@@ -86,6 +86,7 @@ func (s *Recordings) stopMeeting(ctx context.Context, store transcriptionStore, 
 	if err := s.hubEnd(w, string(rec.ID)); err != nil {
 		return "", err
 	}
+	s.flushPendingMentions(string(rec.ID))
 	return recordingwire.CaptureStopEnded, nil
 }
 

@@ -95,6 +95,10 @@ type meetingCall struct {
 	recording       string
 	continuous      bool                           // always-listening full-duplex online meeting (no Talk gate or silence feeder)
 	wakeNames       []string                       // additional wake names from start.wake_names (e.g. bot display name)
+	ownerNames      []string                       // owner name + aliases for owner-asked suppression
+	lastQuestion    string                         // latest delegated question in this continuous meeting
+	lastAnswer      string                         // latest delegated answer text (for interrupted-answer resumption)
+	interrupted     *meetingInterrupted            // unspoken tail of an interrupted continuous meeting answer
 	artifacts       []prompts.VoiceMeetingArtifact // shared documents/links captured in the meeting so far
 	artifactsGen    uint64                         // monotonic counter incremented on live meeting_context updates (guards refreshSnapshot)
 	ctxMu           sync.Mutex                     // serializes mid-session meeting_context sends outside conversation.mu

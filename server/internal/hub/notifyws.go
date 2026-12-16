@@ -65,8 +65,17 @@ func (h *Hub) notifyDoneUnder(owner, kind, machineID, machine, sessionID, title,
 		p := withInterruption(donePayloadIn(l, machineID, machine, sessionID, title, text), summaryInterruption(policy))
 		if recordingID != "" {
 			p["recording_id"] = recordingID
-			if aps, ok := p["aps"].(map[string]any); ok && strings.HasPrefix(policy.relatedKey, assistantwire.MeetingReminderKeyPrefix) {
-				aps["category"] = assistantwire.MeetingReminderCategory // a meeting reminder: the iPhone offers End on it (#22604)
+			if aps, ok := p["aps"].(map[string]any); ok {
+				switch {
+				case strings.HasPrefix(policy.relatedKey, assistantwire.MeetingReminderKeyPrefix):
+					aps["category"] = assistantwire.MeetingReminderCategory // a meeting reminder: the iPhone offers End on it (#22604)
+				case strings.HasPrefix(policy.relatedKey, assistantwire.MeetingMentionKeyPrefix):
+					aps["category"] = assistantwire.MeetingMentionCategory
+					rest := strings.TrimPrefix(policy.relatedKey, assistantwire.MeetingMentionKeyPrefix)
+					if _, mid, ok := strings.Cut(rest, ":"); ok && mid != "" {
+						p["mention_id"] = mid
+					}
+				}
 			}
 		}
 		if policy.link != "" {

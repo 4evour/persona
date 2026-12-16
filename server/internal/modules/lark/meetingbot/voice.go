@@ -323,6 +323,7 @@ type voiceStartFrame struct {
 	Target           *voiceStartTarget `json:"target"`
 	EchoCancellation *bool             `json:"echo_cancellation"`
 	WakeNames        []string          `json:"wake_names,omitempty"`
+	OwnerAliases     []string          `json:"owner_aliases,omitempty"`
 }
 
 type voiceMeetingArtifact struct {
@@ -387,6 +388,8 @@ type voiceServerFrame struct {
 	Code       string   `json:"code"`
 	Message    string   `json:"message"`
 	Fatal      bool     `json:"fatal"`
+	Answer     string   `json:"answer"`
+	Reason     string   `json:"reason"`
 }
 
 func (sess *session) runVoiceAttempt(ctx context.Context, room recordingwire.RoomView) error {
@@ -402,6 +405,10 @@ func (sess *session) runVoiceAttempt(ctx context.Context, room recordingwire.Roo
 	recID := sess.recordingID
 	sess.mu.Unlock()
 
+	var ownerAliases []string
+	if oh, ok := sess.svc.host.(ownerAliasHost); ok {
+		_, ownerAliases = oh.OwnerAliases(ctx)
+	}
 	echoCancel := true
 	startRaw, err := json.Marshal(voiceStartFrame{
 		Type:             "start",
@@ -412,6 +419,7 @@ func (sess *session) runVoiceAttempt(ctx context.Context, room recordingwire.Roo
 		Target:           &voiceStartTarget{MachineID: room.MachineID, SessionID: room.SessionID},
 		EchoCancellation: &echoCancel,
 		WakeNames:        sess.buildVoiceWakeNames(ctx),
+		OwnerAliases:     ownerAliases,
 	})
 	if err != nil {
 		return err
@@ -729,6 +737,13 @@ connected:
 			stateMu.Lock()
 			finishUtteranceLocked(true, extwire.MAClearBargeIn)
 			stateMu.Unlock()
+		case "meeting_answer_deferred":
+			ans := frame.Answer
+			sess.svc.wg.Add(1)
+			go func() {
+				defer sess.svc.wg.Done()
+				sess.handleDeferredVoiceAnswer(ctx, ans)
+			}()
 		case "error":
 			if frame.Fatal {
 				return fmt.Errorf("voice fatal error %s: %s", frame.Code, frame.Message)

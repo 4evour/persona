@@ -145,6 +145,7 @@ func (s *Recordings) meetingRoutes() {
 	s.meetingConversationRoutes()
 	s.meetingPhotoRoutes()
 	s.meetingSpeakerRoutes()
+	s.mentionRoutes()
 }
 
 // meetingCaller: the request carries full credentials; anything else has been answered 403 forbidden.
@@ -378,6 +379,8 @@ type meetingLiveView struct {
 	// SpeakUnavailable is why it cannot, while it cannot and its source says (#28501): the apps keep the attendance
 	// switch on Listener, disabled, with the reason.
 	SpeakUnavailable recordingwire.SpeakUnavailable `json:"speak_unavailable,omitempty"`
+	// Mentions are live owner/watch-list mention alerts detected during this meeting (GET only).
+	Mentions *[]recordingwire.LiveMention `json:"mentions,omitempty"`
 }
 
 // only is v cut to parts (GET …/live?parts=asks,room): those of them it has, with their revisions.
@@ -447,6 +450,10 @@ func (v meetingLiveView) only(parts []string) map[string]any {
 			}
 		case recordingwire.PartSpeakers:
 			// Only its revision: speakers are read from GET /api/v1/kb/recordings/{id}.
+		case recordingwire.PartMentions:
+			if v.Mentions != nil {
+				out[p] = *v.Mentions
+			}
 		default:
 			continue
 		}
@@ -506,6 +513,10 @@ func (s *Recordings) liveView(ctx context.Context, l recordingwire.Live, rec rec
 		if !l.HighlightsAt.IsZero() {
 			at := l.HighlightsAt
 			out.HighlightsAt = &at
+		}
+		if mentions, mrev := s.MentionsSnapshot(string(rec.ID)); mrev > 0 {
+			out.Mentions = &mentions
+			out.Revs[recordingwire.PartMentions] = mrev
 		}
 	}
 	if rec.RoomMeeting() {

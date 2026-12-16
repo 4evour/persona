@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -278,10 +279,38 @@ func (b *ttsBridge) EndText(gen uint64) {
 // Cancel aborts the active turn and all queued turns immediately: advances the cancel watermark,
 // cancels in-flight HTTP requests, and marks the bridge inactive. Never blocks.
 func (b *ttsBridge) Cancel() {
+	_ = b.CancelAndRemaining()
+}
+
+// CancelAndRemaining aborts the active and queued turns like Cancel, returning any unplayed queued or
+// buffered text collected from them before clearing.
+func (b *ttsBridge) CancelAndRemaining() string {
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()
-		return
+		return ""
+	}
+	var parts []string
+	collectTurn := func(t *ttsTurn) {
+		if t == nil {
+			return
+		}
+		for _, q := range t.queue {
+			if s := strings.TrimSpace(q); s != "" {
+				parts = append(parts, s)
+			}
+		}
+		if t.chunker != nil {
+			for _, f := range t.chunker.Flush() {
+				if s := strings.TrimSpace(f); s != "" {
+					parts = append(parts, s)
+				}
+			}
+		}
+	}
+	collectTurn(b.running)
+	for _, p := range b.pending {
+		collectTurn(p)
 	}
 	cancelRunning := b.cancelAllLocked()
 	b.mu.Unlock()
@@ -290,6 +319,7 @@ func (b *ttsBridge) Cancel() {
 		cancelRunning()
 	}
 	signalChan(b.wake)
+	return strings.TrimSpace(strings.Join(parts, " "))
 }
 
 // CancelTurn aborts a single queued or active turn by generation without disturbing other turns.

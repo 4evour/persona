@@ -33,6 +33,11 @@ type Recordings struct {
 	docReaders        map[recordingwire.CaptureKind]recordingwire.CaptureDocReader
 	waitStoppersMu    sync.RWMutex
 	waitStoppers      map[recordingwire.CaptureKind]recordingwire.CaptureWaitStopper
+	relayHandlersMu   sync.RWMutex
+	relayHandlers     map[recordingwire.CaptureKind]recordingwire.CaptureRelayHandler
+	mentionHandlersMu sync.RWMutex
+	mentionHandlers   map[recordingwire.CaptureKind]recordingwire.CaptureMentionHandler
+	mentions          mentionBook
 }
 
 // New is the module's state, reaching the core through h.

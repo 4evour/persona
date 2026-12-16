@@ -18,19 +18,9 @@ import (
 	"github.com/nwverse/persona/server/internal/recordinghost"
 )
 
-// The meeting recording module (internal/modules/recording, docs/architecture/core-and-modules.md "Recording"): the
-// recordings' routes, meetings attended and transcribed on the hub, their asks, photos, rooms and follow-ups, minutes
-// and day recaps. The core reaches it only through internal/recordinghost; s.rec is nil when the module is left out of
-// the build (persona_without_recording, persona_core_only) or switched off (the modules row), and then the core
-// serves no recording route, announces no meeting capability, offers no meeting tool and runs none of its jobs. The
-// methods below keep the names the core called before, with what the core does without the module.
-
-// recordingLayer is the module as the core reaches it.
+// The meeting recording module (internal/modules/recording) via internal/recordinghost.
 type recordingLayer = recordinghost.Layer
 
-// loadRecording makes the module's layer when the build has the module and the modules row does not switch it off
-// (the port asks the switch, moduleswitch, as every provider seam does), before the kernel loads, since the module's
-// routes are registered with the knowledge base's (kbRoutes).
 func (s *Service) loadRecording() {
 	if rec, ok := recordinghost.New(s.moduleSwitch, recordingHost{s}); ok {
 		s.rec = rec

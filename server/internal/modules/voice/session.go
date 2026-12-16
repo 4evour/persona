@@ -72,8 +72,9 @@ type conversation struct {
 	// meeting: a meeting call (meeting.go), set by negotiate before anything else runs; nil for any other. Its fields
 	// are under mu. dictation is an unbound, text-only session (dictation.go): it keeps protocol 1's internal shape so
 	// no target, run, observation, suspension or hold path can run, while ready still negotiates protocol 2's features.
-	meeting   *meetingCall
-	dictation bool
+	meeting      *meetingCall
+	dictation    bool
+	speakOneShot bool
 	// dictationPartial: session.started granted interim captions, so standard deltas are ignored in favor of them.
 	dictationPartial bool
 	// sendsAnyway: the app's start said speech_gate, true or false (#5904): it has Send Anyway for what the
@@ -297,6 +298,9 @@ func (pl *Plugin) converse(ctx context.Context, app *websocket.Conn, role string
 		}
 		return
 	}
+	if c.speakOneShot {
+		return
+	}
 	if c.meeting != nil && !c.meeting.continuous {
 		go c.feedSilence(silenceTick) // between Talk spans the upstream hears silence (meeting.go)
 	}
@@ -386,6 +390,10 @@ func (c *conversation) begin() error {
 	var start startFrame
 	if typ != websocket.MessageText || json.Unmarshal(b, &start) != nil || start.Type != "start" {
 		return errors.New("the first frame must be start")
+	}
+	if start.Mode == modeSpeak {
+		c.speakOneShot = true
+		return c.runSpeakWS(&start)
 	}
 	if err := c.negotiate(&start); err != nil {
 		return err
@@ -490,10 +498,16 @@ func (c *conversation) negotiate(s *startFrame) error {
 	if meeting {
 		// The snapshot is the room's own turns, read from it: the app's recent may hold lines the room must not know
 		// (the meeting page shows Just me beside the room).
+		var rawOwners []string
+		if owner := strings.TrimSpace(c.pl.cfg.Owner); owner != "" {
+			rawOwners = append(rawOwners, owner)
+		}
+		rawOwners = append(rawOwners, s.OwnerAliases...)
 		c.meeting, recording, recent = &meetingCall{
 			recording:  s.RecordingID,
 			continuous: s.Continuous,
 			wakeNames:  cleanWakeNames(s.WakeNames),
+			ownerNames: cleanWakeNames(rawOwners),
 		}, s.RecordingID, nil
 	}
 	c.prep = make(chan prepared, 1)

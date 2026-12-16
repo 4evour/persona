@@ -213,6 +213,7 @@ func (c *conversation) cutIn(now time.Time, voiced bool, n int) {
 	} else {
 		c.logf("the user cut in on the model (%v of voice): its speech is dropped", talked.Round(10*time.Millisecond))
 	}
+	c.captureInterruptedMeetingAnswerLocked(now, "")
 	c.cancelMeetingHoldingLocked()
 	c.barge = barge{}
 	c.dropAudio, c.lastAudio, c.cutAt = true, now, now

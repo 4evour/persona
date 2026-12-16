@@ -614,6 +614,10 @@ func (h *Manager) botMessage(ev botcard.MessageEvent, raw json.RawMessage, since
 	// for server-owned permission proposals. It never broadens legacy typed
 	// answers to plans, permissions or terminal dialogs.
 	content := botcard.ParseContent(msg.MessageType, msg.Content, msg.Mentions)
+	if h.handleMeetingProxyDM(api, msg.ChatID, msg.MessageID, msg.ParentID, content.Text) {
+		pass()
+		return
+	}
 	action := h.issueOwnerReplyAction(channel.Feishu, assistantwire.OwnerApprovalProof{
 		MessageID: msg.MessageID, ParentID: msg.ParentID, ChatID: msg.ChatID, Text: content.Text,
 	})
@@ -691,6 +695,11 @@ func (h *Manager) botCardAction(ctx context.Context, source botport.Client, appI
 		actCtx, cancel := context.WithDeadline(ctx, callbackDeadline)
 		defer cancel()
 		return h.todoConfirmationAction(actCtx, api, set, appID, chat, a)
+	}
+	if a.Str("a") == "meeting_mention_action" {
+		actCtx, cancel := context.WithDeadline(ctx, callbackDeadline)
+		defer cancel()
+		return h.handleMeetingMentionCardAction(actCtx, set, chat, a)
 	}
 	if a.Str("a") == "meeting_attendance" {
 		actCtx, cancel := context.WithDeadline(ctx, callbackDeadline)

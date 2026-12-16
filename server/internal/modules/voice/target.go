@@ -48,6 +48,12 @@ type startFrame struct {
 	// WakeNames (protocol 2, mode "meeting", continuous): additional names participants may call Persona by
 	// (e.g. the bot's display name on the meeting platform alongside Persona / the configured assistant name).
 	WakeNames []string `json:"wake_names,omitempty"`
+	// OwnerAliases (protocol 2, mode "meeting", continuous): owner aliases alongside config Owner for
+	// suppressing bot answers when someone asks the owner by name.
+	OwnerAliases []string `json:"owner_aliases,omitempty"`
+	// Text and Lang are used by one-shot mode "speak" over /ws (speak_ws.go).
+	Text string `json:"text,omitempty"`
+	Lang string `json:"lang,omitempty"`
 	// SpeechGate false: the user turned the user-speech gate off on this device (#5904, gate.go; true or absent: on).
 	// Only a full device's ordinary call can: another extension's call and a meeting call keep it. Said at all, the app
 	// has Send Anyway (conversation.sendsAnyway): an app from before #5904 says nothing.

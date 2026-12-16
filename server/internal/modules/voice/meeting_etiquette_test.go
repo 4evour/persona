@@ -1,0 +1,239 @@
+package voice
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/nwverse/persona/server/internal/prompts"
+)
+
+func TestAddressesOwnerNotBot(t *testing.T) {
+	owners := []string{"Alice", "Al", "小爱"}
+	bots := []string{"Persona", "MeetingBot"}
+
+	cases := []struct {
+		text string
+		want bool
+	}{
+		{"Alice, what is the rollout ETA?", true},
+		{"小爱你怎么看这个方案？", true},
+		{"Can Al confirm the quota?", true},
+		{"We also need to check metrics.", false},
+		{"Persona, what did Alice decide last week?", false},
+		{"MeetingBot, summarize Alice's notes.", false},
+		{"Let's review the dashboard.", false},
+	}
+	for _, tc := range cases {
+		if got := addressesOwnerNotBot(tc.text, owners, bots); got != tc.want {
+			t.Fatalf("addressesOwnerNotBot(%q) = %v, want %v", tc.text, got, tc.want)
+		}
+	}
+}
+
+func TestInterruptedAnswerRelevanceDecision(t *testing.T) {
+	q := "What is the IndexService p99 threshold?"
+	ans := "The p99 threshold is 120 milliseconds and alerts page the on-call after five minutes."
+
+	if !interruptedAnswerStillRelevant(q, ans, nil) {
+		t.Fatal("brief untranscribed noise cut-in should remain relevant")
+	}
+	if !interruptedAnswerStillRelevant(q, ans, []string{"sorry go ahead"}) {
+		t.Fatal("brief backchannel should remain relevant")
+	}
+	for _, dismiss := range []string{"okay thanks got it", "never mind, moving on to the next topic", "算了，下一个话题", "大丈夫です、次へ"} {
+		if interruptedAnswerStillRelevant(q, ans, []string{dismiss}) {
+			t.Fatalf("dismissal %q should drop remainder", dismiss)
+		}
+	}
+	if interruptedAnswerStillRelevant(q, ans, []string{
+		"Let us switch gears and talk about the quarterly hiring plan for the frontend team.",
+		"We have three open roles in Singapore and two in Tokyo.",
+	}) {
+		t.Fatal("long unrelated topic change should drop remainder")
+	}
+}
+
+func TestContinuousMeetingLateAnswerDeferredNotSpoken(t *testing.T) {
+	origLate := meetingLateAnswerAfter
+	meetingLateAnswerAfter = 80 * time.Millisecond
+	t.Cleanup(func() { meetingLateAnswerAfter = origLate })
+
+	hub := roomHub(t)
+	hub.reply = func(string) string {
+		time.Sleep(160 * time.Millisecond)
+		return "The canary threshold is two percent across all regions."
+	}
+	up := boundUpstream(t, true)
+	pl := testPlugin(t, Config{
+		Owner: "Alice",
+		Providers: []Provider{{
+			ID:     "rt",
+			URL:    up.url(),
+			Models: []string{"m1"},
+			Tools:  new(true),
+		}},
+	}, hub.server(t))
+
+	a := dialApp(t, pl, continuousMeetingStart("rec1", "room1", nil), english)
+	a.until(ofType("ready"))
+	up.next("session.start")
+
+	// Participant asks Persona a question; hub reply takes 160ms > meetingLateAnswerAfter (80ms),
+	// so voice must emit meeting_answer_deferred instead of speaking aloud.
+	a.send(map[string]any{"type": "text", "text": "Persona, what is the canary threshold?"})
+
+	deferred := a.until(ofType("meeting_answer_deferred"))
+	if deferred["reason"] != "late" {
+		t.Fatalf("expected reason=late, got %+v", deferred)
+	}
+	ans, _ := deferred["answer"].(string)
+	if !strings.Contains(ans, "two percent") {
+		t.Fatalf("expected deferred answer text, got %q", ans)
+	}
+}
+
+func TestContinuousMeetingOwnerAskedSuppressed(t *testing.T) {
+	hub := roomHub(t)
+	askedRoom := false
+	hub.reply = func(string) string {
+		askedRoom = true
+		return "Should never be sent."
+	}
+	up := boundUpstream(t, true)
+	pl := testPlugin(t, Config{
+		Owner: "Alice",
+		Providers: []Provider{{
+			ID:     "rt",
+			URL:    up.url(),
+			Models: []string{"m1"},
+			Tools:  new(true),
+		}},
+	}, hub.server(t))
+
+	a := dialApp(t, pl, continuousMeetingStart("rec1", "room1", map[string]any{
+		"owner_aliases": []string{"Ali"},
+	}), english)
+	a.until(ofType("ready"))
+	up.next("session.start")
+
+	// Someone asks the owner (not Persona) by alias; even if the model delegates, voice suppresses it silently.
+	a.send(map[string]any{"type": "text", "text": "Ali, can you take the rollout owner role?"})
+
+	time.Sleep(180 * time.Millisecond)
+	if askedRoom {
+		t.Fatal("bot must not send a question directed at the owner to the meeting room")
+	}
+}
+
+func TestMeetingLiveStateVoiceReadTool(t *testing.T) {
+	srv := newTestMuxServer(t, map[string]http.HandlerFunc{
+		"GET /api/v1/recordings": func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("now") != "1" {
+				http.NotFound(w, r)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"now": []map[string]any{{
+					"id":         "rec-live-1",
+					"name":       "Weekly Stability Review",
+					"device":     "lark",
+					"started_at": time.Now().Add(-15 * time.Minute).UTC().Format(time.RFC3339),
+				}},
+			})
+		},
+		"GET /api/v1/recordings/rec-live-1/live": func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"topics": []map[string]any{
+					{"title": "Alert triage", "state": "done"},
+					{"title": "IndexService rollout", "state": "current"},
+				},
+				"highlights": []map[string]any{
+					{"text": "Rollback guard lowered to 2%."},
+				},
+				"mentions": []map[string]any{
+					{"matched": "IndexService", "speaker": "Bob", "text": "Alice should sign off on IndexService.", "kind": "watch_term"},
+				},
+			})
+		},
+	})
+
+	hc := newHubClient(srv.URL, "tok")
+	out := runTool(context.Background(), hc, "en", "meeting_live_state", `{}`)
+	for _, want := range []string{"Weekly Stability Review", "IndexService rollout", "Rollback guard lowered to 2%", "IndexService", "<agent_output>"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("meeting_live_state output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestInterruptedMeetingAnswerResumesOrDropsAtGap(t *testing.T) {
+	c := &conversation{
+		meeting: &meetingCall{
+			continuous:   true,
+			lastQuestion: "What is the canary threshold?",
+			lastAnswer:   "The canary threshold is two percent. Alerts trigger after five minutes.",
+		},
+		log:  callLog{id: 1, opened: time.Now()},
+		wake: make(chan struct{}, 1),
+	}
+	now := time.Now()
+	c.asst = &line{text: "The canary threshold is two percent."}
+	c.captureInterruptedMeetingAnswerLocked(now, "Alerts trigger after five minutes.")
+	if c.meeting.interrupted == nil || c.meeting.interrupted.remaining != "Alerts trigger after five minutes." {
+		t.Fatalf("expected captured remainder, got %+v", c.meeting.interrupted)
+	}
+
+	// Dismissing utterance drops remainder at next silence gap.
+	c.history = append(c.history, heardLine{
+		VoiceLine: prompts.VoiceLine{Role: "user", Text: "Okay got it, moving on."},
+		at:        now.Add(100 * time.Millisecond),
+	})
+	c.maybeResumeInterruptedMeetingLocked(now.Add(2 * time.Second))
+	if c.meeting.interrupted != nil {
+		t.Fatal("expected irrelevant interrupted remainder to be dropped")
+	}
+	if len(c.queue) != 0 {
+		t.Fatalf("dropped remainder must not enqueue speech, got %d items", len(c.queue))
+	}
+
+	// Brief noise/backchannel keeps remainder and enqueues it at the next silence gap.
+	c.captureInterruptedMeetingAnswerLocked(now, "Alerts trigger after five minutes.")
+	c.history = nil
+	c.ready = true
+	c.up = &fakeUpLink{}
+	c.w = newWire("live")
+	c.maybeResumeInterruptedMeetingLocked(now.Add(2 * time.Second))
+	if c.meeting.interrupted != nil {
+		t.Fatal("expected interrupted remainder to be consumed on resume")
+	}
+	if len(c.queue) != 1 || !strings.Contains(c.queue[0].text, "Alerts trigger after five minutes.") {
+		t.Fatalf("expected resumed remainder in speech queue, got %+v", c.queue)
+	}
+}
+
+type fakeUpLink struct{}
+
+func (*fakeUpLink) Read(context.Context) (websocket.MessageType, []byte, error) {
+	return 0, nil, context.Canceled
+}
+func (*fakeUpLink) Write(context.Context, websocket.MessageType, []byte) error { return nil }
+func (*fakeUpLink) Close(websocket.StatusCode, string) error                   { return nil }
+func (*fakeUpLink) CloseNow() error                                            { return nil }
+
+func newTestMuxServer(t *testing.T, routes map[string]http.HandlerFunc) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	for pat, fn := range routes {
+		mux.HandleFunc(pat, fn)
+	}
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv
+}

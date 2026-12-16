@@ -858,9 +858,11 @@ func (c *conversation) handleLocked(gen int, e event) []byte {
 			c.closeAsst()
 			return nil
 		}
+		now := time.Now()
+		c.captureInterruptedMeetingAnswerLocked(now, "")
 		c.clearApp()
 		c.closeReply(true)
-		c.pace.playEnd = time.Now() // the app drops what it had not played
+		c.pace.playEnd = now // the app drops what it had not played
 		c.closeAsst()
 	case evDelegation:
 		c.modelActed(time.Now())
