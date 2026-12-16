@@ -43,7 +43,7 @@ func buildBuiltinPolicies() map[string]ToolPolicy {
 		}
 	}
 
-	// --- Built-in prompts.ToolNames(): AudienceHumanExternal (9) ---
+	// --- Built-in prompts.ToolNames(): AudienceHumanExternal (10) ---
 	add(NewToolPolicy("agent_communication", AudienceHumanExternal,
 		WithFormat(FormatPlain), WithVisibleTextFields([]string{"text"})))
 	add(NewToolPolicy("bot_group_reply", AudienceHumanExternal,
@@ -64,6 +64,8 @@ func buildBuiltinPolicies() map[string]ToolPolicy {
 		WithFormat(FormatPlain), WithVisibleTextFields([]string{"text"})))
 	add(NewToolPolicy("voice_draft_reply", AudienceHumanExternal,
 		WithFormat(FormatPlain), WithVisibleTextFields([]string{"text"})))
+	add(NewToolPolicy("propose_external_actions", AudienceHumanExternal,
+		WithFormat(FormatPlain), WithVisibleTextFields([]string{"items[].text"})))
 
 	// --- Built-in prompts.ToolNames(): AudienceReadOnly ---
 	addAll(AudienceReadOnly,
