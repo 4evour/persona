@@ -875,6 +875,29 @@ func TestAMeetingMissedBehindAnOverrunIsTold(t *testing.T) {
 			t.Fatalf("a meeting missed behind one that overran: notices=%q, want %q", n, want)
 		}
 	})
+	t.Run("noticed after the one before let go", func(t *testing.T) {
+		r := newRig(t)
+		a := base.Add(time.Hour)
+		r.p.set(func(p *fakeProvider) { p.joinState = meetingwire.MeetingJoinStateWaiting })
+		r.setCalendar(occ("a", "", "A", a, time.Hour, "111111111"), occ("b", "", "B", a.Add(time.Hour), 30*time.Minute, "222222222"))
+		r.book(t, meetingwire.MeetingBookingRequest{Provider: "fake", EventID: "a"})
+		r.book(t, meetingwire.MeetingBookingRequest{Provider: "fake", EventID: "b"})
+		r.at(a.Add(-4 * time.Minute))
+		first := r.p.joined()[0].JoinID
+		r.p.set(func(p *fakeProvider) { p.holds[first] = meetingwire.HoldInMeeting })
+		r.at(a.Add(55 * time.Minute)) // b's turn: it waits behind a
+		// The hub is away while a overruns b; a has let go by the time it is back.
+		r.p.set(func(p *fakeProvider) { p.holds[first] = meetingwire.HoldNone })
+		r.svc = r.restart()
+		r.at(a.Add(time.Hour + 31*time.Minute))
+		want := i18n.T(i18n.En, "hub-meetings.booking_skipped_busy", i18n.Args{"meeting": "“B”", "other": "“A”"})
+		if n := r.p.notices(); len(n) != 1 || n[0] != want {
+			t.Fatalf("a meeting missed behind one that let go meanwhile: notices=%q, want %q", n, want)
+		}
+		if j := r.p.joined(); len(j) != 1 {
+			t.Fatalf("the missed meeting was joined after it ended: %+v", j)
+		}
+	})
 	t.Run("join now", func(t *testing.T) {
 		r := newRig(t)
 		if _, err := r.svc.Join(t.Context(), meetingwire.MeetingJoinRequest{Input: "111111111"}); err != nil {

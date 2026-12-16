@@ -537,7 +537,10 @@ func (s *Service) releaseIfFree(ctx context.Context) bool {
 	}
 	h := *snap.holder
 	b, ok := s.bindings()[h.Provider]
-	if !ok || b.b.State != meetingwire.BindingReady || b.b.Account != h.Account || h.State == holdPending {
+	if ok && b.b.State == meetingwire.BindingReady && b.b.Account != "" && b.b.Account != h.Account {
+		return s.release(ctx, h) == nil // an account that left: the provider let its joins go with it
+	}
+	if !ok || b.b.State != meetingwire.BindingReady || h.State == holdPending {
 		return false
 	}
 	if b.p.Holds(ctx, h.Join) != meetingwire.HoldNone {

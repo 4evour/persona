@@ -44,7 +44,11 @@ func (s *Service) Bookings(ctx context.Context) (meetingwire.MeetingBookings, er
 	if err := s.ready(ctx); err != nil {
 		return none, err
 	}
-	return s.view(), nil
+	out, unknown := s.view()
+	if unknown {
+		return none, meetingwire.ErrNotReady // a provider that cannot tell yet: never a list without its bookings
+	}
+	return out, nil
 }
 
 // Book books a meeting (POST /api/v1/meetings/bookings, and the chat's and the rules' sources): a calendar occurrence,
@@ -186,7 +190,8 @@ func (s *Service) Cancel(ctx context.Context, id meetingwire.MeetingBookingID, e
 	s.logf("the owner cancelled booking %s", id)
 	s.stopNow(ctx)
 	s.Kick()
-	return s.view(), nil
+	out, _ := s.view()
+	return out, nil
 }
 
 // Skip skips one occurrence of a series booking, the one event names or its next (POST
@@ -309,6 +314,22 @@ func (s *Service) Revoke(ctx context.Context, provider meetingwire.MeetingProvid
 
 // ---- views ----
 
+// visibleTo reports whether booking b is the current account's at its provider (bs): only those are shown, overlapped
+// or ranked. unknown is set when b's provider cannot tell yet (what it holds is not shown meanwhile).
+func visibleTo(bs map[meetingwire.MeetingProviderID]bound, b *booking, unknown *bool) bool {
+	bd, ok := bs[b.Provider]
+	switch {
+	case !ok || !b.acts():
+		return false
+	case bd.b.State == meetingwire.BindingUnknown:
+		if unknown != nil {
+			*unknown = true
+		}
+		return false
+	}
+	return bd.b.State == meetingwire.BindingReady && bd.b.Account != "" && bd.b.Account == b.Owner
+}
+
 // viewOf is booking id as the owner sees it now (the one it was folded into, or none when it ended at once).
 func (s *Service) viewOf(id meetingwire.MeetingBookingID) (meetingwire.MeetingBooking, error) {
 	snap := s.snapshot()
@@ -319,25 +340,26 @@ func (s *Service) viewOf(id meetingwire.MeetingBookingID) (meetingwire.MeetingBo
 	if b == nil {
 		return meetingwire.MeetingBooking{}, meetingwire.ErrNotFound
 	}
-	return viewIn(snap, b, s.clock()), nil
+	bs := s.bindings()
+	if !visibleTo(bs, b, nil) {
+		return meetingwire.MeetingBooking{}, meetingwire.ErrNotFound
+	}
+	return viewIn(snap, b, bs, s.clock()), nil
 }
 
-// view is every booking of a provider of this build that can join meetings or cannot tell yet, by its next meeting's
-// start.
-func (s *Service) view() meetingwire.MeetingBookings {
-	shown := map[meetingwire.MeetingProviderID]bool{}
-	for id, b := range s.bindings() {
-		shown[id] = b.b.State != meetingwire.BindingOff
-	}
+// view is every booking of the account each provider of this build is for now, by its next meeting's start; unknown
+// is true when a provider that holds bookings cannot tell yet (its bookings are not shown meanwhile).
+func (s *Service) view() (out meetingwire.MeetingBookings, unknown bool) {
+	bs := s.bindings()
 	now := s.clock()
 	snap := s.snapshot()
-	out := meetingwire.MeetingBookings{Bookings: []meetingwire.MeetingBooking{}}
+	out = meetingwire.MeetingBookings{Bookings: []meetingwire.MeetingBooking{}}
 	if snap == nil {
-		return out
+		return out, false
 	}
 	for _, b := range snap.bookings {
-		if shown[b.Provider] && b.acts() {
-			out.Bookings = append(out.Bookings, viewIn(snap, b, now))
+		if visibleTo(bs, b, &unknown) {
+			out.Bookings = append(out.Bookings, viewIn(snap, b, bs, now))
 		}
 	}
 	slices.SortFunc(out.Bookings, func(a, b meetingwire.MeetingBooking) int {
@@ -357,7 +379,7 @@ func (s *Service) view() meetingwire.MeetingBookings {
 		}
 		return strings.Compare(string(a.ID), string(b.ID))
 	})
-	return out
+	return out, unknown
 }
 
 // shownOf is the meeting b's view shows: the one it handed over while that holds the assistant, else its next.
@@ -368,18 +390,31 @@ func shownOf(st *state, b *booking) instance {
 	return b.Next
 }
 
-// first reports whether (start, seq) is joined over (ostart, oseq): it starts first, or at the same start was booked
-// first.
-func first(start time.Time, seq uint64, ostart time.Time, oseq uint64) bool {
-	if !start.Equal(ostart) {
-		return start.Before(ostart)
-	}
-	return seq < oseq
+// rank is where a meeting stands in the overlap rule: its start, then the order its booking was made (seq), then its
+// booking's id, so two never tie.
+type rank struct {
+	start time.Time
+	seq   uint64
+	id    meetingwire.MeetingBookingID
 }
 
-// viewIn is b as the owner sees it: the shown meeting's own details, its join, and the other bookings whose meeting
-// overlaps it (at any provider: the assistant is in one meeting at a time).
-func viewIn(st *state, b *booking, now time.Time) meetingwire.MeetingBooking {
+// rankOf is booking b's meeting m in the overlap rule.
+func rankOf(b *booking, m instance) rank { return rank{m.Start, b.Seq, b.ID} }
+
+// before reports whether a is joined over b: it starts first; at the same start, it was booked first.
+func (a rank) before(b rank) bool {
+	if !a.start.Equal(b.start) {
+		return a.start.Before(b.start)
+	}
+	if a.seq != b.seq {
+		return a.seq < b.seq
+	}
+	return a.id < b.id
+}
+
+// viewIn is b as the owner sees it: the shown meeting's own details, its join, and the other bookings of the current
+// accounts (bs) whose meeting overlaps it (at any provider: the assistant is in one meeting at a time).
+func viewIn(st *state, b *booking, bs map[meetingwire.MeetingProviderID]bound, now time.Time) meetingwire.MeetingBooking {
 	m := shownOf(st, b)
 	names := m
 	if !names.known() {
@@ -403,11 +438,11 @@ func viewIn(st *state, b *booking, now time.Time) meetingwire.MeetingBooking {
 	win := true
 	for _, o := range st.bookings {
 		om := shownOf(st, o)
-		if o.ID == b.ID || !o.acts() || !om.overlaps(m) {
+		if o.ID == b.ID || !visibleTo(bs, o, nil) || !om.overlaps(m) {
 			continue
 		}
 		v.Overlaps = append(v.Overlaps, o.ID)
-		if !first(m.Start, b.Seq, om.Start, o.Seq) {
+		if !rankOf(b, m).before(rankOf(o, om)) {
 			win = false
 		}
 	}
@@ -417,17 +452,17 @@ func viewIn(st *state, b *booking, now time.Time) meetingwire.MeetingBooking {
 }
 
 // markBooked notes on the listed meetings (events, read as listed) the booking that covers each (and what it covers),
-// the other bookings whose meeting overlaps it, whether it is the one joined over those, and the assistant's join of it.
+// the other bookings of the current accounts whose meeting overlaps it, whether it is the one joined over those, and the
+// assistant's join of it.
 func (s *Service) markBooked(events []meetingwire.MeetingOccurrence, listed []meetingwire.Occurrence,
 	bs map[meetingwire.MeetingProviderID]bound, now time.Time) {
 	snap := s.snapshot()
 	if snap == nil {
 		return
 	}
-	account := func(p meetingwire.MeetingProviderID) string { return bs[p].b.Account }
 	covering := func(provider meetingwire.MeetingProviderID, o meetingwire.Occurrence) *booking {
 		for _, b := range snap.bookings {
-			if b.Provider != provider || b.Owner != account(provider) || !b.acts() {
+			if b.Provider != provider || !visibleTo(bs, b, nil) {
 				continue
 			}
 			inst := instanceOf(o, time.Time{})
@@ -449,18 +484,19 @@ func (s *Service) markBooked(events []meetingwire.MeetingOccurrence, listed []me
 		}
 	}
 	for _, b := range snap.bookings {
-		if m := shownOf(snap, b); !b.calendar() && m.known() && b.acts() {
+		if m := shownOf(snap, b); !b.calendar() && m.known() && visibleTo(bs, b, nil) {
 			booked = append(booked, taken{m, b})
 		}
 	}
 	for i, o := range listed {
 		own := covering(events[i].Provider, o)
 		me := instanceOf(o, time.Time{})
-		seq := snap.meta.Seq + 1 // an unbooked one is ranked as if booked now
+		mine := rank{me.Start, snap.meta.Seq + 1, "~"} // an unbooked one is ranked as if booked now
 		if own != nil {
-			events[i].BookingID, events[i].BookingRepeat, seq = own.ID, own.Repeat, own.Seq
+			events[i].BookingID, events[i].BookingRepeat, mine = own.ID, own.Repeat, rankOf(own, me)
 		}
-		if h := snap.holder; h != nil && h.Provider == events[i].Provider && h.Inst.Event == o.Event && o.Event != "" {
+		if h := snap.holder; h != nil && h.Provider == events[i].Provider && h.Account == bs[h.Provider].b.Account &&
+			h.Inst.Event == o.Event && o.Event != "" {
 			switch h.State {
 			case holdWaiting:
 				events[i].JoinState = meetingwire.MeetingJoinStateWaiting
@@ -475,7 +511,7 @@ func (s *Service) markBooked(events []meetingwire.MeetingOccurrence, listed []me
 				continue
 			}
 			events[i].Overlaps = append(events[i].Overlaps, t.by.ID)
-			if !first(me.Start, seq, t.inst.Start, t.by.Seq) {
+			if !mine.before(rankOf(t.by, t.inst)) {
 				win = false
 			}
 		}

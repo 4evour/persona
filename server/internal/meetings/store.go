@@ -86,6 +86,8 @@ type booking struct {
 	Skipped []mark `json:"skipped,omitempty"`
 	// Told are the notices told for it already, so each is told once.
 	Told []string `json:"told,omitempty"`
+	// Behind is the meeting that held the assistant while a next meeting's turn came: missing that one behind it is told.
+	Behind *behind `json:"behind,omitempty"`
 	// SeriesRead is when the series' own occurrences were last read.
 	SeriesRead time.Time `json:"series_read,omitzero"`
 
@@ -119,6 +121,17 @@ type instance struct {
 type mark struct {
 	Event meetingwire.MeetingEventID `json:"event"`
 	Start time.Time                  `json:"start"`
+}
+
+// behind is a booking's meeting (For) whose turn came while another (Other) held the assistant.
+type behind struct {
+	For   mark     `json:"for"`
+	Other instance `json:"other"`
+}
+
+// of says whether it was kept for meeting m.
+func (x *behind) of(m instance) bool {
+	return x != nil && x.For.Event == m.Event && x.For.Start.Equal(m.Start)
 }
 
 func (m instance) known() bool { return !m.Start.IsZero() }
@@ -253,6 +266,10 @@ func (st *state) clone() *state {
 		if b.Typed != nil {
 			t := *b.Typed
 			c.Typed = &t
+		}
+		if b.Behind != nil {
+			x := *b.Behind
+			c.Behind = &x
 		}
 		c.Done, c.Skipped, c.Told, c.extra = slices.Clone(b.Done), slices.Clone(b.Skipped), slices.Clone(b.Told), maps.Clone(b.extra)
 		out.bookings[id] = &c
@@ -411,8 +428,27 @@ func (s *Service) decode(raw json.RawMessage) (*state, error) {
 	if st.meta.Schema == 0 {
 		st.meta.Schema = storeSchema
 	}
+	var unnumbered []*booking
 	for _, b := range st.bookings {
 		st.meta.Seq = max(st.meta.Seq, b.Seq)
+		if b.Seq == 0 {
+			unnumbered = append(unnumbered, b)
+		}
+	}
+	// Bookings of the first format have no place in the order: they take the next ones, in the order they were made
+	// (the same on every read, and kept with the next write).
+	slices.SortFunc(unnumbered, func(a, b *booking) int {
+		if c := a.Created.Compare(b.Created); c != 0 {
+			return c
+		}
+		return strings.Compare(string(a.ID), string(b.ID))
+	})
+	for _, b := range unnumbered {
+		st.meta.Seq++
+		b.Seq = st.meta.Seq
+		if h := st.holder; h != nil && h.Booking == b.ID && h.Seq == 0 {
+			h.Seq = b.Seq
+		}
 	}
 	return st, nil
 }
