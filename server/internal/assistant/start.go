@@ -1415,7 +1415,7 @@ func (s *Service) launchAppConversation(ctx context.Context, app appConversation
 		return appConversationStarted{}, err
 	}
 	if app.Via != "" {
-		s.noteAutonomySendTurn(firstNonEmpty(sess.MachineID, p.MachineID), sess.SessionID, p.Text, true)
+		s.noteAutonomySendTurn(firstNonEmpty(sess.MachineID, p.MachineID), sess.SessionID, p.ClientMsgID, p.Text, true)
 	}
 	if owner {
 		// The node runs the first message with the start, and no owner message is seen for it (AvailOwnerSpoke): without
@@ -1706,6 +1706,9 @@ func (s *Service) messageParams(ctx context.Context, p SendParams, owner bool) (
 		marked = false // a mark of any other kind still marks it
 	}
 	delete(p.Params, "via")
+	if (!p.Human && !p.ReplyInput) || marked {
+		s.noteAutonomySendTurn(p.MachineID, p.SessionID, id, sent, marked)
+	}
 	params, own, err := s.sendParamsOwn(ctx, p)
 	if err == nil {
 		err = s.validateSkillSelections(ctx, p.MachineID, p.SessionID, params)
@@ -1715,10 +1718,10 @@ func (s *Service) messageParams(ctx context.Context, p SendParams, owner bool) (
 		// old main conversation's) or sent by Siri or the share sheet, never counts, nor does a person's id once
 		// another sent it (secret_handoff.go)
 		s.humanSent.voidSend(p.SessionID, id)
-		s.noteAutonomySendTurn(p.MachineID, p.SessionID, sent, marked)
+		s.noteAutonomySendTurn(p.MachineID, p.SessionID, id, sent, marked)
 	case err == nil && p.Human: // a paired device can also vouch for handoffUserTurn
 		s.clearExternalWatchWake(p.SessionID)
-		s.clearAutonomyExternalTurn(p.MachineID, p.SessionID)
+		s.clearAutonomyExternalTurn(ctx, p.MachineID, p.SessionID, "")
 		s.humanSent.note(p.SessionID, id, sent)
 		if !p.ReplyInput && p.ShareTurnToken != "" && p.Caller != nil && p.Caller.OwnerSubject != "" {
 			s.humanSent.noteShareTurn(p.SessionID, id, sharedelegation.NewTurnToken(p.ShareTurnToken, p.Caller.Issuer, p.Caller.OwnerSubject))

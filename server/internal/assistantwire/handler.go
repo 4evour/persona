@@ -243,6 +243,9 @@ type UserSpokeParams struct {
 	// Sender is person for input from a person's own app, including a first message sent with a start.
 	// The hub sends other for other senders and the Agent-message route. Older hubs omit it.
 	Sender UserSpokeSender `json:"sender,omitempty"`
+	// Indirect is true when the message carried a non-empty via marker (e.g. voice meeting_live_state,
+	// Siri, share sheet) so the manager preserves external-data-turn marks regardless of event ordering.
+	Indirect bool `json:"indirect,omitempty"`
 }
 
 // CountsAsPersonInput reports whether this event records session engagement. An omitted sender keeps the

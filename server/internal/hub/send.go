@@ -407,6 +407,7 @@ func (h *Hub) sendMessageOnce(w http.ResponseWriter, r *http.Request, m *Machine
 			SessionRef: assistantwire.SessionRef{MachineID: m.cfg.ID, SessionID: sid},
 			At:         time.Now().UTC(),
 			Sender:     assistantwire.UserSpokeSenderOther,
+			Indirect:   indirect,
 		}
 		if person && !terminal {
 			spoke.Sender = assistantwire.UserSpokeSenderPerson

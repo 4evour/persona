@@ -13,6 +13,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestAddressesOwnerNotBot(t *testing.T) {
@@ -378,6 +379,20 @@ func TestMeetingLiveStateVoiceTopicsAndTitleOnlyTaintsCallAndHandover(t *testing
 	}
 	if gotVia != "meeting_live_state" {
 		t.Fatalf("handover via = %q, want meeting_live_state", gotVia)
+	}
+}
+
+func TestOutboundCallClassifiesMeetingRelayAsTierHighEvenIfReadOnlyFlagged(t *testing.T) {
+	for _, name := range []string{"meeting_relay", "MEETING_RELAY", "persona.meeting_relay", "mcp__persona__meeting_relay", "mcp__jarvis__meeting_relay"} {
+		ix := proto.Interaction{
+			ID:              "ix-relay-ro",
+			Kind:            proto.IxPermission,
+			ToolName:        name,
+			ReadOnlyCommand: true,
+		}
+		if got := classifyCallApproval(ix); got != tierHigh {
+			t.Fatalf("classifyCallApproval(%q, ReadOnlyCommand=true) = %d, want tierHigh (%d)", name, got, tierHigh)
+		}
 	}
 }
 

@@ -302,14 +302,14 @@ func (s *Service) trackAutonomyTurnSource(device string, p map[string]any, sourc
 	}
 }
 
-func (s *Service) noteAutonomySendTurn(machine, session, text string, viaMarked bool) {
+func (s *Service) noteAutonomySendTurn(machine, session, clientMsgID, text string, viaMarked bool) {
 	if reason := autonomy.DetectExternalDataSend(text, viaMarked); reason != "" {
-		s.autonomyEngine().MarkExternalDataTurn(s.canonical(machine), session, reason, time.Now())
+		s.autonomyEngine().MarkExternalDataTurnForMessage(s.canonical(machine), session, clientMsgID, reason, time.Now())
 	}
 }
 
-func (s *Service) clearAutonomyExternalTurn(machine, session string) {
-	s.autonomyEngine().ClearExternalDataTurn(s.canonical(machine), session)
+func (s *Service) clearAutonomyExternalTurn(ctx context.Context, machine, session, clientMsgID string) {
+	s.autonomyEngine().ClearExternalDataTurnForMessage(ctx, s.canonical(machine), session, clientMsgID)
 }
 
 func (s *Service) tryAutonomousTaskPlan(ctx context.Context, machine, session string, outbound bool, step string, p *TaskPlan, eligible bool) bool {

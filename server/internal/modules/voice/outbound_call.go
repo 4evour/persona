@@ -180,6 +180,9 @@ func classifyCallApproval(ix proto.Interaction) int {
 		return tierHigh
 	case proto.IxPermission:
 		tool := strings.ToLower(strings.TrimSpace(ix.ToolName))
+		if isOwnerOnlyVoiceTool(tool) {
+			return tierHigh
+		}
 		if ix.ReadOnlyCommand {
 			return tierLow
 		}
@@ -207,6 +210,16 @@ func classifyCallApproval(ix proto.Interaction) int {
 	default:
 		return tierHigh
 	}
+}
+
+func isOwnerOnlyVoiceTool(tool string) bool {
+	for _, p := range []string{"mcp__persona__", "mcp__jarvis__", "persona.", "jarvis."} {
+		if strings.HasPrefix(tool, p) {
+			tool = strings.TrimPrefix(tool, p)
+			break
+		}
+	}
+	return tool == "meeting_relay"
 }
 
 func extractToolInputField(raw json.RawMessage, keys ...string) string {

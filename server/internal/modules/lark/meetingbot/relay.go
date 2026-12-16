@@ -745,15 +745,17 @@ func (s *Service) HandleMentionCardAction(ctx context.Context, recID, rawMention
 		}
 		if action == recordingwire.MentionActionRelay {
 			prevText, already := s.mentionRelayedText[rkey]
+			warnKey := "botcard-meeting.relay_already_different_text"
 			if !already {
 				prevText, already = s.mentionInFlightText[rkey]
+				warnKey = "botcard-meeting.relay_in_progress_different_text"
 			}
 			if already && normalizeRelayActionText(prevText) != normalizeRelayActionText(cleanText) {
 				s.mu.Unlock()
 				return &botcard.CardResponse{
 					Toast: &botcard.Toast{
 						Type: "warning",
-						Content: i18n.T(lang, "botcard-meeting.relay_already_different_text", i18n.Args{
+						Content: i18n.T(lang, warnKey, i18n.Args{
 							"prev": prevText,
 							"next": cleanText,
 						}),
@@ -863,7 +865,19 @@ func (s *Service) HandleOwnerProxyDM(ctx context.Context, parentMessageID, rawTe
 			if !ok {
 				return "", false
 			}
-			resp, err := s.HandleMentionCardAction(ctx, recID, string(mid), string(action), payload)
+			targetMentionID := string(mid)
+			if action == recordingwire.MentionActionRelay && mid != "" {
+				s.mu.Lock()
+				prevText, done := s.mentionRelayedText[mentionRelayedKey(recID, mid)]
+				s.mu.Unlock()
+				if done && normalizeRelayActionText(prevText) != normalizeRelayActionText(payload) {
+					// Owner explicitly replied with a relay prefix and a new sentence after an earlier
+					// relay on this alert: treat it as a fresh relay to the same meeting instead of
+					// repeating the already-relayed warning.
+					targetMentionID = ""
+				}
+			}
+			resp, err := s.HandleMentionCardAction(ctx, recID, targetMentionID, string(action), payload)
 			if err != nil {
 				return err.Error(), true
 			}

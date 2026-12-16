@@ -86,10 +86,13 @@ func quoteUntrustedTranscript(s string) string {
 }
 
 func quoteUntrustedMention(m recordingwire.LiveMention) recordingwire.LiveMention {
+	m.Title = quoteUntrustedTranscript(m.Title)
+	m.Speaker = quoteUntrustedTranscript(m.Speaker)
 	m.Text = quoteUntrustedTranscript(m.Text)
 	if len(m.Before) > 0 {
 		out := make([]recordingwire.MentionLine, len(m.Before))
 		for i, line := range m.Before {
+			line.Speaker = quoteUntrustedTranscript(line.Speaker)
 			line.Text = quoteUntrustedTranscript(line.Text)
 			out[i] = line
 		}
@@ -98,6 +101,7 @@ func quoteUntrustedMention(m recordingwire.LiveMention) recordingwire.LiveMentio
 	if len(m.After) > 0 {
 		out := make([]recordingwire.MentionLine, len(m.After))
 		for i, line := range m.After {
+			line.Speaker = quoteUntrustedTranscript(line.Speaker)
 			line.Text = quoteUntrustedTranscript(line.Text)
 			out[i] = line
 		}
@@ -229,11 +233,16 @@ func (s *Recordings) runMeetingRelayTool(ctx context.Context, machine, session s
 		if len(live) > 1 {
 			parts := make([]string, 0, len(live))
 			for _, item := range live {
-				label := strings.TrimSpace(item.Name)
+				label := quoteUntrustedTranscript(item.Name)
 				if label == "" {
 					label = item.ID
 				}
 				parts = append(parts, fmt.Sprintf("%s (%s)", label, item.ID))
+			}
+			if strings.TrimSpace(session) != "" {
+				if marker, ok := s.h.(externalDataTurnMarker); ok {
+					marker.MarkExternalDataTurn(machine, session, toolMeetingRelay)
+				}
 			}
 			return proto.TextResult("multiple active meetings found; specify recording_id: "+strings.Join(parts, ", "), true)
 		}

@@ -559,13 +559,42 @@ func TestMentionCardDifferentWordingWhileInFlightIsRefused(t *testing.T) {
 		if err != nil || second == nil || second.Toast == nil || second.Toast.Type != "warning" {
 			t.Fatalf("second different-wording while in-flight = (%+v, %v), want warning toast", second, err)
 		}
-		if !strings.Contains(second.Toast.Content, "Sentence one.") || !strings.Contains(second.Toast.Content, "Sentence two, different.") {
-			t.Fatalf("warning toast must quote both sentences, got %q", second.Toast.Content)
+		if !strings.Contains(second.Toast.Content, "Still relaying") || !strings.Contains(second.Toast.Content, "Sentence one.") || !strings.Contains(second.Toast.Content, "Sentence two, different.") {
+			t.Fatalf("in-flight warning toast must say Still relaying and quote both sentences, got %q", second.Toast.Content)
 		}
 		svc.wg.Wait()
 		single := len(host.speakPCM)
 		if aconn.pcmBytes != single {
 			t.Fatalf("expected exactly one relay spoken (%d bytes), got %d bytes", single, aconn.pcmBytes)
+		}
+	})
+}
+
+func TestReplyToAlertCardWithAdvisedRelayCommandExecutesNewSentence(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc, sess, _, aconn := newRelayTestEnv(t, true)
+		cb := context.Background()
+		svc.mu.Lock()
+		svc.mentionCardsByMsg = map[string]*mentionCardRecord{
+			"om-alert": {msgID: "om-alert", mention: recordingwire.LiveMention{ID: "mnt-followup", RecordingID: recordingwire.ID(sess.recordingID)}},
+		}
+		svc.mu.Unlock()
+
+		if _, err := svc.HandleMentionCardAction(cb, sess.recordingID, "mnt-followup", string(recordingwire.MentionActionRelay), "Ship plan B."); err != nil {
+			t.Fatal(err)
+		}
+		svc.wg.Wait()
+		firstBytes := aconn.pcmBytes
+		if firstBytes == 0 {
+			t.Fatal("expected first relay spoken")
+		}
+
+		// Replying to the alert card with the advised explicit relay command executes the new sentence
+		// targeting the alert card's meeting instead of repeating the already-relayed warning.
+		reply, handled := svc.HandleOwnerProxyDM(cb, "om-alert", "in the meeting say: Ship plan C.")
+		svc.wg.Wait()
+		if !handled || !strings.Contains(reply, "Spoken in the meeting") || aconn.pcmBytes <= firstBytes {
+			t.Fatalf("reply with advised command = (handled=%v reply=%q bytes=%d vs %d), want spoken relay", handled, reply, aconn.pcmBytes, firstBytes)
 		}
 	})
 }

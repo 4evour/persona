@@ -27,13 +27,21 @@ type externalDataKey struct {
 }
 
 type externalDataMark struct {
-	reason string
-	at     time.Time
+	reason      string
+	clientMsgID string
+	at          time.Time
 }
 
 // MarkExternalDataTurn taints session on machine as currently processing untrusted external content
 // until a verified owner turn starts, TurnEnded fires, or ExternalDataTurnTTL elapses.
 func (e *Engine) MarkExternalDataTurn(machine, session, reason string, now time.Time) {
+	e.MarkExternalDataTurnForMessage(machine, session, "", reason, now)
+}
+
+// MarkExternalDataTurnForMessage taints session on machine and associates the mark with clientMsgID
+// (when non-empty) so a concurrent or delayed session.user_spoke event for the same indirect message
+// does not clear the external-data mark.
+func (e *Engine) MarkExternalDataTurnForMessage(machine, session, clientMsgID, reason string, now time.Time) {
 	if e == nil {
 		return
 	}
@@ -56,14 +64,29 @@ func (e *Engine) MarkExternalDataTurn(machine, session, reason string, now time.
 		e.pruneExternalDataTurnsLocked(now)
 	}
 	e.extDataTurns[key] = externalDataMark{
-		reason: strings.TrimSpace(reason),
-		at:     now,
+		reason:      strings.TrimSpace(reason),
+		clientMsgID: strings.TrimSpace(clientMsgID),
+		at:          now,
 	}
 }
 
 // ClearExternalDataTurn clears any active external-data-turn taint mark on session.
 func (e *Engine) ClearExternalDataTurn(machine, session string) {
-	if e == nil {
+	e.ClearExternalDataTurnForMessage(context.Background(), machine, session, "")
+}
+
+// MarkIndirectCtx returns ctx tagged as an indirect external-data turn when indirect is true.
+func MarkIndirectCtx(ctx context.Context, indirect bool) context.Context {
+	if !indirect {
+		return ctx
+	}
+	return WithExternalDataTurnContext(ctx)
+}
+
+// ClearExternalDataTurnForMessage clears active external-data-turn taint marks on session unless ctx
+// marks an indirect event or the active mark was recorded for the same non-empty clientMsgID.
+func (e *Engine) ClearExternalDataTurnForMessage(ctx context.Context, machine, session, clientMsgID string) {
+	if e == nil || IsExternalDataTurnContext(ctx) {
 		return
 	}
 	session = strings.TrimSpace(session)
@@ -71,16 +94,25 @@ func (e *Engine) ClearExternalDataTurn(machine, session string) {
 		return
 	}
 	machine = strings.TrimSpace(machine)
+	clientMsgID = strings.TrimSpace(clientMsgID)
+	clearIfAllowed := func(k externalDataKey) {
+		if clientMsgID != "" {
+			if m, ok := e.extDataTurns[k]; ok && m.clientMsgID != "" && m.clientMsgID == clientMsgID {
+				return
+			}
+		}
+		delete(e.extDataTurns, k)
+	}
 	e.mu.Lock()
 	if machine == "" {
 		for k := range e.extDataTurns {
 			if k.session == session {
-				delete(e.extDataTurns, k)
+				clearIfAllowed(k)
 			}
 		}
 	} else {
-		delete(e.extDataTurns, externalDataKey{machine: machine, session: session})
-		delete(e.extDataTurns, externalDataKey{machine: "", session: session})
+		clearIfAllowed(externalDataKey{machine: machine, session: session})
+		clearIfAllowed(externalDataKey{machine: "", session: session})
 	}
 	e.mu.Unlock()
 }
