@@ -277,7 +277,9 @@ func TestARevocationIsAtOnceAndForGood(t *testing.T) {
 	r.book(t, meetingwire.MeetingBookingRequest{Input: "222222222", Start: start.Add(24 * time.Hour)})
 	r.at(start.Add(-4 * time.Minute))
 	join := r.p.joined()[0].JoinID
-	// Turned off and on again before any sweep: nothing comes back.
+	// Turned off and on again before any sweep (the provider's generation moved twice): nothing comes back.
+	r.p.set(func(p *fakeProvider) { p.state = meetingwire.BindingOff })
+	r.p.set(func(p *fakeProvider) { p.state = meetingwire.BindingReady })
 	if err := r.svc.Revoke(t.Context(), "fake"); err != nil {
 		t.Fatal(err)
 	}
@@ -295,6 +297,8 @@ func TestARevocationThatCannotBeKeptStaysPending(t *testing.T) {
 	r := newRig(t)
 	start := base.Add(time.Hour)
 	r.book(t, meetingwire.MeetingBookingRequest{Input: "111111111", Start: start})
+	r.p.set(func(p *fakeProvider) { p.state = meetingwire.BindingOff })
+	r.p.set(func(p *fakeProvider) { p.state = meetingwire.BindingReady })
 	r.host.fail(true, false)
 	if err := r.svc.Revoke(t.Context(), "fake"); err == nil {
 		t.Fatal("a revocation that could not be kept answered success")
@@ -1253,5 +1257,257 @@ func TestBookingsOfTheFirstFormatAreRankedByWhenTheyWereMade(t *testing.T) {
 	r.at(start.Add(-4 * time.Minute))
 	if j := r.p.joined(); len(j) != 1 || j[0].Meeting != "111111111" {
 		t.Fatalf("joins = %+v, want the one made first", j)
+	}
+}
+
+// ---- meetings moved, held twice, never answered or got into while stopping ----
+
+// A meeting waiting behind another that its organizer moved earlier, and that is over by the time the calendar says
+// so, was missed behind that other meeting: the owner is told, a once booking and a series occurrence alike.
+func TestAMeetingMovedEarlierThatEndedBehindAnotherIsTold(t *testing.T) {
+	t.Run("once", func(t *testing.T) {
+		r := newRig(t)
+		a := base.Add(time.Hour)
+		r.setCalendar(
+			occ("a", "", "A", a, time.Hour, "111111111"),
+			occ("b", "", "B", a.Add(time.Hour), time.Hour, "222222222"),
+		)
+		r.book(t, meetingwire.MeetingBookingRequest{Provider: "fake", EventID: "a"})
+		r.book(t, meetingwire.MeetingBookingRequest{Provider: "fake", EventID: "b"})
+		r.at(a.Add(-4 * time.Minute)) // A joined
+		r.at(a.Add(56 * time.Minute)) // B's turn came behind A, which overruns
+		r.p.set(func(p *fakeProvider) {
+			p.calendar[1] = occ("b", "", "B", a.Add(45*time.Minute), 13*time.Minute, "222222222")
+		})
+		r.at(a.Add(72 * time.Minute)) // read again: B was at 09:45-09:58, over
+		if list := r.bookings(t); len(list) != 1 || list[0].Title != "A" {
+			t.Fatalf("bookings = %+v, want B gone", list)
+		}
+		if n := r.p.notices(); len(n) != 1 || !strings.Contains(n[0], "“B”") || !strings.Contains(n[0], "“A”") {
+			t.Fatalf("B, moved earlier and missed behind A, was not told: %q", n)
+		}
+	})
+	t.Run("series", func(t *testing.T) {
+		r := newRig(t)
+		a := base.Add(time.Hour)
+		s1 := a.Add(time.Hour)
+		r.setCalendar(
+			occ("a", "", "A", a, time.Hour, "111111111"),
+			occ("s1", "s", "Standup", s1, time.Hour, "222222222"),
+			occ("s2", "s", "Standup", s1.Add(24*time.Hour), time.Hour, "222222222"),
+		)
+		r.book(t, meetingwire.MeetingBookingRequest{Provider: "fake", EventID: "a"})
+		r.book(t, series(meetingwire.MeetingBookingRequest{Provider: "fake", EventID: "s1"}))
+		r.at(a.Add(-4 * time.Minute))
+		r.at(a.Add(50 * time.Minute))
+		r.at(a.Add(56 * time.Minute)) // s1's turn came behind A
+		r.p.set(func(p *fakeProvider) {
+			p.calendar[1] = occ("s1", "s", "Standup", a.Add(50*time.Minute), 12*time.Minute, "222222222")
+		})
+		r.at(a.Add(64 * time.Minute)) // asked right before its hand-over: at 09:50-10:02, over
+		if n := r.p.notices(); len(n) != 1 || !strings.Contains(n[0], "“Standup”") || !strings.Contains(n[0], "“A”") {
+			t.Fatalf("the occurrence moved earlier and missed behind A was not told: %q", n)
+		}
+	})
+}
+
+// Booking the whole series while a once booking of one of its meetings holds the assistant goes on from the meeting
+// after that one: the two are never an overlap of the assistant with itself, and nothing is told.
+func TestASeriesBookedWhileOneOfItsMeetingsIsHeldGoesOnFromTheNext(t *testing.T) {
+	r := newRig(t)
+	s1 := base.Add(time.Hour)
+	s2 := s1.Add(24 * time.Hour)
+	r.setCalendar(
+		occ("s1", "s", "Standup", s1, time.Hour, "111111111"),
+		occ("s2", "s", "Standup", s2, time.Hour, "111111111"),
+	)
+	r.book(t, meetingwire.MeetingBookingRequest{Provider: "fake", EventID: "s1"})
+	r.at(s1.Add(-4 * time.Minute))
+	if len(r.p.joined()) != 1 {
+		t.Fatalf("s1 was not handed over: %+v", r.p.joined())
+	}
+	sb := r.book(t, series(meetingwire.MeetingBookingRequest{Provider: "fake", EventID: "s1"}))
+	if sb.Next == nil || sb.Next.EventID != "s2" {
+		t.Fatalf("the series goes on from %+v, want s2", sb.Next)
+	}
+	for _, b := range r.bookings(t) {
+		if len(b.Overlaps) > 0 {
+			t.Fatalf("booking %s (%s) overlaps %v: the same meeting is no overlap", b.ID, b.Repeat, b.Overlaps)
+		}
+	}
+	r.at(s1.Add(-3 * time.Minute))
+	if n := r.p.notices(); len(n) != 0 || len(r.p.joined()) != 1 {
+		t.Fatalf("notices=%q joins=%+v: s1 is joined once and nothing is told", n, r.p.joined())
+	}
+}
+
+// A booked meeting the provider never answered for is given up when it ends, not when its next try would have come:
+// the meeting right after it is joined, and the owner is told only that the first got no answer.
+func TestAMeetingThatNeverAnsweredDoesNotHoldTheNextPastItsEnd(t *testing.T) {
+	r := newRig(t)
+	a := base.Add(time.Hour)     // 09:00-09:15
+	b := a.Add(15 * time.Minute) // 09:15-09:24
+	r.setCalendar(
+		occ("a", "", "FlakyA", a, 15*time.Minute, "111111111"),
+		occ("b", "", "ImportantB", b, 9*time.Minute, "222222222"),
+	)
+	r.book(t, meetingwire.MeetingBookingRequest{Provider: "fake", EventID: "a"})
+	r.book(t, meetingwire.MeetingBookingRequest{Provider: "fake", EventID: "b"})
+	r.p.set(func(p *fakeProvider) { p.joinErr = errors.New("temporary 503") })
+	for _, m := range []time.Duration{-5, -4, -2, 2, 10} { // the try at 09:10 would wait until 09:25
+		r.at(a.Add(m * time.Minute))
+	}
+	r.p.set(func(p *fakeProvider) { p.joinErr = nil })
+	if wake := r.at(a.Add(14 * time.Minute)); wake.After(a.Add(15 * time.Minute)) {
+		t.Fatalf("the loop sleeps past A's end: wakes at %v", wake)
+	}
+	r.at(a.Add(15 * time.Minute))
+	if j := r.p.joined(); len(j) != 1 || j[0].Event != "b" {
+		t.Fatalf("joins = %+v, want B joined at its start", j)
+	}
+	want := i18n.T(i18n.En, "hub-meetings.booking_no_answer", i18n.Args{"meeting": "“FlakyA”"})
+	if n := r.p.notices(); len(n) != 1 || n[0] != want {
+		t.Fatalf("notices = %q, want only %q", n, want)
+	}
+}
+
+// A stopping wait that gets into its meeting after its series moved on to a later occurrence (the moved one was
+// postponed past it) is that occurrence handed over all the same: it is never joined again at its old time.
+func TestAStoppingWaitThatGotInAfterItsSeriesMovedOnIsHandedOver(t *testing.T) {
+	r := newRig(t)
+	s1 := base.Add(time.Hour)
+	s2 := s1.Add(2 * time.Hour)
+	r.p.set(func(p *fakeProvider) { p.joinState = meetingwire.MeetingJoinStateWaiting })
+	r.setCalendar(
+		occ("s1", "s", "Standup", s1, time.Hour, "111111111"),
+		occ("s2", "s", "Standup", s2, time.Hour, "222222222"),
+	)
+	r.book(t, series(meetingwire.MeetingBookingRequest{Provider: "fake", EventID: "s1"}))
+	r.at(s1.Add(-16 * time.Minute))
+	r.at(s1.Add(-5 * time.Minute))
+	first := r.p.joined()[0].JoinID
+	r.p.set(func(p *fakeProvider) {
+		p.calendar[0] = occ("s1", "s", "Standup", s1.Add(4*time.Hour), time.Hour, "333333333") // after s2
+		p.slowStops = 1 << 20
+	})
+	r.at(s1.Add(-time.Minute)) // read again: the wait is stopping, the series' next stays s2
+	r.p.set(func(p *fakeProvider) { p.holds[first] = meetingwire.HoldInMeeting })
+	r.at(s1.Add(time.Minute))
+	var b *booking
+	for _, bk := range r.svc.snapshot().bookings {
+		b = bk
+	}
+	if b == nil || !b.done(instance{Event: "s1", Start: s1}) {
+		t.Fatalf("the occurrence got into is not handed over: %+v", b)
+	}
+}
+
+// Nothing is told of a meeting the owner cancelled or skipped while it waited behind another, and a meeting missed
+// that way is told once however many sweeps saw it.
+func TestAMeetingWaitingBehindAnotherIsToldOnceAndOnlyWhileBooked(t *testing.T) {
+	t.Run("cancelled", func(t *testing.T) {
+		r := newRig(t)
+		a := base.Add(time.Hour)
+		r.setCalendar(occ("a", "", "A", a, time.Hour, "111111111"), occ("b", "", "B", a.Add(time.Hour), 30*time.Minute, "222222222"))
+		r.book(t, meetingwire.MeetingBookingRequest{Provider: "fake", EventID: "a"})
+		bb := r.book(t, meetingwire.MeetingBookingRequest{Provider: "fake", EventID: "b"})
+		r.at(a.Add(-4 * time.Minute))
+		first := r.p.joined()[0].JoinID
+		r.at(a.Add(56 * time.Minute))
+		if _, err := r.svc.Cancel(t.Context(), bb.ID, meetingwire.MeetingBookingRepeatOnce); err != nil {
+			t.Fatal(err)
+		}
+		r.p.set(func(p *fakeProvider) { p.holds[first] = meetingwire.HoldNone })
+		r.at(a.Add(95 * time.Minute))
+		if n := r.p.notices(); len(n) != 0 {
+			t.Fatalf("a cancelled booking was told: %q", n)
+		}
+	})
+	t.Run("skipped", func(t *testing.T) {
+		r := newRig(t)
+		a := base.Add(time.Hour)
+		s1 := a.Add(time.Hour)
+		r.setCalendar(occ("a", "", "A", a, time.Hour, "111111111"), occ("s1", "s", "Standup", s1, 30*time.Minute, "222222222"),
+			occ("s2", "s", "Standup", s1.Add(24*time.Hour), 30*time.Minute, "222222222"))
+		r.book(t, meetingwire.MeetingBookingRequest{Provider: "fake", EventID: "a"})
+		sb := r.book(t, series(meetingwire.MeetingBookingRequest{Provider: "fake", EventID: "s1"}))
+		r.at(a.Add(-4 * time.Minute))
+		first := r.p.joined()[0].JoinID
+		r.at(a.Add(56 * time.Minute))
+		if _, err := r.svc.Skip(t.Context(), sb.ID, "s1"); err != nil {
+			t.Fatal(err)
+		}
+		r.p.set(func(p *fakeProvider) { p.holds[first] = meetingwire.HoldNone })
+		r.at(a.Add(95 * time.Minute))
+		if n := r.p.notices(); len(n) != 0 {
+			t.Fatalf("a skipped occurrence was told: %q", n)
+		}
+	})
+	t.Run("once", func(t *testing.T) {
+		r := newRig(t)
+		a := base.Add(time.Hour)
+		r.setCalendar(occ("a", "", "A", a, time.Hour, "111111111"), occ("b", "", "B", a.Add(time.Hour), 20*time.Minute, "222222222"))
+		r.book(t, meetingwire.MeetingBookingRequest{Provider: "fake", EventID: "a"})
+		r.book(t, meetingwire.MeetingBookingRequest{Provider: "fake", EventID: "b"})
+		r.at(a.Add(-4 * time.Minute))
+		for m := 55; m <= 95; m += 5 {
+			r.at(a.Add(time.Duration(m) * time.Minute))
+		}
+		if n := r.p.notices(); len(n) != 1 {
+			t.Fatalf("told %d times: %q", len(n), n)
+		}
+	})
+}
+
+// A booking of a provider left out of the build is kept untouched: never marked as waiting behind another meeting.
+func TestABookingOfAProviderLeftOutIsNeverMarkedBehind(t *testing.T) {
+	r := newRig(t)
+	other := newFakeProvider()
+	other.id = "other"
+	r.host.mu.Lock()
+	r.host.providers = append(r.host.providers, other)
+	r.host.mu.Unlock()
+	a := base.Add(time.Hour)
+	r.setCalendar(occ("a", "", "A", a, 2*time.Hour, "111111111"))
+	r.book(t, meetingwire.MeetingBookingRequest{Provider: "fake", EventID: "a"})
+	ob := r.book(t, meetingwire.MeetingBookingRequest{Provider: "other", Input: "222222222", Start: a.Add(30 * time.Minute)})
+	r.host.mu.Lock()
+	r.host.providers = r.host.providers[:1] // "other" leaves the build
+	r.host.mu.Unlock()
+	r.at(a.Add(-4 * time.Minute))
+	r.at(a.Add(28 * time.Minute))
+	if b := r.svc.snapshot().bookings[ob.ID]; b == nil || b.Behind != nil {
+		t.Fatalf("the left-out provider's booking was changed: %+v", b)
+	}
+}
+
+// A wait that gets into its meeting while the calendar is read at the same time is joined once and told nothing.
+func TestAStoppingWaitThatGotInWhileTheCalendarIsReadIsJoinedOnce(t *testing.T) {
+	r := newRig(t)
+	s1 := base.Add(time.Hour)
+	r.p.set(func(p *fakeProvider) { p.joinState = meetingwire.MeetingJoinStateWaiting })
+	r.setCalendar(occ("s1", "s", "Standup", s1, time.Hour, "111111111"), occ("s2", "s", "Standup", s1.Add(24*time.Hour), time.Hour, "999999999"))
+	r.book(t, series(meetingwire.MeetingBookingRequest{Provider: "fake", EventID: "s1"}))
+	r.at(s1.Add(-5 * time.Minute))
+	first := r.p.joined()[0].JoinID
+	r.p.set(func(p *fakeProvider) {
+		p.calendar[0] = occ("s1", "s", "Standup", s1, time.Hour, "222222222")
+		p.slowStops = 1 << 20
+	})
+	r.at(s1.Add(-time.Minute))
+	r.p.set(func(p *fakeProvider) { p.holds[first] = meetingwire.HoldInMeeting })
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		r.at(s1.Add(time.Minute))
+	}()
+	go func() {
+		defer wg.Done()
+		_, _ = r.svc.Upcoming(context.Background(), time.Time{}, 14)
+	}()
+	wg.Wait()
+	if n := r.p.notices(); len(n) != 0 || len(r.p.joined()) != 1 {
+		t.Fatalf("notices=%q joins=%+v", n, r.p.joined())
 	}
 }

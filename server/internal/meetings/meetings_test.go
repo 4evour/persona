@@ -45,11 +45,26 @@ type fakeProvider struct {
 	overlapped bool
 	// slowStops is how many asks to stop a wait take before the wait lets go (0: at once).
 	slowStops int
+	// gen is the joining generation; set moves it, as a provider must, whenever joining is turned on or off or is for
+	// another account (known is that, as last known).
+	gen   uint64
+	known string
 }
 
 func newFakeProvider() *fakeProvider {
-	return &fakeProvider{id: "fake", owner: "acct-1", state: meetingwire.BindingReady,
+	return &fakeProvider{id: "fake", owner: "acct-1", state: meetingwire.BindingReady, known: "on:acct-1",
 		status: map[meetingwire.MeetingJoinID]meetingwire.MeetingJoin{}, holds: map[meetingwire.MeetingJoinID]meetingwire.HoldState{}}
+}
+
+// joining is whom the provider joins for ("off" while off; "" while it cannot tell).
+func (p *fakeProvider) joining() string {
+	switch p.state {
+	case meetingwire.BindingReady:
+		return "on:" + p.owner
+	case meetingwire.BindingOff:
+		return "off"
+	}
+	return ""
 }
 
 var _ meetingwire.Provider = (*fakeProvider)(nil)
@@ -59,10 +74,13 @@ func (p *fakeProvider) ID() meetingwire.MeetingProviderID { return p.id }
 func (p *fakeProvider) Binding() meetingwire.Binding {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.state != meetingwire.BindingReady {
-		return meetingwire.Binding{State: p.state}
+	switch p.state {
+	case meetingwire.BindingReady:
+		return meetingwire.Binding{State: p.state, Account: p.owner, Gen: p.gen}
+	case meetingwire.BindingOff:
+		return meetingwire.Binding{State: p.state, Gen: p.gen}
 	}
-	return meetingwire.Binding{State: p.state, Account: p.owner}
+	return meetingwire.Binding{State: p.state}
 }
 
 func (p *fakeProvider) check(account string) error {
@@ -177,6 +195,9 @@ func (p *fakeProvider) Join(_ context.Context, order meetingwire.JoinOrder) (mee
 	if err := p.check(order.Account); err != nil {
 		return meetingwire.MeetingJoin{}, err
 	}
+	if order.Gen != p.gen {
+		return meetingwire.MeetingJoin{}, meetingwire.ErrAccountChanged // asked under another generation
+	}
 	if j, ok := p.status[order.JoinID]; ok && order.JoinID != "" {
 		return j, nil // asked again: the same join
 	}
@@ -262,6 +283,12 @@ func (p *fakeProvider) set(fn func(p *fakeProvider)) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	fn(p)
+	if now := p.joining(); now != "" {
+		if now != p.known {
+			p.gen++ // joining turned on or off, or for another account: a new generation, kept with that change
+		}
+		p.known = now
+	}
 }
 
 func (p *fakeProvider) joined() []meetingwire.JoinOrder {

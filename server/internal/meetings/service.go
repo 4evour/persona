@@ -4,11 +4,14 @@
 // only through meetingwire.Provider; a build without a provider module lists none.
 //
 //   - A join only happens because the owner asked for it or booked it: never because the owner is in a meeting.
-//   - Everything is for one account of a provider: a booking, the calendar read for it, its hand-over and its notices
-//     carry the account they are for, and the provider refuses one meant for another. A provider whose joining is
-//     turned off, or whose account leaves or changes, revokes its bookings (Revoke, at once and kept, so turning it on
-//     again revives nothing). One that cannot tell (its settings unread, restoring after a start) pauses: nothing of it
-//     is decided, dropped or handed over until it can. A provider absent from the build keeps its bookings untouched.
+//   - Everything is for one account of a provider, under one joining generation: a booking, the calendar read for it,
+//     its hand-over and its notices carry the account and generation they are for, and the provider refuses one meant
+//     for another. A provider whose joining is turned off (or off and on again), or whose account leaves or changes,
+//     moves its generation in the same write: that revokes its bookings, its hold and its notices (Revoke at once, and
+//     every sweep after whatever that could not keep), so turning it on again revives nothing, across a restart or a
+//     failed write. One that cannot tell (its settings unread, restoring after a start) pauses: nothing of it is decided,
+//     dropped or handed over until it can. A provider absent from the build keeps its bookings untouched.
+//   - Every release of the hold keeps its join to stop (state.letGo) until the provider says it let go.
 //   - Bookings are kept in the manager's settings (store.go); nothing changes until it is kept, and nothing is decided
 //     before they were read.
 //   - Nothing happens until lead before a meeting starts. Then the calendar is asked about that meeting again (a moved,
@@ -70,7 +73,9 @@ const (
 	minBackoff       = time.Minute      // a provider that failed is asked again after this, doubling
 	maxBackoff       = 15 * time.Minute // up to this
 	grantBackoff     = 15 * time.Minute // a calendar the owner has not allowed is asked again after this
-	maxTries         = 6                // a notice or a stop tried this many times without an answer is given up
+	maxTries         = 6                // a notice tried this many times without an answer is given up
+	stopGrace        = time.Hour        // a wait to stop its provider cannot tell of is given up this long past its own give-up
+	stopKeep         = 24 * time.Hour   // or, its give-up not known, this long after it was kept to stop
 	bookingsKey      = meetingwire.SettingBookings
 )
 
@@ -499,13 +504,19 @@ func (s *Service) Join(ctx context.Context, req meetingwire.MeetingJoinRequest) 
 	key := "now/" + string(order.JoinID)
 	busy := false
 	err = s.commit(ctx, func(next *state) error {
+		s.mu.Lock()
+		revoking := s.pending[b.p.ID()]
+		s.mu.Unlock()
+		if revoking {
+			return meetingwire.ErrNotReady // a revocation of that provider is not kept yet: nothing of it joins
+		}
 		if next.holder != nil {
 			busy = true
 			return errUnchanged
 		}
 		inst := instance{Event: order.Event, Start: now, End: order.GiveUp, Meeting: order.Meeting, Title: order.Title, Private: order.Private}
-		next.holder = &hold{Kind: kindHold, Key: key, Provider: b.p.ID(), Account: b.b.Account, Inst: inst, Join: order.JoinID,
-			State: holdPending, Since: now}
+		next.holder = &hold{Kind: kindHold, Key: key, Provider: b.p.ID(), Account: b.b.Account, Gen: b.b.Gen, Inst: inst,
+			Join: order.JoinID, State: holdPending, Since: now}
 		return nil
 	})
 	if err != nil {
@@ -529,7 +540,8 @@ func (s *Service) Join(ctx context.Context, req meetingwire.MeetingJoinRequest) 
 	return j, nil
 }
 
-// releaseIfFree lets the hold go when its provider says it holds nothing; whether it did.
+// releaseIfFree lets the hold go when its provider says it holds nothing, or when joining there is off, for another
+// account or under another generation (its join is kept to stop all the same: letHoldGo); whether it did.
 func (s *Service) releaseIfFree(ctx context.Context) bool {
 	snap := s.snapshot()
 	if snap == nil || snap.holder == nil {
@@ -537,8 +549,8 @@ func (s *Service) releaseIfFree(ctx context.Context) bool {
 	}
 	h := *snap.holder
 	b, ok := s.bindings()[h.Provider]
-	if ok && (b.b.State == meetingwire.BindingOff || (b.b.State == meetingwire.BindingReady && b.b.Account != "" && b.b.Account != h.Account)) {
-		return s.release(ctx, h) == nil // joining is off there, or its account left: the sweep stops what it still holds
+	if ok && b.b.State != meetingwire.BindingUnknown && revoked(b, true, h.Account, h.Gen) {
+		return s.letHoldGo(ctx, h) == nil
 	}
 	if !ok || b.b.State != meetingwire.BindingReady || h.State == holdPending {
 		return false
@@ -546,7 +558,7 @@ func (s *Service) releaseIfFree(ctx context.Context) bool {
 	if b.p.Holds(ctx, h.Join) != meetingwire.HoldNone {
 		return false
 	}
-	return s.release(ctx, h) == nil
+	return s.letHoldGo(ctx, h) == nil
 }
 
 // order is the provider and the join order of a calendar occurrence (provider, event) or a typed meeting (input), for
@@ -569,7 +581,7 @@ func (s *Service) order(ctx context.Context, provider meetingwire.MeetingProvide
 		if err != nil || !o.o.End.After(s.clock()) {
 			return bound{}, meetingwire.JoinOrder{}, meetingwire.ErrNotFound
 		}
-		return b, meetingwire.JoinOrder{Account: b.b.Account, Meeting: o.o.Meeting, Passcode: passcode, Event: o.o.Event,
+		return b, meetingwire.JoinOrder{Account: b.b.Account, Gen: b.b.Gen, Meeting: o.o.Meeting, Passcode: passcode, Event: o.o.Event,
 			Title: o.o.Title, Organizer: o.o.IsOrganizer, GiveUp: o.o.End, Private: o.o.Private}, nil
 	}
 	bs := s.bindings()
@@ -593,7 +605,7 @@ func (s *Service) order(ctx context.Context, provider meetingwire.MeetingProvide
 		if err := b.p.CheckPasscode(passcode); err != nil {
 			return bound{}, meetingwire.JoinOrder{}, meetingwire.ErrBadInput
 		}
-		return b, meetingwire.JoinOrder{Account: b.b.Account, Meeting: meeting, Passcode: passcode}, nil
+		return b, meetingwire.JoinOrder{Account: b.b.Account, Gen: b.b.Gen, Meeting: meeting, Passcode: passcode}, nil
 	}
 	return bound{}, meetingwire.JoinOrder{}, meetingwire.ErrBadInput
 }

@@ -32,8 +32,8 @@ var (
 	// ErrIncomplete: a series read that reached neither an occurrence ahead nor the series' end: nothing can be told
 	// from it yet.
 	ErrIncomplete = errors.New("the series could not be read to an answer")
-	// ErrAccountChanged: the provider's account is not the one the call expected (it changed meanwhile): nothing was
-	// read, joined or told; 503 unavailable.
+	// ErrAccountChanged: the provider's account (or its joining generation, Binding.Gen) is not the one the call
+	// expected (it changed meanwhile): nothing was read, joined or told; 503 unavailable.
 	ErrAccountChanged = errors.New("the provider's account changed")
 	// ErrNotReady: the bookings cannot be read or kept now, or the provider cannot tell yet; nothing was changed; 503
 	// unavailable.
@@ -65,6 +65,11 @@ const (
 type Binding struct {
 	State   BindingState
 	Account string
+	// Gen is the provider's joining generation: it changes every time joining there is turned on or off or its
+	// account changes, and the provider keeps it in the same write as that change (so a restart or a failed write
+	// never loses it). A booking, a join and a wait carry the generation they were made under: one made under another
+	// is never handed over, joined or restored, and is revoked. Known when State is ready or off.
+	Gen uint64
 }
 
 // HoldState is whether a join still holds the assistant.
@@ -124,8 +129,11 @@ type CalendarRead struct {
 
 // JoinOrder is one meeting the meetings layer sends the provider's assistant into.
 type JoinOrder struct {
-	// Account is the account the join is for: the provider refuses (ErrAccountChanged) when its own is another.
+	// Account is the account the join is for, and Gen the joining generation it was asked under (Binding.Gen): the
+	// provider refuses (ErrAccountChanged) when its own account or generation is another, and never keeps or joins a
+	// wait of an older generation.
 	Account string
+	Gen     uint64
 	// JoinID is the id the join takes, chosen ahead by a booking's hand-over so that asking again (after a restart cut
 	// the answer off) finds the same join instead of starting another; empty lets the provider choose.
 	JoinID MeetingJoinID

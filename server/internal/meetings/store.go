@@ -16,9 +16,14 @@ import (
 )
 
 // What the manager's settings keep (meetingwire.SettingBookings): one list of records, each with its kind, written
-// whole in one write. A meta record (the format's version, the bookings' order and the providers' revocations), the
-// bookings, the one hold (the meeting that holds the assistant now), the waits still to stop and the notices still to
-// tell. A booking's passcode is sealed (passcode_enc, which the manager's key rotation re-seals in place).
+// whole in one write. A meta record (the format's version and the bookings' order), the bookings, the one hold (the
+// meeting that holds the assistant now), the waits still to stop and the notices still to tell. A booking's passcode is
+// sealed (passcode_enc, which the manager's key rotation re-seals in place).
+//
+//   - A booking, the hold and a notice carry their provider's joining generation (meetingwire.Binding.Gen) they were
+//     made under. The provider keeps its generation itself, in the same write that turns joining off or on or changes
+//     its account: whatever carries an older one is revoked (never handed over, joined or told), even when the write
+//     that drops it here failed or never ran (a restart between the two).
 //
 //   - Nothing changes until it is kept: every change is made on a copy, sealed and written whole, and only a write that
 //     succeeded becomes the state (commit). A seal or a write that fails changes nothing and the caller is told.
@@ -47,9 +52,6 @@ type meta struct {
 	Schema int    `json:"schema"`
 	// Seq is the last booking order given: each booking takes the next, and keeps it (the overlap rule's tie-break).
 	Seq uint64 `json:"seq"`
-	// Revoked is each provider's revocation count: joining there was turned off, or its owner left or changed, that
-	// many times. A booking made under an older count is dropped.
-	Revoked map[meetingwire.MeetingProviderID]uint64 `json:"revoked,omitempty"`
 
 	extra extra
 }
@@ -64,7 +66,8 @@ type booking struct {
 	// Owner is the provider's account that booked: the booking is that account's only.
 	Owner   string    `json:"owner"`
 	Created time.Time `json:"created"`
-	// Seq is the booking's place in the order bookings were made; Gen its provider's revocation count when it was made.
+	// Seq is the booking's place in the order bookings were made; Gen its provider's joining generation when it was
+	// made (meetingwire.Binding.Gen): under another one it is revoked.
 	Seq uint64 `json:"seq"`
 	Gen uint64 `json:"gen"`
 	// Event is a once booking's calendar occurrence ("" for a typed meeting); Series the repeating event a series
@@ -192,7 +195,9 @@ type hold struct {
 	Seq      uint64                        `json:"seq,omitempty"`
 	Provider meetingwire.MeetingProviderID `json:"provider"`
 	Account  string                        `json:"account"`
-	Inst     instance                      `json:"instance"`
+	// Gen is the provider's joining generation the join was asked under: under another one the hold is let go.
+	Gen  uint64   `json:"gen,omitempty"`
+	Inst instance `json:"instance"`
 	// Join is the join's id, chosen before the provider was asked: asking again finds the same join.
 	Join meetingwire.MeetingJoinID `json:"join"`
 	// State is pending (asked, the answer not kept yet), waiting or joined.
@@ -215,14 +220,16 @@ const (
 	holdStopping = "stopping"
 )
 
-// stop is a wait to stop (its booking was cancelled or skipped, or revoked): kept until the provider says it holds
-// nothing waiting any more, so a restart stops it too.
+// stop is a join to stop (the hold let it go: its booking was cancelled, skipped or revoked, its meeting ended or
+// changed): kept until the provider says it holds nothing waiting any more, so a restart stops it too. GiveUp is when
+// its wait gives up by itself: a provider that still cannot tell long after that is not asked any more.
 type stop struct {
 	Kind     string                        `json:"kind"`
 	Provider meetingwire.MeetingProviderID `json:"provider"`
 	Account  string                        `json:"account"`
 	Join     meetingwire.MeetingJoinID     `json:"join"`
 	Since    time.Time                     `json:"since"`
+	GiveUp   time.Time                     `json:"give_up,omitzero"`
 	Tries    int                           `json:"tries,omitempty"`
 	RetryAt  time.Time                     `json:"retry_at,omitzero"`
 
@@ -235,6 +242,7 @@ type notice struct {
 	Key      string                        `json:"key"`
 	Provider meetingwire.MeetingProviderID `json:"provider"`
 	Account  string                        `json:"account"`
+	Gen      uint64                        `json:"gen,omitempty"` // its booking's: under another one it is never told
 	Text     string                        `json:"text"`
 	Since    time.Time                     `json:"since"`
 	Tries    int                           `json:"tries,omitempty"`
@@ -261,7 +269,6 @@ func newState() *state {
 func (st *state) clone() *state {
 	out := &state{meta: st.meta, bookings: make(map[meetingwire.MeetingBookingID]*booking, len(st.bookings)),
 		unknown: slices.Clone(st.unknown)}
-	out.meta.Revoked = maps.Clone(st.meta.Revoked)
 	out.meta.extra = maps.Clone(st.meta.extra)
 	for id, b := range st.bookings {
 		c := *b
@@ -294,20 +301,39 @@ func (st *state) clone() *state {
 	return out
 }
 
-// addStop keeps a wait to stop (once).
-func (st *state) addStop(provider meetingwire.MeetingProviderID, account string, join meetingwire.MeetingJoinID, now time.Time) {
+// addStop keeps a join to stop (once), whose wait gives up by itself at giveUp (zero: not known).
+func (st *state) addStop(provider meetingwire.MeetingProviderID, account string, join meetingwire.MeetingJoinID, giveUp, now time.Time) {
 	if join == "" || slices.ContainsFunc(st.stops, func(x *stop) bool { return x.Provider == provider && x.Join == join }) {
 		return
 	}
-	st.stops = append(st.stops, &stop{Kind: kindStop, Provider: provider, Account: account, Join: join, Since: now})
+	st.stops = append(st.stops, &stop{Kind: kindStop, Provider: provider, Account: account, Join: join, Since: now, GiveUp: giveUp})
 }
 
-// tell keeps a notice for account (once by key).
-func (st *state) tell(provider meetingwire.MeetingProviderID, account, key, text string, now time.Time) {
+// letGo lets the hold go, keeping a stop for its join in the same change: whatever the provider may still hold of it
+// (a wait it took, an answer that was lost) is asked to stop, and checked, until the provider says it let go, across a
+// restart (stopNow). Every release of the hold goes through it; a meeting the assistant is in goes on (a provider never
+// ends one when asked to stop). It answers the hold let go (nil when there was none).
+func (st *state) letGo(now time.Time) *hold {
+	h := st.holder
+	if h == nil {
+		return nil
+	}
+	st.addStop(h.Provider, h.Account, h.Join, h.givesUp(), now)
+	st.holder = nil
+	return h
+}
+
+// givesUp is when h's wait gives up by itself: the provider's give-up, or its meeting's end, whichever is later.
+func (h *hold) givesUp() time.Time {
+	return later(h.GiveUp, h.Inst.until())
+}
+
+// tell keeps a notice of booking b (once by key), for its provider's account and generation.
+func (st *state) tell(b *booking, key, text string, now time.Time) {
 	if slices.ContainsFunc(st.outbox, func(n *notice) bool { return n.Key == key }) {
 		return
 	}
-	st.outbox = append(st.outbox, &notice{Kind: kindNotice, Key: key, Provider: provider, Account: account, Text: text, Since: now})
+	st.outbox = append(st.outbox, &notice{Kind: kindNotice, Key: key, Provider: b.Provider, Account: b.Owner, Gen: b.Gen, Text: text, Since: now})
 }
 
 // ---- reading and writing ----
@@ -403,7 +429,8 @@ func (s *Service) decode(raw json.RawMessage) (*state, error) {
 			h.extra = x
 			if st.holder != nil {
 				// Only one is ever written; a second is a wait to stop rather than lost.
-				st.stops = append(st.stops, &stop{Kind: kindStop, Provider: h.Provider, Account: h.Account, Join: h.Join, Since: h.Since})
+				st.stops = append(st.stops, &stop{Kind: kindStop, Provider: h.Provider, Account: h.Account, Join: h.Join, Since: h.Since,
+					GiveUp: h.givesUp()})
 				continue
 			}
 			st.holder = h

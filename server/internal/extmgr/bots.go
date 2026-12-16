@@ -102,6 +102,11 @@ type FeishuBotSettings struct {
 	GroupAccess *botGroupAccess `json:"group_access,omitempty"`
 	// GuestSources are the non-owner @bot messages the hub took (bots_guest.go): each may get one reply.
 	GuestSources []botGuestSource `json:"guest_sources,omitempty"`
+	// MeetingJoinGen is the joining generation of the bot's meetings (meetingwire.Binding.Gen): one more every time
+	// joining meetings is turned on or off or is for another owner, kept in that same write (saveBotSettingsLocked).
+	// A wait, a join or a booking carries the generation it was made under, so none made before can join after it: a
+	// restart, a failed write of the waits or a clock set back included.
+	MeetingJoinGen uint64 `json:"meeting_join_gen,omitempty"`
 }
 
 // BotFeatures are the parts that can be switched on one by one: kept here with the credentials, acted on by the
@@ -219,6 +224,10 @@ type botHub struct {
 	seenEvents    []string             // schema-2.0 event ids taken lately (meetings), memory only
 	// meetingOffLogged records whether an ignored meeting invite has already been logged while features.meetings is off.
 	meetingOffLogged bool
+	// keptJoins and keptGen are whom the bot joined meetings for ("" while joining is off) and the joining generation,
+	// as last read or written: a save that changes whom starts a new generation (saveBotSettingsLocked).
+	keptJoins string
+	keptGen   uint64
 	// msgChat is the chat of the messages the bot may use, seen or sent lately (message id -> chat id): what a reply's
 	// parent is checked against (checkReplyParent), memory only.
 	msgChat idRing
@@ -309,6 +318,7 @@ func (h *Manager) loadBotsLocked(ctx context.Context) error {
 		}
 	}
 	b.set, b.loaded, b.loadErr = next, true, nil
+	b.keptJoins, b.keptGen = meetingJoinsFor(next), next.MeetingJoinGen
 	if b.base != nil {
 		h.restartBotLocked()
 		if h.cfg.Lark.CLI != nil {
@@ -339,7 +349,14 @@ func (h *Manager) saveBotSettingsLocked() error {
 	if h.bots.set.Owner != nil {
 		h.bots.set.Configure = nil
 	}
+	// Joining meetings turned on or off, or for another owner: a new joining generation, kept in this same write, so
+	// nothing waiting or under way from before ever joins (a caller that rolls back on a failed write rolls it back too).
+	joins := meetingJoinsFor(h.bots.set)
+	if joins != h.bots.keptJoins && h.bots.set.MeetingJoinGen <= h.bots.keptGen {
+		h.bots.set.MeetingJoinGen = h.bots.keptGen + 1
+	}
 	if h.store == nil {
+		h.bots.keptJoins, h.bots.keptGen = joins, h.bots.set.MeetingJoinGen
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -349,7 +366,17 @@ func (h *Manager) saveBotSettingsLocked() error {
 		h.bots.set.Configure = previousConfigure
 		return err
 	}
+	h.bots.keptJoins, h.bots.keptGen = joins, h.bots.set.MeetingJoinGen
 	return nil
+}
+
+// meetingJoinsFor is whom the bot joins meetings for under set: the paired owner while joining meetings is on, "" while
+// it is off.
+func meetingJoinsFor(set FeishuBotSettings) string {
+	if !set.Enabled || set.Owner == nil || !set.Features.Meetings {
+		return ""
+	}
+	return "owner:" + set.Owner.OpenID
 }
 
 // botCredentialsLocked: the app's id, secret and domain, from the app's settings, else hub.json (h.bots.mu held).

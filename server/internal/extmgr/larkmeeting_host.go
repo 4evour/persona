@@ -46,6 +46,18 @@ func (a larkMeetingHost) MeetingsEnabled() bool {
 	return b.set.Enabled && b.set.Owner != nil && b.set.Features.Meetings
 }
 
+// MeetingJoinGen is the bot's joining generation as kept in its settings (FeishuBotSettings.MeetingJoinGen): it moves
+// in the same write that turns joining meetings on or off or changes the owner.
+func (a larkMeetingHost) MeetingJoinGen() uint64 {
+	b := &a.h.bots
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.loaded {
+		_ = a.h.loadBotsLocked(context.Background())
+	}
+	return b.set.MeetingJoinGen
+}
+
 // MeetingsSettingsKnown reports whether the bot's settings were read: until they are, joining meetings is neither on
 // nor off (the meetings layer decides nothing about the bot's bookings meanwhile).
 func (a larkMeetingHost) MeetingsSettingsKnown() bool {

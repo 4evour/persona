@@ -25,6 +25,8 @@ import (
 //   - Until Start has restored the waits and the meetings the bot was in before a restart, and while the bot's settings
 //     cannot be read, the provider cannot tell (Binding unknown, Holds unknown): the meetings layer decides nothing.
 //   - A join the meetings layer hands over carries its id (the recording id): asked again with it, the same join answers.
+//   - The binding's generation is the joining generation (joinGen): an order of another one is refused, and the wait it
+//     makes carries it, so nothing booked or asked before joining was switched off, or the owner changed, ever joins.
 
 // FeishuProvider is the provider's id.
 const FeishuProvider meetingwire.MeetingProviderID = "feishu"
@@ -62,14 +64,15 @@ func (p feishuProvider) Binding() meetingwire.Binding {
 	if !s.restored.Load() {
 		return meetingwire.Binding{State: meetingwire.BindingUnknown}
 	}
+	gen := s.joinGen()
 	if !s.joinsOn() {
-		return meetingwire.Binding{State: meetingwire.BindingOff}
+		return meetingwire.Binding{State: meetingwire.BindingOff, Gen: gen}
 	}
 	owner := s.currentOwner()
 	if owner == "" {
 		return meetingwire.Binding{State: meetingwire.BindingUnknown} // paired, the bot not connected yet
 	}
-	return meetingwire.Binding{State: meetingwire.BindingReady, Account: owner}
+	return meetingwire.Binding{State: meetingwire.BindingReady, Account: owner, Gen: gen}
 }
 
 // expect answers ErrOff when the bot cannot join meetings, ErrAccountChanged when the paired owner is not account.
@@ -335,8 +338,8 @@ func (p feishuProvider) CheckPasscode(passcode string) error {
 	return nil
 }
 
-// Join joins the meeting as the owner's pick does, for order.Account only: at once, or a wait until order.GiveUp (2
-// hours for a typed number). order.JoinID is the recording id it takes (asked again with it, the same join answers). A
+// Join joins the meeting as the owner's pick does, for order.Account and order.Gen only: at once, or a wait until
+// order.GiveUp (2 hours for a typed number). order.JoinID is the recording id it takes (asked again with it, the same join answers). A
 // background join that fails is told to the owner in the bot's chat, by the meeting's number when it is private.
 func (p feishuProvider) Join(ctx context.Context, order meetingwire.JoinOrder) (meetingwire.MeetingJoin, error) {
 	s := p.s
@@ -352,13 +355,15 @@ func (p feishuProvider) Join(ctx context.Context, order meetingwire.JoinOrder) (
 		return meetingwire.MeetingJoin{}, meetingwire.ErrBadInput
 	}
 	s.loadWaiting(ctx)
-	era := s.joinEra()
+	if s.joinGen() != order.Gen {
+		return meetingwire.MeetingJoin{}, meetingwire.ErrAccountChanged // asked before joining was switched off or on again
+	}
 	lang := s.lang(ctx)
 	giveUp := order.GiveUp
 	if now := s.clock().UTC(); !giveUp.After(now) {
 		giveUp = now.Add(typedNumberWait)
 	}
-	ans, err := s.joinPicked(ctx, order.Account, era, lang, pickSpec{meetingNo: no, password: password,
+	ans, err := s.joinPicked(ctx, order.Account, order.Gen, lang, pickSpec{meetingNo: no, password: password,
 		event: larkmeetingwire.LarkCalendarEventID(order.Event), title: order.Title, organizer: order.Organizer,
 		private: order.Private, giveUp: giveUp, recording: larkmeetingwire.LarkJoinRecordingID(order.JoinID)})
 	switch {

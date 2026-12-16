@@ -14,14 +14,19 @@ import (
 type routeProvider struct {
 	start time.Time
 	state *meetingwire.BindingState // ready when nil
+	gen   func() uint64             // the joining generation (0 when nil): the bot's, as its settings keep it
 }
 
 func (p routeProvider) ID() meetingwire.MeetingProviderID { return "fake" }
 func (p routeProvider) Binding() meetingwire.Binding {
-	if p.state != nil && *p.state != meetingwire.BindingReady {
-		return meetingwire.Binding{State: *p.state}
+	var gen uint64
+	if p.gen != nil {
+		gen = p.gen()
 	}
-	return meetingwire.Binding{State: meetingwire.BindingReady, Account: "acct"}
+	if p.state != nil && *p.state != meetingwire.BindingReady {
+		return meetingwire.Binding{State: *p.state, Gen: gen}
+	}
+	return meetingwire.Binding{State: meetingwire.BindingReady, Account: "acct", Gen: gen}
 }
 func (p routeProvider) Calendar(context.Context, string, time.Time, time.Time) (meetingwire.CalendarRead, error) {
 	return meetingwire.CalendarRead{Access: meetingwire.MeetingCalendarAccessReady, Occurrences: []meetingwire.Occurrence{p.first()}}, nil
@@ -156,7 +161,8 @@ func TestTurningJoiningOffRevokesTheBookings(t *testing.T) {
 	w.h.meetingsRoutes(w.mux.(*http.ServeMux))
 	w.pair(t)
 	svc := installFakeMeetingService(w.h)
-	svc.provider = routeProvider{start: time.Now().Add(26 * time.Hour).Truncate(time.Second)}
+	// The provider's generation is the bot's, as its settings keep it: turning joining off and on moves it.
+	svc.provider = routeProvider{start: time.Now().Add(26 * time.Hour).Truncate(time.Second), gen: larkMeetingHost{w.h}.MeetingJoinGen}
 	if code := w.doAs(t, "dev_phone", "PUT", "/api/v1/bots/feishu", `{"features":{"meetings":true}}`); code != http.StatusOK {
 		t.Fatalf("turning joining on: %d", code)
 	}

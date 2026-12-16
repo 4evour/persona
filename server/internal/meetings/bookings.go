@@ -73,7 +73,7 @@ func (s *Service) Book(ctx context.Context, in BookingInput) (meetingwire.Meetin
 	}
 	now := s.clock()
 	b := &booking{Kind: kindBooking, ID: meetingwire.MeetingBookingID(newID()), Provider: bnd.p.ID(), Repeat: repeat,
-		Source: in.source, Owner: bnd.b.Account, Created: now, passcode: order.Passcode}
+		Source: in.source, Owner: bnd.b.Account, Gen: bnd.b.Gen, Created: now, passcode: order.Passcode}
 	if order.Event != "" {
 		o, err := s.occurrence(ctx, bnd, order.Event)
 		if err != nil {
@@ -116,15 +116,35 @@ func (s *Service) Book(ctx context.Context, in BookingInput) (meetingwire.Meetin
 			return meetingwire.ErrLimit
 		}
 		if b.series() {
+			h := next.holder
 			for id, o := range next.bookings { // the once bookings of its occurrences fold into it
-				held := next.holder != nil && next.holder.Booking == id
-				if !o.series() && o.Provider == b.Provider && o.Owner == b.Owner && o.Series == b.Series && !held {
-					delete(next.bookings, id)
+				if o.series() || o.Provider != b.Provider || o.Owner != b.Owner || o.Series != b.Series {
+					continue
+				}
+				if h != nil && h.Booking == id {
+					continue // the one that holds the assistant goes on as it is: the series takes over after it
+				}
+				delete(next.bookings, id)
+			}
+			// An occurrence the assistant is at already (a once booking's hand-over, or a join now) is the series'
+			// handed over: it goes on from the one after.
+			if h != nil && h.State != holdStopping && h.Provider == b.Provider && h.Account == b.Owner && h.Inst.Event != "" {
+				if h.Booking != "" && next.bookings[h.Booking] != nil && next.bookings[h.Booking].Series == b.Series && !b.done(h.Inst) {
+					b.Done = append(b.Done, mark{Event: h.Inst.Event, Start: h.Inst.Start})
+				}
+				if b.Next.Event == h.Inst.Event {
+					if !b.done(b.Next) {
+						b.Done = append(b.Done, mark{Event: b.Next.Event, Start: b.Next.Start})
+					}
+					b.Next = instance{}
+					if n, ok := s.nextCached(next, b, now); ok {
+						b.Next = n
+					}
 				}
 			}
 		}
 		next.meta.Seq++
-		b.Seq, b.Gen = next.meta.Seq, next.meta.Revoked[b.Provider]
+		b.Seq = next.meta.Seq
 		next.bookings[b.ID] = b
 		kept = b.ID
 		return nil
@@ -139,11 +159,11 @@ func (s *Service) Book(ctx context.Context, in BookingInput) (meetingwire.Meetin
 	return s.viewOf(kept)
 }
 
-// sameIn is the booking of st that already covers what b would, for the same account; nil when none.
+// sameIn is the booking of st that already covers what b would, for the same account and generation; nil when none.
 func sameIn(st *state, b *booking) *booking {
 	for _, o := range st.bookings {
-		if o.Provider != b.Provider || o.Owner != b.Owner || !o.acts() {
-			continue
+		if o.Provider != b.Provider || o.Owner != b.Owner || o.Gen != b.Gen || !o.acts() {
+			continue // another account's, or revoked (another generation): never the one that covers it
 		}
 		switch {
 		case b.series() && o.series() && o.Series == b.Series:
@@ -180,7 +200,7 @@ func (s *Service) Cancel(ctx context.Context, id meetingwire.MeetingBookingID, e
 		}
 		delete(next.bookings, id)
 		if h := next.holder; h != nil && h.Booking == id && h.State != holdJoined {
-			next.addStop(h.Provider, h.Account, h.Join, now)
+			next.addStop(h.Provider, h.Account, h.Join, h.givesUp(), now)
 		}
 		return nil
 	})
@@ -235,7 +255,7 @@ func (s *Service) Skip(ctx context.Context, id meetingwire.MeetingBookingID, eve
 			b.Skipped = append(b.Skipped, skip) // a start not known: kept until the booking ends
 		}
 		if h := next.holder; h != nil && h.Booking == id && h.Inst.Event == skip.Event && h.State != holdJoined {
-			next.addStop(h.Provider, h.Account, h.Join, now)
+			next.addStop(h.Provider, h.Account, h.Join, h.givesUp(), now)
 		}
 		if b.Next.Event == skip.Event {
 			b.Next = instance{} // its next one, from what was read of the calendar (the loop reads it again)
@@ -264,9 +284,13 @@ func (c *calCache) lookup(id meetingwire.MeetingEventID) (seen, bool) {
 	return o, ok
 }
 
-// Revoke drops every booking of provider at once and for good: joining there was turned off, or its owner left or
-// changed. The waits they were handed to are stopped; turning joining on again revives none of them. A revocation that
-// cannot be kept now is kept pending: nothing of that provider is booked or handed over until the loop keeps it.
+// Revoke drops at once and for good what provider's joining generation (meetingwire.Binding.Gen) no longer covers:
+// joining there was turned off (or off and on again), or its owner left or changed, and the provider moved its
+// generation in the same write. Every booking, hold and notice made under another generation goes (all of the
+// provider's while it is off or cannot tell); the wait the hold was handed to is kept to stop (letGo). Turning joining
+// on again revives none of them, and the next sweep revokes the same way whatever this one could not keep (a restart or
+// a failed write in between included): the provider's generation, never this call, is what revokes. Until it is kept,
+// nothing of that provider is booked, handed over or joined (pending).
 func (s *Service) Revoke(ctx context.Context, provider meetingwire.MeetingProviderID) error {
 	if provider == "" {
 		return nil
@@ -275,26 +299,11 @@ func (s *Service) Revoke(ctx context.Context, provider meetingwire.MeetingProvid
 	s.pending[provider] = true
 	s.mu.Unlock()
 	s.forget(provider, "")
+	bd, present := s.bindings()[provider]
 	now := s.clock()
 	dropped := 0
 	err := s.commit(ctx, func(next *state) error {
-		if next.meta.Revoked == nil {
-			next.meta.Revoked = map[meetingwire.MeetingProviderID]uint64{}
-		}
-		next.meta.Revoked[provider]++
-		for id, b := range next.bookings {
-			if b.Provider == provider {
-				delete(next.bookings, id)
-				dropped++
-			}
-		}
-		if h := next.holder; h != nil && h.Provider == provider {
-			if h.State != holdJoined {
-				next.addStop(h.Provider, h.Account, h.Join, now)
-			}
-			next.holder = nil // the provider let its joins go with its owner
-		}
-		next.outbox = slices.DeleteFunc(next.outbox, func(n *notice) bool { return n.Provider == provider })
+		dropped = revokeIn(next, provider, bd, present, now)
 		return nil
 	})
 	if err != nil {
@@ -312,6 +321,39 @@ func (s *Service) Revoke(ctx context.Context, provider meetingwire.MeetingProvid
 	return nil
 }
 
+// revoked reports whether what was made under generation gen for account at provider is revoked by the provider's
+// binding now (bd; present false: absent from the build, nothing is revoked): joining there is off or cannot tell, its
+// account is another, or its generation moved.
+func revoked(bd bound, present bool, account string, gen uint64) bool {
+	if !present {
+		return false
+	}
+	switch bd.b.State {
+	case meetingwire.BindingOff, meetingwire.BindingUnknown:
+		return true
+	}
+	return bd.b.Account == "" || bd.b.Account != account || bd.b.Gen != gen
+}
+
+// revokeIn drops from next what provider's binding (bd) revokes: its bookings, the hold (let go: its join kept to stop)
+// and the notices still to tell; it answers how many bookings went.
+func revokeIn(next *state, provider meetingwire.MeetingProviderID, bd bound, present bool, now time.Time) int {
+	dropped := 0
+	for id, b := range next.bookings {
+		if b.Provider == provider && revoked(bd, present, b.Owner, b.Gen) {
+			delete(next.bookings, id)
+			dropped++
+		}
+	}
+	if h := next.holder; h != nil && h.Provider == provider && revoked(bd, present, h.Account, h.Gen) {
+		next.letGo(now) // the provider lets its joins go with the generation; its wait is asked to stop all the same
+	}
+	next.outbox = slices.DeleteFunc(next.outbox, func(n *notice) bool {
+		return n.Provider == provider && revoked(bd, present, n.Account, n.Gen)
+	})
+	return dropped
+}
+
 // ---- views ----
 
 // visibleTo reports whether booking b is the current account's at its provider (bs): only those are shown, overlapped
@@ -327,7 +369,7 @@ func visibleTo(bs map[meetingwire.MeetingProviderID]bound, b *booking, unknown *
 		}
 		return false
 	}
-	return bd.b.State == meetingwire.BindingReady && bd.b.Account != "" && bd.b.Account == b.Owner
+	return bd.b.State == meetingwire.BindingReady && bd.b.Account != "" && bd.b.Account == b.Owner && bd.b.Gen == b.Gen
 }
 
 // viewOf is booking id as the owner sees it now (the one it was folded into, or none when it ended at once).
@@ -438,7 +480,7 @@ func viewIn(st *state, b *booking, bs map[meetingwire.MeetingProviderID]bound, n
 	win := true
 	for _, o := range st.bookings {
 		om := shownOf(st, o)
-		if o.ID == b.ID || !visibleTo(bs, o, nil) || !om.overlaps(m) {
+		if o.ID == b.ID || !visibleTo(bs, o, nil) || !om.overlaps(m) || sameMeeting(o, om, b, m) {
 			continue
 		}
 		v.Overlaps = append(v.Overlaps, o.ID)
@@ -449,6 +491,12 @@ func viewIn(st *state, b *booking, bs map[meetingwire.MeetingProviderID]bound, n
 	slices.Sort(v.Overlaps)
 	v.OverlapFirst = len(v.Overlaps) > 0 && win
 	return v
+}
+
+// sameMeeting reports whether booking a's meeting am and booking b's meeting bm are one meeting (the same calendar
+// occurrence of the same account): never an overlap of the assistant with itself.
+func sameMeeting(a *booking, am instance, b *booking, bm instance) bool {
+	return a.Provider == b.Provider && a.Owner == b.Owner && am.Event != "" && am.Event == bm.Event
 }
 
 // markBooked notes on the listed meetings (events, read as listed) the booking that covers each (and what it covers),
