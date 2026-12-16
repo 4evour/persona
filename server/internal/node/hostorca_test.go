@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/noderunner"
@@ -70,6 +71,9 @@ func isolateNodeTestHome() (string, func()) {
 	return home, func() { _ = os.RemoveAll(home) }
 }
 
+// Set by the Unix external-adapter helper when it stages one copied test binary; empty on Windows and when unused.
+var externalAdapterStageDir string
+
 func TestMain(m *testing.M) {
 	if len(os.Args) == 2 && os.Args[1] == "readonly-reports-mcp-test" {
 		os.Exit(runReadonlyReportsMCP())
@@ -82,6 +86,9 @@ func TestMain(m *testing.M) {
 		if code, ran = runPartitioned(); !ran {
 			code = nodeTestMain(m)
 		}
+	}
+	if externalAdapterStageDir != "" {
+		_ = os.RemoveAll(externalAdapterStageDir)
 	}
 	cleanupHome()
 	os.Exit(code)
@@ -1248,7 +1255,7 @@ func TestOrcaPollingCost(t *testing.T) {
 func TestOrcaHookPaneBinding(t *testing.T) {
 	n, _, _ := herdrNode(t)
 	_, _ = hubPipe(t, n), 0
-	in, _ := json.Marshal(map[string]any{"session_id": sidA, "hook_event_name": "Notification"})
+	in, _ := json.Marshal(hookInput{SessionID: hookwire.SessionID(sidA), HookEventName: "Notification"})
 	_, _ = n.handleHook(context.Background(), sockRequest{Kind: "hook", Input: in, Pane: "orca:tab1:leaf1"})
 	n.mu.Lock()
 	_, bound := n.panes["orca:tab1:leaf1"]

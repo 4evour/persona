@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/shellcmd"
 )
 
 const (
@@ -64,16 +65,16 @@ func (n *Node) assistantOriginCwd(id string) (string, string) {
 		defer p.mu.Unlock()
 		return p.origin, p.cwd
 	}
-	if p := n.procs[id]; p != nil {
+	if p := n.processes.Session(id); p != nil {
 		return read(p)
 	}
-	if p := n.akeys[id]; p != nil {
+	if p := n.processes.Provisional(id); p != nil {
 		return read(p)
 	}
 	if p := n.spare; p != nil && p.id == id {
 		return read(p)
 	}
-	for _, p := range n.akeys {
+	for _, p := range n.processes.Keys() {
 		if p != nil && (p.id == id || p.cx != nil && p.cx.key == id) {
 			return read(p)
 		}
@@ -693,14 +694,14 @@ func inboxUncleanedCandidates(rawPath, baseCwd, home string) ([]string, bool) {
 			}
 			continue
 		}
-		if resolveBase == "" {
+		if resolveBase == "" && !shellcmd.HostMisreads(exp) {
 			if wd, err := os.Getwd(); err == nil && filepath.IsAbs(wd) {
 				resolveBase = wd
 			} else {
 				anyBad = true
 				continue
 			}
-		} else if !filepath.IsAbs(resolveBase) {
+		} else if !filepath.IsAbs(resolveBase) || shellcmd.HostMisreads(exp) { // Windows: /proc, /c/Users are not under it
 			anyBad = true
 			continue
 		}

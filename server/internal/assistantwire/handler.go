@@ -181,6 +181,16 @@ func ConversationParamIDs(params any) [3]string {
 	return [3]string{string(p.SessionID), string(p.Resume), string(p.New)}
 }
 
+// IsListNodeEvent reports whether event is a list- or host-level node event
+// that never carries a single conversation identifier.
+func IsListNodeEvent(event string) bool {
+	switch event {
+	case "sessions.changed", "sessions.revs", "metrics", "usage", "claude.dirs", "codex.inventory":
+		return true
+	}
+	return false
+}
+
 // UserSpokeSender classifies the input that caused a session.user_spoke event.
 type UserSpokeSender string
 
@@ -241,6 +251,7 @@ const (
 // (ContextResult.ViewErrors) was delivered, and answers nothing.
 type ContextParams struct {
 	RecoveryID      string             `json:"recovery_id,omitempty"`
+	Checkpoint      string             `json:"checkpoint,omitempty"`
 	RecoveryOnly    bool               `json:"recovery_only,omitempty"`
 	PrepareRecovery bool               `json:"prepare_recovery,omitempty"`
 	SessionID       string             `json:"session_id"`
@@ -256,9 +267,12 @@ type ContextParams struct {
 // Receipts also carry what else the hub wants confirmed as delivered with the message (the background supervisor's
 // announcement, item_id "background_supervisor"): the node sends them all back as they are.
 type ContextResult struct {
-	RecoveryID          string             `json:"recovery_id,omitempty"`
-	Recovery            string             `json:"recovery,omitempty"`
-	CompactInstructions string             `json:"compact_instructions,omitempty"`
+	RecoveryID string `json:"recovery_id,omitempty"`
+	Recovery   string `json:"recovery,omitempty"`
+	// CompactInstructions is non-nil whenever the hub intentionally supplies an instruction, including the empty
+	// string of "none" mode. Recovery-only answers leave it nil so an older node keeps its cached instruction (#32648).
+	CompactProfile      CompactionProfile  `json:"compact_profile,omitzero"`
+	CompactInstructions *string            `json:"compact_instructions,omitempty"`
 	Text                string             `json:"text"`
 	Revision            int64              `json:"revision,omitempty"` // orders one conversation's snapshots: the node asks again rather than send an older one that came late
 	ViewErrors          string             `json:"view_errors,omitempty"`

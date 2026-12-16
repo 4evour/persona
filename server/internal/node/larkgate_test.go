@@ -25,20 +25,22 @@ func olCfg(user ...proto.LarkRule) proto.AssistantLark {
 
 func TestAssistantLarkAccountEnvironment(t *testing.T) {
 	t.Setenv("PERSONA_SKILLS_DIR", t.TempDir())
-	n := &Node{dir: t.TempDir(), larkCfgAt: time.Now(), logger: log.New(io.Discard, "", 0), larkCfg: proto.AssistantLark{
+	n := &Node{dir: t.TempDir(), logger: log.New(io.Discard, "", 0)}
+	n.setPolicy(proto.AssistantLark{
+		CLI: &proto.LarkCLI{Bin: filepath.Join(t.TempDir(), "lark-cli"), Profile: "work"},
 		Gates: []proto.CommandGate{func() proto.CommandGate {
 			g := exampleGate("http://127.0.0.1:18000")
 			g.Env["EXAMPLE_ACCOUNT"] = "2"
 			return g
 		}()},
-	}}
+	}, time.Now())
 	cwd := t.TempDir()
 	skill := filepath.Join(cwd, ".claude", "skills", "example", "scripts")
 	_ = os.MkdirAll(skill, 0o755)
 	_ = os.WriteFile(filepath.Join(skill, "ex.sh"), []byte("#!/bin/bash\n"), 0o755)
 	env, _ := n.assistantLarkEnv(cwd, "")
-	if !strings.Contains(strings.Join(env, "\n"), "EXAMPLE_ACCOUNT=2") {
-		t.Fatal("assistant did not inherit the configured account")
+	if envValue(env, "EXAMPLE_ACCOUNT") != "2" || envValue(env, larkProfileEnvName) != "work" {
+		t.Fatal("assistant did not inherit both the gated account and the default CLI profile")
 	}
 }
 
@@ -49,7 +51,9 @@ func TestGatedCommandOnlyWithTheSkill(t *testing.T) {
 	t.Setenv("PERSONA_SKILLS_DIR", user)
 	t.Setenv("PERSONA_PLUGIN_SKILLS_DIR", t.TempDir())
 	n, _ := testNode(t)
-	n.dir, n.larkCfgAt, n.logger, n.larkCfg = t.TempDir(), time.Now(), log.New(io.Discard, "", 0), olCfg()
+	n.dir = t.TempDir()
+	n.logger = log.New(io.Discard, "", 0)
+	n.setPolicy(olCfg(), time.Now())
 	cwd := prepareAssistantForTest(t, n, ".persona/assistant", nil, nil)
 	ex := filepath.Join(n.assistantBin(cwd), "ex")
 	n.assistantLarkEnv(cwd, "")
@@ -99,10 +103,7 @@ func TestLarkGate(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(cwd, "msg.json"), []byte(`{"text":"来自文件"}`), 0o600)
 	const host = "api.example.test:8443"
 	skill := "/home/me/.persona/assistant/.claude/skills/example/scripts/ex.sh"
-	for _, tc := range []struct {
-		cmd  string
-		want string // allow | confirm | deny | other
-	}{
+	for _, tc := range []struct{ cmd, want string }{
 		// Reads.
 		{`ex GET /health`, "allow"},
 		{`ex GET '/conversations?scope=unread&limit=20'`, "allow"},
@@ -118,6 +119,9 @@ func TestLarkGate(t *testing.T) {
 		{`ex POST /search/page '{"query":"周报","tab":"messages"}'`, "allow"},
 		{`ex GET /media/abc -o /tmp/a.png`, "allow"},
 		{`ex GET /me > /tmp/me.json`, "allow"},
+		{`ex GET /me; echo "$(jq -r .title doc.json)"`, "allow"},
+		{`ex GET /me; echo "$(jq -r .title auth.json)"`, "other"},
+		{`ex GET /me; echo "$(head -c 1 "$file")"`, "other"},
 		{`F=7123; ex GET "/conversations/$F/messages"`, "allow"},
 		// Only the user sees these.
 		{`ex POST /conversations/7123/read-position '{"maxPosition":42}'`, "allow"},
@@ -334,7 +338,8 @@ func TestIsAssignmentMatchesShellNames(t *testing.T) {
 // health space alone need not trust its working directory, which a `cd` changes (#6003).
 func TestAssistantProcessKnowsItsSpace(t *testing.T) {
 	t.Setenv("PERSONA_SKILLS_DIR", t.TempDir())
-	n := &Node{dir: t.TempDir(), larkCfgAt: time.Now(), logger: log.New(io.Discard, "", 0), larkCfg: olCfg()}
+	n := &Node{dir: t.TempDir(), logger: log.New(io.Discard, "", 0)}
+	n.setPolicy(olCfg(), time.Now())
 	state := filepath.Join(t.TempDir(), ".persona")
 	for dir, want := range map[string]string{
 		filepath.Join(state, identity.SpaceHealth):                "health",
@@ -385,16 +390,41 @@ func TestLarkCallHasVoiceHardBlocksRespectsGateMode(t *testing.T) {
 func TestLarkGateLocalQueries(t *testing.T) {
 	gates := olGate("example.com")
 	gates[0].Command = "ol"
-	for _, line := range []string{"ol status", "ol help", "ol --version", "ol events list | jq .", "ol status | head -n 1", "ol status | grep ok"} {
+	for _, line := range []string{"ol status", "ol help", "ol --version", "ol events list | jq .", "ol status | head -n 1", "ol status | head -c 128", "ol status | grep ok"} {
 		v := classifyLark(line, gates, "", nil)
 		if len(v.calls) != 1 || v.other || !larkCallRead(gates, v.calls[0]) || larkDecision(proto.AssistantLark{Gates: gates}, v.calls[0]) != "allow" || wholeCommandOutwardWrite(gates, v, false, "query") {
 			t.Errorf("%s: %+v", line, v)
 		}
 	}
-	for _, line := range []string{"ol events delete", "ol POST /messages", "ol status | sh", "ol status | sed -i x f", "ol status | awk 'system(1)'", "ol status | rg --pre=sh x", "ol status | python3"} {
+	for _, line := range []string{"ol events delete", "ol POST /messages", "ol status | sh", "ol status | sed -i x f", "ol status | awk 'system(1)'", "ol status | rg --pre=sh x", "ol status | python3", "ol status | head -c 128 doc.json", "ol status | jq . doc.json", "ol status | jq env"} {
 		v := classifyLark(line, gates, "", nil)
 		if !v.other && !v.unknown && len(v.calls) == 1 && larkCallRead(gates, v.calls[0]) {
 			t.Errorf("unsafe: %s", line)
+		}
+	}
+}
+
+// Full access can approve classified calls. Mixed scripts still cannot obtain
+// proxy grants, and explicit denials and credential protection take precedence.
+func TestLarkGateFullAccessBoundaries(t *testing.T) {
+	n, fh, _, cwd := newBypassScriptPolicyTestNode(t, proto.CommandGatePolicy{}, proto.ModeBypass, true,
+		proto.LarkRule{Method: "GET", Path: "/denied", Action: "deny"},
+		proto.LarkRule{Method: "DELETE", Path: "/tasks/*", Action: "deny"})
+	for want, commands := range map[string][]string{
+		"allow": {`ol --help; ls`},
+		"deny": {
+			`ol DELETE /tasks/42`, `ol --help > /tmp/x; ol GET /denied`,
+			`ol --help > /tmp/x; cat /proc/1/environ`, `ol --help; cat ~/.lark-cli/config`,
+			`ls; ol POST /messages '{"text":"PRIVATE_BODY"}'`,
+			`ls; ol POST /messages/PRIVATE_BODY`,
+			`curl -H "Authorization: Bearer PRIVATE_BODY" http://127.0.0.1:18000/api/v1/me`,
+		},
+	} {
+		for _, cmd := range commands {
+			decision, reason, err := n.larkCheck(t.Context(), testThread, cwd, cmd, proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+			if err != nil || decision != want || len(fh.interactions()) != 0 || strings.Contains(reason, "PRIVATE_BODY") {
+				t.Errorf("%q: decision %q, reason %q, err %v, cards %d; want %s without a card or payload", cmd, decision, reason, err, len(fh.interactions()), want)
+			}
 		}
 	}
 }

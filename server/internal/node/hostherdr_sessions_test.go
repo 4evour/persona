@@ -19,8 +19,10 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/herdr"
+	"github.com/nwverse/persona/server/internal/hooks"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/nodeclient"
+	"github.com/nwverse/persona/server/internal/osproc/osproctest"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -39,6 +41,7 @@ type namedFakes struct {
 // namedHerdr is a herdr host on own (a new fake when nil) whose account also runs the named sessions of namedFakes.
 func namedHerdr(t *testing.T, own *fakeHerdr) (*herdrHost, namedFakes) {
 	t.Helper()
+	osproctest.HerdrTerminalShell(t)
 	if own == nil {
 		own = newFakeHerdr(t)
 	}
@@ -959,11 +962,10 @@ func TestReplayedNotifyNamesTheSessionOfAnOwnSessionPane(t *testing.T) {
 	}
 	go func() { _ = hub.Serve(ctx, n2hR) }()
 	go func() { _ = n.peer.Serve(ctx, h2nR) }()
-	sp := openSpool(filepath.Join(t.TempDir(), spoolFile))
-	e := spoolEntry{ID: "n1", At: time.Now(), Kind: "notify",
-		Request: sockRequest{Kind: "notify", Pane: "@work:w1:p1", Input: json.RawMessage(`{"title":"t"}`)}}
-	_, _ = sp.add(e)
-	n.replayNotify(ctx, sp, e)
+	sp := hooks.OpenSpool(filepath.Join(t.TempDir(), hooks.SpoolFile))
+	e := hooks.NewEntry("n1", time.Now(), "notify", sockRequest{Kind: "notify", Pane: "@work:w1:p1", Input: json.RawMessage(`{"title":"t"}`)})
+	_, _ = sp.Add(e)
+	n.replay().ReplayNotify(ctx, sp, e)
 	select {
 	case p := <-got:
 		if p["session_id"] != sidA {

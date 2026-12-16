@@ -674,6 +674,19 @@ its task decision together before sending it to a hook. A plan approval must sel
 mode can fall back to bypass permissions on the node. Count confirmation dispatch at `tellUser`, not interaction
 creation or app presentation; quiet tasks and supervisor routing also show cards without ringing the user.
 
+## Compacting a revocation history must not drop what it matches on (#33362)
+
+Shrinking a bounded denial list by deleting a field changes what it holds. Dropping a revoked directory's physical path
+and keeping only its repository hash let a nested repository or submodule inside that directory start cardless. Keep a
+fixed-size digest of the path instead and match it against every ancestor of the target, so the hold keeps its subtree
+semantics. A marker that stands for many entries must change its key with every entry it absorbs (a seal chained over
+their keys), or a Start card confirmed before a later revocation still matches. A new stored shape also has to read the
+old one: an older history recorded a retargeted grant as two entries, and the first update after upgrade merges them
+rather than counting them against the new cap. Size the saving the way the cap measures it: a path counted in raw bytes
+skipped compaction when JSON escaping (`<` becomes six bytes) made it long, and the machine collapsed instead. And a
+key the owner confirmed for one unreadable path was confirmed against the revocations of that moment: a later
+revocation of a directory containing the path needs its own key, or the old card starts inside it.
+
 ## Supervisor assignment must respect the policy channel (#10338)
 
 A runtime-backed chat can plan work and receive owner replies. A task reviewer needs a separate policy channel on every supervised turn. Check the session's execution source when dispatch assigns the reviewer, including plans that waited for approval and scheduled chats listed as leaders. A permanent policy refusal ends that relay. The task and its worker reports stay available for review. Routing only at dispatch is not enough: tasks a runtime chat supervised before that, and digests already queued for it, must route around it when they are delivered (`digestTarget`), and the node must never shut the owner out because a policy came with an ordinary message: it refuses only the manager's supervision message (#11121).
@@ -991,6 +1004,18 @@ tied a transcript line to its id, so the owner sent it again; a send in doubt no
 after it (`inDoubt` in `web/src/lib/outbox.ts`; `isEcho` in `web/src/lib/echo.ts` allows 5 s for the clocks, not
 `CLOCK_SLACK_MS`); one whose copy arrived before the answer did was already settled while it went (`flight.echoed()`
 in ChatView). A refusal never settles by words.
+
+## A refusal that says "not delivered" must not leave the message queued (#32474)
+
+An Antigravity conversation whose request stays open for background work refused a message that could not join it
+with `delivered: "none"`, yet kept it at the head of its own queue. The hub kept the same message, and only because
+it sent it again at once (the row no longer said working) did the runtime's same-`client_msg_id` answer `queued` stop
+a second copy. Once the refusal named background tasks, the hub waited for them to end, the runtime sent its copy
+first, and the hub's resend went in again. A refused Persona message now leaves the runtime's queue: the hub is its
+only owner, as for Claude. The node words the refusal with the row's background tasks
+(`runtimeBackgroundRefusal`, `subagentlife.Blocking`), and Stop background tasks and send ends the held request
+through `session.queue.send_now` with `stop_background` (agy stops its background commands with it); the runtime's
+queue stays. A message already answered `queued` stays queued, and Send now asks before stopping anything.
 
 ## A failed input can leave an idle recipient waiting (#30212)
 
@@ -1758,6 +1783,11 @@ Definite outcomes are handed on as before.
 The reconcile's own `start.status` call can also come too early: the hub hands a reconnecting manager requests on its
 new connection a moment before the manager's own calls can use it, and the call fails with `bus.ErrOffline`.
 `startops.UntilConnected` calls again on that error alone, for at most a few seconds.
+
+The default computer can change between a start and its retry (#33378). Save the computer selected for
+`assistant.send` on the claimed receipt before sending. After the late finish window, ask only that computer
+for `start.status`. An older receipt without a computer cannot establish where to ask, so the outcome stays
+unknown. Test this by changing the default across a manager restart and counting both sends and status calls.
 
 ## A to-do activity clock is not a content revision (#26234)
 

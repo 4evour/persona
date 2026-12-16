@@ -290,10 +290,19 @@ only the prompt and the answer travel.
     `toolPermission: "strict"`, `allowNonWorkspaceAccess: false`, `disableSlashCommands: true`, `statusLine`/`title`
     disabled, and `permissions.deny` covering `command(*)`, `read_file(*)`, `write_file(*)`, `read_url(*)`,
     `execute_url(*)`, `mcp(*)`, and `unsandboxed(*)`), `--disable-slash-commands`, and `--input-format stream-json --output-format stream-json`
-    so the prompt is fed on stdin as a single NDJSON user turn. An isolated `HOME` inside the temporary directory symlinks
-    only read-only auth/runtime assets (`antigravity-oauth-token`, `installation_id`, `bin`, `builtin`, plus macOS
-    `Library/Keychains` when present; read-only copy fallback on Windows) so global `~/.gemini/config/` hooks/MCP are never
-    loaded and zero session files or SQLite rows are written to the user's real `~/.gemini/antigravity-cli/`.
+    so the prompt is fed on stdin as a single NDJSON user turn. Each run gets a fresh agy folder of its own inside the
+    temporary directory (deleted afterwards) that links only the sign-in files (`antigravity-oauth-token` and the unified
+    pair), `installation_id` and `builtin` (read-only copy fallback on Windows), so global `~/.gemini/config/` hooks,
+    MCP servers and skills and `~/.agents/skills` are never loaded and zero session files or SQLite rows are written to
+    the user's real `~/.gemini/antigravity-cli/`. agy gets the folder by flag and keeps the user's `HOME`: the hidden
+    top-level `--gemini_dir` for `agy -p`, `--gemini-dir` for `agy acp`; shell launchers get it on their command line
+    and pass it on, and the login shell, a wrapper's `$HOME` paths and the macOS keychain sign-in resolve as usual. Whether
+    an agy takes the flag is asked once per binary (path, mtime, size) or per shell launcher for an hour with
+    `agy acp --help` (`server/internal/node/agygeminidir`; at most 10 seconds and a quarter of the request's remaining
+    time, so a wrapper that hangs cannot use up the run's own time); an agy that does not list it, or refuses it at run time (`flags provided but not defined`, which
+    also drops the cached answer), gets the folder as `HOME/.gemini` under a replaced `HOME` (and `USERPROFILE` on
+    Windows) with a macOS `Library/Keychains` link, as before. The auto-updater stays off through
+    `AGY_CLI_DISABLE_AUTO_UPDATE=true`, so no `last_check.timestamp` is written ahead of time.
     When the installed `agy` advertises native per-session `systemPrompt.append` over `agy acp`, the node reuses
     on-demand isolated warm `agy acp` workers (`--include-default-customizations=false --disable-telemetry`, `mcpServers: []`,
     per-session `session/new._meta.antigravity.systemPrompt.append`, immediate per-session cleanup after `session/close`,
@@ -395,11 +404,15 @@ and undo. Settings clients use a full device credential and name the Manager in 
 ### Switch all models
 
 Settings › Models offers one **Switch all models** action when the inheritance catalog includes `switch_all: true`
-(both the Hub and the selected Manager support it). It changes the **defaults only**: the three everyday defaults
-(`assistant`, `agent.new`, `kb`), and on request the explicit overrides under them, the scheduled tasks' own model
-fields and the active profile's Agent presets. Uses that inherit follow without a write. Voice plugins, the
-independent review models and per-conversation picks are never written by the switch itself. The shared types and
-samples live in `schema/wire/model-switch-all.schema.json` and `spec/fixtures/model-switch-all/commands.json`.
+(both the Hub and the selected Manager support it). It changes the **defaults only**: the conversation and Agent
+defaults (`assistant`, `agent.new`), plus background processing (`kb`) only when opted in (`include_background`), and on
+request the explicit overrides under the defaults being switched, the scheduled tasks' own model fields and the active
+profile's Agent presets. Background processing (`kb` and any explicit overrides rooted under it such as `inbox.triage`,
+`agent.delegate`, `translate`, `meeting.minutes`, `owner_words.triage` and extension API purposes) stays unchanged by
+default because its high-frequency calls can trigger rate limits or risk controls on sign-in subscription launchers.
+Uses that inherit follow without a write. Voice plugins, the independent review models and per-conversation picks are
+never written by the switch itself. The shared types and samples live in `schema/wire/model-switch-all.schema.json` and
+`spec/fixtures/model-switch-all/commands.json`.
 
 - `GET /api/v1/model-config/switch-sources` lists the sources the switch can name, grouped as `launcher` (a launcher
   on your computers), `managed` (a launcher or channel added in Persona) and `api` (a direct API or extension
@@ -407,15 +420,17 @@ samples live in `schema/wire/model-switch-all.schema.json` and `spec/fixtures/mo
   balanced-pool switches (`sources`). `health` comes from the provider's saved status only; nothing is probed.
 - `POST /api/v1/model-config/switch-all` takes `provider`, an optional `model` and `effort`, optional `sources`
   (2–3 distinct `{provider, model?, effort?}` entries with at least two launcher or managed sources for a balanced
-  pool), `include_overrides`, `include_tiers`, `tiers_mode`, `follow_defaults`, `clear_routine_overrides`, `dry_run`
+  pool), `include_background` (off by default; older clients omitting it leave `kb` and `kb`-rooted overrides untouched),
+  `include_overrides`, `include_tiers`, `tiers_mode`, `follow_defaults`, `clear_routine_overrides`, `dry_run`
   and `expected_revision` from the inheritance catalog. It uses the same full device credential and `X-Persona-Manager`
   header as the override commands. Each target is checked the way a single edit is (the model ID, the final screening
-  binding, the connection) and then with the override reset's compatibility evaluator. A target that fails is listed in
-  `skipped` with a localized reason (`already_matches`, `incompatible`, `read_only`, `triage_in_use`,
-  `launcher_required`, `invalid_model`, `no_active_profile`, `balanced_kept`, `keeps_its_agent`, `pinned_direction`,
-  `pinned_conversation`). A default whose change would leave an inheriting use unable to run, or break a plugin that
-  needs information screening, is skipped rather than failing the switch. A dry run writes nothing and returns the
-  projected revision.
+  binding, the connection) and then with the override reset's compatibility evaluator. A target that fails or stays
+  excluded by default is listed in `skipped` with a localized reason (`already_matches`, `incompatible`, `read_only`,
+  `triage_in_use`, `launcher_required`, `invalid_model`, `no_active_profile`, `balanced_kept`, `background_kept`,
+  `keeps_its_agent`, `pinned_direction`, `pinned_conversation`). Even when `include_overrides` is on, explicit overrides
+  under `kb` stay skipped as `background_kept` unless `include_background` is also on. A default whose change would leave
+  an inheriting use unable to run, or break a plugin that needs information screening, is skipped rather than failing the
+  switch. A dry run writes nothing and returns the projected revision.
 - **Balanced pool mode (`sources`).** Omitting `sources` keeps the single-source switch unchanged. With 2–3 `sources`,
   each default and override takes the first compatible source in `sources`, and Agent presets (`include_tiers` is always
   included) become cross-family, remaining-quota-paced balanced pools (`ModelTier.Balanced`, `candidate_policy: pace`,
@@ -616,7 +631,12 @@ The assistant can read and change the four independently stored background API c
 
 To choose a provider, set `value` to an ID from `purpose.provider_ids`, as in
 `{"action":"set","key":"model_config.kb","value":"launcher.example"}`. A different provider clears the old model, effort,
-and permission mode, as in Model Settings. For `model_config.inbox.triage`, `model_config.agent.delegate`, and
+and permission mode, as in Model Settings. The same four groups also accept a sparse object
+`{"provider"?, "model"?, "effort"?}` with only the fields to change (#33251), for example
+`{"action":"set","key":"model_config.kb","value":{"provider":"launcher.example","model":"model-id","effort":"low"}}`;
+the provider may be omitted to tune model/effort on the current provider, and a named model must be in that provider's
+advertised model list while a named effort must be one the model advertises. The refusal lists the valid choices and
+creates no card. For `model_config.inbox.triage`, `model_config.agent.delegate`, and
 `model_config.translate`, `value: null` clears that row's model override and follows its default again. The phone card
 shows the effective model before and after the change. On approval, the manager rechecks the row revision,
 compatibility and the effective model the card showed.
@@ -997,7 +1017,7 @@ After choosing a launcher for a new Agent, select this run's model from the “M
   A regular session still loads the user's profile. For a managed custom gateway using the default profile, per-session settings mask inherited model defaults, model routing and capability variables, and custom picker options unless the launcher supplies them.
 - **One row per model** (#10365): Claude Code lists each tier alias as a row of its own, and on a gateway provider whose tiers all name one model (Persona fills a tier left empty with the provider's model) they all read the same: such a provider's live list showed `opus`, `fable`, `sonnet` and `haiku` as four "Opus 5.5" rows, and the gateway's entry for another route of that model (`kiro/claude-opus-5-5`) as a fifth. The manager folds the list once, after the provider's and its preset's models are added (`foldModels` in `assistant/models/models_launchers_fold.go`), so every picker on every client gets it (`purpose=assistant`, New Agent, Model configuration, Lark's `/model`): within one launcher, the rows that run the same model (what an alias resolves to, else the ID) with the same context window become one row, at the first one's place. The window is the one the provider declares for that model (a model over 200K runs as `<id>[1m]` with it, so both spellings count it), else 1M for a `[1m]` name, else Claude Code's own: `x` and `x[1m]` stay two rows unless the provider declares `x` over 200K. The Default row never folds (it sends no model and follows the launcher's configuration), nor `opusplan` (outside plan mode it runs another model), nor an ID typed before. On a Persona-managed provider (a launcher, or a Messages API provider, which is started as Claude Code too) whose effective Base URL (its env's `ANTHROPIC_BASE_URL` over its own) is not Anthropic's API, the row's ID is the concrete model (a member that runs as itself, else what the aliases resolve to), so a pick sends an ID the gateway serves; elsewhere it is the first member's, which Claude Code resolves. Its name is the first member's own name, its efforts and speeds the first member's that lists any. The other spellings are the row's `aliases` and stay the launcher's: a kept pick, a Model configuration model or an Agent preset naming `opus` keeps working (`ListsModel`, `LauncherModelSet` and the alias map readiness reads), is not remembered as a typed ID, and selects the row in the web. Nothing folds across launchers, routes or windows: `kiro/claude-opus-5-5` may reach another upstream service than `claude-opus-5-5`. Rows of one launcher that still read the same with different IDs get the route before the ID's `/` after the name, "Opus 5.5 (kiro)" (`assistant-models.model_route_name`), and the one without a route keeps the plain name. The node's own list, whose order the assistant's fallback follows, is not folded. Apple and Android match a saved pick by exact row ID first, then against `aliases`, so the existing folded row is selected without a duplicate typed row or a redundant write: Apple in its conversation, starter, running-model and New Agent pickers, Android (which decodes `proto.AgentModel.aliases`) in the Persona, running-Agent and New Agent panels.
 - **One row per model, dated snapshots and tier names** (#21237): a gateway can list a model both undated and as its dated snapshot (`claude-haiku-4-5` and `claude-haiku-4-5-20251001`), which showed one model as two rows. When a list has the undated id and exactly one dated snapshot of it (what a row runs: what an alias resolves to, else its ID, without `[1m]`), `foldModels` counts the snapshot as that model (`datedTwins`): where the row would carry the snapshot and the undated ID is one of its rows' own IDs, the row takes the undated ID, and the snapshot is one of its `aliases`, so a pick saved under either ID still selects it. With two or more snapshots the undated ID runs only one of them, and none folds; nothing pairs across routes or windows. The window is the one declared for the row's own spelling (the node looks a snapshot up by its own ID), so a window the provider declares only for the undated ID does not count for its snapshot. Before folding, the rows of a Claude Code list whose name says only their tier ("Opus", "Opus (1M context)") are named by the model they run (`tierNames`): "Opus 5.5", "Fable 5.2 (1M context)" (`assistant-models.model_1m_name`), from the built-in catalog's name, else read from a `claude-<family>-<major>[-<minor>]` ID. Only when that model is of the row's own tier: an alias the provider points at another kind of model, the Default row, `opusplan` (named "Opus Plan Mode") and a typed ID keep their names; a provider's model named only by its tier (in Settings › Models) is named by its model the same way. Other agents' lists are left as they are.
-- **One row per model, effort ids too**: a gateway that takes a model's effort as an id suffix lists `gemini-4-neon-low`, `-high`, `-xhigh` beside (or instead of) `gemini-4-neon`. When the provider's declared ids name one model at several levels (its base is declared too, or at least two levels of it are), the manager folds them into the base's one row after `foldModels` (`foldEffortVariants`, the same rule as the hub's `effortVariants` in `assistant/models/execution_spec.go`): the levels join its `efforts`, each id is in its `aliases` and in `effort_models` by level, and a base only its variants name gets a row named without the level, at `high` (else its strongest) when nothing is picked. One level-like id alone stays a model of its own. A pick sends the base id and the effort; the hub sends the suffixed id and no effort of the runtime's own (`WithExecTurn`, `WithBindingTurn`). Antigravity is left out: its node picks its variants itself. The web pill draws a session running a suffixed id as the base model's name at the id's level (`effortOfModel` in `web/src/lib/launcher-models.ts`), not a stale effort beside it, and the model panel opens on the base row at that level, so a new level in the effort picker picks the base id with that level.
+- **One row per model, effort ids too**: a gateway that takes a model's effort as an id suffix lists `gemini-4-neon-low`, `-high`, `-xhigh` beside (or instead of) `gemini-4-neon`. When the provider's declared ids name one model at several levels (its base is declared too, or at least two levels of it are), the manager folds them into the base's one row after `foldModels` (`foldEffortVariants`, the same rule as the hub's `effortVariants` in `assistant/models/execution_spec.go`): the levels join its `efforts`, each id is in its `aliases` and in `effort_models` by level, and a base only its variants name gets a row named without the level, at `high` (else its strongest) when nothing is picked. One level-like id alone stays a model of its own. A pick sends the base id and the effort; the hub sends the suffixed id and no effort of the runtime's own (`WithExecTurn`, `WithBindingTurn`). Antigravity is left out: its node picks its variants itself. The web pill draws a session running a suffixed id as the base model's name at the id's level (`effortOfModel` in `web/src/lib/launcher-model-reads.ts`), not a stale effort beside it, and the model panel opens on the base row at that level, so a new level in the effort picker picks the base id with that level.
 - **Cache**: node caches by “launcher + managed-launcher settings” for 10 minutes, sharing one CLI invocation across simultaneous requests. After that, a list up to 24 hours old is still answered at once while the CLI is asked again in the background, so the picker does not wait for it every ten minutes (#1501). `?refresh=1` (pull to refresh or retry after an error in the app) asks again and waits. Measured: about 4 seconds for Claude Code, under 1 second for Codex.
 - **Configured model for main and supervisors**: main and leader/background supervisor conversations keep their configured model. A quota reset waits for the existing usage-limit continuation; ordinary 429/service errors use the durable retry scheduler. Their continuation resolves the configured choice again, and a pre-upgrade fallback hold cannot override it. No automatic node model switch is allowed for these conversations. Worker Agent recovery and internal/extension candidate calls are unchanged.
 - **Ordered worker fallback**: for the bounded transient recovery in [claude-integration.md](../integrations/claude-integration.md) ("Headless assistant"), this list's order is also the order in which node tries later models after the current model's one same-model retry: the entries after the current model, then from the top; where the launcher declares context windows (Codex's catalog), a model whose window cannot hold the conversation is skipped and those with at least the asked-for model's window come first (#10277). Effort follows the fallback model: an unsupported level resets to the launcher's default, as in the picker. This list is not a new routing configuration and is unrelated to ModelProfile.Tiers' named Agent presets. An unavailable list or a `locked` launcher means no model switch; it never turns `default` into a second request or silently picks a different launcher.

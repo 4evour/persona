@@ -52,7 +52,7 @@ func (ph *pluginHost) start(ctx context.Context, s proto.PluginNodeStart) (proto
 	if err := checkProgram(proto.PluginNodeProgram{ID: s.ID, Version: s.Version}); err != nil {
 		return state, err
 	}
-	if _, ok := builtinPrograms[id]; ok && !builtinHandoffs[id] { // never a package: it is this process (builtin.go); a hand-off id may be replaced by an installed package (#16271)
+	if slices.Contains(builtinProgramIDs, id) && !builtinHandoffs[id] { // never a package: it is this process (builtin.go); a hand-off id may be replaced by an installed package (#16271)
 		return state, fmt.Errorf("plugin %s is built into personad", s.ID)
 	}
 	if s.Keep != extension.KeepLease && s.Keep != extension.KeepAlways {
@@ -150,8 +150,6 @@ func (ph *pluginHost) run(s proto.PluginNodeStart, sum string) (*pluginRun, erro
 	}
 	spec.Init = func(context.Context) (extension.InitializeParams, error) { return params, nil }
 	r := &pluginRun{spec: s, sum: sum, leaseUntil: ph.lease(s)}
-	// A program on a computer has no hub_api: it reaches the hub only through this connection, for the methods
-	// proto.PluginNodeHubMethod lists, which the hub answers with its extension's own scopes (plugin.node.hub_call).
 	spec.Handle = ph.programCalls(r)
 	spec.OnEvent = func(event string, params json.RawMessage) {
 		ph.sendRun(r, "plugin.node.event", proto.PluginNodeEvent{ID: s.ID, Revision: s.Revision, Event: event, Params: proto.PluginNodeEventParams(params)})
@@ -176,21 +174,23 @@ func (ph *pluginHost) sendRun(r *pluginRun, event string, params any) {
 	}
 }
 
-// programCalls answers r's program's calls: the methods proto.PluginNodeHubMethod lists go to the hub, the rest are
-// unknown here.
+// programCalls relays closed-set NodeSafe methods to the hub and rejects the rest as unknown.
 func (ph *pluginHost) programCalls(r *pluginRun) func(context.Context, string, json.RawMessage) (any, error) {
 	return func(ctx context.Context, method string, params json.RawMessage) (any, error) {
-		if !proto.PluginNodeHubMethod(method) {
+		if !proto.PluginNodeRelayAllowed(method, r.spec.CallbackMethods) {
 			return nil, &rpc.Error{Code: extension.CodeUnknownMethod, Message: "unknown method " + method + " (not one a program on a computer may call)"}
 		}
-		return ph.hubCall(ctx, r, proto.PluginNodeHubCall{ID: r.spec.ID, Revision: r.spec.Revision, Method: method, Params: proto.PluginNodeHubCallParams(params)})
+		req, ok := proto.NewPluginNodeHubCall(r.spec.ID, r.spec.Revision, method, params, host.InvocationRun(ctx))
+		if !ok {
+			return nil, &rpc.Error{Code: extension.CodePermissionDenied, Message: method + ": missing host process run"}
+		}
+		return ph.hubCall(ctx, r, req)
 	}
 }
 
-// hubCall asks the hub on behalf of r's program, while it is the one running and its lease holds.
 func (ph *pluginHost) hubCall(ctx context.Context, r *pluginRun, p proto.PluginNodeHubCall) (any, error) {
 	ph.mu.Lock()
-	active := ph.running[r.spec.ID.String()] == r && !r.expired
+	active := ph.running[r.spec.ID.String()] == r && !r.expired && (r.spec.Keep == extension.KeepAlways || r.leaseUntil.IsZero() || ph.now == nil || !ph.now().After(r.leaseUntil))
 	call := ph.hubCaller
 	ph.mu.Unlock()
 	if !active {
@@ -304,7 +304,7 @@ func (ph *pluginHost) call(ctx context.Context, p proto.PluginNodeCall) (json.Ra
 			return out, err
 		}
 	}
-	if _, ok := builtinPrograms[id]; ok { // cua, ego, imessage, iphone: in this process, always there (builtin.go)
+	if slices.Contains(builtinProgramIDs, id) { // cua, ego, imessage, iphone: in this process, always there (builtin.go)
 		ph.mu.Lock()
 		lcu := ph.lcu
 		ph.mu.Unlock()

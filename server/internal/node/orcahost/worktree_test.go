@@ -1,9 +1,12 @@
 package orcahost
 
 import (
+	"context"
+	"path/filepath"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/orcart"
+	"github.com/nwverse/persona/server/internal/taskworkspace/local/managedworkspace"
 )
 
 // Only Orca's own shape counts: "::workspace:" after the returned path but without a UUID after it is no
@@ -22,6 +25,21 @@ func TestOrcaDirectoryWorkspaceIDShape(t *testing.T) {
 	} {
 		if got := orcaDirectoryWorkspace(&orcart.CreatedWorktree{ID: c.id, Path: c.path}, "/src"); got != c.want {
 			t.Errorf("orcaDirectoryWorkspace(%q, %q) = %v, want %v", c.id, c.path, got, c.want)
+		}
+	}
+}
+
+// Git for Windows lists worktrees as C:/…; the checkout a branch is on is answered in the host's native form, the one
+// the node's own paths have (#32967). Elsewhere that is the path as Git listed it.
+func TestBranchCheckedOutAtAnswersNativePath(t *testing.T) {
+	main := t.TempDir()
+	at := filepath.Join(main, "retained")
+	listing := "worktree " + filepath.ToSlash(main) + "\nHEAD 1111111\nbranch refs/heads/main\n\n" +
+		"worktree " + filepath.ToSlash(at) + "\nHEAD 2222222\nbranch refs/heads/fix/reuse\n"
+	git := func(context.Context, string, ...string) (string, error) { return listing, nil }
+	for branch, want := range map[string]string{"fix/reuse": at, "main": main, "other": ""} {
+		if got, err := managedworkspace.BranchCheckedOutAt(t.Context(), main, branch, git); err != nil || got != want {
+			t.Errorf("managedworkspace.BranchCheckedOutAt(%q) = %q, %v; want %q", branch, got, err, want)
 		}
 	}
 }

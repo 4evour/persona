@@ -7,7 +7,7 @@ const ts = createRequire(import.meta.url)(compiler);
 const functionNode = node => ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isArrowFunction(node);
 const jsx = node => ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node);
 const opening = node => node.openingElement ?? node;
-const independent = name => /(?:Dialog|Modal|Form|Page)$|^(form|dialog)$/.test(name);
+const independent = name => /(?:Dialog|Modal|Form)$|^(form|dialog)$/.test(name);
 const controls = new Set(["Button", "IconButton", "button", "MenuItem", "DropdownMenu.Item", "DropdownMenuItem"]);
 const branch = node => ts.isBinaryExpression(node) &&
   [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(node.operatorToken.kind);
@@ -132,21 +132,40 @@ function scope(body, offers) {
   return { values, writes, returns, projected };
 }
 
-function headerBinding(source) {
+function placementBinding(source, binding, regionId) {
   const constants = new Map();
   for (const statement of source.statements) {
     if (!ts.isVariableStatement(statement)) continue;
     for (const item of statement.declarationList.declarations) {
       const value = unwrap(item.initializer);
       if (value && ts.isStringLiteralLike(value)) constants.set(item.name.text, value.text);
-      if (item.name.text !== "conversationHeaderPlacementBinding" || !value || !ts.isObjectLiteralExpression(value)) continue;
+      if (item.name.text !== binding || !value || !ts.isObjectLiteralExpression(value)) continue;
       const { region, entries } = props(value);
-      if (constants.get(ref(region)) !== "core/conversation.header" || !entries || !ts.isObjectLiteralExpression(entries)) continue;
+      if (constants.get(ref(region)) !== regionId || !entries || !ts.isObjectLiteralExpression(entries)) continue;
       const keys = entries.properties.map(field => ref(field.name?.expression));
       return Object.fromEntries(keys.filter(name => constants.has(name)).map(name => [name, constants.get(name)]));
     }
   }
   return {};
+}
+
+// Only the actual projection may connect a false cold-start default to a bound banner.
+function bannerSwitches(source, functions) {
+  const ids = placementBinding(source, "conversationChromePlacementBinding", "core/conversation.chrome");
+  const defaults = source.statements.filter(ts.isVariableStatement).flatMap(s => [...s.declarationList.declarations])
+    .find(d => ref(d.name) === "DEFAULT_CONVERSATION_CHROME")?.initializer;
+  const projection = functions.get("projectConversationChrome");
+  if (!defaults || !ts.isObjectLiteralExpression(defaults) || !projection) return {};
+  const cold = props(defaults), switches = {};
+  for (const [result] of scope(projection.body).returns) {
+    if (!result || !ts.isObjectLiteralExpression(result)) continue;
+    for (const [name, value] of Object.entries(props(result))) {
+      if (cold[name]?.kind !== ts.SyntaxKind.FalseKeyword || !ts.isCallExpression(value) || ref(value.expression) !== "shown") continue;
+      const symbol = ref(value.arguments[0]);
+      if (ids[symbol]) switches[name] = { symbol, id: ids[symbol] };
+    }
+  }
+  return switches;
 }
 
 // The operation and its dispatch argument survive copy, icon, and test selector edits.
@@ -173,6 +192,28 @@ function operation(fields) {
 }
 
 const compact = node => node.getText().replace(/\s+/g, "");
+
+const popupPreferences = new Map([
+  ["toggleSelectionBtn", "showSelectionButton"], ["toggleAnnotateBtn", "annotateEnabled"],
+  ["toggleInPageHotkeys", "inPageHotkeys"], ["toggleContextMenus", "contextMenusEnabled"],
+]);
+
+// Only the matching storage write and local presentation updates are preference changes.
+function preferenceSave(toggle, handler) {
+  const key = popupPreferences.get(toggle);
+  if (!key || !handler || !functionNode(handler)) return false;
+  const save = "save" + key[0].toUpperCase() + key.slice(1) + "(" + toggle + ".checked)";
+  const body = handler.body;
+  if (!ts.isBlock(body)) return compact(body) === save;
+  const [first, ...rest] = body.statements;
+  if (!first || !ts.isExpressionStatement(first)) return false;
+  const call = first.expression;
+  if (compact(ts.isAwaitExpression(call) ? call.expression : call) !== save) return false;
+  const updates = new Set(["renderPageTools()", "hidePickerStatus()", "setPickerCtaEnabled(toggleAnnotateBtn.checked)",
+                           "if(toggleAnnotateBtn.checked)hidePickerStatus()"]);
+  return rest.every(statement => updates.has(compact(statement).replace(/;$/, "")));
+}
+
 function visibility(node) {
   const conditions = [];
   for (let parent = node.parent; parent && !functionNode(parent); node = parent, parent = parent.parent) {
@@ -193,11 +234,66 @@ function visibility(node) {
   return conditions.join(" && ");
 }
 
-function discover(source, imports, line, offers) {
+// A row owns its display components, including marks wrapped in plain spans.
+// The popover also owns search and filter controls. Only its options are rows.
+function rowMark(node, rows, condition, claimedPlacements) {
+  // A layout wrapper does not add a second mark around its child.
+  const tagName = ref(opening(node).tagName);
+  if (node.children?.length && tagName !== "span" && tagName !== "svg" && !tagName.endsWith("Badge")) return;
+  let placement, option = false, decorative = false;
+  for (let p = node; p; p = p.parent) {
+    if (functionNode(p) || ts.isVariableDeclaration(p)) {
+      const owner = ref(p.name);
+      if (!Object.hasOwn(rows, owner)) continue;
+      if (rows[owner] === "containers" && !option) return;
+      if (decorative && !condition && !placement) return;
+      if (placement) claimedPlacements.add(placement);
+      return { owner, placement: ref(placement) || (placement ? compact(placement) : ""),
+        literal: !!placement && ts.isStringLiteralLike(placement) };
+    }
+    if (!jsx(p)) continue;
+    const fields = props(p), tag = ref(opening(p).tagName);
+    if (controls.has(tag) || fields.onPress || fields.onSelect ||
+        fields.onClick && tag !== "a" && !fields["data-row-key"]) return;
+    if (p !== node && tag.endsWith("Badge")) return;
+    option ||= ref(fields.role) === "option";
+    decorative ||= ["true", "aria-hidden"].includes(ref(fields["aria-hidden"])) ||
+      ["true", "decorative"].includes(ref(fields.decorative));
+    placement ??= fields["data-ui-placement"] ?? fields.placementId;
+  }
+}
+
+// The page owns the strips above the chat pane, including children supplied to the frame.
+// Do not treat the message stream or the dock as banners.
+function bannerOwner(node, banners) {
+  for (let p = node; p; p = p.parent) {
+    if (jsx(p) && props(p)["data-chat-pane"]) return;
+    if ((ts.isVariableDeclaration(p) || functionNode(p)) && Object.hasOwn(banners, ref(p.name))) return ref(p.name);
+  }
+}
+
+// A projection must be required, even when a banner also has local visibility conditions.
+function bannerGate(node) {
+  function required(expr) {
+    expr = unwrap(expr);
+    if (ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken)
+      return required(expr.left) || required(expr.right);
+    if (ts.isPropertyAccessExpression(expr) && ref(expr.expression) === "chromePlacements") return expr.name.text;
+  }
+  for (let p = node.parent; p && !functionNode(p); node = p, p = p.parent) {
+    if (ts.isBinaryExpression(p) && node === p.right && p.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
+      const gate = required(p.left);
+      if (gate) return gate;
+    }
+  }
+}
+
+function discover(source, imports, line, offers, rows, banners) {
   const entries = [], filters = [];
+  const claimedPlacements = new Set();
   const lists = /(?:actions?|tools?|buttons?|filters?|options?|tabs?|shortcuts?|menus?|menuItems|commands?|categories|badges?|features?|toolbar|overflow)$/i;
   const component = /(?:Button|Toggle|Switch|Shortcut|MenuItem|Action|Link|Badge|FilterChip|Launcher)$/;
-  function add(node, kind, fields = {}, value = "", local = "") {
+  function add(node, kind, fields = {}, value = "", local = "", supplier = "") {
     const id = key(fields, ["data-ui-placement", "placementId", "id", "key", "value", "command", "role"]);
     const owner = ts.findAncestor(node, p => ts.isFunctionDeclaration(p) || ts.isVariableDeclaration(p));
     const slot = ts.findAncestor(node, p => jsx(p) && /^(?:Menu|Toolbar|header|footer|nav)$/.test(ref(opening(p).tagName)));
@@ -205,8 +301,34 @@ function discover(source, imports, line, offers) {
       (slot ? ref(opening(slot).tagName) : "");
     const guard = ["visible", "hidden", "when", "show"].find(name => fields[name]);
     const condition = [visibility(node), guard && guard + "=" + compact(fields[guard])].filter(Boolean).join(" && ");
-    entries.push({ kind, id: id || value, owner: ref(owner?.name), position, condition,
+    const mark = rows && jsx(node) && (kind === "mount" || kind.endsWith("Badge"))
+      ? rowMark(node, rows, condition, claimedPlacements) : undefined;
+    entries.push({ kind, id: id || value, owner: supplier || ref(owner?.name), position, condition, mark,
       target: operation(fields), local, line: line(node) });
+    if (kind === "button" && fields["data-ui-placement"]) entries.at(-1).preview = previewChoice(node, fields);
+  }
+  // The workbench renders a selectable sample of the registered entry.
+  // Keep the button in the comparison and distinguish direct selection from execution.
+  function previewChoice(node, fields) {
+    const click = fields.onClick, id = fields["data-ui-placement"];
+    if (!ts.isStringLiteralLike(id) || !click || !ts.isCallExpression(click) ||
+        ref(click.expression) !== "pickItem" || click.arguments.length !== 2 ||
+        !click.arguments.every(ts.isStringLiteralLike) || click.arguments[1].text !== id.text ||
+        ref(fields.type) !== "button" ||
+        opening(node).attributes.properties.some(p => !p.name?.text || (p.name.text.startsWith("on") && p.name.text !== "onClick"))) return;
+    const scene = ts.findAncestor(node, functionNode);
+    if (ref(scene?.name) !== "ChatScene" || imports.createPickItem?.[0] !== "../previewShared" ||
+        imports.createPickItem[1] !== "createPickItem") return;
+    const gate = ts.findAncestor(node, branch);
+    if (gate?.operatorToken.kind !== ts.SyntaxKind.AmpersandAmpersandToken ||
+        !ts.isCallExpression(gate.left) || ref(gate.left.expression) !== "shown") return;
+    const { values } = scope(scene.body);
+    const picker = values.get("pickItem"), entry = values.get(ref(gate.left.arguments[0]));
+    if (!picker || compact(picker) !== "createPickItem(onSelectItem)" || !entry ||
+        !ts.isCallExpression(entry) || ref(entry.expression) !== "entryOf" || ref(entry.arguments[1]) !== id.text) return;
+    const region = unwrap(values.get(ref(entry.arguments[0])));
+    if (region && ts.isCallExpression(region) && ref(region.expression) === "regionsById.get" &&
+        ref(region.arguments[0]) === click.arguments[0].text) return [click.arguments[0].text, id.text];
   }
   function collection(node) {
     for (let p = node.parent; p; p = p.parent) {
@@ -225,13 +347,38 @@ function discover(source, imports, line, offers) {
       const input = name === "input" && /^(checkbox|radio|button|submit)$/.test(ref(fields.type));
       const control = controls.has(name) || component.test(name) || input || name === "a" || name === "option" ||
         fields.onClick || fields.onPress || fields.onSelect || /^(button|switch|link|menuitem)$/.test(ref(fields.role));
-      if (control || /^[A-Z]/.test(local)) add(node, control ? name : "mount", fields, "", local);
+      const banner = banners && !control && !/^(React\.)?(Suspense|Fragment)$/.test(name) &&
+        (/^[A-Z]/.test(local) || /^(aside|output)$/.test(name) || /^(alert|status|banner)$/.test(ref(fields.role)) ||
+          node.children?.some(child => ts.isJsxText(child) && child.text.trim() ||
+            ts.isJsxExpression(child) && child.expression && ref(child.expression) !== "children" &&
+              !branch(child.expression) && !jsx(child.expression))) &&
+        bannerOwner(node, banners);
+      if (control || banner || /^[A-Z]/.test(local) || rows && (name === "img" || name === "svg"))
+        add(node, control ? name : "mount", fields, "", local);
+      if (banner) {
+        const entry = entries.at(-1), id = fields["data-ui-placement"];
+        entry.banner = banner;
+        if (id) {
+          entry.bannerGate = bannerGate(node);
+          if (ts.isIdentifier(id)) entry.bannerImport = imports[id.text];
+        }
+      }
       for (const prop of ["items", "actions", "more", "toolbar", "overflow"]) {
         const feed = fields[prop];
         if (feed && ref(feed)) add(node, "feed " + prop, {}, ref(feed));
       }
     } else if (ts.isObjectLiteralExpression(node) && !offers.has(node)) {
       const fields = props(node), list = collection(node);
+      // An explicit opt-in is a registered, hidden default. Retain any other expression for comparison.
+      if (source.fileName === "browser-extension/lib/storage.js" && ts.isReturnStatement(node.parent)) {
+        for (const key of popupPreferences.values()) {
+          if (!fields[key]) continue;
+          const value = compact(fields[key]);
+          if (value === `raw[STORAGE_KEYS.${key}]===true` || value === "false")
+            add(node, "opt-in preference", {}, key);
+          else add(node, "entry preference", { visible: fields[key] }, key);
+        }
+      }
       if (fields.click || fields.onSelect || fields.onClick || fields.onPress ||
           fields.role && /Menu|quit|close|reload|toggleDevTools/.test(ref(fields.role)) ||
           (fields.label || fields.title) && (fields.action || fields.run || fields.href || fields.role) ||
@@ -266,8 +413,19 @@ function discover(source, imports, line, offers) {
       const name = ref(node.expression), arg = ref(node.arguments[0]);
       if (/\.contextMenus\.create$/.test(name) && node.arguments[0] && ts.isObjectLiteralExpression(node.arguments[0]))
         add(node, "context menu", props(node.arguments[0]));
-      if (name.endsWith(".addEventListener") && arg === "click")
-        add(node, "click", { click: node.arguments[1] }, name);
+      const popup = source.fileName === "browser-extension/popup.js";
+      if (name.endsWith(".addEventListener") && (arg === "click" || popup && arg === "change")) {
+        const owner = popup ? ref(node.expression.expression) : "";
+        if (arg === "change" && preferenceSave(owner, node.arguments[1]))
+          add(node, "opt-in preference", {}, name, "", owner);
+        else add(node, arg, { click: node.arguments[1] }, name, "", owner);
+      }
+      if (source.fileName === "desktop/src/main.ts" && (name === "appMenuTemplate" || name === "installTray")) {
+        const handlers = node.arguments.at(-1);
+        if (handlers && ts.isObjectLiteralExpression(handlers)) {
+          for (const [key, click] of Object.entries(props(handlers))) add(node, "menu binding", { click }, key, "", name);
+        } else add(node, "menu binding", { click: handlers }, name, "", name);
+      }
       if (name.endsWith(".createElement") && /^(button|a|option)$/.test(arg)) add(node, arg);
       if (/\.(?:filter|sort|toSorted)$/.test(name) && /action|menu|toolbar|placement|visible|hidden|pinned/i.test(compact(node)))
         filters.push(name + ":" + node.arguments.map(compact).join(","));
@@ -276,6 +434,12 @@ function discover(source, imports, line, offers) {
         for (const item of node.arguments) add(item, "after ordering", {}, target(item));
     }
     ts.forEachChild(node, visit);
+    // Count a placed text span only if no nested mark claimed its placement.
+    if (rows && jsx(node) && ref(opening(node).tagName) === "span") {
+      const fields = props(node);
+      const placement = fields["data-ui-placement"] ?? fields.placementId;
+      if (placement && !claimedPlacements.has(placement)) add(node, "mount", fields, "", "span");
+    }
   }
   visit(source);
   return { entries, filters };
@@ -348,17 +512,21 @@ function analyze(path, text, config, optional) {
       } else if (jsx(node)) {
         const name = tag(node), fields = props(node);
         const local = ref(opening(node).tagName);
-        if (!slots && (name === "ChatView" || name === "Header") && (imports[local] || host)) {
-          const embedded = fields.embedded;
-          if (name === "ChatView" && embedded && (ts.isJsxAttribute(embedded.parent) || embedded.kind === ts.SyntaxKind.TrueKeyword)) return;
+        const knownHost = name === "ChatView" || name === container.component;
+        const suppliedProps = fields.headerActions || fields.actions || fields.panel;
+        const embedded = fields.embedded;
+        const hidden = (name === "ChatView" || fields.headerActions) && embedded &&
+          (ts.isJsxAttribute(embedded.parent) || embedded.kind === ts.SyntaxKind.TrueKeyword);
+        if (!slots && !hidden && (knownHost ? imports[local] || host : imports[local] && suppliedProps)) {
           const start = entries.length;
           if (!fields.panel || !ts.isObjectLiteralExpression(fields.panel)) {
-            walk(name === "ChatView" ? fields.headerActions : fields.actions);
+            walk(fields.headerActions ?? fields.actions);
           }
           walk(fields.panel, false, "panel");
           if (entries.length > start) supplied.push({ local, mounts: entries.splice(start) });
-          return;
         }
+        // The host guard resolves supplied props by import path. Keep unrelated components as mounts.
+        if (!slots && knownHost && (imports[local] || host)) return;
         if (independent(name) && surface !== "panel launcher") return;
         const interactive = controls.has(name) || /^(a|input|select|textarea)$/.test(name) || !!fields.onClick;
         const children = node.children ?? [];
@@ -437,8 +605,14 @@ function analyze(path, text, config, optional) {
     if (!builder) throw new Error(`${path}: missing action builder ${name}`);
     components[name] = collect(builder.body, null, array);
   }
-  const registered = path === display.placements ? headerBinding(source) : undefined;
-  return { imports, exports, stars, components, slot, supplied, registered, ...discover(source, imports, line, offers) };
+  let registered;
+  if (path === display.placements)
+    registered = placementBinding(source, "conversationHeaderPlacementBinding", "core/conversation.header");
+  if (path === config.sidebarPlacements)
+    registered = placementBinding(source, "sidebarConversationsPlacementBinding", "core/navigation.sidebar-conversations");
+  if (path === config.chromePlacements) registered = bannerSwitches(source, functions);
+  return { imports, exports, stars, components, slot, supplied, registered,
+    ...discover(source, imports, line, offers, config.rowHosts?.[path], config.bannerHosts?.[path]) };
 }
 
 for await (const line of createInterface({ input: process.stdin })) {

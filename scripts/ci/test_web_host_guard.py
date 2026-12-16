@@ -33,6 +33,15 @@ def header(slot="", declarations="", imports=""):
 
 
 class CounterTests(unittest.TestCase):
+    def test_popup_only_allows_known_unchecked_preference_inputs(self):
+        path = "browser-extension/popup.html"
+        checkbox = '<input id="toggle-context-menus" class="toggle-input" type="checkbox" />'
+        self.assertFalse(guard.discovery.system_entries(path, '<details id="page-tools">' + checkbox + '</details>'))
+        self.assertTrue(guard.discovery.system_entries("browser-extension/other.html", checkbox))
+        for html in (checkbox.replace('context-menus', 'export'), checkbox.replace('/>', 'checked />'),
+                     checkbox.replace('/>', 'onchange="launch()" />'), '<button id="toggle-context-menus">Run</button>'):
+            self.assertTrue(guard.discovery.system_entries(path, html))
+
     def test_tightening_cannot_pay_for_an_extra_copy_or_a_promotion(self):
         shown = guard.Entry("toolbar", "Foo", False, HOST, 3)
         gated = guard.Entry("toolbar", "Foo", True, HOST, 90)
@@ -58,7 +67,7 @@ class WebHostTests(unittest.TestCase):
     def test_unregistered_core_surfaces_and_action_changes(self):
         path = CHAT + "Composer.tsx"
         for before, after in [
-            ("", (ROOT / (CHAT + "FollowUpModeToggle.tsx")).read_text()),
+            ("", (ROOT / (CHAT + "FollowUpModeToggle.tsx")).read_text(encoding="utf-8")),
             ("", "const view = <FeatureToggle />"),
             ("", "const view = <a href='/new' />"),
             ("", "const view = <SyncBadge />"),
@@ -85,10 +94,206 @@ class WebHostTests(unittest.TestCase):
 
     def page_diff(self, before, after):
         catalog = slots.local()
-        owners = guard.discovery.Ownership((ROOT / guard.discovery.CLASSIFICATION).read_text())
+        owners = guard.discovery.Ownership((ROOT / guard.discovery.CLASSIFICATION).read_text(encoding="utf-8"))
         old, filters = guard.page_entries(before, self.parse, owners, catalog)
         new, kept = guard.page_entries(after, self.parse, owners, catalog)
         return guard.violations(old, new) or filters - kept
+
+    def test_banner_registration_needs_the_registry_and_both_hidden_defaults(self):
+        files = {path: (ROOT / path).read_text(encoding="utf-8") for path in (guard.CHROME, guard.parity.WEB)}
+        entry = "core/conversation.leader-timeline"
+        self.assertEqual(guard.banner_placements(lambda paths: files, self.parse).get("showLeaderTimeline"),
+                         (entry, "CONVERSATION_LEADER_TIMELINE"))
+        for path, old, new in (
+            (guard.parity.WEB, entry, "core/conversation.other"),
+            (guard.CHROME, "showLeaderTimeline: false", "showLeaderTimeline: true"),
+            (guard.CHROME, 'defaultVisibility: "hidden"', 'defaultVisibility: "pinned"'),
+            (guard.CHROME, "shown(CONVERSATION_LEADER_TIMELINE)", "shown(CONVERSATION_GOAL_BAR)"),
+        ):
+            with self.subTest(old=old):
+                changed = {**files, path: files[path].replace(old, new)}
+                self.assertNotIn("showLeaderTimeline", guard.banner_placements(lambda paths: changed, self.parse))
+
+    def test_banner_slots_count_passive_strips_and_keep_the_transcript_separate(self):
+        frame = CHAT + "ConversationFrame.tsx"
+        source = (ROOT / frame).read_text(encoding="utf-8")
+        for replacement in ("<ReleaseNotice />", "{active && <SyncStrip />}", "<div>New banner</div>"):
+            with self.subTest(replacement=replacement):
+                changed = source.replace("{children}", "{children}" + replacement)
+                self.assertIn("conversation-banners", str(self.page_diff({frame: source}, {frame: changed})))
+        for removed in ("leaderView && ", "(embedded || !leaderView.barHidden) && ", "chromePlacements.showRelationBar && "):
+            with self.subTest(removed=removed):
+                self.assertTrue(self.page_diff({frame: source}, {frame: source.replace(removed, "")}))
+        page = header() + 'const page = <div><Header />%s<div data-chat-pane>%s</div></div>'
+        before = {HOST: page % ('<aside title="Info">Info</aside>', "")}
+        after = {HOST: page % ('<aside className="compact" title="Details">Details</aside>', "<Paragraph />")}
+        self.assertFalse(self.page_diff(before, after))
+        self.assertTrue(self.page_diff(before, {HOST: page % ("<aside>Info</aside><Extra />", "")}))
+
+    def test_frame_keeps_visibility_inherited_from_its_mount(self):
+        frame = CHAT + "ConversationFrame.tsx"
+        page = header(imports='import { ConversationFrame } from "./ConversationFrame";')
+        page += 'const page = %s<ConversationFrame />;'
+        source = 'export function ConversationFrame() { return enabled && <Notice /> }'
+        before = {HOST: page % "!embedded && ", frame: source}
+        after = {HOST: page % "", frame: source}
+        self.assertIn("conversation-banners", str(self.page_diff(before, after)))
+
+    def test_workbench_selects_one_registered_preview_without_exempting_its_scene(self):
+        path = "web/src/views/settings-v2/layout-workbench/preview/scenes/ChatScene.tsx"
+        registry = (ROOT / guard.parity.WEB).read_text(encoding="utf-8")
+        catalog = slots.local()
+        owners = guard.discovery.Ownership("")
+        source = (ROOT / path).read_text(encoding="utf-8")
+        start = source.index("{shown(chromeLeaderTimeline) &&")
+        end = source.index("</button>", start) + len("</button>")
+        end = source.index(")}", end) + 2
+        choice = source[start:end]
+
+        def compare(old, new, live=registry):
+            prior = {path: old}
+            base, _ = guard.page_entries(prior, self.parse, owners, catalog)
+            head, _ = guard.page_entries({path: new}, self.parse, owners, catalog,
+                                         lambda paths: {guard.parity.WEB: live} if guard.parity.WEB in paths else {}, prior)
+            return guard.violations(base, head)
+
+        before = source.replace(choice, "")
+        self.assertEqual(compare(before, source), [])
+        self.assertTrue(compare(before, source, registry.replace("core/conversation.leader-timeline", "unknown")))
+        self.assertTrue(compare(source, source.replace(choice, choice * 2)))
+        for edit in (choice.replace("pickItem(", "launch("), choice.replace("shown(chromeLeaderTimeline)", "true"),
+                     choice.replace("shown(chromeLeaderTimeline)", "shown(chromeGoalBar)"),
+                     choice.replace('type="button"', 'type="button" onMouseDown={launch}'),
+                     choice.replace('chrome", "core/conversation.leader-timeline', 'chrome", "other'),
+                     choice + "<button onClick={publish} />"):
+            with self.subTest(edit=edit[:90]):
+                self.assertTrue(compare(before, source.replace(choice, edit)))
+
+    def test_declared_script_owners_have_live_actions(self):
+        catalog = slots.local()
+        owners = guard.discovery.Ownership((ROOT / guard.discovery.CLASSIFICATION).read_text(encoding="utf-8"))
+        for path, roles in catalog.roles.items():
+            if slots.native_source(path) or not path.endswith(guard.discovery.SCRIPTS):
+                continue
+            with self.subTest(path=path):
+                entries, _ = guard.page_entries({path: (ROOT / path).read_text(encoding="utf-8")}, self.parse, owners, catalog)
+                surfaces = {entry.surface for entry in entries}
+                for name in set.union(*roles.values()):
+                    self.assertIn(catalog.location(path, name), surfaces)
+
+    def test_conversation_marks_keep_their_projection_and_multiplicity(self):
+        path = "web/src/views/ConversationRowDecorations.tsx"
+        source = (ROOT / path).read_text(encoding="utf-8")
+        icon = '<Icon name="target" size={11} stroke={1.9} />'
+        self.assertEqual(source.count(icon), 1)
+        for replacement in (icon + icon, icon + "<PrioritySignal />"):
+            with self.subTest(replacement=replacement):
+                self.assertTrue(self.page_diff({path: source}, {path: source.replace(icon, replacement)}))
+        for removed in ("rowDisplay.directionBadge && ", "data-ui-placement={NAV_CONVERSATION_ROW_DIRECTION_BADGE}"):
+            with self.subTest(removed=removed):
+                self.assertTrue(self.page_diff({path: source}, {path: source.replace(removed, "")}))
+        restyled = source.replace(icon, '<Icon name="flag" size={14} className="new" />')
+        restyled = restyled.replace('t("sidebar.direction_badge")', 't("new.label")')
+        self.assertFalse(self.page_diff({path: source}, {path: restyled}))
+
+    def test_conversation_row_callers_still_reject_bare_marks(self):
+        for path in ("web/src/views/SidebarRows.tsx", "web/src/views/assistant/AllChatsPopover.tsx"):
+            source = (ROOT / path).read_text(encoding="utf-8")
+            anchor = "{renderConversationRowDecorations("
+            self.assertEqual(source.count(anchor), 1)
+            for mark in ('<Icon name="target" />', '<PrioritySignal />'):
+                with self.subTest(path=path, mark=mark):
+                    edited = source.replace(anchor, mark + anchor)
+                    self.assertIn("conversation-row", str(self.page_diff({path: source}, {path: edited})))
+            restyled = source.replace(anchor, '<span className="new" />' + anchor)
+            self.assertFalse(self.page_diff({path: source}, {path: restyled}))
+
+    def test_search_and_button_artwork_are_outside_the_conversation_row(self):
+        path = "web/src/views/assistant/AllChatsPopover.tsx"
+        source = (ROOT / path).read_text(encoding="utf-8")
+        edited = source.replace('<Icon name="search"', '<Icon name="hint" /><Icon name="search"')
+        edited = edited.replace('<Icon name="list"', '<Icon name="other" /><Icon name="list"')
+        self.assertNotEqual(source, edited)
+        self.assertFalse(self.page_diff({path: source}, {path: edited}))
+        path = "web/src/views/SidebarRows.tsx"
+        row = '''function SessionRow() { return <a>{title}%s<button onClick={open}>%s</button></a> }
+                 function NavRow() { const link = <a>%s{title}</a>; return link }'''
+        icon = '<Icon name="sparkle" />'
+        self.assertFalse(self.page_diff({path: row % ("", "", "")},
+                                        {path: row % ("<span aria-hidden>" + icon + "</span>", icon, icon)}))
+
+    def test_busy_follow_up_beside_stop_32579(self):
+        path = CHAT + "Composer.tsx"
+        source = (ROOT / path).read_text(encoding="utf-8")
+        stop = "{showStop && <StopButton stopping={stopping} onStop={onStop!} />}"
+        self.assertEqual(source.count(stop), 1)
+        toggle = "{followUpMode && !editor && !blocked && !disabled && <FollowUpModeToggle {...followUpMode} />}"
+        changed = source.replace(stop, toggle + stop)
+        child = CHAT + "FollowUpModeToggle.tsx"
+        self.check({HOST: header(), path: source, child: (ROOT / child).read_text(encoding="utf-8")},
+                   {path: changed}, "core/composer.follow-up-mode")
+        self.assertIn("FollowUpModeToggle", str(self.page_diff({path: source}, {path: changed})))
+
+    def test_production_bindings_and_ordering_bypasses(self):
+        for path, old, new, expected in (
+            ("web/src/views/worktree-actions-placements.ts", "[...ordered, ...notes]",
+             "[...ordered, ...items, ...notes]", "after ordering"),
+            (CHAT + "message-process-blocks-placements.ts", "id === MESSAGE_ANSWER_BODY",
+             "id === MESSAGE_ANSWER_BODY || id === MESSAGE_THINKING_BLOCK", "fullOrder.filter"),
+            ("web/src/views/inbox/InboxBar.tsx", "onClick={menu.open}", "onClick={exportAll}", "page-toolbar"),
+            ("web/src/views/inbox/InboxList.tsx", "markFromRow(it, !done)", "exportItem(it)", "row-actions"),
+            ("web/src/views/ConversationRowDecorations.tsx", "data-direction-indicator",
+             "onClick={openDirection} data-direction-indicator", "conversation-row/react/bindings/renderConversationRowDecorations"),
+            ("web/src/views/SidebarRows.tsx", "{renderConversationRowDecorations(",
+             "<span onClick={openDirection} />{renderConversationRowDecorations(", "row-actions/react/bindings/link"),
+            ("web/src/views/assistant/AllChatsPopover.tsx", "{renderConversationRowDecorations(",
+             "<span onClick={openDirection} />{renderConversationRowDecorations(", "row-actions/react/bindings/AllChatsPopover"),
+            ("web/src/views/AgentRowMenu.tsx", "onSelect: () => onRename(s)", "onSelect: null", "context-menu"),
+            ("web/src/views/extensions/ExtensionPlaces.tsx", "onLinkClick(e, to)", "exportCard(e, to)", "bindings/head"),
+            ("desktop/src/live.ts", 'action: "hang-up"', 'action: "share"', "liveMenu"),
+            ("desktop/src/island.ts", '"pause-recording"', '"start-recording"', "LIVE_ACTIONS"),
+            ("desktop/src/main.ts", "}, liveAction);", "}, dispatch);", "installTray"),
+            ("browser-extension/background.js", "id: DISABLE_SITE_MENU_ID", 'id: "share"', "registerContextMenu"),
+            ("browser-extension/popup.js", "saveInPageHotkeys(toggleInPageHotkeys.checked)",
+             "saveOther(toggleInPageHotkeys.checked)", "toggleInPageHotkeys"),
+        ):
+            with self.subTest(path=path):
+                source = (ROOT / path).read_text(encoding="utf-8")
+                self.assertIn(old, source)
+                failures = self.page_diff({path: source}, {path: source.replace(old, new, 1)})
+                self.assertIn(expected, str(failures))
+
+    def test_extension_preferences_can_only_tighten(self):
+        path = "browser-extension/lib/storage.js"
+        for key in ("showSelectionButton", "annotateEnabled", "inPageHotkeys", "contextMenusEnabled"):
+            def state(value):
+                return {path: f"function readState() {{ return {{ {key}: {value} }}; }}"}
+            saved = f"raw[STORAGE_KEYS.{key}]"
+            enabled = state(saved + " !== false")
+            opt_in = state(saved + " === true")
+            with self.subTest(key=key):
+                self.assertFalse(self.page_diff(enabled, opt_in))
+                self.assertFalse(self.page_diff({}, opt_in))
+                self.assertIn(key, str(self.page_diff(enabled, state("true"))))
+                for relaxed in (enabled, state("true"), state("raw[STORAGE_KEYS.other] === true")):
+                    self.assertIn(key, str(self.page_diff(opt_in, relaxed)))
+
+    def test_popup_preference_saves_are_distinct_from_feature_actions(self):
+        path = "browser-extension/popup.js"
+        save = 'toggleContextMenus.addEventListener("change", () => saveContextMenusEnabled(toggleContextMenus.checked));'
+        self.assertFalse(self.page_diff({}, {path: save}))
+        refresh = '''toggleInPageHotkeys.addEventListener("change", async () => {
+          await saveInPageHotkeys(toggleInPageHotkeys.checked);
+          renderPageTools();
+        });'''
+        self.assertFalse(self.page_diff({}, {path: refresh}))
+        for action in (save.replace("change", "click"), save.replace("saveContextMenusEnabled", "launch"),
+                       save.replace(".checked", ".value"), refresh.replace("renderPageTools();", "exportAll();"),
+                       refresh.replace("renderPageTools();", "if (ready) launch();")):
+            self.assertTrue(self.page_diff({}, {path: action}))
+        for file, code in (("content.js", 'document.createElement("button")'),
+                           ("background.js", 'chrome.contextMenus.create({ id: "export" })')):
+            self.assertTrue(self.page_diff({}, {"browser-extension/" + file: code}))
 
     def test_atomic_cosmetics_and_extracted_component_preserve_reachability(self):
         path = CHAT + "Panel.tsx"
@@ -105,6 +310,17 @@ class WebHostTests(unittest.TestCase):
                  CHAT + "Extra.tsx": 'export const ExtraButton = () => <IconButton className="new" aria-label="Run" icon="b" onClick={run} />'}
         self.assertFalse(self.page_diff(before, after))
         self.assertTrue(self.page_diff(before, {**after, path: after[path].replace("<ExtraButton />", "<><ExtraButton /><ExtraButton /></>")}))
+
+    def test_extract_from_a_registered_toolbar_without_changing_its_target(self):
+        path = "web/src/views/inbox/InboxBar.tsx"
+        button = '<IconButton icon="dots" onClick={menu.open} />'
+        before = {path: 'function InboxBar() { return ' + button + ' }'}
+        child = "web/src/views/inbox/Options.tsx"
+        after = {path: 'import { Options } from "./Options"; function InboxBar() { return <Options /> }',
+                 child: 'export function Options() { return ' + button.replace('dots', 'gear') + ' }'}
+        self.assertFalse(self.page_diff(before, after))
+        after[child] = after[child].replace("menu.open", "menu.export")
+        self.assertTrue(self.page_diff(before, after))
 
     def test_replay_lazy_sibling_on_real_header_even_without_a_button(self):
         source = (ROOT / HOST).read_text(encoding="utf-8")
@@ -246,9 +462,14 @@ class WebHostTests(unittest.TestCase):
                 export function Unused() { return null; }''',
         }
         independent = before[CHILD].replace('return null;', 'return <button />;').replace(
-            '<form /><Modal /><OtherPage />', '<form><Button /></form><Modal><IconButton /></Modal><OtherPage><button /></OtherPage>')
+            '<form /><Modal /><OtherPage />', '<form><Button /></form><Modal><IconButton /></Modal><OtherPage />')
         self.check(before, {CHILD: independent, CHAT + 'Unrelated.tsx': 'export default () => <Button />;'})
         self.check(before, {CHILD: independent.replace('<span />', '<MenuItem testId="move" />')}, "move")
+
+    def test_page_suffix_does_not_hide_a_header_control(self):
+        before = {HOST: header("<ToolsPage />", imports='import ToolsPage from "./Shell";'),
+                  CHILD: "export default function ToolsPage() { return null; }"}
+        self.check(before, {CHILD: before[CHILD].replace("null", "<button onClick={launch} />")}, "launch")
 
     def test_promotion_in_host_child_and_action_array(self):
         self.check({HOST: header('{visible && <Tools />}')}, {HOST: header('<Tools />')}, "Tools")

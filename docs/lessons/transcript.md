@@ -320,6 +320,9 @@ A view that fetches once per id cannot recover when the store puts the same id b
 - The Assistant token report lost a whole rollout when an empty or damaged line preceded its session metadata.
   Use the same first typed record for discovery and accounting. Stop there even if the directory does not match,
   so later metadata cannot pull an unrelated session into the report (#31656).
+- A JSON escape can decode to a lone surrogate even when every input byte is valid UTF-8. Strictly encoding that
+  prompt again stopped the whole token report. Count the six bytes of its escape in round and supervision sizes,
+  as the request inventory does, so later usage still counts (#33356).
 - `ParseLine` switches a file to the Codex parser for good on the first rollout line. A substring test for
   `"type":"event_msg"` and `"payload"` also matched a Claude line whose tool input had that shape (an MCP call is
   enough), and every later line of the session then parsed to nothing. `isCodexLine` keeps the substring test as a cheap
@@ -488,6 +491,10 @@ step's creation time for completion. Cron iterations and heartbeat messages leav
 - Terminal Codex paginated history needs the database originator and CLI source to include its running turn. Keep the
   old-schema sidebar fallback, decode compressed rollout metadata as a stream, and bump the projection cache version
   when adding item types so existing history rebuilds instead of retaining dropped items (#17768).
+- A Codex desktop chat without a live subscription can report Working while its history projection still ends at the
+  previous turn. Verify the active continuation, desktop process, and recent activity in that turn before sending
+  stored assistant text. Stopped turns can remain indexed as running. At the live preview limit, keep the newest
+  text. The completed transcript uses the ordinary append path (#33662).
 
 ## Antigravity can defer task completions until the next turn (#25468)
 

@@ -29,43 +29,33 @@ func a2aDeliveryMethod(method string) bool {
 
 func (s *Service) a2aLoop(ctx context.Context) {
 	ctx = db.Background(ctx) // the manager's own work: the background pool (#18578)
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-		case <-s.a2aWake:
-		}
-		cfg := s.a2aConfig(ctx)
-		if cfg.Machines != nil && len(cfg.Machines) == 0 {
-			continue
-		}
-		st, err := s.a2aStore()
-		if err != nil {
-			continue
-		}
-		rows, err := st.A2AClaim(ctx, 12)
-		if err != nil {
-			s.logf("A2A delivery: %v", err)
-			continue
-		}
-		var workers sync.WaitGroup
-		for _, r := range rows {
-			workers.Go(func() {
-				ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
-				defer cancel()
-				t, err := decodeA2A(&r, nil)
-				if err == nil {
-					err = s.a2aProcess(ctx, st, cfg, t)
+	backoff := relaypriority.NewIdleBackoff(time.Second, 15*time.Second)
+	for backoff.Wait(ctx, s.a2aWake) {
+		active := false
+		if cfg := s.a2aConfig(ctx); cfg.Machines == nil || len(cfg.Machines) > 0 {
+			if st, err := s.a2aStore(); err == nil {
+				if rows, err := st.A2AClaim(ctx, 12); err != nil {
+					s.logf("A2A delivery: %v", err)
+				} else if active = len(rows) > 0; active {
+					var workers sync.WaitGroup
+					for _, r := range rows {
+						workers.Go(func() {
+							ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+							defer cancel()
+							t, err := decodeA2A(&r, nil)
+							if err == nil {
+								err = s.a2aProcess(ctx, st, cfg, t)
+							}
+							if err != nil && !errors.Is(err, errA2AConflict) && ctx.Err() == nil {
+								s.logf("A2A %s: %v", r.ID, err)
+							}
+						})
+					}
+					workers.Wait()
 				}
-				if err != nil && !errors.Is(err, errA2AConflict) && ctx.Err() == nil {
-					s.logf("A2A %s: %v", r.ID, err)
-				}
-			})
+			}
 		}
-		workers.Wait()
+		backoff.Next(active)
 	}
 }
 
@@ -549,6 +539,7 @@ func (s *Service) a2aDeliver(ctx context.Context, st a2aStore, cfg assistantwire
 			if !wakeClaim.empty() {
 				keep, keepCancel := context.WithTimeout(context.WithoutCancel(wakeCtx), 3*time.Second)
 				s.finishWakeInTurn(keep, st, wakeClaim, receipt, reason, noDelivery)
+				s.signalInTurn(keep, to.Machine, to.Session)
 				keepCancel()
 			}
 			s.a2aWakes.finish(to, senderKey, wakeAt, noDelivery, reason)
@@ -794,10 +785,7 @@ func (s *Service) a2aLaunch(ctx context.Context, st a2aStore, t *a2aTask) error 
 			s.models().ApplyResolvedToParams(ctx, resolved, request)
 			request["prompt"] = a2aPrompt(&taskSnap, &first, from, lang, s.a2aLaunchExecutable(ctx, dev, request))
 			started, err = s.startResolved(context.WithValue(ctx, placementTaskKey{}, taskID), resolved, request, launchCustodyMeta{
-				ParentMachine: from.Machine,
-				ParentSession: from.Session,
-				Origin:        proto.SubagentOriginA2A,
-				A2ATaskID:     taskID,
+				ParentMachine: from.Machine, ParentSession: from.Session, Origin: proto.SubagentOriginA2A, A2ATaskID: taskID,
 			})
 			definite = err != nil && !startResultUnknown(err) && !sendUnknown(err)
 		}

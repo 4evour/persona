@@ -15,8 +15,10 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/sessionexec"
 	"github.com/nwverse/persona/server/internal/textfmt"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -273,6 +275,7 @@ type runtimeCallParams struct {
 	Force             bool                      `json:"force"`
 	Interactive       bool                      `json:"interactive"` // a person pressed Stop: the runtime may acknowledge before the turn ends
 	SessionID         string                    `json:"session_id"`
+	StopBackground    bool                      `json:"stop_background"` // session.queue.send_now: stop background work and send (#32474)
 	Text              string                    `json:"text"`
 	Images            []proto.Image             `json:"images,omitempty"`
 	SinceSeq          int                       `json:"since_seq"`
@@ -417,7 +420,7 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		var opts sendOpts
 		_ = json.Unmarshal(params, &opts)
 		var retry *echoRecord
-		var previous *sendRecord
+		var previous *sessionexec.Receipt
 		if method == proto.MethodSessionSendUnseen {
 			check := n.checkEcho(ctx, p.SessionID, opts.ClientMsgID)
 			switch check.state {
@@ -431,13 +434,21 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		}
 		var said json.RawMessage // what the runtime answered: it may say the message only queued behind the turn
 		syntheticSegment := isSyntheticSegmentMsgID(opts.ClientMsgID)
-		err := n.sends.onceReplacing(opts.ClientMsgID, previous, func() error {
+		err := n.execution().Deliveries().OnceReplacing(opts.ClientMsgID, previous, func() error {
+			release, err := n.inputTurn(ctx, p.SessionID)
+			if err != nil {
+				if retry != nil {
+					return echoUnconfirmed()
+				}
+				return err
+			}
+			defer release()
 			sendFn := func() error {
 				if err := n.a2aSendReady(ctx, p.SessionID); err != nil {
 					return err
 				}
 				if h.agent() == agyAgent {
-					if err := n.agyIdleCompactBeforeInput(ctx, h, p.SessionID, p.Text, p.Images, false, false); err != nil {
+					if err := n.agyIdleCompactBeforeInput(ctx, h, p.SessionID, p.Text, p.Images, false, true); err != nil {
 						return err
 					}
 				}
@@ -495,6 +506,9 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 				if h.agent() == agyAgent && p.SessionID != "" && !n.isAssistantSession(p.SessionID) {
 					n.prewarmMCPDiscovery(p.SessionID, false)
 				}
+				if err := admissionFrom(ctx).Check(); err != nil {
+					return err
+				}
 				sentAt := time.Now()
 				n.ttft.arm(p.SessionID, sentAt, "")
 				finishAgy := n.runtimes.agyWorkBegin(h, method, p.SessionID)
@@ -504,7 +518,7 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 					n.logRuntimeSendErr(h, method, p.SessionID, err)
 				}
 				said = out
-				if err == nil {
+				if err == nil && admissionFrom(ctx).Check() == nil {
 					h.clearStopCause(p.SessionID)
 					h.clearClosed(p.SessionID)
 					if h.agent() == agyAgent && n.clearAgyStopped(p.SessionID, sentAt) {
@@ -531,12 +545,7 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 				}
 			}
 			if retry != nil {
-				// As sendUnseen: another send can start a turn while this retry waits for the input lock.
-				unlock, err := n.inputTurn(ctx, p.SessionID)
-				if err != nil {
-					return echoUnconfirmed()
-				}
-				defer unlock()
+				// The turn may have changed while waiting for prior input.
 				check := n.readEcho(ctx, p.SessionID, opts.ClientMsgID)
 				if check.state == proto.EchoSeen {
 					return nil
@@ -557,16 +566,9 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		if !caps.Interrupt {
 			return nil, errRuntimeUnsupported(label, "中断"), true
 		}
-		// A runtime that waited for the turn to end says so (settled); one that only asked it to stop does not, and a
-		// person's Stop may have been acknowledged while the turn unwinds (state "cancelling") so the app can unlock.
+		// A runtime that waited for the turn to end says so (settled); one that only asked it to stop does not.
 		settled, err := n.interruptRuntimeTurn(ctx, h, p.SessionID, p.Interactive)
-		if err != nil {
-			return okResult(err), err, true
-		}
-		if settled {
-			return map[string]any{"ok": true, "settled": true}, nil, true
-		}
-		return map[string]any{"ok": true, "state": "cancelling"}, nil, true
+		return nodekit.InterruptAnswer(err, settled), err, true
 	case "session.close":
 		if !caps.Close {
 			return nil, errRuntimeUnsupported(label, "从手机关闭"), true
@@ -897,10 +899,10 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		defer n.invalidateRuntimeReadFlights(p.SessionID)
 		sentAt := time.Now()
 		finishAgy := n.runtimes.agyWorkBegin(h, method, p.SessionID)
-		_, err := call(method, map[string]any{"session_id": p.SessionID})
+		_, err := call(method, map[string]any{"session_id": p.SessionID, "stop_background": p.StopBackground})
 		finishAgy(err, false)
 		if err != nil {
-			return nil, err, true
+			return nil, n.runtimeBackgroundRefusal(ctx, p.SessionID, err), true
 		}
 		if h.agent() == agyAgent && n.clearAgyStopped(p.SessionID, sentAt) {
 			n.publishSessionsSoon()

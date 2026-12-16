@@ -57,6 +57,18 @@ func (s *Service) supervises(ctx context.Context, id string) bool {
 	return role.IsMain() || role.IsLeader()
 }
 
+// An appointed lead owns new plans for its own space. Without a seat,
+// routine and unsupervised spaces keep the conversation's existing ownership.
+func (s *Service) spacePlanOwner(ctx context.Context, conversation string) string {
+	if slug, known := s.conversationSpace(ctx, conversation); known && slug != "" {
+		p := s.spaceProfile(ctx, slug)
+		if p.SupervisionPolicy == "space_lead" {
+			return p.SupervisorID
+		}
+	}
+	return conversation
+}
+
 // defaultPlanSupervisor assigns a direction lead or live assistant side conversation its own plans, and otherwise uses
 // main. A task leader's workers and active reporting conversations retain their specialized topology.
 func (s *Service) defaultPlanSupervisor(ctx context.Context, conversation, parent string) (string, bool) {
@@ -70,7 +82,7 @@ func (s *Service) defaultPlanSupervisor(ctx context.Context, conversation, paren
 		return "", false
 	}
 	if s.liveSideSupervisor(ctx, conversation) {
-		return conversation, true
+		return s.spacePlanOwner(ctx, conversation), true
 	}
 	main := s.settings(ctx).Main
 	return main, main != ""
@@ -272,7 +284,7 @@ func (s *Service) digestTo(ctx context.Context, cfg Settings, g superviseSignal)
 	if g.Kind == sigLeaderStuck {
 		return cfg.Main
 	}
-	if (g.Kind == sigAgentSendReplies || g.TaskResultID != "") && g.To != "" {
+	if (g.matterWake() || g.BgJob != nil || g.Kind == sigAgentSendReplies || g.TaskResultID != "") && g.To != "" {
 		return g.To
 	}
 	if t, ok := s.todoNow(g.Todo); ok && t.isConcern() && (g.Kind == sigParentCloseout || g.Kind == sigPRMerged) {
@@ -343,7 +355,7 @@ func (s *Service) runtimeSupervisorFallback(ctx context.Context, cfg Settings) s
 // digestConversation resolves the notification recipient for immediate delivery and queue drains.
 // Outside directions have no conversation. Main receives their signals without taking ownership of the task.
 func (s *Service) digestConversation(ctx context.Context, cfg Settings, g superviseSignal, to string) string {
-	if (g.Kind == sigAgentSendReplies || g.TaskResultID != "") && g.To != "" {
+	if (g.matterWake() || g.BgJob != nil || g.Kind == sigAgentSendReplies || g.TaskResultID != "") && g.To != "" {
 		if s.sideDigestWaits(ctx, cfg, g.To) {
 			return ""
 		}

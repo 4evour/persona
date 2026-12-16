@@ -11,13 +11,23 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/livesnapshot"
+	"github.com/nwverse/persona/server/internal/assistant/memoryapp"
 	"github.com/nwverse/persona/server/internal/assistant/memrecall"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	assistantsettings "github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/compaction"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+func (s *Service) compactionProfile(ctx context.Context, p ContextParams) compaction.CompactionProfile {
+	_ = s.ensureTodosLoaded(ctx)
+	_, worker := s.openTodoOfAgent(p.MachineID, p.SessionID)
+	seat, ok := s.activeSupervisor(ctx, p.SessionID)
+	return compaction.Select(worker || (ok && seat.IsSpace()) || s.isMain(ctx, p.SessionID) || s.isLeader(ctx, p.SessionID) || s.isBackgroundSession(ctx, p.SessionID))
+}
 
 // Context is the <persona-context> block a message to conversation p.SessionID starts with (the node asks on every
 // message, node/assistant_context.go): who the user is, whether this is the main conversation, and the snapshot; for a
@@ -33,6 +43,11 @@ func (s *Service) Context(ctx context.Context, p ContextParams) ContextResult {
 		return ContextResult{}
 	}
 	firstAfterClear, _ := ctx.Value(directionClearFirstTurnKey{}).(bool)
+	if firstAfterClear || p.RecoveryOnly && p.RecoveryID == "" {
+		s.live.standing.Reset(p.MachineID, p.SessionID)
+	} else if p.RecoveryID != "" && s.canReadPersonalMemory(ctx, p.MachineID, p.SessionID) {
+		s.live.standing.Open(p.MachineID, p.SessionID, p.RecoveryID)
+	}
 	if p.RecoveryOnly {
 		if firstAfterClear {
 			return ContextResult{}
@@ -55,6 +70,7 @@ func (s *Service) Context(ctx context.Context, p ContextParams) ContextResult {
 		snapshot = s.directionClearSnapshotWith(ctx, p.MachineID, p.SessionID, dedup)
 	} else if !cleanRound { // a granted schedule's round reads nothing from outside (schedule_grant.go)
 		track, suppressMain, mainKnown := s.contextSpace(ctx, p, background)
+		ctx = memoryapp.WithTurn(ctx, track, p.Query)
 		if track != "" || suppressMain {
 			// a conversation in a track other than the main space: its own short context, not the snapshot (space_context.go)
 			text := ""
@@ -97,12 +113,15 @@ func (s *Service) Context(ctx context.Context, p ContextParams) ContextResult {
 		cfg := s.settings(ctx)
 		c.BackgroundStarted = s.announceBackground(ctx) // until a message carrying it is delivered: its tasks are followed up in the background now (supervise_background.go)
 		names := s.leaderNames(ctx, cfg.Leaders)
-		for _, id := range cfg.Leaders {
-			if id != "" && id != cfg.Main {
-				c.Directions = append(c.Directions, prompts.ContextDirection{ID: id, Name: names[id]})
-			}
-		}
+		hidden := s.privateSeats(ctx, cfg.Main)
 		c.SpaceSupervisors = s.supervisorSummaries(ctx, time.Now(), true)
+		livesnapshot.Directions(&c, cfg.Leaders, names, cfg.Main, hidden)
+		if !cleanRound && !background && s.autoSupervisionOn(ctx) {
+			s.live.mu.Lock()
+			snap := s.live.snap
+			s.live.mu.Unlock()
+			c.Snapshot = appendSnapshotSection(c.Snapshot, livesnapshot.AddRadar(snap, &c, cfg.Main, hidden, time.Now()))
+		}
 	case c.Leader:
 		c.LeaderName = s.leaderNames(ctx, []string{p.SessionID})[p.SessionID]
 		c.LeaderStatus = s.directionStatus(ctx, p.SessionID)
@@ -115,7 +134,7 @@ func (s *Service) Context(ctx context.Context, p ContextParams) ContextResult {
 		}
 	}
 	if firstAfterClear {
-		return ContextResult{Text: text, CompactInstructions: prompts.RenderCompactInstructions(answerLanguage(s.hello(ctx).Locale))}
+		return ContextResult{Text: text, CompactProfile: compaction.Delivery(), CompactInstructions: assistantsettings.ForProfile(ctx, s.store(), answerLanguage(s.hello(ctx).Locale), compaction.Delivery())}
 	}
 	res := s.contextResult(ctx, p, text, c.BackgroundStarted, cleanRound)
 	res.Revision = revision
@@ -155,7 +174,8 @@ func (s *Service) contextResult(ctx context.Context, p ContextParams, text, back
 	if backgroundStarted != "" {
 		receipts = append(receipts, assistantwire.ViewErrorReceipt{ItemID: backgroundAnnounceReceipt, Digest: backgroundStarted})
 	}
-	out := ContextResult{Text: text, ViewErrors: errs, Receipts: receipts, CompactInstructions: prompts.RenderCompactInstructions(answerLanguage(s.hello(ctx).Locale))}
+	profile := s.compactionProfile(ctx, p)
+	out := ContextResult{CompactProfile: profile, Text: text, ViewErrors: errs, Receipts: receipts, CompactInstructions: assistantsettings.ForProfile(ctx, s.store(), answerLanguage(s.hello(ctx).Locale), profile)}
 	if !cleanRound {
 		if p.PrepareRecovery && p.RecoveryID == "" {
 			s.prepareCompactRecovery(ctx, p)
@@ -175,6 +195,8 @@ type contextState struct {
 	snapping            chan struct{} // closed when the snapshot being taken is in
 	rev                 contextRevisions
 	turnRecall          memrecall.TurnRecallLedger
+	standing            memoryapp.Pins
+	phone               livesnapshot.PhoneActivity
 	profiles            sync.Map // session id → the prompt profile notePromptProfile last logged for it
 }
 
@@ -208,7 +230,7 @@ func (s *Service) notePromptProfile(session string, c prompts.AssistantContext) 
 // snapshotWait (the last one did), a message does not wait at all: the read it starts would come too late for it
 // anyway, and is there for the next message (#8948). Each source has a short deadline; a slow one is left out. The
 // sources are read once for every conversation: scope ("" for all of them, snapshotScope) picks the tasks this one's
-// lists show, background leaves out what only the main conversation acts on (backgroundSnapshot), and lookup says
+// lists show, background leaves out what only the main conversation acts on (livesnapshot.Background), and lookup says
 // which tool this one reads the profile's tiers with (tierLookup; asked only when the profile in use has tiers, and
 // nil or "" keeps what each tier is for in the snapshot).
 func (s *Service) contextSnapshot(ctx context.Context, scope string, background bool, lookup func() string) string {
@@ -299,10 +321,15 @@ func (s *Service) contextSnapshotRev(ctx context.Context, scope string, backgrou
 		}
 		out.DefaultCodingAgent = s.models().DefaultCodingAgentSummary(ctx)
 	}
+	if background {
+		out = livesnapshot.Background(out)
+	} else if !main && scope == "" && self != "" && (cfg.Main != "" || s.runsScheduledTask(ctx, self)) {
+		out.NoOverview = true
+	}
 	out = livesnapshot.Scope(out, scope)
 	out.Asked = livesnapshot.MarkAskedBy(out.Asked, machine, self)
-	if background {
-		out = backgroundSnapshot(out)
+	if out.NoOverview && cs.phone.Active(machine, self, out.Now) && (!background || backgroundKeepsContext(cfg)) {
+		out.NoPhone, out.Apps = false, snap.Apps
 	}
 	return livesnapshot.Fit(out, autonomy.SnapshotBudget(s.settings(ctx).OrchestrationPolicy, snapshotBudget)), rev
 }
@@ -313,15 +340,6 @@ func (s *Service) addSnapshotRoles(ctx context.Context, out *prompts.Snapshot) {
 		return
 	}
 	out.SetRoleCatalog(*profile, models.EffectiveDefaultRole(profile.Tiers, string(profile.DefaultRole)))
-}
-
-// backgroundSnapshot is snap for the background supervisor (#7315): without what only the main conversation acts on,
-// its plan cards waiting for Start (only it withdraws them, toolTaskPlanWithdraw), the owner's unread chats and the
-// iPhone line. Their tools are not among a round's (supervise_round.go roundToolNames), and its supervision needs none
-// of them.
-func backgroundSnapshot(snap prompts.Snapshot) prompts.Snapshot {
-	snap.Plans, snap.PlansTotal, snap.Chats, snap.NoPhone = nil, 0, nil, true
-	return snap
 }
 
 // tierLookupTools are the tools that tell a model profile's tiers in full (what each runs on and is for), the one in
@@ -429,6 +447,9 @@ func (s *Service) takeSnapshot(done chan struct{}) {
 	snap.Unaccepted, snap.UnacceptedTotal = s.snapshotUnaccepted(ctx, loc)
 	snap.Plans, snap.PlansTotal = s.snapshotPlans(ctx, loc, now)
 	snap.Asked = s.snapshotAsked(ctx)
+	if st, ok := s.store().(livesnapshot.HealthReader); ok && s.autoSupervisionOn(ctx) {
+		snap.MatterHealth = livesnapshot.ReadHealth(ctx, st, now)
+	}
 	if e, err := s.knowledge.Get(ctx); err == nil {
 		snap.KB = e.Prompt(6, 8)
 	}

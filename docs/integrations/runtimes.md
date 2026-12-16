@@ -893,6 +893,12 @@ directory carry the assistant mark, real transcript/metadata mtimes and step tim
 (history never stamps read time as `now`), and the in-memory Persona session registry merges by id. A failed catalog
 scan falls back to the in-memory registry and answers `complete: false`.
 
+The live list holds the newest conversations of the last 14 days, up to 80 (`listDays` / `maxSessions`), plus those
+`rt.recent` always lists. Conversations in the assistant directory are always listed too, but on top of that window
+rather than inside it: however many accumulate, the other conversations still get all 80 places (#33405). Before,
+80 or more assistant conversations left no place for any other conversation, so a coding Agent the hub no longer kept
+(a finished task's) dropped out of the list and could not be opened.
+
 The companion lists the recent conversations in agy's data directory whoever ran them, also those an agy CLI in a
 terminal ran and has since left: its pane closed, agy quit, or another conversation started in it (#21257). A row for a
 conversation Persona neither started nor continued carries `agy_native: true`. Starting a conversation makes it
@@ -1030,11 +1036,13 @@ roster to that response. A running worker in `working` or `mentions` wake mode s
 respectively. Stopped and killed workers show as Stopped. The overview shows the worker count and an expandable
 roster. The coordinator and board messages are outside that count.
 
-Assistant context is an ACP embedded text resource (#12435). Antigravity exports it as a
-`Content of persona-context:///snapshot.txt:` line and context XML inside `USER_INPUT.content`. In compaction, agy
-can truncate recent requests to their prefixes in `# User Requests`. Sending ordinary text first lets that prefix
-carry the user's words even when agy cuts off a large snapshot (#18824). The companion and pane history readers
-remove the complete leading or trailing Persona resource envelope before projecting user text (#12813). A complete trailing
+The companion sends a live Assistant snapshot as an embedded whole-file ACP resource
+(`file:///.persona-snapshot`). No file is created. agy puts the editor buffer in `ADDITIONAL_METADATA`.
+Only two short mentions enter `USER_REQUEST`, which agy copies into the checkpoint's user request list.
+The companion and pane readers remove that pair. Typed records such as compaction recovery travel separately
+and remain available to the summary. The native trajectory owns existing requests. Editing the exported logs
+cannot change them, so both readers still recognize the old `Content of persona-context:///snapshot.txt:`
+envelope (#12813, #32861). A complete trailing
 envelope may contain literal `<persona-context>` tags and attributed recovery / skill-instruction blocks; malformed or
 whitespace URIs, bare labels, other URI schemes and ordinary quoted text retain their existing behavior. If ordinary
 prose follows a resource, only the envelope is removed and the prose stays. History format versions invalidate
@@ -1499,6 +1507,12 @@ settings still match. For requests that need fresh context or authorization, inc
 policy, use Edit to return each input to the composer and resend it with the current settings from the node.
 For several such inputs, take them back and resend them in order, then use Send Now once all are refreshed.
 
+A turn failure or interrupt notice the companion records for a prompt is also written to a bounded, atomic
+`.persona-prompt-notices` receipt in the conversation's brain directory (mode 0600). Each entry keys the notice to the
+explicit input ordinal, start time and prompt digest. The companion and the node's local transcript reader reload the
+receipt after a restart and emit the notice at the tail of that turn, after its tool work and before the next
+non-steered user input, so the client keeps it with the exchange instead of reporting an empty response.
+
 Before writing a queued prompt to ACP, including a steer into a running turn, the companion saves a dispatch
 marker. If delivery is uncertain, the input stays visible for review. Its zero-based index in `Session.queued`
 appears in `queued_unconfirmed`. Send Now and automatic handoff skip these inputs. Check the conversation before
@@ -1511,7 +1525,12 @@ The normalized text and ordered attachments must match, including an empty capti
 requires the same media type and exact bytes from the native export or a readable local file.
 The companion keeps the last 512 confirmed or withdrawn client IDs to suppress retries after a restart.
 
-An explicit `/compact` settles (`session.compaction.settled`) as soon as the export shows a new `CHECKPOINT` (#28400).
+An explicit `/compact` settles (`session.compaction.settled`) as soon as the export shows a new completed `CHECKPOINT` (#28400).
+For local Antigravity maintenance the node sends bare `/compact` when the generated `AGENTS.md` already
+contains the configured instructions. agy otherwise treats text after the command as a question to answer.
+When instructions must travel inline, the node marks the command with `compact_only: true` so the companion
+can cancel the extra reply after the checkpoint. A real question or a steer keeps its reply. Messages arriving
+during cancellation wait for a separate turn (#32861).
 For automatic compaction the node sends `silent_compaction: true`. The companion reports `session.compaction.checkpoint`
 to let waiting input reach the queue, then settles when the prompt finishes or a new message is successfully steered
 into it (#31119). This keeps the previous reply and timestamp in the session list while agy runs tools or acknowledges

@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/tokenuse"
+	"github.com/nwverse/persona/server/internal/transcript/diskindex"
 )
 
 // Opening a big transcript cold (a node that just started, a session not opened for a while) used to parse all of it
@@ -153,6 +154,7 @@ func (f *File) openWindow(fh *os.File, st os.FileInfo, strict bool) (fresh []pro
 	f.lines, f.base, f.offset, f.partial = n, b-1, lastNL+int64(nr), tail
 	f.firstHash = crc32.ChecksumIEEE(first)
 	f.partialMeta = true
+	f.persistItemIndex(fh, st)
 	return fresh, true, nil
 }
 
@@ -502,7 +504,11 @@ func (f *File) parseLines(data []byte, pos int64, n int, meta *Meta, tree *branc
 		data, pos = data[i+1:], pos+int64(i)+1
 		if len(bytes.TrimSpace(line)) > 0 {
 			items := ParseLine(n, line, meta)
-			if trackLine(tree, meta, items, kept, sent) { // on a branch that was gone back over (branch.go)
+			drop, changed := trackLine(tree, meta, items, kept, sent)
+			if changed && f.Path != "" {
+				f.itemIdx().dirty = true
+			}
+			if drop { // on a branch that was gone back over (branch.go)
 				n++
 				continue
 			}
@@ -516,6 +522,7 @@ func (f *File) parseLines(data []byte, pos int64, n int, meta *Meta, tree *branc
 				if cut || it.SourceFingerprint != "" {
 					f.rememberLine(n, lineRef{at, i})
 				}
+				f.rememberLineIndex(n, lineRef{at, i}, it, cut)
 			}
 		}
 		n++
@@ -535,7 +542,8 @@ func (f *File) loadOlder() int64 {
 	defer fh.Close()
 	w := f.win
 	end := w.starts[f.base] // where the parsed lines start
-	if st, err := statOpenedTranscript(fh); err != nil || (f.ino != 0 && inode(st) != f.ino) || st.Size() < end {
+	st, err := statOpenedTranscript(fh)
+	if err != nil || (f.ino != 0 && inode(st) != f.ino) || st.Size() < end {
 		return 0 // replaced or truncated: the next Refresh starts over
 	}
 	from := sort.Search(f.base, func(i int) bool { return w.starts[i] >= end-windowBytes })
@@ -566,6 +574,12 @@ func (f *File) loadOlder() int64 {
 		if len(f.tree.prepend(pre.recs)) > 0 || len(pre.hidden) > 0 {
 			older = withoutLines(older, f.tree.hidden)
 			f.items = withoutLines(f.items, f.tree.hidden)
+			if f.Path != "" {
+				f.itemIdx().dirty = true
+			}
+		}
+		if len(f.tree.flips) > 0 && f.Path != "" {
+			f.itemIdx().dirty = true
 		}
 		f.tree.syncWithdrawn(older)
 		f.tree.syncWithdrawn(f.items)
@@ -581,6 +595,7 @@ func (f *File) loadOlder() int64 {
 	if f.base == 0 && !f.partialMeta {
 		f.win = nil
 	}
+	f.persistItemIndex(fh, st)
 	return int64(len(data))
 }
 
@@ -819,4 +834,604 @@ func parseRange(path string, from, to int64, n int, m *Meta) error {
 			return err
 		}
 	}
+}
+
+// itemLocation is where Full finds one item without walking the file: the line
+// bytes (off, n) and, for items cut on pages, a content-addressed full-item blob.
+type itemLocation struct {
+	seq       int
+	off       int64
+	n         int
+	blob      diskindex.BlobRef
+	hasBlob   bool
+	withdrawn bool
+}
+
+type itemStem struct {
+	seq int
+	off int64
+	n   int
+}
+
+type itemIndex struct {
+	locs   map[string]itemLocation
+	stems  map[string]itemStem
+	meta   diskindex.Meta
+	loaded bool
+	dirty  bool
+}
+
+const itemIndexRecordVersion = 2
+
+func (f *File) itemIdx() *itemIndex {
+	if f.idx == nil {
+		f.idx = &itemIndex{locs: map[string]itemLocation{}, stems: map[string]itemStem{}}
+	}
+	return f.idx
+}
+
+func mergeItemIndex(dst, src *itemIndex) {
+	for k, v := range src.locs {
+		if old, ok := dst.locs[k]; !ok {
+			dst.locs[k] = v
+		} else if !old.hasBlob && v.hasBlob && old.off == v.off && old.n == v.n {
+			old.blob = v.blob
+			old.hasBlob = true
+			dst.locs[k] = old
+		}
+	}
+	for k, v := range src.stems {
+		if _, ok := dst.stems[k]; !ok {
+			dst.stems[k] = v
+		}
+	}
+}
+
+func mergeHotItemIndex(dst, src *itemIndex, base int) {
+	for k, v := range src.locs {
+		if v.seq <= base {
+			continue
+		}
+		if old, ok := dst.locs[k]; !ok {
+			dst.locs[k] = v
+		} else if !old.hasBlob && v.hasBlob && old.off == v.off && old.n == v.n {
+			old.blob = v.blob
+			old.hasBlob = true
+			dst.locs[k] = old
+		}
+	}
+	for k, v := range src.stems {
+		if v.seq <= base {
+			continue
+		}
+		if _, ok := dst.stems[k]; !ok {
+			dst.stems[k] = v
+		}
+	}
+}
+
+// isCurrentDiskFile reports whether path on disk still matches meta's inode,
+// size, mtime, and ctime. Called inside diskWriteMu only when reconciling against
+// a newer, same-size-rewritten, or different-inode persisted record so truncated
+// or rewritten files can replace obsolete caches while stale handles cannot
+// downgrade newer ones.
+func isCurrentDiskFile(path string, meta diskindex.Meta) bool {
+	curSt, err := statTranscript(path)
+	if err != nil {
+		return false
+	}
+	curIno := inode(curSt)
+	if meta.Inode() != 0 && curIno != 0 && curIno != meta.Inode() {
+		return false
+	}
+	if curSt.Size() != meta.Size() || !curSt.ModTime().Equal(meta.ModTime()) {
+		return false
+	}
+	ct := diskindex.FileChangeTime(curSt)
+	if !meta.ChangeTime().IsZero() && !ct.IsZero() && !meta.ChangeTime().Equal(ct) {
+		return false
+	}
+	return true
+}
+
+// rememberLineIndex records a parsed line's item locations and externalizes
+// cut (oversized) items into the content-addressed blob store. Failures are
+// silent: the raw line remains the fallback.
+func (f *File) rememberLineIndex(seq int, ref lineRef, it proto.Item, cut bool) {
+	if f.Path == "" || it.ID == "" {
+		return
+	}
+	idx := f.itemIdx()
+	loc := itemLocation{seq: seq, off: ref.off, n: ref.n, withdrawn: it.Withdrawn}
+	if cut {
+		if store := diskStore(); store != nil {
+			// Clear transient withdrawal state before content-addressed blob storage;
+			// decodeBlobItem reapplies current tree/locator withdrawal flags on read.
+			blobItem := it
+			blobItem.Withdrawn = false
+			if data, err := json.Marshal(blobItem); err == nil {
+				if bref, err := store.PutBlob(data); err == nil {
+					loc.blob, loc.hasBlob = bref, true
+				}
+			}
+		}
+	}
+	if old, ok := idx.locs[it.ID]; !ok || seq >= old.seq {
+		idx.locs[it.ID] = loc
+	}
+	stem := uuidOf(it.ID)
+	if old, ok := idx.stems[stem]; !ok || seq >= old.seq {
+		idx.stems[stem] = itemStem{seq: seq, off: ref.off, n: ref.n}
+	}
+	idx.dirty = true
+}
+
+func itemIndexMetaValid(meta diskindex.Meta, fh *os.File, st os.FileInfo, ino uint64) bool {
+	if meta.Size() <= 0 && len(meta.Tag()) == 0 {
+		return false
+	}
+	if tag := meta.Tag(); len(tag) != 1 || tag[0] != itemIndexRecordVersion {
+		return false
+	}
+	if ino != 0 && meta.Inode() != 0 && meta.Inode() != ino {
+		return false
+	}
+	size := st.Size()
+	if meta.Size() > size {
+		return false
+	}
+	if meta.Size() == size {
+		if !meta.ModTime().Equal(st.ModTime()) {
+			return false
+		}
+		ct := diskindex.FileChangeTime(st)
+		if !meta.ChangeTime().IsZero() && !ct.IsZero() && !meta.ChangeTime().Equal(ct) {
+			return false
+		}
+	}
+	sample, ok := diskindex.Sample(fh, meta.Size())
+	return ok && sample == meta.Sample()
+}
+
+// ensureItemIndex loads the persisted locator index once for this File version.
+// A mismatch or corruption silently leaves an empty index.
+func (f *File) ensureItemIndex(fh *os.File, st os.FileInfo) *itemIndex {
+	idx := f.itemIdx()
+	if idx.loaded {
+		return idx
+	}
+	idx.loaded = true
+	store := diskStore()
+	if store == nil {
+		return idx
+	}
+	payload, meta, ok := store.GetRecord("items", f.Path)
+	if !ok {
+		return idx
+	}
+	if !itemIndexMetaValid(meta, fh, st, inode(st)) {
+		return idx
+	}
+	stored, ok := decodeItemIndex(payload)
+	if !ok {
+		return idx
+	}
+	mergeItemIndex(idx, stored)
+	idx.meta = meta
+	return idx
+}
+
+// persistItemIndex merges new locators with the persisted ones and atomically
+// writes the record. Callers hold f.mu and fh is the opened transcript.
+func (f *File) persistItemIndex(fh *os.File, st os.FileInfo) {
+	if f.Path == "" || f.idx == nil || !f.idx.dirty || f.tree.hasEphemeralState() || st.Size() != f.offset {
+		return
+	}
+	store := diskStore()
+	if store == nil {
+		return
+	}
+	ino := inode(st)
+	if ino == 0 {
+		ino = f.ino
+	}
+	if f.ino != 0 && ino != 0 && ino != f.ino {
+		return
+	}
+	size := st.Size()
+	sample, ok := diskindex.Sample(fh, size)
+	if !ok {
+		return
+	}
+	meta := diskindex.NewMeta(ino, size, st.ModTime(), diskindex.FileChangeTime(st), sample, []byte{itemIndexRecordVersion})
+	if !f.meta.Codex && !f.meta.Sidechain && !f.coldTreeLoaded() && !sameDiskMeta(f.idx.meta, meta) {
+		f.pruneColdIndexLocked()
+	}
+	f.syncIndexTreeLocked()
+	diskWriteMu.Lock()
+	defer diskWriteMu.Unlock()
+	payload, oldMeta, oldOK := store.GetRecord("items", f.Path)
+	if oldOK && bytes.Equal(oldMeta.Tag(), meta.Tag()) {
+		diffIno := ino != 0 && oldMeta.Inode() != 0 && oldMeta.Inode() != ino
+		if !sameDiskMeta(oldMeta, meta) && (diffIno || oldMeta.Size() >= size) && !isCurrentDiskFile(f.Path, meta) {
+			return
+		}
+		if sameDiskMeta(oldMeta, meta) {
+			if stored, ok := decodeItemIndex(payload); ok {
+				mergeItemIndex(f.idx, stored)
+				f.syncIndexTreeLocked()
+			}
+		} else if !diffIno && oldMeta.Size() < size && itemIndexMetaValid(oldMeta, fh, st, ino) {
+			if stored, ok := decodeItemIndex(payload); ok {
+				if f.meta.Codex || f.meta.Sidechain || f.coldTreeLoaded() {
+					mergeItemIndex(f.idx, stored)
+				} else {
+					mergeHotItemIndex(f.idx, stored, f.base)
+				}
+				f.syncIndexTreeLocked()
+			}
+		}
+	}
+	f.idx.loaded = true
+	if len(f.idx.locs) == 0 && len(f.idx.stems) == 0 {
+		if oldOK || f.idx.meta.Size() > 0 {
+			store.DeleteRecord("items", f.Path)
+			f.idx.meta = diskindex.Meta{}
+		}
+		f.idx.dirty = false
+		return
+	}
+	if err := store.PutRecord("items", f.Path, meta, encodeItemIndex(f.idx)); err == nil {
+		f.idx.dirty = false
+		f.idx.meta = meta
+	}
+}
+
+func (f *File) coldTreeLoaded() bool {
+	return (f.base == 0 && f.lines > 0) || f.coldInputs != nil || f.coldHighlights != nil
+}
+
+// pruneColdIndexLocked drops unparsed cold-prefix entries (seq <= f.base) when
+// a Claude transcript grew since the persisted index was written and the cold
+// branch tree is not loaded, preventing stale pre-growth cold entries from
+// being re-stamped at the new file size. Callers hold f.mu.
+func (f *File) pruneColdIndexLocked() {
+	if f.idx == nil || f.base <= 0 {
+		return
+	}
+	for id, loc := range f.idx.locs {
+		if loc.seq <= f.base {
+			delete(f.idx.locs, id)
+		}
+	}
+	for stem, st := range f.idx.stems {
+		if st.seq <= f.base {
+			delete(f.idx.stems, stem)
+		}
+	}
+}
+
+// syncIndexTreeLocked prunes abandoned branches and keeps locator withdrawn flags
+// synchronized with the branch tree and parsed items. Callers hold f.mu.
+func (f *File) syncIndexTreeLocked() bool {
+	idx := f.idx
+	if idx == nil {
+		return false
+	}
+	changed := false
+	if f.tree != nil {
+		for stem := range idx.stems {
+			if f.tree.hidden[stem] || f.tree.withdrawn[stem] {
+				delete(idx.stems, stem)
+				changed = true
+			}
+		}
+		fullTree := f.coldTreeLoaded()
+		for id, loc := range idx.locs {
+			u := uuidOf(id)
+			if f.tree.hidden[u] {
+				delete(idx.locs, id)
+				changed = true
+				continue
+			}
+			if f.tree.withdrawn[u] {
+				if !loc.withdrawn {
+					loc.withdrawn = true
+					idx.locs[id] = loc
+					changed = true
+				}
+			} else if loc.withdrawn && (fullTree || loc.seq > f.base) {
+				loc.withdrawn = false
+				idx.locs[id] = loc
+				changed = true
+			}
+		}
+	}
+	for i := range f.items {
+		loc, ok := idx.locs[f.items[i].ID]
+		if ok && loc.withdrawn != f.items[i].Withdrawn {
+			loc.withdrawn = f.items[i].Withdrawn
+			idx.locs[f.items[i].ID] = loc
+			changed = true
+		}
+	}
+	if changed {
+		idx.dirty = true
+	}
+	return changed
+}
+
+func encodeItemIndex(idx *itemIndex) []byte {
+	var e diskEnc
+	e.u8(itemIndexRecordVersion)
+	ids := make([]string, 0, len(idx.locs))
+	for id := range idx.locs {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	e.u32(uint32(len(ids)))
+	for _, id := range ids {
+		loc := idx.locs[id]
+		e.str(id)
+		e.i64(int64(loc.seq))
+		e.i64(loc.off)
+		e.i64(int64(loc.n))
+		var flags byte
+		if loc.hasBlob && loc.blob.Valid() {
+			flags |= 1
+		}
+		if loc.withdrawn {
+			flags |= 2
+		}
+		e.u8(flags)
+		if flags&1 != 0 {
+			e.bytes(loc.blob.Digest())
+			e.i64(loc.blob.Offset())
+			e.i64(loc.blob.Length())
+		}
+	}
+	stems := make([]string, 0, len(idx.stems))
+	for stem := range idx.stems {
+		stems = append(stems, stem)
+	}
+	slices.Sort(stems)
+	e.u32(uint32(len(stems)))
+	for _, stem := range stems {
+		v := idx.stems[stem]
+		e.str(stem)
+		e.i64(int64(v.seq))
+		e.i64(v.off)
+		e.i64(int64(v.n))
+	}
+	return e.b
+}
+
+func decodeItemIndex(b []byte) (*itemIndex, bool) {
+	d := diskDec{b: b}
+	if d.u8() != itemIndexRecordVersion || d.err {
+		return nil, false
+	}
+	idx := &itemIndex{locs: map[string]itemLocation{}, stems: map[string]itemStem{}}
+	n := int(d.u32())
+	if d.err || n < 0 || n > len(b) {
+		return nil, false
+	}
+	for i := 0; i < n; i++ {
+		id := d.str()
+		loc := itemLocation{seq: int(d.i64()), off: d.i64(), n: int(d.i64())}
+		if d.err || loc.off < 0 || loc.n < 0 || loc.seq < 0 || id == "" {
+			return nil, false
+		}
+		flags := d.u8()
+		loc.withdrawn = flags&2 != 0
+		if flags&1 != 0 {
+			digest := d.bytes(32)
+			off, length := d.i64(), d.i64()
+			if d.err || len(digest) != 32 {
+				return nil, false
+			}
+			ref, err := diskindex.NewBlobRef(digest, off, length)
+			if err != nil {
+				return nil, false
+			}
+			loc.blob, loc.hasBlob = ref, true
+		}
+		idx.locs[id] = loc
+	}
+	m := int(d.u32())
+	if d.err || m < 0 || m > len(b) {
+		return nil, false
+	}
+	for i := 0; i < m; i++ {
+		stem := d.str()
+		v := itemStem{seq: int(d.i64()), off: d.i64(), n: int(d.i64())}
+		if d.err || stem == "" || v.off < 0 || v.n < 0 || v.seq < 0 {
+			return nil, false
+		}
+		idx.stems[stem] = v
+	}
+	if d.err || d.at != len(b) {
+		return nil, false
+	}
+	return idx, true
+}
+
+// openIndexFile opens the transcript and loads a validated locator index for it.
+// The caller closes fh promptly.
+func (f *File) openIndexFile() (*os.File, os.FileInfo, *itemIndex, bool) {
+	fh, err := openTranscript(f.Path)
+	if err != nil {
+		return nil, nil, nil, false
+	}
+	st, err := statOpenedTranscript(fh)
+	if err != nil {
+		_ = fh.Close()
+		return nil, nil, nil, false
+	}
+	if f.ino != 0 && inode(st) != 0 && inode(st) != f.ino {
+		_ = fh.Close()
+		return nil, nil, nil, false
+	}
+	idx := f.ensureItemIndex(fh, st)
+	if !itemIndexMetaValid(idx.meta, fh, st, inode(st)) {
+		_ = fh.Close()
+		return nil, nil, nil, false
+	}
+	return fh, st, idx, true
+}
+
+func (f *File) scratchMeta() Meta {
+	return Meta{Sidechain: f.meta.Sidechain, Codex: f.meta.Codex,
+		agentCalls: maps.Clone(f.meta.agentCalls), taskCalls: maps.Clone(f.meta.taskCalls)}
+}
+
+func (f *File) applyTreeFlags(it *proto.Item) {
+	if f.tree == nil {
+		return
+	}
+	if f.tree.withdrawn[uuidOf(it.ID)] {
+		it.Withdrawn = true
+	}
+}
+
+func (f *File) decodeBlobItem(id string, ref diskindex.BlobRef, base proto.Item, haveBase bool) (proto.Item, bool) {
+	store := diskStore()
+	if store == nil {
+		return proto.Item{}, false
+	}
+	data, err := store.ReadBlob(ref)
+	if err != nil {
+		return proto.Item{}, false
+	}
+	var full proto.Item
+	if json.Unmarshal(data, &full) != nil || full.ID != id {
+		return proto.Item{}, false
+	}
+	full.FullSize = 0
+	full.QuestionRepliesCut = false
+	if !haveBase {
+		if f.tree != nil && f.tree.hidden[uuidOf(id)] {
+			return proto.Item{}, false
+		}
+		full.Withdrawn = false
+		f.applyTreeFlags(&full)
+		return full, true
+	}
+	if base.SourceFingerprint != "" && full.SourceFingerprint != base.SourceFingerprint {
+		return proto.Item{}, false
+	}
+	base.Text, base.FullSize, base.Image = full.Text, 0, full.Image
+	base.QuestionReplies, base.QuestionRepliesCut = full.QuestionReplies, false
+	f.applyTreeFlags(&base)
+	return base, true
+}
+
+// fullFromBlobLocked resolves an already parsed item's full copy from its
+// content-addressed sidecar blob in one open/seek.
+func (f *File) fullFromBlobLocked(id string, base proto.Item) (proto.Item, bool) {
+	if f.Path == "" || id == "" {
+		return proto.Item{}, false
+	}
+	if f.idx != nil && f.idx.loaded {
+		if loc, ok := f.idx.locs[id]; !ok || !loc.hasBlob {
+			return proto.Item{}, false
+		}
+	}
+	fh, _, idx, ok := f.openIndexFile()
+	if !ok {
+		return proto.Item{}, false
+	}
+	defer fh.Close()
+	loc, ok := idx.locs[id]
+	if !ok || !loc.hasBlob {
+		return proto.Item{}, false
+	}
+	full, ok := f.decodeBlobItem(id, loc.blob, base, true)
+	return full, ok
+}
+
+func (f *File) parseIndexedLine(fh *os.File, st os.FileInfo, id string, seq int, off, n int64) (proto.Item, bool) {
+	if off < 0 || n <= 0 || off+n > st.Size() {
+		return proto.Item{}, false
+	}
+	line := make([]byte, int(n))
+	if nr, err := fh.ReadAt(line, off); err != nil && err != io.EOF || nr != len(line) {
+		return proto.Item{}, false
+	}
+	scratch := f.scratchMeta()
+	var found proto.Item
+	ok := false
+	for _, it := range ParseLine(seq, line, &scratch) {
+		if it.ID == id {
+			found, ok = it, true
+			break
+		}
+	}
+	if !ok {
+		return proto.Item{}, false
+	}
+	if f.tree != nil && f.tree.hidden[uuidOf(id)] {
+		return proto.Item{}, false
+	}
+	f.applyTreeFlags(&found)
+	return found, true
+}
+
+func itemNotFoundErr(id string) error {
+	if proto.PositionalItemID(id) {
+		return ErrSourceChanged
+	}
+	return fmt.Errorf("no item %s", id)
+}
+
+// fullFromDiskLocked resolves an item outside the parsed window from the
+// persisted locator/blob index: a blob is one open/seek, a line locator one
+// ReadAt and ParseLine. It never walks the raw JSONL backwards or moves f.base.
+func (f *File) fullFromDiskLocked(id string) (proto.Item, bool, error) {
+	if f.base == 0 || f.Path == "" || id == "" {
+		return proto.Item{}, false, nil
+	}
+	if !f.meta.Codex && !f.meta.Sidechain && !f.coldTreeLoaded() && !f.coldDiskChecked {
+		f.coldDiskChecked = true
+		f.loadColdDisk()
+	}
+	if u := uuidOf(id); f.tree != nil && f.tree.hidden[u] {
+		if f.coldTreeLoaded() || f.tree.marked[u] {
+			return proto.Item{}, false, itemNotFoundErr(id)
+		}
+		return proto.Item{}, false, nil
+	}
+	fh, st, idx, ok := f.openIndexFile()
+	if !ok {
+		return proto.Item{}, false, nil
+	}
+	defer fh.Close()
+	fullTree := f.coldTreeLoaded()
+	if !f.meta.Codex && !f.meta.Sidechain && !fullTree && idx.meta.Size() < st.Size() {
+		return proto.Item{}, false, nil
+	}
+	if loc, ok := idx.locs[id]; ok {
+		if loc.hasBlob {
+			if it, ok := f.decodeBlobItem(id, loc.blob, proto.Item{}, false); ok {
+				if !fullTree && loc.withdrawn {
+					it.Withdrawn = true
+				}
+				return it, true, nil
+			}
+		}
+		if it, ok := f.parseIndexedLine(fh, st, id, loc.seq, loc.off, int64(loc.n)); ok {
+			if (!fullTree && loc.withdrawn) || (f.tree != nil && f.tree.withdrawn[uuidOf(id)]) {
+				it.Withdrawn = true
+			}
+			return it, true, nil
+		}
+	}
+	if stem := uuidOf(id); stem != "" && stem != id {
+		if line, ok := idx.stems[stem]; ok {
+			if it, ok := f.parseIndexedLine(fh, st, id, line.seq, line.off, int64(line.n)); ok {
+				return it, true, nil
+			}
+		}
+	}
+	return proto.Item{}, false, nil
 }

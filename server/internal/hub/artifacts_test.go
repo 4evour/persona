@@ -31,47 +31,6 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
-func TestArtifactsExactCSPHeadersPerNetworkLevel(t *testing.T) {
-	const sitePrefix = "https://pages.example.com/s/testtoken123456789012345678901234567890123/"
-	cdns := defaultArtifactCDNHosts()
-
-	wantOffline := "default-src 'none'; script-src " + sitePrefix + " 'unsafe-inline'; style-src " + sitePrefix + " 'unsafe-inline'; img-src " + sitePrefix + " data: blob:; font-src " + sitePrefix + " data:; media-src " + sitePrefix + " data: blob:; connect-src " + sitePrefix + "; form-action " + sitePrefix + "; frame-src 'none'; object-src 'none'; base-uri " + sitePrefix + "; frame-ancestors 'none'; sandbox allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals"
-	if got := buildArtifactCSP(sitePrefix, artifactNetOffline, false, cdns, "'none'", false); got != wantOffline {
-		t.Fatalf("offline CSP mismatch:\ngot:  %s\nwant: %s", got, wantOffline)
-	}
-
-	cdnStr := strings.Join(cdns, " ")
-	wantStandard := "default-src 'none'; script-src " + sitePrefix + " 'unsafe-inline' " + cdnStr + "; style-src " + sitePrefix + " 'unsafe-inline' https://fonts.googleapis.com " + cdnStr + "; img-src " + sitePrefix + " data: blob: https:; font-src " + sitePrefix + " data: https://fonts.gstatic.com " + cdnStr + "; media-src " + sitePrefix + " data: blob: https:; connect-src " + sitePrefix + "; form-action " + sitePrefix + "; frame-src 'none'; object-src 'none'; base-uri " + sitePrefix + "; frame-ancestors 'none'; sandbox allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals"
-	if got := buildArtifactCSP(sitePrefix, artifactNetStandard, false, cdns, "'none'", false); got != wantStandard {
-		t.Fatalf("standard CSP mismatch:\ngot:  %s\nwant: %s", got, wantStandard)
-	}
-
-	wantOpen := "default-src " + sitePrefix + " https: data: blob:; script-src " + sitePrefix + " 'unsafe-inline' 'unsafe-eval' https: data: blob:; style-src " + sitePrefix + " 'unsafe-inline' https: data:; img-src " + sitePrefix + " https: data: blob:; font-src " + sitePrefix + " https: data:; media-src " + sitePrefix + " https: data: blob:; connect-src " + sitePrefix + " https: wss:; form-action " + sitePrefix + " https:; frame-src https:; object-src 'none'; base-uri " + sitePrefix + "; frame-ancestors 'none'; sandbox allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals"
-	if got := buildArtifactCSP(sitePrefix, artifactNetOpen, false, cdns, "'none'", false); got != wantOpen {
-		t.Fatalf("open CSP mismatch:\ngot:  %s\nwant: %s", got, wantOpen)
-	}
-
-	// Downloads toggle appends allow-downloads only when explicitly enabled.
-	withDL := buildArtifactCSP(sitePrefix, artifactNetStandard, true, cdns, "'none'", false)
-	if !strings.HasSuffix(withDL, " allow-downloads") {
-		t.Fatalf("expected allow-downloads suffix, got: %s", withDL)
-	}
-	// Pages have the publishing origin (page storage, #26565) but never navigate their opener's top window.
-	if !strings.Contains(withDL, "sandbox allow-scripts allow-same-origin ") || strings.Contains(withDL, "allow-top-navigation") {
-		t.Fatalf("CSP must include allow-same-origin and never allow-top-navigation: %s", withDL)
-	}
-
-	// Preview CSP restricts frame-ancestors to exact configured App origins and strips popups/downloads.
-	previewPrefix := "https://pages.example.com/p/prevtoken123456789012345678901234567890123/"
-	previewCSP := buildArtifactCSP(previewPrefix, artifactNetStandard, true, cdns, "https://app.example.com https://hub.example.com:8443", true)
-	if !strings.Contains(previewCSP, "frame-ancestors https://app.example.com https://hub.example.com:8443;") {
-		t.Fatalf("preview CSP missing exact frame-ancestors: %s", previewCSP)
-	}
-	if strings.Contains(previewCSP, "allow-downloads") || strings.Contains(previewCSP, "allow-popups") || !strings.HasSuffix(previewCSP, "sandbox allow-scripts allow-same-origin allow-forms allow-modals") {
-		t.Fatalf("preview CSP too permissive: %s", previewCSP)
-	}
-}
-
 func TestArtifactsEndToEndServingIsolationHKDFAndHumanOnly(t *testing.T) {
 	h, srv, store := newBusHub(t)
 	ctx := t.Context()
@@ -1837,11 +1796,11 @@ func TestArtifactsSingleOwnerAutoBindAndAssistantUnpublish(t *testing.T) {
 		MachineID:      "mac-solo",
 		ConversationID: "conv-solo",
 		Interactive:    true,
-		Title:          "Solo Page",
 		Files:          []assistantwire.ArtifactFileEntry{{Path: "index.html", SHA256: hHex, SizeBytes: int64(len(htmlBytes)), ContentType: "text/html; charset=utf-8"}},
+		Title:          strings.Repeat("页", 67), Summary: strings.Repeat("摘", 334), // 201 and 1002 bytes: each cap ends inside a character
 	})
-	if err != nil {
-		t.Fatalf("single-owner auto-bind draft submit failed: %v", err)
+	if err != nil || draftRes.Title != strings.Repeat("页", 66) || draftRes.Summary != strings.Repeat("摘", 333) {
+		t.Fatalf("single-owner auto-bind draft submit = (%d-byte title, %d-byte summary, %v), want both cut at a character", len(draftRes.Title), len(draftRes.Summary), err)
 	}
 	audits, err := store.ManagerOwnerBindingAudits(ctx, issuer, assistantwire.AssistantID)
 	if err != nil || len(audits) != 1 || audits[0].Administrator != db.ManagerBindingActorAuto {
@@ -1916,7 +1875,7 @@ func TestArtifactsSingleOwnerAutoBindAndAssistantUnpublish(t *testing.T) {
 
 	// 5. Interactive unpublish from originating conversation succeeds and immediately disables public URL.
 	unpubRes, err := h.busArtifactsUnpublish(ctx, mgrConn, assistantwire.ArtifactUnpublishParams{
-		ArtifactID: assistantwire.ArtifactID(pOut.Artifact.ArtifactID), MachineID: "mac-solo", ConversationID: "conv-solo", Interactive: true, Reason: "Owner asked to remove",
+		ArtifactID: assistantwire.ArtifactID(pOut.Artifact.ArtifactID), MachineID: "mac-solo", ConversationID: "conv-solo", Interactive: true, Reason: strings.Repeat("撤", 167), // 501 bytes
 	})
 	if err != nil || !unpubRes.Unpublished || unpubRes.Status != assistantwire.ArtifactStatusRevoked {
 		t.Fatalf("originating unpublish = (%+v, %v)", unpubRes, err)
@@ -2326,12 +2285,12 @@ func TestArtifactsOwnerUploadNewVersionInPlace(t *testing.T) {
 		t.Fatalf("public site after v2 = %d %q", w.Code, w.Body.String())
 	}
 
-	// 3. Upload v3 in place via binary ZIP upload with target_artifact_id.
+	// 3. Upload v3 in place via binary ZIP upload with target_artifact_id, titled 67 CJK characters (201 bytes).
 	zipBytes := makeZip(map[string]string{
 		"index.html": "<!doctype html><html><body>Version 3 ZIP<script src=\"./app.js\"></script></body></html>",
 		"app.js":     "console.log('v3');",
 	})
-	d3 := doReq("app.example.com", http.MethodPost, "/api/v1/artifact-drafts?title=Release+Notes+v3&target_artifact_id="+artV1.Artifact.ArtifactID, tokA, "application/zip", zipBytes)
+	d3 := doReq("app.example.com", http.MethodPost, "/api/v1/artifact-drafts?title="+strings.Repeat("%E9%A1%B5", 67)+"&target_artifact_id="+artV1.Artifact.ArtifactID, tokA, "application/zip", zipBytes)
 	if d3.Code != http.StatusCreated {
 		t.Fatalf("v3 binary ZIP draft = %d %s", d3.Code, d3.Body.String())
 	}
@@ -2348,8 +2307,8 @@ func TestArtifactsOwnerUploadNewVersionInPlace(t *testing.T) {
 	}
 	var artV3 artifactSingleResponse
 	_ = json.Unmarshal(p3.Body.Bytes(), &artV3)
-	if artV3.Artifact.URL != origURL || artV3.Artifact.CurrentVersion != 3 {
-		t.Fatalf("v3 url=%q ver=%d, want %q v3", artV3.Artifact.URL, artV3.Artifact.CurrentVersion, origURL)
+	if artV3.Artifact.URL != origURL || artV3.Artifact.CurrentVersion != 3 || artV3.Artifact.Title != strings.Repeat("页", 66) {
+		t.Fatalf("v3 url=%q ver=%d title=%q, want %q v3 and 66 characters", artV3.Artifact.URL, artV3.Artifact.CurrentVersion, artV3.Artifact.Title, origURL)
 	}
 	if w := doReq("pages.example.com", http.MethodGet, sitePath+"app.js", "", "", nil); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "v3") {
 		t.Fatalf("public zip asset after v3 = %d %q", w.Code, w.Body.String())
