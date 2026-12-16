@@ -7,7 +7,8 @@ import { isProgramError } from "../../lib/network-failure";
 import { sessionLoadError } from "../../lib/session-link";
 import { getState, listenSession, markConversationDeleted, send, type ItemsEvent } from "../../lib/store";
 import { afterPull, afterPush, FRESH_TALLY, newestItemAt, notLive as tallyNotLive, RevWatch, shouldPull, type StaleTally } from "../../lib/stale-page";
-import { foldsNeedingBoundaryRecovery, insideFold, isUserInput, mergeItems, segments, withoutFolded } from "../../lib/turns";
+import { foldsNeedingBoundaryRecovery, insideFold, isAnswerText, isUserInput, mergeItems, savedReply, segments, withoutFolded } from "../../lib/turns";
+import { sameValue } from "../../lib/stable-lines";
 import { isEcho, type Sent } from "../../lib/echo";
 import { chosenManager } from "../../lib/manager-choice";
 import { discardFeedCache, discardMemoryPage, feedCacheScope, readFeedCache, readMemoryPage, writeFeedCache, writeMemoryPage, type FeedCache } from "../../lib/feed-cache";
@@ -848,16 +849,6 @@ export function useTranscript(mid: string, sid: string, opts: {
     // its reply's item; an agent's shows what of its message the latest one does not hold (lib/live-text.ts).
     const isTurnWork = (i: Item) =>
       i.role === "assistant" || i.kind === "tool_use" || i.kind === "tool_result" || i.kind === "thinking" || i.kind === "fold";
-    const isAssistantAnswer = (i: Item) =>
-      i.role === "assistant" && i.kind === "text" && Boolean(i.text?.trim());
-    const savedReply = (rows: readonly Item[], prior?: Item) => {
-      // Narration before later work belongs in the tool summary. A late tool result by itself can
-      // follow a finished reply. The item cursor can also advance without carrying the reply.
-      const tail = rows.findLast((i) => isAssistantAnswer(i) || i.kind === "tool_use" ||
-        i.kind === "thinking" || i.kind === "fold" || i.wake || (!i.queued && !i.withdrawn && isUserInput(i)));
-      return tail && isAssistantAnswer(tail) && !tail.narration && !tail.codex_heartbeat_quiet &&
-        (tail.id !== prior?.id || tail.text !== prior?.text) ? tail : undefined;
-    };
     let liveThrough = 0;
     let liveEnded = false;
     let liveInput: string | undefined;
@@ -1007,13 +998,14 @@ export function useTranscript(mid: string, sid: string, opts: {
         if (!liveRaw.current || liveEnded) return;
         // The end marker settles the preview's activity. The saved reply or a newer turn owns its removal.
         settleLive("end delta");
+        liveDelivery++;
         return;
       }
       if (liveEnded && text === liveRaw.current) return;
       if (!liveRaw.current || liveEnded) {
         liveThrough = Math.max(covered.current, latest.at(-1)?.seq ?? 0);
         const boundary = latest.findLast((item) => !item.queued && !item.withdrawn &&
-          (isUserInput(item) || isAssistantAnswer(item)));
+          (isUserInput(item) || isAnswerText(item)));
         livePendingInput = pendingInput.current?.();
         liveInput = !livePendingInput && boundary && isUserInput(boundary) ? boundary.id.split("#")[0] : undefined;
         liveInputClientMsgId = liveInput ? boundary?.client_msg_id : undefined;
@@ -1025,6 +1017,7 @@ export function useTranscript(mid: string, sid: string, opts: {
       const want = assistant ? text : unlandedLive(text, latest);
       const shown = liveShown.current;
       liveShown.current = want;
+      if (want !== shown) liveDelivery++;
       if (!want) forgetLive();
       if (want !== text) {
         if (want !== shown) commitLiveWithItems([]);
@@ -1279,9 +1272,16 @@ export function useTranscript(mid: string, sid: string, opts: {
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
 
+    const noteLiveItems = (batch: Item[]) => {
+      if (!batch.length) return;
+      const through = latest.at(-1)?.seq ?? -Infinity;
+      if (batch.some((item) => item.seq > through)) { liveDelivery++; return; }
+      // Reconnect can repeat the same rows. A real in-place update at the same sequence still counts.
+      const known = new Map(latest.map((item) => [item.id, item]));
+      if (batch.some((item) => !sameValue(known.get(item.id), item))) liveDelivery++;
+    };
     const onItems = (event: ItemsEvent) => {
       if (dead) return;
-      liveDelivery++;
       let e = event;
       const known = replacing.current ? pendingHistory : history.current;
       if (clearFloor.current !== undefined && (e.clear_floor_seq ?? -1) < clearFloor.current && e.history !== known) return;
@@ -1378,8 +1378,9 @@ export function useTranscript(mid: string, sid: string, opts: {
       if (e.history) history.current = e.history;
       if (!ready && e.history) pendingHistory = e.history;
       if (refused) endRefused(); // the watch brings the chat its first read could not
-      let visible = batch;
       const replay = e.has_more !== undefined && authoritative;
+      const visible = replay ? keepExpanded(batch) : batch;
+      if (!e.fallback) noteLiveItems(visible);
       let replacedCache = false;
       let commitReplay: (() => void) | undefined;
       if (e.has_more !== undefined) {
@@ -1393,7 +1394,6 @@ export function useTranscript(mid: string, sid: string, opts: {
         else itemCoalescer.flush();
         if (skips) disownReads();
         latest = skips ? [] : withoutFolded(latest, batch);
-        if (replay) visible = keepExpanded(batch);
         if (!e.fallback) {
           setAuthoritative(true);
           everAuthoritative = true;
@@ -1461,11 +1461,9 @@ export function useTranscript(mid: string, sid: string, opts: {
 
     const off = listenSession(mid, sid, {
       items: onItems,
-      delta: (text) => { liveDelivery++; onDelta(text); },
+      delta: onDelta,
       rev: (r) => {
-        if (dead) return;
-        liveDelivery++;
-        revs.heard(r, Date.now());
+        if (!dead) revs.heard(r, Date.now());
       },
       // Every hello (the first one too) resubscribes from what the chat has. Before the first page is in that is
       // nothing: a subscribe without since_seq has the hub read and send that whole page again, while the read
@@ -1487,6 +1485,7 @@ export function useTranscript(mid: string, sid: string, opts: {
       const batch = p.items ?? [];
       const changed = Boolean(p.history && history.current && p.history !== history.current);
       if (clearFloor.current !== undefined && (p.clear_floor_seq ?? -1) < clearFloor.current && p.history !== history.current) return;
+      if (fromWs && !isFallback) noteLiveItems(batch);
       const clearChanged = p.clear_floor_seq !== undefined && p.clear_floor_seq !== clearFloor.current;
       if (clearChanged) {
         clearFloor.current = p.clear_floor_seq;

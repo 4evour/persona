@@ -55,7 +55,7 @@ import { conversationKey, pickedLauncher, pickedModel, usePickedLauncher, usePic
 import { splitSkillDraft } from "../../lib/skill-mentions";
 import { openAsk, unlinkAgentFromTodo, waitsForOwner } from "../../lib/todos";
 import { sendDraft, type CommentImagePicker } from "../../lib/drafts";
-import { backgroundSource, chatLines, emptyResponseKey, exchangeSteps, freshWords, isUserInput, openRecap, parseUserText, segments, unconfirmedEmptyResponses, withoutEmptyResponses, withoutTrailingEmptyResponse, withSessionTurnError, type ChatLine, type UserMessage } from "../../lib/turns";
+import { backgroundSource, buildBlocks, chatLines, emptyResponseKey, exchangeSteps, freshWords, isUserInput, openRecap, parseUserText, savedReply, segments, unconfirmedEmptyResponses, withoutEmptyResponses, withoutTrailingEmptyResponse, withSessionTurnError, type ChatLine, type UserMessage } from "../../lib/turns";
 import { foldsBackgroundRounds, relayNeedsAttention } from "../../lib/background-fold";
 import type { BackgroundTask, BranchRef, Interaction, Item, Session, Subagent } from "../../lib/types";
 import { REVIEW_FEATURE, SESSION_REVIEW_FEATURE } from "../../lib/types";
@@ -210,7 +210,7 @@ import {
   type FollowUpDeliveryMode,
   type FollowUpDeliveryOptions,
 } from "./follow-up-delivery";
-import type { QueueCandidate, QueueSnapshot } from "./queue-entries";
+import { QueueAcceptance, type QueueCandidate, type QueueSnapshot } from "./queue-entries";
 import type { KeptWork } from "./UndeliveredBubbles";
 import { acceptQueuedIds, ownQueuedSlice, partitionPendingForRender, promoteDequeuedToHandoff, removeWithdrawnQueuedIds, setQueuedRemoving } from "./queue-handoff";
 import type { LoadOutcome } from "./ChatSearch";
@@ -1366,8 +1366,12 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     const users = deliveryEchoes();
     if (outbox.length) settleOutbox(mid, sid, users);
     if (!pending.length) return;
+    const tail = lastSeg?.user;
+    const unclaimed = tail && !tail.queued && !claimed.current.has(tail.id) ? tail.id : undefined;
     const shown = echoed(pending, users, pendingSent, claimed.current);
     if (!shown.size) return;
+    // The echo can be the only activity we see before this turn settles, even with saved work beside it.
+    if (unclaimed && claimed.current.has(unclaimed)) emptyVerifyRef.current.workingUser = unclaimed;
     const drop = new Set([...shown].map((p) => p.id));
     const key = outboxKey(mid, sid);
     for (const id of drop) {
@@ -1378,7 +1382,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [deliveryEchoes, live.firstRead, refusedNoRow]);
 
-  // Expire sends even when the transcript is quiet. QueuePanel reconciles authoritative rows in a layout
+  // Expire sends even when the transcript is quiet. Queue reconciliation runs in a layout
   // effect before this timer, so a queue projection can claim a send at the deadline.
   useEffect(() => {
     const deadlines = [...expiringPending, ...outbox.filter((e) => e.state === "sent")].map((e) => (e.acceptedAt ?? e.at) + SENT_GRACE_MS);
@@ -2976,8 +2980,9 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     rawLastUser === emptyVerifyRef.current.workingUser &&
     Date.now() - (emptyVerifyRef.current.workingEndedAt ?? -Infinity) < EMPTY_TURN_RECENT_MS ? emptyCandidateKey : undefined;
   useEffect(() => {
-    if (catchUpEmpty) live.catchUp?.((items) => segments(items).some((seg) => seg.user?.id === rawLastUser && Boolean(seg.answer)));
-  }, [chatScope, verifyEpisode, catchUpEmpty, rawLastUser, live.catchUp]);
+    if (catchUpEmpty) live.catchUp?.((items) => buildBlocks(items, foldBackground, inlineBackgroundFold || leaderTimelineMode === "full").some((block) =>
+      block.kind === "turn" && block.turn.users.some((user) => user.id === rawLastUser) && Boolean(savedReply(block.turn.ordered))));
+  }, [chatScope, verifyEpisode, catchUpEmpty, rawLastUser, foldBackground, inlineBackgroundFold, leaderTimelineMode, live.catchUp]);
   // The check above looks only at the last line. A turn this page saw open that ends without its reply in hand can be
   // pushed off the end before that reply is read: a message sent, queued or worked on right after it takes the last
   // line. Such a turn gets one confirming full-page reread (and the settle grace) wherever it sits before it may say
@@ -4594,6 +4599,9 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
 
   const page = (
     <div className="@container/session flex h-full min-w-0 flex-col">
+      {!chromePlacements.showQueueStrip && session?.queued?.length ? (
+        <QueueAcceptance key={draftKey} session={session} pending={queueCandidates} memory={queueMemory} onAccepted={queuedAccepted} />
+      ) : null}
       {!embedded && <Header
         session={session}
         locateTarget={locateTarget}

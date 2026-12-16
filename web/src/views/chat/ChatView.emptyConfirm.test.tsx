@@ -9,14 +9,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Item, ItemsPage, Session } from "../../lib/types";
 import { FakeSocket, SyncHub, type SyncCase } from "./sync/fake-hub";
 
-vi.hoisted(() => {
+const placements = vi.hoisted(() => {
   const g = globalThis as Record<string, unknown>;
   g.matchMedia = (q: string) => ({ matches: /pointer: *fine|hover: *hover/.test(q), addEventListener() {}, removeEventListener() {} });
   g.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
   g.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } };
+  return { hideQueue: false };
 });
 
 vi.mock("../../lib/panel", async (importOriginal) => ({ ...await importOriginal<typeof import("../../lib/panel")>(), usePanel: () => null }));
+vi.mock("./conversation-chrome-placements", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./conversation-chrome-placements")>();
+  return {
+    ...real,
+    projectConversationChrome: (...args: Parameters<typeof real.projectConversationChrome>) => {
+      const chrome = real.projectConversationChrome(...args);
+      return placements.hideQueue ? { ...chrome, showQueueStrip: false } : chrome;
+    },
+  };
+});
 vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }), PersonaAvatar: () => null }));
 vi.mock("../assistant/AssistantChat", () => ({
   AssistantFace: () => null,
@@ -81,6 +92,7 @@ let root: Root;
 let hub: SyncHub;
 
 beforeEach(() => {
+  placements.hideQueue = false;
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "requestAnimationFrame", "cancelAnimationFrame"] });
   vi.setSystemTime(new Date("2026-01-02T03:05:00Z"));
   vi.stubGlobal("WebSocket", FakeSocket);
@@ -440,7 +452,7 @@ describe("ChatView catches up when the main chat's live delivery goes quiet", ()
     return { newestReads, afterReads, setPage: (items: Item[]) => { page = items; } };
   }
 
-  async function acceptSend(body?: { waits_on_computer: boolean }, beforeReply?: () => Promise<void>) {
+  async function acceptSend(body?: { waits_on_computer?: boolean; queued?: boolean }, beforeReply?: () => Promise<void>) {
     hub.expectSend("send", sent);
     const box = host.querySelector<HTMLTextAreaElement>("[data-chat-dock] textarea")!;
     await act(async () => {
@@ -457,7 +469,7 @@ describe("ChatView catches up when the main chat's live delivery goes quiet", ()
     return { ...followUp, text: sent, ts: new Date().toISOString(), client_msg_id: "send" };
   }
 
-  it("keeps catching up through a work-only page after confirming the same-revision idle prefix", async () => {
+  it("keeps catching up through work and narration before the final reply", async () => {
     const prefix = [question, thinking];
     const { newestReads, afterReads, setPage } = await mountMain("working", prefix);
     expect(host.textContent).toContain(question.text);
@@ -479,15 +491,23 @@ describe("ChatView catches up when the main chat's live delivery goes quiet", ()
     await settle(2100); // The first catch-up finds more work for the same turn.
     expect(newestReads).toHaveLength(3);
     expect(noReply()).toBe(true);
-    const laterReply: Item = { ...answer, id: "a#14", seq: 15, text: "The next run passed too.", ts: followUp.ts };
-    setPage([...prefix, moreWork, { ...answer, seq: 13 }, { ...followUp, seq: 14 }, laterReply]);
+    const narration: Item = { ...answer, id: "p#narration", seq: 13, text: "I will check the last file." };
+    const tool: Item = { id: "p#tool", seq: 14, role: "assistant", kind: "tool_use", tool_name: "Read", tool_use_id: "read-log" };
+    const work = [...prefix, moreWork, narration, tool];
+    setPage(work);
     await settle(4200);
+    expect(newestReads).toHaveLength(4);
+    expect(host.textContent).not.toContain(answer.text);
+
+    const laterReply: Item = { ...answer, id: "a#14", seq: 17, text: "The next run passed too.", ts: followUp.ts };
+    setPage([...work, { ...answer, seq: 15 }, { ...followUp, seq: 16 }, laterReply]);
+    await settle(8200);
     expect(host.textContent).toContain(answer.text);
     expect(host.textContent).toContain(followUp.text);
     expect(noReply()).toBe(false);
-    expect(newestReads).toHaveLength(4);
+    expect(newestReads).toHaveLength(5);
     await settle(125_000);
-    expect(newestReads).toHaveLength(4);
+    expect(newestReads).toHaveLength(5);
     expect(afterReads).toHaveLength(0);
   });
 
@@ -509,7 +529,32 @@ describe("ChatView catches up when the main chat's live delivery goes quiet", ()
     expect(afterReads).toHaveLength(0);
   });
 
-  it.each(["queue before POST reply", "queue after POST reply", "computer wait"] as const)("waits for dequeue before looking for an echo (%s)", async (acceptance) => {
+  it("keeps recovering after a send's echo and folded work arrive while the session stays idle", async () => {
+    const prefix = [question, answer];
+    const { newestReads, afterReads, setPage } = await mountMain("idle", prefix);
+    const echo = await acceptSend();
+    const fold: Item = { id: "work", seq: 14, role: "assistant", kind: "fold", fold: { items: 1, tools: 1, thoughts: 0, through_seq: 14 } };
+    const work = [...prefix, hub.tie(echo), fold];
+    setPage(work);
+    await settle(2100);
+    expect(store.getSession(MID, SID)?.state).toBe("idle");
+    expect(host.querySelector('[data-user-bubble][data-items="u#13"]')?.textContent).toContain(sent);
+    await settle(1100);
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(noReply()).toBe(true);
+    const beforeReply = newestReads.length;
+
+    const reply: Item = { ...answer, id: "a#15", seq: 15, text: "Today's run passed after checking the logs.", ts: echo.ts };
+    setPage([...work, reply]);
+    await settle(2300);
+    expect(host.textContent).toContain(reply.text);
+    expect(noReply()).toBe(false);
+    expect(newestReads).toHaveLength(beforeReply + 1);
+    expect(afterReads).toHaveLength(0);
+  });
+
+  it.each(["queue before POST reply", "queue after POST reply", "computer wait", "hidden queue strip"] as const)("waits for dequeue before looking for an echo (%s)", async (acceptance) => {
+    placements.hideQueue = acceptance === "hidden queue strip";
     const prefix = [question, answer];
     const { newestReads, setPage } = await mountMain("idle", prefix);
     const row = store.getSession(MID, SID)!;
@@ -522,7 +567,7 @@ describe("ChatView catches up when the main chat's live delivery goes quiet", ()
       await settle();
     };
     const echo = await acceptSend(
-      acceptance === "computer wait" ? { waits_on_computer: true } : undefined,
+      acceptance === "computer wait" ? { waits_on_computer: true } : placements.hideQueue ? { queued: true } : undefined,
       acceptance === "queue before POST reply" ? () => queue([sent]) : undefined,
     );
     if (acceptance === "computer wait") {
@@ -530,6 +575,7 @@ describe("ChatView catches up when the main chat's live delivery goes quiet", ()
       expect(newestReads).toHaveLength(1);
     }
     if (acceptance !== "queue before POST reply") await queue([sent]);
+    if (placements.hideQueue) expect(host.querySelector("[data-queue-panel]")).toBeNull();
     await settle(8000);
     expect(newestReads).toHaveLength(1);
 

@@ -202,6 +202,27 @@ describe("newest-page catch-up", () => {
     expect(newest()).toHaveLength(2);
   });
 
+  it.each(["empty backlog", "replayed item", "unchanged revision", "empty delta", "repeated delta"] as const)(
+    "keeps catching up after %s without live progress", async (kind) => {
+      await open("catch-up");
+      if (kind === "unchanged revision") act(() => listener!.rev!(100));
+      if (kind === "repeated delta") act(() => listener!.delta!("Live reply"));
+      await armCatchUp();
+      await wait(2000);
+      expect(newest()).toHaveLength(2);
+      act(() => {
+        if (kind === "unchanged revision") listener!.rev!(100);
+        else if (kind === "empty delta" || kind === "repeated delta") listener!.delta!(kind === "empty delta" ? "" : "Live reply");
+        else listener!.items!({
+          machine_id: "m1", session_id: "catch-up", items: kind === "empty backlog" ? [] : [item(100)],
+          from_seq: 100, to_seq: 100, backlog: true, has_more: false,
+        });
+      });
+      await wait(4000);
+      expect(newest()).toHaveLength(3);
+    },
+  );
+
   it("keeps an unresolved catch-up when a second target resolves", async () => {
     await open("catch-up");
     await armCatchUp();
