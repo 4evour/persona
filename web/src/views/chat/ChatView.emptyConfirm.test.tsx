@@ -412,6 +412,10 @@ describe("ChatView catches up when the main chat's live delivery goes quiet", ()
   const answer: Item = { ...inPlaceAnswer, seq: 12, ts: "2026-01-02T03:00:03Z" };
   const followUp: Item = { id: "u#13", seq: 13, role: "user", kind: "text", text: "Check the next run", ts: "2026-01-02T03:00:04Z" };
   const sent = "Check today's run";
+  const narratedWork = (seq: number): Item[] => [
+    { ...answer, id: "p#narration", seq, text: "I will check the last file." },
+    { id: "p#tool", seq: seq + 1, role: "assistant", kind: "tool_use", tool_name: "Read", tool_use_id: "read-log" },
+  ];
 
   async function mountMain(state: "idle" | "working", initial: Item[]) {
     const main = makeCase({ state, assistant: true }, initial);
@@ -491,9 +495,7 @@ describe("ChatView catches up when the main chat's live delivery goes quiet", ()
     await settle(2100); // The first catch-up finds more work for the same turn.
     expect(newestReads).toHaveLength(3);
     expect(noReply()).toBe(true);
-    const narration: Item = { ...answer, id: "p#narration", seq: 13, text: "I will check the last file." };
-    const tool: Item = { id: "p#tool", seq: 14, role: "assistant", kind: "tool_use", tool_name: "Read", tool_use_id: "read-log" };
-    const work = [...prefix, moreWork, narration, tool];
+    const work = [...prefix, moreWork, ...narratedWork(13)];
     setPage(work);
     await settle(4200);
     expect(newestReads).toHaveLength(4);
@@ -508,6 +510,29 @@ describe("ChatView catches up when the main chat's live delivery goes quiet", ()
     expect(newestReads).toHaveLength(5);
     await settle(125_000);
     expect(newestReads).toHaveLength(5);
+    expect(afterReads).toHaveLength(0);
+  });
+
+  it("starts catch-up when the confirming reread already contains narration before a tool call", async () => {
+    const prefix = [question, thinking];
+    const { newestReads, afterReads, setPage } = await mountMain("working", prefix);
+    const row = store.getSession(MID, SID)!;
+    const work = [...prefix, ...narratedWork(12)];
+    setPage(work);
+    await act(async () => {
+      hub.apply({ session: { state: "idle" } });
+      hub.push({ type: "sessions", machine_id: MID, sessions: [{ ...row, status: "idle", state: "idle" }] });
+    });
+    await settle(150);
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(newestReads).toHaveLength(2);
+    expect(noReply()).toBe(false);
+    expect(host.textContent).not.toContain(answer.text);
+
+    setPage([...work, { ...answer, seq: 14 }]);
+    await settle(2300);
+    expect(host.textContent).toContain(answer.text);
+    expect(newestReads).toHaveLength(3);
     expect(afterReads).toHaveLength(0);
   });
 
@@ -529,27 +554,50 @@ describe("ChatView catches up when the main chat's live delivery goes quiet", ()
     expect(afterReads).toHaveLength(0);
   });
 
-  it("keeps recovering after a send's echo and folded work arrive while the session stays idle", async () => {
+  it.each(["folded work", "narration before a tool call"] as const)("keeps recovering after a send's echo and %s arrive while the session stays idle", async (kind) => {
     const prefix = [question, answer];
     const { newestReads, afterReads, setPage } = await mountMain("idle", prefix);
     const echo = await acceptSend();
     const fold: Item = { id: "work", seq: 14, role: "assistant", kind: "fold", fold: { items: 1, tools: 1, thoughts: 0, through_seq: 14 } };
-    const work = [...prefix, hub.tie(echo), fold];
+    const work = [...prefix, hub.tie(echo), ...(kind === "folded work" ? [fold] : narratedWork(14))];
     setPage(work);
     await settle(2100);
     expect(store.getSession(MID, SID)?.state).toBe("idle");
     expect(host.querySelector('[data-user-bubble][data-items="u#13"]')?.textContent).toContain(sent);
     await settle(1100);
     await act(async () => { await vi.dynamicImportSettled(); });
-    expect(noReply()).toBe(true);
+    expect(noReply()).toBe(kind === "folded work");
     const beforeReply = newestReads.length;
 
-    const reply: Item = { ...answer, id: "a#15", seq: 15, text: "Today's run passed after checking the logs.", ts: echo.ts };
+    const reply: Item = { ...answer, id: "a#16", seq: 16, text: "Today's run passed after checking the logs.", ts: echo.ts };
     setPage([...work, reply]);
     await settle(2300);
     expect(host.textContent).toContain(reply.text);
     expect(noReply()).toBe(false);
     expect(newestReads).toHaveLength(beforeReply + 1);
+    expect(afterReads).toHaveLength(0);
+  });
+
+  it.each(["visible", "hidden"] as const)("recovers a queued send whose enqueue and dequeue share one frame (%s queue strip)", async (strip) => {
+    placements.hideQueue = strip === "hidden";
+    const prefix = [question, answer];
+    const { newestReads, afterReads, setPage } = await mountMain("idle", prefix);
+    const echo = await acceptSend({ queued: true });
+    const row = store.getSession(MID, SID)!;
+    await act(async () => {
+      for (const queued of [[sent], []]) {
+        hub.apply({ session: { state: "working", queued } });
+        hub.push({ type: "sessions", machine_id: MID, sessions: [{ ...row, status: "working", state: "working", queued }] });
+      }
+    });
+    expect(store.getSession(MID, SID)?.queued ?? []).toHaveLength(0);
+    expect(host.querySelector('[data-user-bubble][data-items="u#13"]')).toBeNull();
+    expect(newestReads).toHaveLength(1);
+
+    setPage([...prefix, hub.tie(echo)]);
+    await settle(2300);
+    expect(host.querySelector('[data-user-bubble][data-items="u#13"]')?.textContent).toContain(sent);
+    expect(newestReads).toHaveLength(2);
     expect(afterReads).toHaveLength(0);
   });
 

@@ -2431,8 +2431,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         if (relayed) toast(relayed, "info");
         // a Codex's first message: the answer is the thread it began, where the conversation goes on (lib/codex-waiting.ts)
         const began = reply?.session;
-        // The queue projection can confirm acceptance before or after the POST returns.
-        if (!reply?.queued && !reply?.waits_on_computer && (!began?.session_id || began.session_id === sid)) live.catchUp?.(flight.accepted);
+        // A queued send can leave the queue before its row renders. Keep checking until the queue or transcript claims it.
+        if (!reply?.waits_on_computer && (!began?.session_id || began.session_id === sid)) live.catchUp?.(flight.accepted);
         if (began?.session_id && began.session_id !== sid) {
           upsertSession({ ...began, machine_id: mid });
           if (inPage) navigate({ name: "session", mid, sid: began.session_id }, true);
@@ -2944,7 +2944,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   }
   emptyVerifyRef.current.wasActiveOrDegraded = activeOrDegraded;
   const rawLast = rawTimeline.at(-1);
-  const emptyCandidateKey = settledTranscript && !hasReplyPreview && !stateUnknown && !reCtl?.items &&
+  const canVerifyTurn = settledTranscript && !hasReplyPreview && !stateUnknown && !reCtl?.items;
+  const emptyCandidateKey = canVerifyTurn &&
     rawLast?.kind === "segment" && rawLast.seg.emptyResponse && rawLast.seg.user
     ? `${rawLast.id}|${rawLast.seg.user.id}`
     : undefined;
@@ -2976,13 +2977,15 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   );
   const confirmingEmpty = needsConfirmRead || needsEmptyGrace;
   const rawLastUser = rawLast?.kind === "segment" ? rawLast.seg.user?.id : undefined;
-  const catchUpEmpty = emptyCandidateKey && !confirmingEmpty && emptyVerifyRef.current.episodeWorked &&
+  // The transcript can display narration as the latest answer even though later work makes the reply unfinished.
+  const catchUpUser = canVerifyTurn && !confirmingEmpty && emptyVerifyRef.current.episodeWorked &&
+    rawLast?.kind === "segment" && !rawLast.seg.cut && (emptyCandidateKey || rawLast.seg.answer) &&
     rawLastUser === emptyVerifyRef.current.workingUser &&
-    Date.now() - (emptyVerifyRef.current.workingEndedAt ?? -Infinity) < EMPTY_TURN_RECENT_MS ? emptyCandidateKey : undefined;
+    Date.now() - (emptyVerifyRef.current.workingEndedAt ?? -Infinity) < EMPTY_TURN_RECENT_MS ? rawLastUser : undefined;
   useEffect(() => {
-    if (catchUpEmpty) live.catchUp?.((items) => buildBlocks(items, foldBackground, inlineBackgroundFold || leaderTimelineMode === "full").some((block) =>
-      block.kind === "turn" && block.turn.users.some((user) => user.id === rawLastUser) && Boolean(savedReply(block.turn.ordered))));
-  }, [chatScope, verifyEpisode, catchUpEmpty, rawLastUser, foldBackground, inlineBackgroundFold, leaderTimelineMode, live.catchUp]);
+    if (catchUpUser) live.catchUp?.((items) => buildBlocks(items, foldBackground, inlineBackgroundFold || leaderTimelineMode === "full").some((block) =>
+      block.kind === "turn" && block.turn.users.some((user) => user.id === catchUpUser) && Boolean(savedReply(block.turn.ordered))));
+  }, [chatScope, verifyEpisode, catchUpUser, foldBackground, inlineBackgroundFold, leaderTimelineMode, live.catchUp]);
   // The check above looks only at the last line. A turn this page saw open that ends without its reply in hand can be
   // pushed off the end before that reply is read: a message sent, queued or worked on right after it takes the last
   // line. Such a turn gets one confirming full-page reread (and the settle grace) wherever it sits before it may say
