@@ -371,7 +371,7 @@ func (p feishuProvider) Join(ctx context.Context, order meetingwire.JoinOrder) (
 	}
 	if order.Background && ans.State == larkmeetingwire.LarkMeetingJoinStateFailed {
 		// Nobody is looking at a page: the owner is told as a wait's failure is.
-		s.tellOwnerJoinFailed(context.WithoutCancel(ctx), &keptJoin{Recording: newJoinRecordingID(), MeetingNo: no,
+		s.tellOwnerJoinFailed(context.WithoutCancel(ctx), &keptJoin{Recording: larkmeetingwire.LarkJoinRecordingID(order.JoinID), MeetingNo: no,
 			Title: order.Title, Organizer: order.Organizer, Private: order.Private, Owner: order.Account}, ans.Reason)
 	}
 	return meetingJoin(ans), nil

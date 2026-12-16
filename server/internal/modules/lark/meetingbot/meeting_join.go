@@ -666,6 +666,24 @@ func (s *Service) dropKept(ctx context.Context) {
 	s.saveKept(ctx)
 }
 
+// StopWaits ends every join still waiting for its meeting, telling nobody (extmgr, when joining meetings is switched off
+// while the owner stays paired): turned on again, none of them joins. The password meetings the bot is in stay kept.
+func (s *Service) StopWaits(ctx context.Context) {
+	if s == nil || s.host == nil {
+		return
+	}
+	s.joins.mu.Lock()
+	waits := make([]*keptJoin, 0, len(s.joins.waiting))
+	for _, w := range s.joins.waiting {
+		waits = append(waits, w)
+	}
+	s.joins.mu.Unlock()
+	for _, w := range waits {
+		s.logf("meetingbot: joining meetings was switched off; stopped waiting for meeting_no=%s", larkmeetingwire.MeetingNoTail(w.MeetingNo))
+		s.endWaiting(ctx, w, larkmeetingwire.LarkMeetingJoinStateCancelled, "", "")
+	}
+}
+
 // ForgetOwner ends every kept join and forgets what was cached of the owner, saying nothing to anyone: the paired owner
 // changed or left (extmgr's pairing and unpairing).
 func (s *Service) ForgetOwner(ctx context.Context) {

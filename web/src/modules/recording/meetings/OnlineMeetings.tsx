@@ -24,7 +24,7 @@ import { DisclosureBody, DisclosureHeader } from "../../../ui/DisclosureSection"
 import { Icon } from "../../../ui/icons";
 import { Segmented } from "../../../views/assistant/parts";
 import {
-  askCalendarGrant, book, bookKey, byDay, cancelBooking, cancelJoin, dayTitle, hm, joinActive, joinNow, leaveJoin, MAX_PAGES,
+  askCalendarGrant, book, bookKey, byDay, cancelBooking, cancelJoin, dayTitle, hm, assistantHeld, joinNow, leaveJoin, MAX_PAGES,
   MEETINGS_JOIN_FEATURE, meetingsState, PAGE_DAYS, PASSCODE_MAX, pollJoin, providerName, readBookings, readMore, readUpcoming,
   retryJoin, skipBooking, subscribeMeetings, TYPED_KEY, typedStart, WAITING_POLL_MS, whenLabel, type CancelResult, type JoinView,
   type MeetingsState,
@@ -326,10 +326,11 @@ function overlapWords(ids: readonly string[] | undefined, firstOfThem: boolean |
 }
 
 /** Where the assistant is in meeting e: the hub's join of it, or the join asked here for it. */
-function liveState(e: MeetingOccurrence, s: MeetingsState): "in" | "waiting" | "now" | null {
+function liveState(e: MeetingOccurrence, s: MeetingsState): "in" | "waiting" | "joining" | "now" | null {
   const mine = s.join && s.join.request.event_id === e.event_id && (!s.join.request.provider || s.join.request.provider === e.provider) ? s.join.phase : null;
   if (e.join_state === "joined" || mine === "joined") return "in";
-  if (e.join_state === "waiting" || mine === "waiting" || mine === "joining") return "waiting";
+  if (e.join_state === "waiting" || mine === "waiting") return "waiting";
+  if (mine === "joining") return "joining";
   return e.in_progress ? "now" : null;
 }
 
@@ -377,6 +378,12 @@ function MeetingRow({ e, s, labels }: { e: MeetingOccurrence; s: MeetingsState; 
             <span data-testid="meeting-row-waiting" className="flex shrink-0 items-center gap-1 font-medium text-orange">
               <Icon name="clock" size={11} />
               {t("recording.meetings_live_waiting")}
+            </span>
+          )}
+          {live === "joining" && (
+            <span data-testid="meeting-row-joining" className="flex shrink-0 items-center gap-1 font-medium text-ink-2">
+              <Spinner size={11} />
+              {t("recording.meetings_live_joining")}
             </span>
           )}
           {live === "in" && (
@@ -462,7 +469,7 @@ function RowAction({ e, s }: { e: MeetingOccurrence; s: MeetingsState }) {
     );
   }
   if (e.in_progress) {
-    const held = joinActive(s.join) || Boolean(e.join_state);
+    const held = assistantHeld(s);
     return (
       <Button tone="primary" size="sm" icon="video" testId="meeting-row-join" className={TOUCH} disabled={held}
         title={held ? t("recording.meetings_join_blocked") : undefined}
@@ -507,7 +514,7 @@ function PasteMeeting({ s, field }: { s: MeetingsState; field: React.RefObject<H
   const blockedId = useId();
   const passcodeId = useId();
   const start = typedStart(when);
-  const blocked = !start && joinActive(s.join);
+  const blocked = !start && assistantHeld(s);
   const ready = input.trim() !== "" && (when === "" || start !== null) && !blocked;
   const busy = Boolean(s.busy[TYPED_KEY]) || s.join?.phase === "joining";
   const clear = () => {

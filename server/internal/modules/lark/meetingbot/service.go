@@ -443,18 +443,61 @@ func (s *Service) Start(ctx context.Context) {
 		s.runCtx = ctx
 		s.mu.Unlock()
 		s.ensureMinutesHandler(s.host.Capture())
-		on := s.joinsOn()
-		if on {
-			s.loadWaiting(ctx) // the joins that waited for their meeting before a restart wait again
-		} else {
-			s.dropKept(ctx) // the feature is off (or no owner): kept joins are not revived later
+		if !s.settingsKnown() {
+			// The bot's settings cannot be read yet: whether joining is on is not known, so what was kept is neither
+			// revived nor dropped until they can be.
+			s.logf("meetingbot: the bot's settings cannot be read yet; the kept joins are restored once they can")
+			s.wg.Add(1)
+			go func() {
+				defer s.wg.Done()
+				s.restoreWhenKnown(ctx)
+			}()
+			return
 		}
-		s.recoverActive(ctx)
-		if on {
-			s.pruneJoined(ctx, s.host.Capture()) // passwords kept for meetings whose recording has ended
-		}
-		s.restored.Store(true)
+		s.restore(ctx)
 	})
+}
+
+// settingsKnown reports whether the host has read the bot's settings (a host that cannot say always has).
+func (s *Service) settingsKnown() bool {
+	k, ok := s.host.(meetingsSettingsHost)
+	return !ok || k.MeetingsSettingsKnown()
+}
+
+// settingsPoll is how often Start asks again whether the bot's settings can be read.
+const settingsPoll = time.Second
+
+// restoreWhenKnown restores once the bot's settings can be read, asking again every settingsPoll.
+func (s *Service) restoreWhenKnown(ctx context.Context) {
+	tick := time.NewTicker(settingsPoll)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		if s.settingsKnown() {
+			s.restore(ctx)
+			return
+		}
+	}
+}
+
+// restore brings back what was kept before a restart, by whether the bot may join meetings now: the joins that waited
+// wait again (or, off, are dropped for good), the captures that were going on resume, then the meetings layer may ask.
+func (s *Service) restore(ctx context.Context) {
+	on := s.joinsOn()
+	if on {
+		s.loadWaiting(ctx) // the joins that waited for their meeting before a restart wait again
+	} else {
+		s.dropKept(ctx) // the feature is off (or no owner): kept joins are not revived later
+	}
+	s.recoverActive(ctx)
+	if on {
+		s.pruneJoined(ctx, s.host.Capture()) // passwords kept for meetings whose recording has ended
+	}
+	s.restored.Store(true)
 }
 
 // OnInvite joins an accepted owner meeting invitation and runs its capture session until the meeting ends.

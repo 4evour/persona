@@ -400,6 +400,14 @@ export function joinActive(join: JoinView | null): boolean {
   return Boolean(join && (join.phase === "joining" || join.phase === "waiting" || join.phase === "joined"));
 }
 
+/** The assistant waits for or is in a meeting: the join asked here, or one the hub says of a meeting or a booking (asked
+ *  on another device, or booked). No other join now is offered meanwhile. */
+export function assistantHeld(s: MeetingsState): boolean {
+  if (joinActive(s.join)) return true;
+  if (s.upcoming.state === "ready" && s.upcoming.events.some((e) => Boolean(e.join_state))) return true;
+  return (s.bookings ?? []).some((b) => Boolean(b.next?.join_state));
+}
+
 /** Asks the hub to send the assistant in; the card shows Joining at once, then the hub's answer. "input": the hub found
  *  no meeting in what was typed (the field says so, and the card stays as it was); "busy": a join already holds the
  *  assistant (asked, waiting or in), and nothing is asked. */

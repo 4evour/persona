@@ -31,12 +31,19 @@ type fakeMeetingService struct {
 	upcoming      func(context.Context) (larkmeetingwire.LarkUpcomingMeetings, error)
 	calendarGrant func(context.Context) (larkmeetingwire.LarkCalendarGrant, error)
 	forgotOwner   int
+	stoppedWaits  int
 	provider      meetingwire.Provider // the bot as a meeting provider (meetings_api_test.go)
 }
 
 func (f *fakeMeetingService) ForgetOwner(context.Context) {
 	f.mu.Lock()
 	f.forgotOwner++
+	f.mu.Unlock()
+}
+
+func (f *fakeMeetingService) StopWaits(context.Context) {
+	f.mu.Lock()
+	f.stoppedWaits++
 	f.mu.Unlock()
 }
 

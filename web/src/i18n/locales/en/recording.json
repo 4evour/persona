@@ -527,6 +527,7 @@
   "meetings_show_next": "Show the next {days} days",
   "meetings_use_link": "Use a link",
   "meetings_live_waiting": "Waiting to start",
+  "meetings_live_joining": "Joining…",
   "meetings_live_in": "Persona is in it",
   "meetings_booked_single": "Booked · this one",
   "meetings_other": "“{title}” at {time}",

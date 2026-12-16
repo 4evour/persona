@@ -525,6 +525,24 @@ describe("one join at a time (P1-11)", () => {
     expect(go.getAttribute("data-mode")).toBe("book");
   });
 
+  it("asks no join now while the hub says the assistant waits for or is in another meeting", async () => {
+    const other = ev({ event_id: "ev_other_live", title: "Retro", start: at(-5), end: at(40), in_progress: true, join_state: "joined" });
+    answer("GET /meetings/upcoming", { ...UPCOMING, events: [LIVE, other, STANDUP] });
+    await open();
+    const join = row("ev_live").querySelector<HTMLButtonElement>('[data-testid="meeting-row-join"]')!;
+    expect(join.disabled).toBe(true);
+    expect(join.title).toBe(t("recording.meetings_join_blocked"));
+    await type('[data-testid="meetings-input"]', "anything");
+    expect(q<HTMLButtonElement>('[data-testid="meetings-paste-go"]')!.disabled).toBe(true);
+    expect(q('[data-testid="meetings-join-blocked"]')).not.toBeNull();
+  });
+
+  it("asks no join now while a booking's join waits", async () => {
+    answer("GET /meetings/bookings", { bookings: [{ ...ONCE, overlaps: [], next: { start: at(3), join_id: "j9" as never, join_state: "waiting" as const } }] });
+    await open();
+    expect(row("ev_live").querySelector<HTMLButtonElement>('[data-testid="meeting-row-join"]')!.disabled).toBe(true);
+  });
+
   it("keeps a failed join's card when a pasted meeting is refused", async () => {
     answer("POST /meetings/join", (body: Record<string, unknown> | undefined) =>
       body?.input === "bad" ? refusal(400, "invalid_request")
@@ -561,6 +579,18 @@ describe("where the assistant is, and what overlaps", () => {
     expect(row("ev_live").getAttribute("data-state")).toBe("waiting");
     expect(row("ev_live").querySelector('[data-testid="meeting-row-now"]')).toBeNull();
     expect(row("ev_live").querySelector('[data-testid="meeting-row-waiting"]')?.textContent).toBe(t("recording.meetings_live_waiting"));
+  });
+
+  it("says the assistant is joining until the hub answers, then that it waits", async () => {
+    const release = hold("POST /meetings/join");
+    await open();
+    await click(row("ev_live").querySelector<HTMLElement>('[data-testid="meeting-row-join"]')!);
+    expect(row("ev_live").getAttribute("data-state")).toBe("joining");
+    expect(row("ev_live").querySelector('[data-testid="meeting-row-joining"]')?.textContent).toBe(t("recording.meetings_live_joining"));
+    expect(row("ev_live").querySelector('[data-testid="meeting-row-waiting"]')).toBeNull();
+    await release({ provider: "feishu", join_id: "jW", state: "waiting" });
+    await flush();
+    expect(row("ev_live").getAttribute("data-state")).toBe("waiting");
   });
 
   it("names the meeting an overlap is with, and which one Persona joins", async () => {
@@ -619,4 +649,3 @@ describe("long titles", () => {
     expect(title.getAttribute("aria-expanded")).toBe("true");
   });
 });
-

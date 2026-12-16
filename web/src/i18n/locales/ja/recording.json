@@ -518,6 +518,7 @@
   "meetings_show_next": "次の {days} 日間を表示",
   "meetings_use_link": "リンクで",
   "meetings_live_waiting": "開始待ち",
+  "meetings_live_joining": "参加しています…",
   "meetings_live_in": "Persona が参加中",
   "meetings_booked_single": "予約済み · この回",
   "meetings_other": "{time} の「{title}」",

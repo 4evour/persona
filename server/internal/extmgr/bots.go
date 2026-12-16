@@ -1093,8 +1093,11 @@ func (h *Manager) applyBotUpdateWithReceipt(ctx context.Context, enabled *bool, 
 	if reconnect {
 		h.restartBot()
 	}
-	if ownerLeft {
+	switch {
+	case ownerLeft:
 		h.larkMeeting().ForgetOwner(ctx)
+	case joiningOff:
+		h.larkMeeting().StopWaits(ctx) // a wait kept now would join once joining is on again; meetings it is in go on
 	}
 	if ownerLeft || joiningOff {
 		h.revokeMeetings(ctx) // the bookings go at once and for good: turned on again, none comes back

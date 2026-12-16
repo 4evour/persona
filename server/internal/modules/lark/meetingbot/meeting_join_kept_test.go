@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/larkmeetingwire"
+	"github.com/nwverse/persona/server/internal/meetingwire"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
@@ -183,6 +184,47 @@ func TestForgetOwnerEndsTheirJoinsAndCaches(t *testing.T) {
 	feishu.mu.Unlock()
 	if last != i18n.T(i18n.En, "hub-meeting_join.notice", i18n.Args{"owner": "Sam Roe"}) {
 		t.Fatalf("the notice names %v", last)
+	}
+}
+
+// Joining meetings switched off while the owner stays paired: the joins waiting end quietly and are kept no more, so
+// turning it on again joins none of them; the password meeting the bot is in goes on, and stays kept.
+func TestStopWaitsKeepsTheMeetingsTheBotIsIn(t *testing.T) {
+	feishu := newJoinFeishu(t)
+	feishu.joinErrFn = func(call int) int {
+		if call == 1 {
+			return 121014 // the first pick waits; the second joins
+		}
+		return 0
+	}
+	capPort := newFakeCapturePort(true)
+	host := newJoinHost(t, feishu.fakeFeishuServer, capPort, t.Context())
+	svc := joinService(t, host)
+	svc.SetJoinRetry(time.Hour)
+	waiting, _ := svc.JoinByNumber(t.Context(), larkmeetingwire.LarkMeetingJoinRequest{MeetingNo: "123456789", Password: "2468"})
+	if waiting.State != larkmeetingwire.LarkMeetingJoinStateWaiting {
+		t.Fatalf("first pick = %+v, want waiting", waiting)
+	}
+	in, _ := svc.JoinByNumber(t.Context(), larkmeetingwire.LarkMeetingJoinRequest{MeetingNo: "987654321", Password: "1357"})
+	if in.State != larkmeetingwire.LarkMeetingJoinStateJoined {
+		t.Fatalf("second pick = %+v, want joined", in)
+	}
+
+	host.setOff(true)
+	svc.StopWaits(t.Context())
+	host.setOff(false)
+	kept := host.kept(t)
+	if len(kept) != 1 || !kept[0].Joined || kept[0].MeetingNo != "987654321" {
+		t.Fatalf("kept after joining was switched off = %+v, want only the meeting the bot is in", kept)
+	}
+	if st, _ := svc.JoinStatus(t.Context(), waiting.RecordingID); st.State != larkmeetingwire.LarkMeetingJoinStateCancelled {
+		t.Fatalf("the wait's status = %+v, want cancelled", st)
+	}
+	if h := svc.MeetingProvider().Holds(t.Context(), meetingwire.MeetingJoinID(waiting.RecordingID)); h != meetingwire.HoldNone {
+		t.Fatalf("the stopped wait still holds the bot: %s", h)
+	}
+	if feishu.leaveCount() != 0 || len(feishu.ownerTexts()) != 0 {
+		t.Fatalf("leaves = %d, told = %v: the meeting the bot is in must go on, and nobody is told", feishu.leaveCount(), feishu.ownerTexts())
 	}
 }
 

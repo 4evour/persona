@@ -206,6 +206,9 @@ type MeetingService interface {
 	// ForgetOwner ends every join the owner picked that the service keeps, and forgets what it cached of the owner,
 	// telling nobody: the paired owner changed or left.
 	ForgetOwner(ctx context.Context)
+	// StopWaits ends every join still waiting for its meeting, telling nobody: joining meetings was switched off while
+	// the owner stays paired. The meetings the bot is in already go on.
+	StopWaits(ctx context.Context)
 	// MeetingProvider is the bot as a meeting provider of the meetings layer (internal/meetings, the core's
 	// meetingwire.Provider seam); nil when there is none.
 	MeetingProvider() meetingwire.Provider
@@ -346,6 +349,7 @@ func (nopMeetingService) AskCalendarGrant(context.Context) (larkmeetingwire.Lark
 	return larkmeetingwire.LarkCalendarGrant{}, larkmeetingwire.ErrJoinOff
 }
 func (nopMeetingService) ForgetOwner(context.Context)           {}
+func (nopMeetingService) StopWaits(context.Context)             {}
 func (nopMeetingService) MeetingProvider() meetingwire.Provider { return nil }
 
 // NopMeetingService returns a no-op MeetingService used when no meeting session implementation is wired.
