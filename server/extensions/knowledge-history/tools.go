@@ -189,10 +189,16 @@ func (s *Driver) historyPlanText(ctx context.Context, l Language, e Assets, src 
 			refreshed = true
 		}
 	}
-	sel := e.Selection()
 	n, err := s.reviewPlan(ctx, e, p, refreshed)
+	if errors.Is(err, history.ErrHistorySelectionUnavailable) {
+		return l.T("assistant-kb_history.selection_unavailable")
+	}
 	if err != nil {
 		return l.T("assistant-kb_history.plan_unreadable", Args{"source": src.Name})
+	}
+	sel := e.Selection()
+	if sel.Stopgap() {
+		return l.T("assistant-kb_history.selection_unavailable")
 	}
 	if n > 0 {
 		notes = append(notes, l.T("assistant-kb_history.plan_changed", Args{"count": n}))
@@ -464,7 +470,9 @@ func (s *Driver) historySetItems(ctx context.Context, l Language, e Assets, src 
 		}
 	}
 	// The engine reads the stored document: what it reads now decides whether the approval still holds.
-	if n, err := s.reviewPlan(ctx, e, p, false); err != nil {
+	if n, err := s.reviewPlan(ctx, e, p, false); errors.Is(err, history.ErrHistorySelectionUnavailable) {
+		return l.T("assistant-kb_history.selection_unavailable"), nil
+	} else if err != nil {
 		return "", err
 	} else if n > 0 {
 		out = append(out, l.T("assistant-kb_history.set_revoked"))
@@ -548,6 +556,7 @@ func (s *Driver) historyResume(ctx context.Context, l Language, e Assets, src hi
 	if err := e.RemoveStop(); err != nil {
 		return "", err
 	}
+	s.alerts.clear(data, src.Name)
 	changeStatus(data, src.Name, func(st *sourceStatus) {
 		// slow: the slowest pace for two hours from the first call (it may come later: a quiet period, a rest).
 		st.SlowUntil, st.SlowPending = time.Time{}, slow
@@ -557,7 +566,7 @@ func (s *Driver) historyResume(ctx context.Context, l Language, e Assets, src hi
 		if st.LocalPace != nil {
 			st.LocalPace.PausedSince = time.Time{}
 		}
-		if st.State == "stopped" || st.State == "not_approved" || st.State == "no_plan" || (requeued > 0 && st.State == "deferred") {
+		if st.State == "stopped" || st.State == "not_approved" || st.State == "no_plan" || st.State == "plan_unreadable" || (requeued > 0 && st.State == "deferred") {
 			st.State = "idle"
 		}
 	})

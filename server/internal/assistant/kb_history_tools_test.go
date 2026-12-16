@@ -78,7 +78,7 @@ func TestHistoryStopNotification(t *testing.T) {
 			if ok, err := s.store().Setting(t.Context(), notifylog.LogSettingKey, &saved); !ok || err != nil {
 				t.Fatalf("saved notice: %v, %v", ok, err)
 			}
-			if entries := saved.Items; len(entries) != 1 || entries[0].Source != cardKBHistory || entries[0].DeliveryFailed != (mode == "failed") || entries[0].Held != (mode == "held") || entries[0].Body != "Review the plan" {
+			if entries := saved.Items; len(entries) != 1 || entries[0].Source != cardKBHistory || entries[0].DeliveryFailed != (mode == "failed") || (entries[0].DeliveryReason != "") != (mode == "failed") || entries[0].Held != (mode == "held") || entries[0].Body != "Review the plan" {
 				t.Errorf("unexpected history notification: %+v", entries)
 			}
 		})

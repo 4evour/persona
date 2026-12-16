@@ -149,8 +149,12 @@ func (d *historyDriver) runOnce(ctx context.Context) error {
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
-				d.blocked(ctx, src.Name, NewReason("plan_save_failed", "class", errClass(err)))
-				return err
+				// A failed withdrawal blocks this source only. No connector
+				// calls are allowed for it until the next successful check.
+				if !errors.Is(err, history.ErrHistorySelectionUnavailable) {
+					d.blocked(ctx, src.Name, NewReason("plan_save_failed", "class", errClass(err)))
+				}
+				continue
 			}
 			if n > 0 {
 				d.blocked(ctx, src.Name, NewReason("plan_changed", "count", strconv.Itoa(n)))
@@ -181,7 +185,13 @@ func (d *historyDriver) runOnce(ctx context.Context) error {
 	for i, src := range approved {
 		info, ok := infos[src.Name]
 		if !ok {
-			d.setStatus(src.Name, func(st *sourceStatus) { st.State = "unavailable" })
+			// Keep the last terminal error across a temporary connector
+			// outage, including a manager restart during the outage.
+			d.setStatus(src.Name, func(st *sourceStatus) {
+				if st.State != "error" {
+					st.State = "unavailable"
+				}
+			})
 			states[i].State = "unavailable"
 			continue
 		}
@@ -245,9 +255,9 @@ func (d *historyDriver) runOnce(ctx context.Context) error {
 				d.stopAll(ctx, h.why)
 			default:
 				switch h.why.Code {
-				case "plan_changed", "not_approved", "plan_gone", "disabled", "not_listed":
+				case "plan_changed", "not_approved", "plan_gone":
 					d.blocked(ctx, src.Name, h.why)
-					return nil
+					continue
 				}
 				d.log(logLine{Event: "end", historyReason: h.why})
 				stop, stopped := readStop(e)
@@ -273,31 +283,17 @@ func (d *historyDriver) runOnce(ctx context.Context) error {
 // blocked records a source-level halt without stopping other sources. The
 // scheduler sees a withdrawn plan as not_approved on every subsequent poll.
 func (d *historyDriver) blocked(ctx context.Context, source string, why historyReason) {
-	state := why.Code
-	switch state {
-	case "plan_changed":
-		state = "not_approved"
-	case "plan_gone":
-		state = "no_plan"
-	case "disabled", "not_listed", "plan_save_failed":
-		state = "stopped"
-	}
-	st := d.status(source)
-	if st.State == state && st.LastStop != nil && (state != "stopped" || st.LastStop.Code == why.Code) {
+	if !d.recordBlock(source, why) {
 		return
 	}
 	event := "end"
-	if state == "error" {
+	if why.Code == "error" {
 		event = "error"
 	}
 	d.log(logLine{Source: source, Event: event, historyReason: why})
 	if d.notify != nil {
 		d.notify(context.WithoutCancel(ctx), source, why)
 	}
-	d.setStatus(source, func(st *sourceStatus) {
-		st.State, st.Until = state, time.Time{}
-		st.LastStop = &statusEvent{At: d.now().UTC(), historyReason: why}
-	})
 }
 
 // stopAll stops the whole import for a person to look: STOP, a log line, the status and a push.
@@ -386,6 +382,7 @@ func (d *historyDriver) runSource(ctx context.Context, src history.KBHistorySour
 		}
 	}
 	d.log(logLine{Event: "start", historyReason: NewReason("start", "profile", d.remotePacer.pace.Profile)})
+	d.alerts.clear(d.data, src.Name)
 	d.setStatus(src.Name, func(st *sourceStatus) { st.State = "running"; st.Since = now.UTC() })
 	if err := d.beat(true); err != nil {
 		return err

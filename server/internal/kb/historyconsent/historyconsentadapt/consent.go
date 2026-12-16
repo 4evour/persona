@@ -48,7 +48,7 @@ func SourceID(raw string) historyconsent.SourceID {
 
 // RegenerateCommand maps the connector's listed chats to the consent regenerate command at at. Unknown kind words
 // stay as they are; the selection facts normalize them to the group kind at the host boundary.
-func RegenerateCommand(chats []connectorwire.HistoryChat, at instant.Instant, defaults historyconsent.CurrentReads) historyconsent.Command {
+func RegenerateCommand(chats []connectorwire.HistoryChat, at instant.Instant) historyconsent.Command {
 	list := make([]historyconsent.PlanChat, 0, len(chats))
 	for _, c := range chats {
 		if c.ID == "" {
@@ -69,7 +69,12 @@ func RegenerateCommand(chats []connectorwire.HistoryChat, at instant.Instant, de
 		chat := mustValue(chatOut)
 		list = append(list, chat)
 	}
-	return historyconsent.NewRefreshCommand(list, at, defaults)
+	return historyconsent.NewRegenerateCommand(list, at)
+}
+
+// DiscoveryCommand limits consent inheritance to chats added by this refresh.
+func DiscoveryCommand(prior int, defaults historyconsent.CurrentReads) historyconsent.Command {
+	return historyconsent.NewDiscoveryCommand(mustValue(historyconsent.ParseCount(prior)), defaults)
 }
 
 // ApproveCommand builds the approval command for the current reads at at.

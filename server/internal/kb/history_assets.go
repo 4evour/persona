@@ -79,8 +79,7 @@ func (l historyListing) ApprovedAt() *time.Time                     { return l.p
 func (l historyListing) ChatCount() int                             { return l.p.ChatCount() }
 func (l historyListing) Chats() iter.Seq[connectorwire.HistoryChat] { return l.p.Chats() }
 func (l historyListing) Regenerate(chats []connectorwire.HistoryChat, now time.Time) error {
-	sel, ret := l.e.HistorySelection()
-	return l.p.regenerate(chats, now, sel, ret)
+	return l.p.Regenerate(chats, now)
 }
 func (l historyListing) RecordChats(chats []connectorwire.HistoryChat, now time.Time) error {
 	return l.p.RecordChats(l.e.Store.Dir, chats, now)

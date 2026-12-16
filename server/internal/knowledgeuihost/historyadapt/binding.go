@@ -44,20 +44,12 @@ func (s source) Stopped(ctx context.Context, src string, why kbhistory.Reason) {
 	title, body := "assistant-kb_history.stopped_title", "assistant-kb_history.stopped_body"
 	reason := kbhistory.ReasonText(catalog(lang), why)
 	switch why.Code {
-	case "error":
-		reason = i18n.T(lang, "assistant-kb_history.state_error")
 	case "not_approved":
-		title = "assistant-kb_history.plan_changed_title"
-		s.Notify(ctx, i18n.T(lang, title), src+": "+i18n.T(lang, "assistant-kb_history.plan_not_approved"))
-		return
+		title, body = "assistant-kb_history.plan_changed_title", "assistant-kb_history.approval_needed_body"
 	case "no_plan", "plan_gone":
 		title, body = "assistant-kb_history.plan_changed_title", "assistant-kb_history.resume_no_plan"
 	case "plan_unreadable":
 		body = "assistant-kb_history.plan_unreadable"
-	case "disabled":
-		body = "assistant-kb_history.off"
-	case "not_listed":
-		body = "assistant-kb_history.unavailable"
 	case "plan_changed":
 		title, body = "assistant-kb_history.plan_changed_title", "assistant-kb_history.plan_changed_body"
 	}

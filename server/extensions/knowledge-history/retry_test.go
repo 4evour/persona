@@ -352,6 +352,11 @@ func TestHistoryErrorIsNotCompletion(t *testing.T) {
 		return history.HistoryPage{More: true, Older: "stuck"}, nil, true
 	}
 	ht.run()
+	ht.src.info.History = false
+	ht.run()
+	ht.src.info.History = true
+	// A scheduler restart drops the in-memory cache.
+	ht.d = NewDriver(testHost{ht.src, ht}, "restart").newRun(ht.data)
 	ht.run()
 	ss := readStatus(ht.data)[testSource]
 	if len(ht.notices) != 1 {

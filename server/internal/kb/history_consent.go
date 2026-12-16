@@ -18,7 +18,8 @@ import (
 // The driver can enumerate chats, but only the consent domain can change
 // which reads the owner approved.
 type HistoryPlan struct {
-	record historyconsentadapt.Record
+	record   historyconsentadapt.Record
+	appended int // Staged listing suffix. Never restored from disk.
 }
 
 func NewHistoryPlan(source string) *HistoryPlan {
@@ -117,34 +118,30 @@ func (p *HistoryPlan) apply(cmd historyconsent.Command) error {
 // Regenerate stages a listing for Review, which saves the refreshed plan
 // and any resulting withdrawal together.
 func (p *HistoryPlan) Regenerate(chats []connectorwire.HistoryChat, now time.Time) error {
-	return p.regenerate(chats, now, nil, Retention{})
-}
-
-// Only the host can supply default reads. Raw listing writes carry no authority.
-func (p *HistoryPlan) regenerate(chats []connectorwire.HistoryChat, now time.Time, sel *Selection, ret Retention) error {
-	var reads historyconsent.CurrentReads
-	if sel != nil && !sel.Stopgap() && p.record.ApprovedAt != nil {
-		reads = p.discoveryReads(chats, sel, ret)
+	before := p.ChatCount()
+	if err := p.apply(historyconsentadapt.RegenerateCommand(chats, instant.At(now))); err != nil {
+		return err
 	}
-	return p.apply(historyconsentadapt.RegenerateCommand(chats, instant.At(now), reads))
+	p.appended += p.ChatCount() - before
+	return nil
 }
 
-func (p HistoryPlan) discoveryReads(chats []connectorwire.HistoryChat, sel *Selection, ret Retention) historyconsent.CurrentReads {
-	// Match the listing overlay: the last occurrence supplies the facts.
-	seen := make(map[string]bool, len(chats))
+// Evaluate only the final overlay, under the same selection as the widening check.
+func (p HistoryPlan) discoveryReads(prior int, sel *Selection, ret Retention) historyconsent.CurrentReads {
 	var defaults []historyconsent.ChatRead
-	for i := len(chats) - 1; i >= 0; i-- {
-		c := chats[i]
-		if c.ID == "" || seen[c.ID] {
+	for c := range p.Chats() {
+		if prior > 0 {
+			prior--
 			continue
 		}
-		seen[c.ID] = true
 		facts := HistoryChatFacts(p.Source(), c)
 		if facts.Source != p.Source() || sel.Item(facts.Source, ItemChat, c.ID) != nil {
 			continue
 		}
 		need := sel.HistoryNeed(ret, p.Source(), facts)
-		defaults = append(defaults, historyconsent.NewChatRead(historyconsentadapt.ChatID(c.ID), consentRead(need)))
+		if need.Read {
+			defaults = append(defaults, historyconsent.NewChatRead(historyconsentadapt.ChatID(c.ID), consentRead(need)))
+		}
 	}
 	var none historyconsent.Read
 	return historyconsent.NewCurrentReads(defaults, none)
@@ -159,8 +156,12 @@ func (p *HistoryPlan) RecordChats(data string, chats []connectorwire.HistoryChat
 	return p.save(data)
 }
 
-func (p HistoryPlan) save(data string) error {
-	return historyconsentadapt.SaveRecord(data, p.record)
+func (p *HistoryPlan) save(data string) error {
+	if err := historyconsentadapt.SaveRecord(data, p.record); err != nil {
+		return err
+	}
+	p.appended = 0
+	return nil
 }
 
 var (
@@ -217,17 +218,29 @@ func (p *HistoryPlan) RevokeIfWidened(data string, sel *Selection, ret Retention
 // listing and any withdrawal in a single write. An unapproved plan can still
 // be listed. A stopgap never changes an approval.
 func (p *HistoryPlan) Review(data string, sel *Selection, ret Retention, refreshed bool) (int, error) {
-	n, err := p.RevokeIfWidened(data, sel, ret)
-	if errors.Is(err, ErrHistoryNotApproved) || errors.Is(err, ErrHistorySelectionUnavailable) {
-		err = nil
+	if sel.Stopgap() {
+		return 0, ErrHistorySelectionUnavailable
 	}
-	if err != nil || n > 0 {
-		return n, err
+	// Work on a candidate so failed writes leave no inherited or revoked
+	// approvals on the caller's plan. Domain transitions replace the record.
+	candidate := *p
+	if refreshed && p.appended > 0 && p.record.ApprovedAt != nil {
+		prior := p.ChatCount() - p.appended
+		if err := candidate.apply(historyconsentadapt.DiscoveryCommand(prior, p.discoveryReads(prior, sel, ret))); err != nil {
+			return 0, err
+		}
 	}
-	if refreshed {
-		return 0, p.save(data)
+	n, err := candidate.RevokeIfWidened(data, sel, ret)
+	if err != nil && !errors.Is(err, ErrHistoryNotApproved) {
+		return 0, err
 	}
-	return 0, nil
+	if n == 0 && refreshed {
+		if err := candidate.save(data); err != nil {
+			return 0, err
+		}
+	}
+	*p = candidate
+	return n, nil
 }
 
 // ApprovedChat requires an unambiguous archive identity and an explicit

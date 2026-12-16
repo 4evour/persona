@@ -49,9 +49,8 @@ func (revokedEvent) eventMarker()          {}
 
 // regenerateCommand lays a fresh source list over the plan.
 type regenerateCommand struct {
-	list     []PlanChat
-	defaults CurrentReads
-	at       instant.Instant
+	list []PlanChat
+	at   instant.Instant
 }
 
 // NewRegenerateCommand is the command that lays list (the source's current chats, mapped to consent values) over the
@@ -61,24 +60,33 @@ func NewRegenerateCommand(list []PlanChat, at instant.Instant) Command {
 	return regenerateCommand{list: list, at: at}
 }
 
-// NewRefreshCommand overlays a listing with the default reads of its new chats.
-// The host omits any chat with an explicit selection override.
-func NewRefreshCommand(list []PlanChat, at instant.Instant, defaults CurrentReads) Command {
-	return regenerateCommand{list: list, at: at, defaults: defaults}
-}
-
 func (c regenerateCommand) decide(p Plan) (out outcome.Of[Decided, Fail]) {
 	p.known("historyconsent.Decide")
-	next := evolveRegenerate(p, c.list, c.at)
-	// Only the appended suffix is new. A listed but previously excluded chat
-	// also lacks an approval and must never inherit the discovery rule.
-	if p.IsApproved() && len(next.chats) > len(p.chats) {
+	return out.Ok(decided(evolveRegenerate(p, c.list, c.at), regeneratedEvent{at: c.at}))
+}
+
+type discoveryCommand struct {
+	prior    Count
+	defaults CurrentReads
+}
+
+// NewDiscoveryCommand completes a staged refresh using the reviewed default reads.
+// Only the appended suffix is eligible. Previously excluded chats lack an
+// approval too, but must never inherit the discovery rule.
+func NewDiscoveryCommand(prior Count, defaults CurrentReads) Command {
+	return discoveryCommand{prior: prior, defaults: defaults}
+}
+
+func (c discoveryCommand) decide(p Plan) (out outcome.Of[Decided, Fail]) {
+	p.known("historyconsent.Decide")
+	next := p
+	if p.IsApproved() && c.prior.count < len(p.chats) {
 		p.unlisted.Match(func(scope Read) {
 			if !scope.IsRead() || scope.IsWhole() || !scope.IsPersonal() {
 				return
 			}
 			next.approvals = slices.Clone(p.approvals)
-			for _, chat := range next.chats[len(p.chats):] {
+			for _, chat := range p.chats[c.prior.count:] {
 				need, ok := c.defaults.forChat(chat.id)
 				if ok && need.IsRead() && need.IsPersonal() && !need.IsWhole() && scope.Covers(need) {
 					next.approvals = append(next.approvals, NewApproval(chat.id, need))
@@ -86,7 +94,7 @@ func (c regenerateCommand) decide(p Plan) (out outcome.Of[Decided, Fail]) {
 			}
 		}, func() {})
 	}
-	return out.Ok(decided(next, regeneratedEvent{at: c.at}))
+	return out.Ok(decided(next, regeneratedEvent{at: p.generatedAt}))
 }
 
 // approveCommand records the owner's approval of the current reads at at.

@@ -2,6 +2,7 @@ package kbhistory
 
 import (
 	"context"
+	"errors"
 	"math"
 	"path/filepath"
 	"slices"
@@ -933,6 +934,9 @@ func (d *historyDriver) addUnlisted(ctx context.Context, cache *historyAnchorsCa
 		return false, failed(ctx, "plan_save_failed", err)
 	}
 	n, err := p.Review(true)
+	if errors.Is(err, history.ErrHistorySelectionUnavailable) {
+		return false, halt(false, "selection_unavailable")
+	}
 	if err != nil {
 		return false, failed(ctx, "plan_save_failed", err)
 	}
