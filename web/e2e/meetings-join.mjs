@@ -3,7 +3,8 @@
 // meeting, the bookings list, the join card joining, waiting, in the meeting and failed (in the hub's words, with what
 // the hub says to offer), the calendar grant and its wait as a link, a calendar that could not be read, a pasted link
 // the hub finds no meeting in, Manage before the bookings' details came, long titles, a paste while a join waits, a
-// cancel that came too late and the header's Use a link; at phone (390 px) and desktop (1280 px) width, light and dark.
+// booked meeting's join holding the assistant, a cancel that came too late and the header's Use a link; at phone
+// (390 px) and desktop (1280 px) width, light and dark.
 // Each moment sets the mock's mode first.
 //
 //   PORT=18761 MOCK_MEETINGS=1 python3 scripts/mock/mock_hub.py
@@ -145,6 +146,15 @@ await moment("j-join-blocked", "join=waiting", {
     await page.locator('[data-testid="meetings-input"]').fill("https://meetings.example.com/j/123456789");
     await page.locator('[data-testid="meetings-join-blocked"]').waitFor({ timeout: 10000 });
     await toTop(page, '[data-testid="meetings-paste"]');
+  },
+});
+// A booked meeting's join already waits (the hub says so): no join now is offered on any row, nor for a pasted link.
+await moment("j-held-elsewhere", "calendar=ready&bookings=elsewhere", {
+  act: async (page) => {
+    await page.locator('[data-testid="meeting-row"][data-live="true"] [data-testid="meeting-row-join"][disabled]').first().waitFor({ timeout: 30000 });
+    await page.locator('[data-testid="meetings-input"]').fill("https://meetings.example.com/j/123456789");
+    await page.locator('[data-testid="meetings-join-blocked"]').waitFor({ timeout: 10000 });
+    await toTop(page);
   },
 });
 // A cancel that came after the meeting began: shown as it is, in the meeting.

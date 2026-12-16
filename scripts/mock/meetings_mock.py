@@ -23,9 +23,9 @@ value names the join mode to start with (MOCK_MEETINGS=waiting). Off, the hub an
                                                  booking_changed; none: 400): the bookings left
   POST   /api/v1/meetings/bookings/{id}/skip    skips a series' next meeting (or the one event_id names)
 
-GET /mock/meetings?calendar=…&join=…&reason=…&delay=<s>&grant_after=<s>&feature=0|1&bookings=none|series|overlap&start=1
+GET /mock/meetings?calendar=…&join=…&reason=…&delay=<s>&grant_after=<s>&feature=0|1&bookings=none|series|overlap|elsewhere&start=1
 &bookings_delay=<s>&titles=long&cancel=late sets the mode (bookings=series books the standup series; overlap adds a
-booked one-off that overlaps a booked series meeting; start=1 starts every waiting meeting; titles=long gives two
+booked one-off that overlaps a booked series meeting; elsewhere books a typed meeting whose join already waits; start=1 starts every waiting meeting; titles=long gives two
 meetings long titles that start alike) and answers it with what was asked so far. Each meeting carries the scope of the
 booking that covers it (booking_repeat), whether it is first of its overlaps (overlap_first) and the assistant's join of
 it (join_state: waiting from 5 minutes before a booked one starts; joined for one joined now). /mock/reset puts the defaults
@@ -50,7 +50,7 @@ HUB = None  # mock_hub.py's globals (mock_domains.Hub), from register
 PROVIDER = "feishu"
 CALENDARS = ("ready", "empty", "needs_grant", "grant_pending", "unavailable", "failed", "off", "forbidden")
 JOINS = ("joined", "waiting", "failed", "passcode")
-PRESETS = ("none", "series", "overlap")
+PRESETS = ("none", "series", "overlap", "elsewhere")
 PASSCODE = "2468"
 GRANT_LINK = "https://accounts.example.com/oauth/v1/device/verify?user_code=ABCD-EFGH"
 # What a failed join offers, as the hub decides it: (retryable, action), and the provider's reason words' key.
@@ -523,6 +523,10 @@ def skip_booking(h, req):
 def preset(name):
     BOOKINGS.clear()
     if name == "none":
+        return
+    if name == "elsewhere":
+        # A typed meeting booked to start in 3 minutes: its join already waits, so no other join now is offered.
+        add_booking(typed="912345678", start=datetime.now().astimezone().replace(second=0, microsecond=0) + timedelta(minutes=3))
         return
     events = calendar()
     now = datetime.now().astimezone()

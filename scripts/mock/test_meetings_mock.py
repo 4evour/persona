@@ -1,7 +1,8 @@
 """The mock hub's online meetings (meetings_mock.py): the feature and routes only with MOCK_MEETINGS; 14 days of
 meetings by default with the series and the one going on; bookings of one meeting and of a series, marked on the meetings
 with their overlaps; skip and cancel; a join that is in the meeting, waits (read again, started, stopped) or fails in the
-request's language with the hub's retryable and action; the calendar grant; and the refusals' typed bodies."""
+request's language with the hub's retryable and action; a booked join already waiting; the calendar grant; and the
+refusals' typed bodies."""
 import unittest
 from datetime import datetime, timedelta
 
@@ -87,6 +88,11 @@ class MeetingsMockTests(Hub, unittest.TestCase):
         status, out = self.call("POST", "/api/v1/meetings/join", {"input": "nothing"})
         self.assertEqual((status, out["code"]), (400, "invalid_request"))
         self.assertTrue(out["error"].strip())
+
+    def test_a_booked_join_already_waiting(self):
+        self.mode("bookings=elsewhere")
+        booking = self.call("GET", "/api/v1/meetings/bookings")[1]["bookings"][0]
+        self.assertEqual((booking["meeting_display"], booking["next"]["join_state"]), ("912 345 678", "waiting"))
 
     def test_join_joined_waiting_and_failed(self):
         live = self.upcoming()["events"][0]
