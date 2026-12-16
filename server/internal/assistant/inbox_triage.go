@@ -524,18 +524,10 @@ func (s *Service) draftReplyVersionMode(ctx context.Context, id, instruction str
 	defer cancel()
 	// A draft that repeats a sentence an extension marked never to quote (what it keeps about people: evaluations,
 	// guesses) is written again once, told so; if that one repeats one too, there is no draft (extension_context.go).
-	publish, fallbackText := inboxcontext.DraftPublish(ctx)
 	for {
-		var text string
-		var err error
-		if publish && trimmedInstruction == "" && fallbackText != "" && !d.Rewrite {
-			text = fallbackText
-		} else {
-			text, err = s.inboxModelComplete(cctx, purposeDraft, prompts.RenderInboxDraft(d), input, 4096)
-			if err != nil && publish && fallbackText != "" && modelUnconfigured(err) {
-				text, err = fallbackText, nil
-			}
-		}
+		text, err := inboxcontext.CompleteOrFallbackDraft(ctx, trimmedInstruction, d.Rewrite, func() (string, error) {
+			return s.inboxModelComplete(cctx, purposeDraft, prompts.RenderInboxDraft(d), input, 4096)
+		}, modelUnconfigured)
 		if err != nil {
 			return "", err
 		}

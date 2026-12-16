@@ -68,22 +68,17 @@ func (s *Service) inboxRoutes() {
 			s.writeInboxScoped(w, r, all, id, filter)
 			return
 		}
-		omitFolded := q.Get("folded") == "omit"
-		aiVisible := q.Get("ai_visible") == "1"
+		omitFolded, aiVisible := q.Get("folded") == "omit", q.Get("ai_visible") == "1"
 		if filtered || aiVisible {
-			var visCfg *assistantwire.InboxVisibilityConfig
-			if aiVisible {
-				cfg, err := s.inboxConfigFresh(r.Context())
-				if err != nil {
-					apierr.WriteCode(w, http.StatusServiceUnavailable, assistantwire.CodeInboxUnavailable, errInboxUnavailable)
-					return
-				}
-				visCfg = cfg.Visibility
+			visCfg, ok := inboxcontext.AIVisibleFilterConfig(w, r.Context(), aiVisible, func(ctx context.Context) (*assistantwire.InboxVisibilityConfig, error) {
+				cfg, err := s.inboxConfigFresh(ctx)
+				return cfg.Visibility, err
+			}, errInboxUnavailable)
+			if !ok {
+				return
 			}
 			items, asOf := s.inboxListWhere(all, func(it *InboxItem) bool {
-				return (!omitFolded || it.keepWithoutFoldedNoise()) &&
-					(!filtered || filter.Matches(it.Source, it.SourceLabel)) &&
-					(!aiVisible || !inboxVisibilityWithMembersExcludedLocked(&s.inbox, it, visCfg))
+				return (!omitFolded || it.keepWithoutFoldedNoise()) && (!filtered || filter.Matches(it.Source, it.SourceLabel)) && (!aiVisible || !inboxVisibilityWithMembersExcludedLocked(&s.inbox, it, visCfg))
 			})
 			if s.projectInboxItems(w, r, items) {
 				apierr.WriteJSON(w, inboxListResponse{AsOf: asOf, Items: items, Triage: s.inboxTriage()})
@@ -174,29 +169,16 @@ func (s *Service) inboxRoutes() {
 		if !s.inboxUp(w, r) {
 			return
 		}
-		instruction, draftText, publish := inboxcontext.DecodeDraftRequest(r.Body)
-		dctx, ver := r.Context(), 0
-		if publish {
-			dctx = inboxcontext.WithDraftPublish(dctx, draftText)
-		}
+		dctx, instruction := inboxcontext.DraftRequestContext(r.Context(), r.Body)
+		ver := 0
 		text, err := s.draftReplyVersionMode(dctx, r.PathValue("id"), instruction, 0, false, &ver)
 		if err == nil {
-			apierr.WriteJSON(w, struct {
-				Text              string `json:"text"`
-				SuggestionVersion int    `json:"suggestion_version,omitempty"`
-			}{Text: text, SuggestionVersion: ver})
+			inboxcontext.WriteDraftSuccess(w, text, ver)
 			return
 		}
-		status, code := inboxcontext.DraftQuickHTTPStatus(errors.Is(err, errNoInboxItem), errors.Is(err, errReplyPolicyDenied),
+		inboxcontext.WriteDraftQuickError(w, err, errors.Is(err, errNoInboxItem), errors.Is(err, errReplyPolicyDenied),
 			errors.Is(err, errSuggestionStale) || errors.Is(err, errInboxItemDone), modelUnconfigured(err),
-			errors.Is(err, errDraftWithheld), errors.Is(err, errReplyPolicyBlocked))
-		if code == assistantwire.CodeModelUnavailable {
-			apierr.WriteCode(w, status, code, i18n.Err("assistant-inbox.draft_no_model"))
-		} else if code != "" {
-			apierr.WriteCode(w, status, code, err)
-		} else {
-			apierr.Write(w, status, err)
-		}
+			errors.Is(err, errDraftWithheld), errors.Is(err, errReplyPolicyBlocked), i18n.Err("assistant-inbox.draft_no_model"))
 	})
 	s.handle("POST /api/v1/inbox/{id}/reply", func(w http.ResponseWriter, r *http.Request) {
 		if !s.inboxUp(w, r) {
