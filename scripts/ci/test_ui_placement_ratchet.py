@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import changed_ratchets
 import ui_placement_parity as parity
 import ui_placement_ratchet as ratchet
-from ui_governance import discovery, policy, registry, slots
+from ui_governance import discovery, pages, policy, registry, slots
 
 ROOT = Path(__file__).resolve().parents[2]
 HOST = "web/src/views/ConversationActions.tsx"
@@ -32,7 +32,7 @@ class GuardTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(prefix="ui-placement-ratchet-")
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        for path in (slots.PATH, registry.PROJECTIONS):
+        for path in (slots.PATH, pages.PATH, registry.PROJECTIONS):
             self.write(path, (ROOT / path).read_text(encoding="utf-8"))
         for path in ratchet.parity_paths(ROOT):
             self.write(path, (ROOT / path).read_text(encoding="utf-8"))
@@ -85,6 +85,26 @@ class GuardTests(unittest.TestCase):
         path, = [path for path, text in catalog_sources(self.root).items() if before in text]
         self.replace(path, before, after)
 
+    def test_catalog_move_requires_live_bindings_against_the_merge_base(self):
+        old, new = "apple/PersonaWatch/Panel.swift", "apple/PersonaWatch/Shell/Panel.swift"
+        source = "struct Panel {}"
+        self.write(old, source)
+        data = json.loads((self.root / slots.PATH).read_bytes())
+        data["slots"].append(dict(client="watchos", surface="tools", adapter="swiftui",
+                                  binding={old: {"containers": ["Panel"]}}))
+        self.write(slots.PATH, json.dumps(data))
+        self.git("init", "-qb", "main")
+        base = self.commit("Register the watch host")
+        self.git("switch", "-qc", "change")
+        binding = data["slots"][-1]["binding"]
+        binding[new] = binding.pop(old)
+        data["migrations"] = [{"from": old, "to": new}]
+        self.write(slots.PATH, json.dumps(data))
+        (self.root / old).unlink()
+        self.assertIn("requires both live sources", self.run_guard("--base", base)[1])
+        self.write(new, source)
+        self.assertEqual(self.run_guard("--base", base)[0], 0)
+
     def test_page_controls_are_incremental_only(self):
         self.write("web/package-lock.json", (ROOT / "web/package-lock.json").read_text(encoding="utf-8"))
         self.git("init", "-qb", "main")
@@ -92,17 +112,22 @@ class GuardTests(unittest.TestCase):
         self.write(HOST, "export const view = <><button /><IconButton /></>;")
         self.assertEqual(self.run_guard("--base", base)[0], 0)
         head = self.commit("Add page-local controls")
-        self.assertIn("IconButton", str(changed_ratchets.check(self.root, base, head)[0]))
+        if (ROOT / "web/node_modules/typescript/lib/typescript.js").is_file():
+            self.assertIn("IconButton", str(changed_ratchets.check(self.root, base, head)[0]))
+        else:
+            with self.assertRaisesRegex(changed_ratchets.CheckError, "Missing TypeScript"):
+                changed_ratchets.check(self.root, base, head)
 
-    def test_copy_style_and_module_page_edits_leave_core_placements_unchanged(self):
+    def test_copy_and_style_edits_leave_both_core_and_module_actions_unchanged(self):
         for path in ("web/package-lock.json", discovery.CLASSIFICATION):
             self.write(path, (ROOT / path).read_text(encoding="utf-8"))
         self.write(HOST, '<button className="plain" onClick={openCall}>Call</button>')
         self.git("init", "-qb", "main")
-        base = self.commit("Show a call button")
+        self.write("web/src/modules/voice/Audio.tsx", '<button onClick={selectDevice}>Device</button>')
+        base = self.commit("Show a call button and device picker")
         self.write(HOST, '<button className="accent" onClick={openCall}>Start call</button>')
         self.write("web/src/modules/voice/Audio.tsx", '<button onClick={selectDevice}>Microphone</button>')
-        head = self.commit("Restyle the same action and add a module-local control")
+        head = self.commit("Restyle the same action and edit module copy")
         self.assertEqual(changed_ratchets.check(self.root, base, head)[0], [])
 
     def test_fixture_only_change_checks_the_candidate_not_the_checkout(self):
@@ -247,6 +272,53 @@ class GuardTests(unittest.TestCase):
         self.assertIn("macos:regular core/conversation.header: core/conversation.tasks is newly supported", "\n".join(failures))
         self.assertIn("harmony: no server binding for core/conversation.header: core/conversation.files", "\n".join(failures))
         self.assertIn("macos: missing registration for core/conversation.header: core/conversation.tasks", "\n".join(failures))
+
+    def test_mac_secondary_defaults(self):
+        sources = {path: (self.root / path).read_text(encoding="utf-8") for path in ratchet.parity_paths(self.root)}
+        legacy = "isHostedOnMac ? .pinned : defaultVisibility"
+        per_action = "isHostedOnMac ? macDefaultVisibility : defaultVisibility"
+        swift = sources[parity.APPLE_SECONDARY]
+        override = "var macDefaultVisibility: UIPlacementVisibility { .pinned }"
+
+        def problems(source):
+            return ratchet.parity_failures({**sources, parity.APPLE_SECONDARY: source})
+
+        self.assertEqual(problems(swift), [])
+        old = swift.replace(per_action, legacy)
+        drift = problems(old.replace(legacy, "isHostedOnMac ? .hidden : defaultVisibility"))
+        self.assertIn("macos:regular core/agents.directory-actions: core/agents.directory-search "
+                      "recommends pinned but the client defaults to hidden", drift)
+        with self.assertRaisesRegex(parity.PlacementError, "isHostedOnMac"):
+            problems(old.replace(legacy, "defaultVisibility"))
+
+        # Supply the incoming Apple and catalog declarations until they land together.
+        if legacy in swift:
+            agents = "var isHostedOnMac: Bool { self == .search || self == .filters }"
+            swift = swift.replace(legacy, per_action).replace(agents, agents + "\n    public " + override)
+            fallback = "var macDefaultVisibility: UIPlacementVisibility { defaultVisibility }"
+            swift = swift.replace("var id:", fallback + "\n    var id:", 1)
+            swift = swift.replace("case inboxList =", 'case sidebar = "core/navigation.sidebar-conversations"\n'
+                                                     '    case inboxList =')
+            swift = swift.replace("case .inboxList:", "case .sidebar: SidebarPlacement.allCases\n        case .inboxList:")
+            swift += '''
+                enum SidebarPlacement: String, SecondaryPlacementAction {
+                    case badge = "core/navigation.conversation-row-direction-badge"
+                    var defaultVisibility: UIPlacementVisibility { .hidden }
+                    var isHostedOnMac: Bool { true }
+                }'''
+            catalog = CATALOG + "recommendation_navigation.go"
+            sources[catalog] = sources[catalog].replace(
+                'web("core/navigation.conversation-row-direction-badge", hidden)',
+                'hostedPlacement("core/navigation.conversation-row-direction-badge", hidden, "web", "ios", "macos")')
+        self.assertEqual(problems(swift), [])
+        for declaration, before, after, entry in (
+            (override, "pinned", "hidden", "agents.directory-search"),
+            ("var defaultVisibility: UIPlacementVisibility { .hidden }", "hidden", "pinned", "conversation-row-direction-badge"),
+        ):
+            with self.subTest(entry=entry):
+                drift = problems(swift.replace(declaration, declaration.replace(before, after), 1))
+                message = f"{entry} recommends {before} but the client defaults to {after}"
+                self.assertTrue(any("macos:regular" in p and message in p for p in drift), drift)
 
     def test_native_secondary_registry_and_web_runtime_bindings_are_checked(self):
         self.replace(parity.APPLE_SECONDARY, 'self == .search || self == .filters', 'self == .search')
@@ -439,7 +511,8 @@ class InventoryTests(unittest.TestCase):
 
     def test_slot_roles_survive_client_specific_adapters(self):
         data = json.loads((ROOT / slots.PATH).read_text(encoding="utf-8"))
-        self.assertEqual(set(data), {"slots"})
+        self.assertIn("slots", data)
+        self.assertLessEqual(set(data), {"slots", "migrations"})
         catalog = slots.local()
         self.assertIsNotNone(catalog.web)
         for client in ("apple", "android", "harmony"):

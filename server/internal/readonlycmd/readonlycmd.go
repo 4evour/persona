@@ -34,13 +34,23 @@ func Evaluate(raw json.RawMessage, cwd string, external ExternalClassifier) Verd
 	return scope{rootHint: cwd}.evaluate(raw, cwd, external)
 }
 func (policy scope) evaluate(raw json.RawMessage, cwd string, external ExternalClassifier) Verdict {
+	return policy.evaluatePaths(raw, cwd, external, func(file string) bool { return workspaceFile(file, cwd) })
+}
+
+// SafeCard cannot inspect a remote filesystem. Require the node's proof for
+// loop paths and still check the expanded commands against the card policy.
+func SafeCard(raw json.RawMessage, cwd string, loopVerified bool) bool {
+	return scope{rootHint: cwd}.evaluatePaths(raw, cwd, nil, func(string) bool { return loopVerified }).Allowed
+}
+
+func (policy scope) evaluatePaths(raw json.RawMessage, cwd string, external ExternalClassifier, check func(string) bool) Verdict {
 	value, ok := shellread.InputCommand(raw, false)
 	var line string
 	syntax := Verdict{Code: "deny_shell_syntax", Subject: "Bash"}
 	if !ok || json.Unmarshal(value, &line) != nil {
 		return syntax
 	}
-	segments, ok := shellread.SplitPipeline(line, stdinStage)
+	segments, ok := shellread.CheckedPipeline(line, stdinStage, check)
 	if !ok {
 		return syntax
 	}
@@ -94,7 +104,7 @@ func (policy scope) safeReadonlySegment(words []string, cwd string) bool {
 				afterEnd = true
 				continue
 			}
-			if !afterEnd && (words[i] == "-L" || words[i] == "-I" || words[i] == "-P") {
+			if !afterEnd && shellread.TreeFlagTakesNext(words[i]) {
 				i++
 				continue
 			}
@@ -109,15 +119,7 @@ func (policy scope) safeReadonlySegment(words []string, cwd string) bool {
 	case "ps":
 		return shellread.ProcessQuery(words)
 	case "jq", "yq", "sed", "awk":
-		query := shellread.StreamFilter
-		if words[0] == "yq" {
-			query = shellread.YqQuery
-		}
-		if query(words) {
-			return true
-		}
-		last := words[len(words)-1]
-		return len(words) >= 3 && query(words[:len(words)-1]) && !strings.HasPrefix(last, "-") && !strings.Contains(last, "=") && policy.readPath(last, cwd, false)
+		return policy.safeReadonlyFilterWithFiles(words, cwd)
 	case "which", "type", "command":
 		return shellread.CommandLookup(words)
 	case "du":
@@ -125,12 +127,7 @@ func (policy scope) safeReadonlySegment(words []string, cwd string) bool {
 	case "df":
 		return policy.safeReadonlyDf(words[1:], cwd)
 	case "readlink", "realpath":
-		for _, arg := range words[1:] {
-			if strings.HasPrefix(arg, "-") || !policy.readPath(arg, cwd, false) {
-				return false
-			}
-		}
-		return true
+		return policy.safeReadonlyRealpathReadlink(words[0], words[1:], cwd)
 	case "git":
 		return policy.safeReadonlyGit(words[1:], cwd)
 	case "gh":
@@ -241,7 +238,9 @@ func (policy scope) safeReadonlyGit(args []string, cwd string) bool {
 	i := 0
 	for i < len(args) {
 		a := args[i]
-		if a == "--no-pager" || a == "-P" || a == "--no-optional-locks" || a == "--literal-pathspecs" {
+		if a == "--no-pager" || a == "-P" || a == "--no-optional-locks" ||
+			a == "--no-replace-objects" || a == "--literal-pathspecs" ||
+			a == "--no-literal-pathspecs" || a == "--no-lazy-fetch" || a == "--no-advice" {
 			i++
 			continue
 		}
@@ -292,6 +291,9 @@ func (policy scope) safeReadonlyGit(args []string, cwd string) bool {
 		return false
 	}
 	switch sub {
+	case "version":
+		rest := args[i+1:]
+		return len(rest) == 0 || (len(rest) == 1 && rest[0] == "--build-options")
 	case "ls-remote":
 		for _, a := range args[i+1:] {
 			switch a {
@@ -1186,10 +1188,16 @@ func (policy scope) safeReadonlyStrictFileTool(args []string, cwd, shortBool, sh
 		seenOperand = true
 		files = append(files, fileOperand{val: arg, afterEnd: afterEnd})
 	}
-	if policy.stdinOnly && len(files) > 0 || maxFiles >= 0 && len(files) > maxFiles {
+	if maxFiles >= 0 && len(files) > maxFiles {
 		return false
 	}
 	for _, f := range files {
+		if policy.stdinOnly {
+			if f.afterEnd || f.val != "-" {
+				return false
+			}
+			continue
+		}
 		if (f.afterEnd || f.val != "-") && !policy.workspacePath(f.val, cwd) {
 			return false
 		}
@@ -1852,6 +1860,52 @@ func readonlyCredentialSegment(seg string) bool {
 	return false
 }
 
+// safeReadonlyFilterWithFiles accepts a stdin-only jq/yq/sed/awk filter or one
+// followed by one or more safe workspace file operands (with optional `--`).
+func (policy scope) safeReadonlyFilterWithFiles(words []string, cwd string) bool {
+	query := shellread.StreamFilter
+	if words[0] == "yq" {
+		query = shellread.YqQuery
+	}
+	if query(words) {
+		return true
+	}
+	isAwk := words[0] == "awk"
+	for split := len(words) - 1; split >= 2; split-- {
+		if !query(words[:split]) {
+			continue
+		}
+		rest := words[split:]
+		afterDashDash := false
+		if rest[0] == "--" {
+			afterDashDash = true
+			rest = rest[1:]
+		}
+		if len(rest) == 0 {
+			continue
+		}
+		allOK := true
+		for _, f := range rest {
+			if !afterDashDash && strings.HasPrefix(f, "-") {
+				allOK = false
+				break
+			}
+			if isAwk && strings.Contains(f, "=") {
+				allOK = false
+				break
+			}
+			if !policy.readPath(f, cwd, false) {
+				allOK = false
+				break
+			}
+		}
+		if allOK {
+			return true
+		}
+	}
+	return false
+}
+
 // Additional stdin consumers still pass through the full argument checks.
 func stdinStage(w []string) bool {
 	a := w[1:]
@@ -1860,9 +1914,10 @@ func stdinStage(w []string) bool {
 		return len(a) == 3 && a[0] == "tool" && isReadonlyPersonaTool(a[1]) && a[2] == "-"
 	case "rev", "tr":
 		return w[0] == "tr" || len(a) == 0
-	case "paste":
-		return len(a) == 3 && a[0] == "-sd" && a[2] == "-"
-	case "expand", "unexpand", "sort", "uniq", "cut", "nl", "tac", "fold", "fmt":
+	case "yq":
+		return shellread.YqQuery(w)
+	case "paste", "expand", "unexpand", "sort", "uniq", "cut", "nl", "tac", "fold", "fmt",
+		"sha1sum", "sha256sum", "sha512sum", "md5sum", "shasum":
 		return scope{stdinOnly: true}.safeReadonlySegment(w, "")
 	}
 	return shellread.StreamFilter(w)
@@ -1882,6 +1937,7 @@ func isUnsignedDigits(s string) bool {
 
 func (policy scope) safeReadonlyDu(args []string, cwd string) bool {
 	afterEnd := false
+	found := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if !afterEnd && a == "--" {
@@ -1934,11 +1990,12 @@ func (policy scope) safeReadonlyDu(args []string, cwd string) bool {
 			}
 			continue
 		}
+		found = true
 		if !policy.readPath(a, cwd, true) {
 			return false
 		}
 	}
-	return policy.readPath(".", cwd, true)
+	return found || policy.readPath(".", cwd, true)
 }
 
 func (policy scope) safeReadonlyDf(args []string, cwd string) bool {
@@ -1969,4 +2026,78 @@ func (policy scope) safeReadonlyDf(args []string, cwd string) bool {
 		}
 	}
 	return true
+}
+
+func (policy scope) safeReadonlyRealpathReadlink(cmd string, args []string, cwd string) bool {
+	shortFlags := "femnqsvz"
+	if cmd == "realpath" {
+		// Omit -L/--logical because it resolves ".." before expanding symlinks,
+		// which diverges from policy.readPath's physical-path validation.
+		shortFlags = "emqszP"
+	}
+	afterEnd := false
+	found := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if !afterEnd && a == "--" {
+			if found {
+				return false
+			}
+			afterEnd = true
+			continue
+		}
+		if !afterEnd && strings.HasPrefix(a, "--") {
+			if found {
+				return false
+			}
+			key, val, inline := strings.Cut(a, "=")
+			switch key {
+			case "--canonicalize-existing", "--canonicalize-missing", "--quiet", "--zero":
+				if inline {
+					return false
+				}
+			case "--canonicalize", "--no-newline", "--silent", "--verbose":
+				if cmd != "readlink" || inline {
+					return false
+				}
+			case "--strip", "--no-symlinks", "--physical":
+				if cmd != "realpath" || inline {
+					return false
+				}
+			case "--relative-to", "--relative-base":
+				if cmd != "realpath" {
+					return false
+				}
+				if !inline {
+					if i+1 >= len(args) {
+						return false
+					}
+					i++
+					val = args[i]
+				}
+				if val == "" || !policy.readPath(val, cwd, false) {
+					return false
+				}
+			default:
+				return false
+			}
+			continue
+		}
+		if !afterEnd && strings.HasPrefix(a, "-") && len(a) > 1 {
+			if found {
+				return false
+			}
+			for j := 1; j < len(a); j++ {
+				if strings.IndexByte(shortFlags, a[j]) < 0 {
+					return false
+				}
+			}
+			continue
+		}
+		found = true
+		if !policy.readPath(a, cwd, false) {
+			return false
+		}
+	}
+	return found || policy.readPath(".", cwd, false)
 }

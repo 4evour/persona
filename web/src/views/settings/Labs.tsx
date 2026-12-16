@@ -31,13 +31,14 @@ import { timelineHighlightsLabsSource } from "../../lib/labs-timeline-highlights
 import { mainContextMenuLabsSource } from "../../lib/labs-main-context-menu";
 import { hideLeaderViewBarLabsSource } from "../../lib/labs-hide-leader-view-bar";
 import { normalizeVisualAnswersDensity, visualAnswersLabsSource } from "../../lib/labs-visual-answers";
+import { healthMainChatLabsSource } from "../../lib/labs-health-main-chat";
 import { healthStrengthAtlasLabsSource } from "../../lib/labs-health-strength-atlas";
 import { useChosenManager, useKnownDefault, useShownManager, sameManager } from "../../lib/manager-choice";
 import { MODEL_ROLES_FEATURE } from "../../lib/model-profiles";
 import { useStore } from "../../lib/store";
 import { workspaceLabsSource } from "../../lib/labs-workspace";
 import { selectionMenuLabsSource } from "../../lib/labs-selection-menu";
-import { leaderTimelineLabsSource } from "../../lib/labs-leader-timeline";
+import { leaderTimelineLabsSource } from "./labs-leader-timeline";
 import { TERMINAL_LABS_FIELD, TERMINAL_LOCAL_OUTPUT_FIELD, terminalLabsSource, terminalLocalOutputLabsSource } from "../../lib/labs-terminal";
 import { Icon } from "../../ui/icons";
 import { Button, cx, Dialog, Loading } from "../../ui/atoms";
@@ -354,6 +355,8 @@ function LabCards({ manager, newIds = [], labCard }: { manager: string; newIds?:
     readable_work_rows: manager && anchored("readable-work-rows-lab", form(readableWorkRowsLabsSource(manager))),
     health_strength_atlas: healthManager && form(healthStrengthAtlasLabsSource(healthManager)),
     todo_detail_layout: anchored("todo-detail-layout-lab", form(todoDetailLayoutLabsSource(manager), { fieldBadge: badge("todo_detail_layout", "layout") })),
+    health_main_chat: healthManager && anchored("health-main-chat-lab",
+      form(healthMainChatLabsSource(healthManager))),
     health_workspace: anchored("health-workspace-lab", <HealthWorkspaceLab labCard={labCard} />),
     health_dashboard: (
       <div data-settings-group="health-dashboard-lab" className={labCard ? "ml-2 border-l border-line pl-2" : "mb-6 ml-3"}>
@@ -394,7 +397,7 @@ function LabCards({ manager, newIds = [], labCard }: { manager: string; newIds?:
     knowledge: ["kb_topic_tree"],
     automation: ["collaboration_workspace", "covered_by_task", "review_report"],
     agents: ["agents_highlights", "terminal", "terminal_local_output"],
-    integrations: ["health_workspace", "health_dashboard", "health_strength_atlas"],
+    integrations: ["health_main_chat", "health_workspace", "health_dashboard", "health_strength_atlas"],
   };
   return (
     <>

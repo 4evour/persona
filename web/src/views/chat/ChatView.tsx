@@ -9,10 +9,11 @@ import { decisionLaterKey } from "../../lib/assistant-entries";
 import { usePromptCacheExpired } from "../../lib/prompt-cache";
 import { lazy, memo, Suspense, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { createPortal } from "react-dom";
-import { api, ApiError, errorText, sessionPath } from "../../lib/api";
+import { api, ApiError, credentialOwner, errorText, sessionPath, subscribeCredentialOwner } from "../../lib/api";
 import type { TextAnchor } from "../../lib/comments";
 import { attentionReason, copyableSessionId, externalLink, failureReason, isStoppedAgent, resumeCommand, sessionCan, sessionCanRename, sessionDisplayTab, sessionHasRenameTitle, sessionMenuActions, sourceSubtitle, sessionTitle, sessionTitleDetail, shortPath, activityOf, stateOf, tabLabel, uuid, viewOf } from "../../lib/format";
 import { useHerdrTabName } from "../../lib/agents-display";
+import { canAutoRename, startAutoRename, useAgentNaming } from "../../lib/agent-naming";
 import { conversationPage } from "../../lib/conversation-page";
 import { formerMainMenuItems, useFormerMainChats } from "../../lib/former-main";
 import { navigate, subscribeRoute, syncRouteAfterReplace, type SessionView } from "../../lib/router";
@@ -46,7 +47,7 @@ import { spawnedChild, workLineStyle } from "../../lib/work-groups";
 import { echoed, taggedSeen, type Sent } from "../../lib/echo";
 import { AGENT_MESSAGE_HOLD_FEATURE, assertDelivered, isKept, keptBubble, showKept, shownUndelivered, type KeptReply } from "../../lib/undelivered";
 import { lazyPage } from "../../lib/lazy-page";
-import { acceptOutgoing, discardOutbox, forgetOutgoing, inSendOrder, keepFailed, keepOutgoing, noteWritten, outboxKey, outboxSent, placeFailed, registerOutboxRecheck, relayNotice, restoreOutbox, retryCompactionWaiters, retryOutbox, SENT_GRACE_MS, settleOutbox, type DeliveryReply } from "../../lib/outbox";
+import { acceptOutgoing, discardOutbox, FAILED_RETENTION_MS, forgetOutgoing, inSendOrder, keepFailed, keepOutgoing, noteWritten, outboxKey, outboxSent, outboxWhileLoading, placeFailed, pruneOutboxBefore, registerOutboxRecheck, relayNotice, restoreOutbox, retryCompactionWaiters, retryOutbox, SENT_GRACE_MS, settleOutbox, type DeliveryReply } from "../../lib/outbox";
 import { effectiveRequestedModel } from "../../lib/model-change";
 import { apiOp } from "../../lib/ops";
 import { beginMessageSend, markMessageQueued, observeMessageItems, resumeMessageHandoff, settleMessageEcho, useMessageFeedback } from "../../lib/message-send";
@@ -79,10 +80,9 @@ import { Icon } from "../../ui/icons";
 import { subscribe as subscribeLook } from "../../ui/look";
 import { warmMarkdown } from "../../ui/MarkdownOnDemand";
 import { CodeTerminal } from "../../ui/code-terminal";
-import { useSidebarDerivedNav, workspaceLab } from "../../lib/labs";
+import { workspaceLab } from "../../lib/labs";
 import { locateInSidebar, sidebarLocateTarget, type SidebarLocateTarget } from "../../lib/sidebar-api";
 import { HOME_FEATURE } from "../../lib/shell-entry";
-const SessionRelationBar = lazy(() => import("./SessionRelationBar").then((m) => ({ default: m.SessionRelationBar })));
 const ArchivedNotice = lazy(() => import("../../ui/ArchivedNotice"));
 const TakeoverAction = lazy(() => import("./TakeoverAction"));
 const ClosedTaskNotice = lazy(() => import("./ClosedTaskNotice"));
@@ -137,6 +137,7 @@ import {
   CONVERSATION_PIN,
   CONVERSATION_REVIEW_CHANGES,
   CONVERSATION_RENAME,
+  CONVERSATION_AUTO_RENAME,
   CONVERSATION_SESSION_OVERVIEW,
   CONVERSATION_SHARE,
   CONVERSATION_TASKS,
@@ -244,8 +245,10 @@ import { codedFailure, knownAction, refreshReadiness, type CodedFailure } from "
 import { FALLBACK_UNAVAILABLE, recoveryExhausted } from "../../lib/model-fallback";
 import { BASE } from "../../lib/base";
 import { usageLimitLabel } from "../../lib/usage-limit";
-import { displayLines, getFeedState, loadedFrom, loadBeforeClearFeed, loadFeed, loadToday, preloadRoutedAnswer, retainFeedConversation, routeTodoId, sendRouted, setFeedClearFloor, setRoute, startOfDay, useEarlierFeed, useFeed, type DisplayLine, type FeedItem } from "../../lib/feed";
+import { displayLines, feedClearFloorAt, getFeedState, loadedFrom, loadBeforeClearFeed, loadFeed, loadToday, onFeedClearFloor, preloadRoutedAnswer, retainFeedConversation, routeTodoId, sendRouted, setFeedClearFloor, setRoute, startOfDay, useEarlierFeed, useFeed, type DisplayLine, type FeedItem } from "../../lib/feed";
 import { foldsLeaderChatBackground, foldsMainChatBackground, resolveLeaderTimelineMode } from "../../lib/main-chat-fold";
+import { leaderTimelineFullLog, leaderTimelineModeKey, setLeaderTimelineBarHidden, useLeaderTimelineBarHidden } from "../../lib/leader-timeline-bar";
+import { onDemand } from "../../lib/on-demand";
 import { splitBackgroundActivity } from "../../lib/quiet-activity";
 import { CardConversation } from "../../ui/AssistantCard";
 import { CardReplyPlaces, cardReplyPlaces } from "../../lib/card-reply-place";
@@ -261,7 +264,7 @@ import { currentLanguage, t } from "../../i18n";
 import { lazyDialog, lazyOverlay } from "../LazyOverlay";
 import type { ReviewDraftInput } from "../../sharing/ReviewShareDialog";
 import { AssistantUpdateSlot } from "./AssistantUpdateSlot";
-import { ConversationTopicsSlot } from "./ConversationTopicsSlot";
+import { ConversationFrame, type LeaderView } from "./ConversationFrame";
 import { BackgroundFoldGroup } from "./BackgroundFoldGroup";
 import { PinnedAnchorSlot } from "./PinnedAnchorSlot";
 import type { ReturnPosition } from "./PinnedAnchorBar";
@@ -326,7 +329,7 @@ const AutoClassifierBanner = lazyPage(() => import("./AutoClassifierBanner").the
 const BackgroundActivity = lazyDialog(() => import("./BackgroundActivity").then((m) => m.default));
 // In-place editing and read-only history branch viewer load lazily off the first screen (#18238).
 const RewindEditController = lazy(() => import("./RewindEditController"));
-const LeaderTimelineBar = lazy(() => import("./LeaderTimelineBar"));
+const leaderTimelineModule = onDemand(() => import("./LeaderTimelineBar"));
 // Candidate checkpoint fork bar loads lazily only while the workspace_checkpoint_rewind Labs switch is on.
 const CheckpointForkBar = lazy(() => import("./CheckpointForkBar").then((m) => ({ default: m.CheckpointForkBar })));
 
@@ -610,7 +613,7 @@ export function ChatView(props: Parameters<typeof ActiveChatView>[0]) {
   return <ApprovalHostChat.Provider value={props}><ActiveChatView {...props} /></ApprovalHostChat.Provider>;
 }
 
-function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launching, onToggleSidebar, topCenter, inPage, embedded, embeddedPanel, panel: chrome, terminalAvailable, banner, offline, mainCache, onNewestItemsRequested, onFirstItemsRead, refreshError, onRefresh, headerActions, landAt: requestedAt, findSource, placeholder: askPlaceholder }: {
+function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launching, onToggleSidebar, topCenter, inPage, embedded, embeddedPanel, panel: chrome, terminalAvailable, banner, offline, mainCache, cache, onNewestItemsRequested, onFirstItemsRead, refreshError, onRefresh, headerActions, landAt: requestedAt, findSource, placeholder: askPlaceholder }: {
   mid: string;
   sid: string;
   assistant?: boolean;
@@ -639,6 +642,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   offline?: string;
   /** Only the main conversation keeps its latest page across browser loads. */
   mainCache?: { scope: string; manager?: string };
+  /** Unified multi-session page cache; main conversations also mirror to `mainCache`'s localStorage page. */
+  cache?: { scope: string; manager?: string; main?: boolean };
   onNewestItemsRequested?: () => void;
   onFirstItemsRead?: () => void;
   refreshError?: string;
@@ -699,7 +704,6 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const decisionDeferred = useFeed((s) => decisionTodo ? Boolean(s.later[decisionLaterKey(decisionTodo)]) : false);
   // The main conversation is always Persona (#1313): not its first message, the node's title for it.
   const assistantInfo = useStore((s) => s.assistant);
-  const derivedNav = useSidebarDerivedNav();
   const readOnlySession = useStore((s) => s.readOnlySession);
   // a card waiting anywhere: its chunk comes now, so the chat it is in draws it at once
   const anyCard = useStore((s) => s.interactions.length > 0);
@@ -807,7 +811,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     warmMarkdown();
   }, [onNewestItemsRequested]);
   const live = useTranscript(mid, sid, {
-    starting: Boolean(launching), updatedAt: session?.updated_at, rev: session?.rev, cache: mainCache, assistant,
+    starting: Boolean(launching), updatedAt: session?.updated_at, rev: session?.rev, clearFloorSeq: session?.clear_floor_seq,
+    cache: cache ?? (mainCache ? { ...mainCache, main: true } : undefined), assistant,
     idle: idle || state === "needs_you", pendingInput: () => previewInput.current,
     onNewestItemsRequested: isMain ? onMainNewestItemsRequested : onNewestItemsRequested, onFirstItemsRead, isFollowing,
   });
@@ -1430,7 +1435,11 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   // Expire sends even when the transcript is quiet. Queue reconciliation runs in a layout
   // effect before this timer, so a queue projection can claim a send at the deadline.
   useEffect(() => {
-    const deadlines = [...expiringPending, ...outbox.filter((e) => e.state === "sent")].map((e) => (e.acceptedAt ?? e.at) + SENT_GRACE_MS);
+    const deadlines = [
+      ...expiringPending.map((e) => (e.acceptedAt ?? e.at) + SENT_GRACE_MS),
+      ...outbox.filter((e) => e.state === "sent").map((e) => (e.acceptedAt ?? e.at) + SENT_GRACE_MS),
+      ...outbox.filter((e) => e.state === "failed").map((e) => e.at + FAILED_RETENTION_MS),
+    ];
     if (!deadlines.length) return;
     const timer = setTimeout(() => {
       settleOutbox(mid, sid, []);
@@ -2687,6 +2696,9 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     });
     return () => ctl.abort();
   }, [assistant, sid, live.beforeClear, live.history]);
+  useEffect(() => onFeedClearFloor((conversation, floorAt) => {
+    if (conversation === sid) pruneOutboxBefore(mid, sid, floorAt);
+  }), [mid, sid]);
   const feedHistory = live.clearFloorSeq !== undefined ? live.history : undefined;
   useEffect(() => {
     if (!assistant) return;
@@ -2694,7 +2706,15 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     void loadFeed(sid, { main: isMain });
     if (sid === mainConversation) void loadToday(sid);
     return release;
-  }, [assistant, sid, isMain, mainConversation, feedHistory]);
+  }, [assistant, sid, isMain, mainConversation, feedHistory, live.clearFloorSeq]);
+  // A clear from another tab or device changes the transcript's clear floor without a receipt here: refresh the feed
+  // for the authoritative clear_floor_at and prune abandoned failed outbox entries before it. A floor already known
+  // when the transcript anchors is applied immediately too.
+  useEffect(() => {
+    if (!assistant || live.clearFloorSeq === undefined || !live.firstRead) return;
+    const floorAt = feedClearFloorAt(sid);
+    if (floorAt !== undefined) pruneOutboxBefore(mid, sid, floorAt);
+  }, [assistant, mid, sid, live.clearFloorSeq, live.firstRead]);
   // Its urgent calls (docs/assistant/urgent-call.md), each a row at its time among the feed: read by a module of their own.
   const [calls, setCalls] = useState<FeedItem[]>(NO_FEED);
   useEffect(() => {
@@ -2884,14 +2904,10 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   // The hub's push grading switch (same standard the phone grades pushes by, #7711): with background folding on, the
   // main chat folds every category lib/main-chat-fold.ts names. Off, only supervision and relayed rounds fold.
   const pushGrading = useStore((s) => s.pushGrading);
-  const leaderModeKey = `persona.leaderTimelineMode:${sessionKey}`;
-  const [leaderPreferredFullLog, setLeaderPreferredFullLog] = useExpanded(`${sessionKey}:leader-view`, (() => {
-    try { return localStorage.getItem(leaderModeKey) === "full"; } catch { return false; }
-  })());
-  const setLeaderTimeline = useCallback((full: boolean) => {
-    setLeaderPreferredFullLog(full);
-    try { localStorage.setItem(leaderModeKey, full ? "full" : "focused"); } catch { /* ignore storage errors */ }
-  }, [leaderModeKey, setLeaderPreferredFullLog]);
+  const credOwner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, () => "");
+  const barHidden = useLeaderTimelineBarHidden();
+  const leaderModeKey = leaderTimelineModeKey(sessionKey);
+  const [leaderPreferredFullLog, setLeaderPreferredFullLog] = useExpanded(`${credOwner}:${sessionKey}:leader-view`, leaderTimelineFullLog(sessionKey));
   // Hiding the switcher keeps an opted-in timeline focused without changing the saved view (#33228).
   const hideLeaderViewBar = assistantInfo?.hide_leader_view_bar === true;
   const leaderTimelineMode = resolveLeaderTimelineMode({
@@ -2899,6 +2915,21 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     isDirectionLeader,
     preferredFullLog: leaderPreferredFullLog && !hideLeaderViewBar,
   });
+  const leaderView = useMemo(() => {
+    if (leaderTimelineMode === "legacy" || !foldBackground || notFound || hideLeaderViewBar) return;
+    const setLeaderTimeline = (full: boolean) => {
+      setLeaderPreferredFullLog(full);
+      try { localStorage.setItem(leaderModeKey, full ? "full" : "focused"); } catch { /* ignore storage errors */ }
+    };
+    return {
+      expanded: leaderTimelineMode === "full",
+      barHidden,
+      collapse: () => setLeaderTimeline(false),
+      expand: () => setLeaderTimeline(true),
+      dismiss: () => setLeaderTimelineBarHidden(true),
+      restore: () => setLeaderTimelineBarHidden(false),
+    };
+  }, [leaderTimelineMode, foldBackground, notFound, hideLeaderViewBar, barHidden, leaderModeKey, setLeaderPreferredFullLog]);
   const leaderFold = foldsLeaderChatBackground({ mode: leaderTimelineMode, foldBackground });
   const inlineBackgroundFold = foldsMainChatBackground({ isMain, foldBackground, pushGrading }) || leaderFold;
   const latestReplyNeedsAttention = Boolean(turnFailure || relayNeedsAttention(session));
@@ -2930,9 +2961,11 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   // Background coverage waits during startup. A reader scrolling back or navigating needs the cards immediately.
   const openingFeed = isMain && !away && feedNavigation !== sessionKey;
   useEarlierFeed(assistant && live.firstRead && !live.beforeClear ? sid : undefined, oldestLoadedTime, openingFeed);
-  // While an Assistant transcript is still loading its first page, tr.items is empty and historyFrom is undefined:
-  // hold unanchored timelineFeed cards until items arrive or the first read settles so they do not push the centered <Loading /> out of view.
-  const holdUnanchoredFeed = Boolean(assistant && tr.loading && !tr.firstRead && !displayItems.length);
+  // While a transcript is still loading its first page, tr.items is empty and historyFrom is undefined: hold
+  // unanchored timelineFeed cards for Assistant chats, and keep the same unanchored state for outbox placement in both
+  // chat modes (a send's feedback must not make restored failures look anchored).
+  const unanchoredTranscript = tr.loading && !tr.firstRead && !displayItems.length;
+  const holdUnanchoredFeed = Boolean(assistant && unanchoredTranscript);
   // Unpromoted supervision goes straight to Background activity, including its feed cards and live trace.
   const quiet = useMemo(() => {
     const through = detached && Date.parse(displayItems.at(-1)?.ts ?? "");
@@ -3316,12 +3349,6 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const linesNow = useRef(lines);
   linesNow.current = lines;
   const limitOn = limitLine ? lines.reduce((id, line) => (line.kind === "apiError" ? line.id : id), "") : "";
-  // failed messages where they were sent: before the first message written after them (lib/outbox.ts placeFailed)
-  const placed = useMemo(() => placeFailed(lines, visibleOutbox), [lines, visibleOutbox]);
-  const failedBefore = (id: string) => {
-    const list = placed.before.get(id);
-    return list ? [<OutboxBubbles key={`failed:${id}`} mid={mid} sid={sid} entries={list} canRetry={!refusedNoRow} hasCurrentTerminal={hasCurrentTerminal} online={online} />] : [];
-  };
   const lastTasks = useRef<TaskIndex | undefined>(undefined);
   const tasks = useMemo(() => stableValue(lastTasks.current, buildTaskIndex(tr.items)), [tr.items]);
   lastTasks.current = tasks;
@@ -4097,6 +4124,19 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   };
   // Keep empty-transcript "Loading chat" and inline "Processing…" mutually exclusive so at most one loader shows.
   const loadingChat = tr.loading && !tr.items.length && !opening && !hasFeedback && !showItemsLoadError;
+  // While the first transcript page is not anchored, restored failed bubbles wait for the transcript; in-flight sends
+  // and failures from this page stay visible for immediate feedback.
+  const outboxInWindow = useMemo(
+    () => (loadingChat || holdUnanchoredFeed || unanchoredTranscript ? outboxWhileLoading(visibleOutbox) : visibleOutbox),
+    [loadingChat, holdUnanchoredFeed, unanchoredTranscript, visibleOutbox],
+  );
+  // failed messages where they were sent: before the first message written after them, scoped to the loaded history
+  // window (lib/outbox.ts placeFailed)
+  const placed = useMemo(() => placeFailed(lines, outboxInWindow, historyFrom), [lines, outboxInWindow, historyFrom]);
+  const failedBefore = (id: string) => {
+    const list = placed.before.get(id);
+    return list ? [<OutboxBubbles key={`failed:${id}`} mid={mid} sid={sid} entries={list} canRetry={!refusedNoRow} hasCurrentTerminal={hasCurrentTerminal} online={online} />] : [];
+  };
   const processing = !hasFeedback && !loadingChat && isAssistantMode && state === "working" && !backgroundOnly && !compactingOnly &&
     !liveSeg && (tr.loading || (opening && !tr.streaming) || outgoing > 0);
   const feedbackProcessing = sendFeedbackShown === "processing" || processing || ((sendFeedback === undefined || prePromoteHandoff) && acceptedPending);
@@ -4727,42 +4767,26 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         onTakeOver={footerTakeover && !footerTakeoverVisible && (claudeTakeover ?? session?.capabilities?.takeover)?.can_resume ? triggerTakeOver : undefined}
         onContinueTakeover={footerTakeover && (!claudeTakeover || session?.can_fork) ? triggerContinueTakeover : undefined}
         takeoverBusy={takeoverPending}
+        leaderView={leaderView}
       />}
-      {chromePlacements.showRelationBar && derivedNav && !embedded && !isMain && !notFound && session && (
-        <Suspense fallback={null}>
-          <SessionRelationBar session={session} assistant={assistantInfo} />
-        </Suspense>
-      )}
-      {workspaceCheckpointFork && !embedded && !notFound && session && (
-        <Suspense fallback={null}>
-          <CheckpointForkBar key={`${mid}/${sid}`} mid={mid} sid={sid} />
-        </Suspense>
-      )}
-      {isMain && !embedded && <MainRuntimeSlot sid={sid} />}
-      {isMain && !embedded && <MainRotationSlot sid={sid} manager={session?.manager ?? assistantManager} />}
-      {isAssistant && !embedded && <AssistantUpdateSlot mid={mid} manager={session?.manager ?? assistantManager} />}
-      {(!topicsLayout || chromePlacements.showTopicsBar) && isAssistant && !embedded && !notFound && (
-        <ConversationTopicsSlot
-          layout={topicsLayout}
-          key={`${mid}/${sid}`}
-          sid={sid}
-          mid={mid}
-          manager={session?.manager ?? assistantManager}
-          persistentFallback={isMain || directionName !== undefined}
-          onJumpToItem={jumpToTopicItem}
-          onOpenTodo={openTask}
-        />
-      )}
-      {leaderTimelineMode !== "legacy" && foldBackground && !hideLeaderViewBar && !notFound && displayItems.some((it) => !it.withdrawn) && (
-        <Suspense fallback={null}>
-          <LeaderTimelineBar
-            lines={allLines}
-            expanded={leaderTimelineMode === "full"}
-            collapse={() => setLeaderTimeline(false)}
-            expand={() => setLeaderTimeline(true)}
-          />
-        </Suspense>
-      )}
+      <ConversationFrame
+        chromePlacements={chromePlacements} session={session} assistantInfo={assistantInfo}
+        embedded={embedded} isMain={isMain} notFound={notFound}
+        topics={isAssistant && !embedded && !notFound && {
+          mid, sid, layout: topicsLayout, manager: session?.manager ?? assistantManager,
+          persistentFallback: isMain || directionName !== undefined, onJumpToItem: jumpToTopicItem, onOpenTodo: openTask,
+        }}
+        leaderView={leaderView} lines={allLines} displayItems={displayItems}
+      >
+        {workspaceCheckpointFork && !embedded && !notFound && session && (
+          <Suspense fallback={null}>
+            <CheckpointForkBar key={`${mid}/${sid}`} mid={mid} sid={sid} />
+          </Suspense>
+        )}
+        {isMain && !embedded && <MainRuntimeSlot sid={sid} />}
+        {isMain && !embedded && <MainRotationSlot sid={sid} manager={session?.manager ?? assistantManager} />}
+        {isAssistant && !embedded && <AssistantUpdateSlot mid={mid} manager={session?.manager ?? assistantManager} />}
+      </ConversationFrame>
       {!embedded && banner}
       {showAutoClassifierBanner && session && autoClassifierFailure && (
         <Suspense fallback={null}>
@@ -5081,6 +5105,12 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
             }}
             lower={Boolean(picked && !search.open)}
           />
+        )}
+        {live.cacheRefreshing && !viewingHistory && !embedded && (
+          <div role="status" data-testid="chat-cache-updating"
+            className="pointer-events-none absolute top-3 left-1/2 z-20 -translate-x-1/2 rounded-full border border-line bg-surface px-3 py-1 text-label leading-none whitespace-nowrap text-ink-2 shadow-raised">
+            {t("chat-chatview.updating")}
+          </div>
         )}
       </div>
 
@@ -5554,6 +5584,7 @@ export const Header = memo(function Header({
   onTakeOver,
   onContinueTakeover,
   takeoverBusy = false,
+  leaderView,
 }: {
   session?: Session;
   locateTarget?: SidebarLocateTarget;
@@ -5609,6 +5640,8 @@ export const Header = memo(function Header({
   onContinueTakeover?: () => void;
   /** Disables top-bar ⋯ takeover items while a takeover request or confirmation dialog is active. */
   takeoverBusy?: boolean;
+  /** Existing direction view controls, available only after the leader-timeline placement is explicitly enabled. */
+  leaderView?: LeaderView;
 }) {
   const preferTab = useHerdrTabName();
   const rpgIcons = useRpgRoleIcons();
@@ -5623,6 +5656,8 @@ export const Header = memo(function Header({
           : undefined;
   const primaryTab = session && !assistant && !direction ? sessionDisplayTab(session, preferTab) : "";
   const title = primaryTab || baseTitle;
+  // Auto Rename asked (#32843): "Renaming…" until the server's new name arrives, as the sidebar row says
+  const naming = useAgentNaming(session?.machine_id, session?.session_id);
   const titleDetail = primaryTab && session ? sessionTitleDetail(session, preferTab) : "";
   const identity = useAssistantIdentity();
   const layout = useLayout();
@@ -5938,6 +5973,14 @@ export const Header = memo(function Header({
       onSelect: () => setDialog("rename"),
     });
   }
+  if (session && !main && !builtIn && canAutoRename(session, features)) {
+    offeredHeaderActions.push({
+      id: CONVERSATION_AUTO_RENAME,
+      menuKey: "auto-rename",
+      disabled: naming,
+      onSelect: () => startAutoRename(session),
+    });
+  }
   if (session) {
     offeredHeaderActions.push({
       id: CONVERSATION_EXPORT,
@@ -6126,6 +6169,7 @@ export const Header = memo(function Header({
   });
 
   const menuLayout = agentMenuLayout.useModule(Boolean(session && menu.anchor));
+  const leaderLabels = leaderTimelineModule.useModule(Boolean(menu.anchor && leaderView))?.leaderTimelineLabels();
   const archiveMenuItems = session && menuLayout
     ? menuLayout.chatArchiveItems(session, features, archived, () => setDialog("delete"))
         .filter(({ key }) => key === "archive" ? overflowIds.has(CONVERSATION_ARCHIVE)
@@ -6256,10 +6300,20 @@ export const Header = memo(function Header({
     : panelItems.length && sessionItems.length
       ? [...panelItems, { ...sessionItems[0], divider: true }, ...sessionItems.slice(1)]
       : [...panelItems, ...sessionItems];
+  if (leaderView && leaderLabels) {
+    if (items.length) items[0] = { ...items[0], divider: true };
+    items.unshift(
+      { key: "leader-view-focused", label: leaderLabels.focused, icon: "list-filter", radio: true, checked: !leaderView.expanded, onSelect: leaderView.collapse },
+      { key: "leader-view-full", label: leaderLabels.fullLog, icon: "list", radio: true, checked: leaderView.expanded, onSelect: leaderView.expand },
+      leaderView.barHidden
+        ? { key: "leader-bar-visibility", label: leaderLabels.showBar, icon: "eye", onSelect: leaderView.restore }
+        : { key: "leader-bar-visibility", label: leaderLabels.hideBar, icon: "eye-off", onSelect: leaderView.dismiss },
+    );
+  }
   // ⋯ sits at the right end of the header toolbar; on the main assistant page desktop uses the title pill on the left,
   // so ⋯ only appears on narrow screens when the shell switch hides the title.
   const assistantTitleMenu = Boolean(assistant && main);
-  const showMore = items.length > 0 && (!assistantTitleMenu || Boolean(topCenter));
+  const showMore = (items.length > 0 || Boolean(leaderView)) && (!assistantTitleMenu || Boolean(topCenter));
   const moreHiddenOnWide = assistantTitleMenu && Boolean(topCenter);
   const showTakeoverButton = Boolean(
     fixed.controls.has("takeover-button") && !assistant && !hideTakeoverButtons && session &&
@@ -6326,7 +6380,7 @@ export const Header = memo(function Header({
             data-chat-title
             className={cx(titleClass, "cursor-default truncate select-none")}
           >
-            {chrome?.title || title}
+            {chrome?.title || (naming ? t("chat-chatview.auto_renaming") : title)}
           </h1>
         )}
         {!editing && fixed.controls.has("panel-beside") && chrome?.beside}
