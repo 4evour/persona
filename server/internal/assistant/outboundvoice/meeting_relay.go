@@ -78,6 +78,11 @@ func BuildMeetingRelayAuditRow(
 	return row
 }
 
+type sentAuditStore interface {
+	RecordSentAsUser(context.Context, connectorwire.SentAsUser) (int64, error)
+	SetSentAsUserOutcome(context.Context, int64, string) error
+}
+
 // RunMeetingRelayConfirmation runs the phone approval card, voice-gate validation, and SentAsUser audit
 // lifecycle for a model-initiated meeting_relay call via caller-supplied effect callbacks.
 func RunMeetingRelayConfirmation(
@@ -91,10 +96,14 @@ func RunMeetingRelayConfirmation(
 	waitingText string,
 	frameFn func(string) string,
 	waitCard func(context.Context, proto.Interaction, approvalops.Operation) (approvalops.Outcome, error),
-	recordAudit func(context.Context, connectorwire.SentAsUser) (int64, error),
-	setOutcome func(context.Context, int64, string) error,
+	auditStore any,
 	apply func(context.Context, string) (string, string, error),
 ) (string, error) {
+	var recordAudit func(context.Context, connectorwire.SentAsUser) (int64, error)
+	var setOutcome func(context.Context, int64, string) error
+	if st, ok := auditStore.(sentAuditStore); ok {
+		recordAudit, setOutcome = st.RecordSentAsUser, st.SetSentAsUserOutcome
+	}
 	ix, rawLint := PrepareMeetingRelayCard(mode, cardID, machine, session, summary, rawText, meetingTitle, now(), cardWait)
 	op := approvalops.Operation{
 		InitialWait: initialWait,

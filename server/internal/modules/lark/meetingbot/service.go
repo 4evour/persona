@@ -126,6 +126,7 @@ type Service struct {
 	mentionCardsByID     map[recordingwire.MentionID]*mentionCardRecord
 	mentionActionResults map[string]*botcard.CardResponse
 	mentionRelayedText   map[string]string
+	mentionInFlightText  map[string]string
 
 	startOnce sync.Once
 	wg        sync.WaitGroup

@@ -137,25 +137,30 @@ func (s *Recordings) runMeetingLiveStateTool(ctx context.Context, machine, sessi
 		if err != nil {
 			continue
 		}
+		quotedTopics := make([]recordingwire.LiveTopic, len(l.Topics))
+		for i, tp := range l.Topics {
+			tp.Title = quoteUntrustedTranscript(tp.Title)
+			quotedTopics[i] = tp
+		}
 		sum := liveMeetingSummary{
 			ID:             string(rec.ID),
-			Title:          liveMeetingTitle(rec),
+			Title:          quoteUntrustedTranscript(liveMeetingTitle(rec)),
 			StartedAt:      rec.StartedAt,
 			ElapsedMinutes: int(math.Max(0, math.Round(now.Sub(rec.StartedAt).Minutes()))),
 			Attendance:     rec.AttendanceRole(),
-			Topics:         l.Topics,
+			Topics:         quotedTopics,
 		}
 		if run := s.hubRunOf(string(rec.ID)); run != nil {
 			sum.CanSpeak, _ = run.speakState()
 		}
-		for _, t := range l.Topics {
+		for _, t := range quotedTopics {
 			if t.State == recordingwire.TopicCurrent {
 				sum.CurrentTopic = t.Title
 				break
 			}
 		}
 		for _, h := range l.Highlights {
-			if txt := strings.TrimSpace(h.Text); txt != "" {
+			if txt := quoteUntrustedTranscript(h.Text); txt != "" {
 				sum.Highlights = append(sum.Highlights, txt)
 			}
 		}
@@ -176,9 +181,7 @@ func (s *Recordings) runMeetingLiveStateTool(ctx context.Context, machine, sessi
 				}
 			}
 		}
-		if len(sum.Mentions) > 0 || len(sum.RecentLines) > 0 || len(sum.Highlights) > 0 {
-			hasUntrusted = true
-		}
+		hasUntrusted = true
 		summaries = append(summaries, sum)
 	}
 	if hasUntrusted && strings.TrimSpace(session) != "" {

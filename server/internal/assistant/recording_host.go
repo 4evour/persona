@@ -17,7 +17,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/meetingtools"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/bus"
-	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -374,12 +373,7 @@ func (h recordingHost) DecodeLargeBody(w http.ResponseWriter, r *http.Request, v
 // ConfirmMeetingRelay gates model-initiated meeting_relay calls behind an owner approval card with
 // outbound voice linting and SentAsUser audit recording.
 func (h recordingHost) ConfirmMeetingRelay(ctx context.Context, machine, session, recordingID, meetingTitle, rawText, summary string, frameFn func(string) string, apply func(context.Context, string) (string, string, error)) (string, error) {
-	var recFn func(context.Context, connectorwire.SentAsUser) (int64, error)
-	var outFn func(context.Context, int64, string) error
-	if st, ok := h.s.store().(outboundAuditStore); ok {
-		recFn, outFn = st.RecordSentAsUser, st.SetSentAsUserOutcome
-	}
-	return outboundvoice.RunMeetingRelayConfirmation(ctx, "ix-relay-"+randomHex(8), machine, session, recordingID, meetingTitle, rawText, summary, outboundVoiceGateMode(h.s, ctx), classifySentOrigin(h.s, ctx, "", "meeting_relay", machine, session), h.s.tonecards().Spoken(session), time.Now, settingCardWait, 2*time.Second, i18n.T(h.s.lang(ctx), "assistant-meeting.relay_confirm_sent"), frameFn, h.s.waitPreparedCard, recFn, outFn, apply)
+	return outboundvoice.RunMeetingRelayConfirmation(ctx, "ix-relay-"+randomHex(8), machine, session, recordingID, meetingTitle, rawText, summary, outboundVoiceGateMode(h.s, ctx), classifySentOrigin(h.s, ctx, "", "meeting_relay", machine, session), h.s.tonecards().Spoken(session), time.Now, settingCardWait, 2*time.Second, i18n.T(h.s.lang(ctx), "assistant-meeting.relay_confirm_sent"), frameFn, h.s.waitPreparedCard, h.s.store(), apply)
 }
 func (h recordingHost) MarkExternalDataTurn(machine, session, reason string) {
 	h.s.autonomyEngine().MarkExternalDataTurn(h.s.canonical(machine), session, reason, time.Now())

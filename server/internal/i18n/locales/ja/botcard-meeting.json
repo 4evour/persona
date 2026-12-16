@@ -75,7 +75,7 @@
   "mention_toast_joining": "了解しました。参加中は重複通知を止めます。",
   "mention_toast_relay_empty": "伝える内容を入力してください。",
   "relay_in_progress": "会議へ伝達しています…",
-  "relay_already_different_text": "この通知ではすでに「{prev}」を伝えました。「{next}」も伝える場合は「会議で伝えて：{next}」と送ってください。",
+  "relay_already_different_text": "この通知ではすでに「{prev}」を伝えました。「{next}」も伝える場合は「会議で言って：{next}」と送ってください。",
   "relay_frame_named": "{owner}からの伝言です：{text}",
   "relay_frame_unnamed": "オーナーからの伝言です：{text}",
   "relay_done_spoken": "会議で伝えました：{text}",

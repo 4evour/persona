@@ -332,10 +332,8 @@ func readToolWithSession(ctx context.Context, hub *hubClient, name, kind, id, qu
 				}
 				m.Mentions = append(m.Mentions, line)
 			}
-			if len(m.Mentions) > 0 || len(m.Highlights) > 0 {
-				tainted = true
-			}
 			res.Meetings = append(res.Meetings, m)
+			tainted = true
 		}
 	}
 	return prompts.RenderVoiceReadResult(res), tainted

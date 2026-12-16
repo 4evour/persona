@@ -610,6 +610,10 @@ func (s *Service) finishMentionCardAction(
 	}
 	if mentionID != "" {
 		key := mentionActionKey(recID, mentionID, action, cleanText)
+		rkey := mentionRelayedKey(recID, mentionID)
+		if action == recordingwire.MentionActionRelay {
+			delete(s.mentionInFlightText, rkey)
+		}
 		if delivery == recordingwire.RelayDeliveryFailed {
 			delete(s.mentionActionResults, key)
 		} else {
@@ -621,7 +625,7 @@ func (s *Service) finishMentionCardAction(
 				if s.mentionRelayedText == nil {
 					s.mentionRelayedText = map[string]string{}
 				}
-				s.mentionRelayedText[mentionRelayedKey(recID, mentionID)] = cleanText
+				s.mentionRelayedText[rkey] = cleanText
 			}
 		}
 	}
@@ -699,6 +703,11 @@ func (s *Service) clearMentionStateForRecordingLocked(recID string) {
 			delete(s.mentionRelayedText, k)
 		}
 	}
+	for k := range s.mentionInFlightText {
+		if strings.HasPrefix(k, prefix) {
+			delete(s.mentionInFlightText, k)
+		}
+	}
 }
 
 // HandleMentionCardAction handles Feishu card button/form callbacks on a live meeting mention card.
@@ -727,6 +736,7 @@ func (s *Service) HandleMentionCardAction(ctx context.Context, recID, rawMention
 	// Failed attempts are evicted so retries run fresh; a different sentence for an already-relayed
 	// mention is answered explicitly instead of silently returning the first sentence's result.
 	key := mentionActionKey(recID, mentionID, action, cleanText)
+	rkey := mentionRelayedKey(recID, mentionID)
 	if mentionID != "" {
 		s.mu.Lock()
 		if prev, exists := s.mentionActionResults[key]; exists {
@@ -734,8 +744,11 @@ func (s *Service) HandleMentionCardAction(ctx context.Context, recID, rawMention
 			return prev, nil
 		}
 		if action == recordingwire.MentionActionRelay {
-			if prevText, done := s.mentionRelayedText[mentionRelayedKey(recID, mentionID)]; done &&
-				normalizeRelayActionText(prevText) != normalizeRelayActionText(cleanText) {
+			prevText, already := s.mentionRelayedText[rkey]
+			if !already {
+				prevText, already = s.mentionInFlightText[rkey]
+			}
+			if already && normalizeRelayActionText(prevText) != normalizeRelayActionText(cleanText) {
 				s.mu.Unlock()
 				return &botcard.CardResponse{
 					Toast: &botcard.Toast{
@@ -747,6 +760,10 @@ func (s *Service) HandleMentionCardAction(ctx context.Context, recID, rawMention
 					},
 				}, nil
 			}
+			if s.mentionInFlightText == nil {
+				s.mentionInFlightText = map[string]string{}
+			}
+			s.mentionInFlightText[rkey] = cleanText
 		}
 		if s.mentionActionResults == nil {
 			s.mentionActionResults = map[string]*botcard.CardResponse{}
@@ -780,6 +797,7 @@ func (s *Service) HandleMentionCardAction(ctx context.Context, recID, rawMention
 			}
 			s.mu.Lock()
 			delete(s.mentionActionResults, key)
+			delete(s.mentionInFlightText, rkey)
 			s.mu.Unlock()
 		}
 		runRelay := func(updateRemote bool) (*botcard.CardResponse, error) {
@@ -954,17 +972,18 @@ var relayCommandPrefixes = []string{
 	"say in the meeting:", "say in meeting:",
 	"say this for me:", "say this for me：", // i18n-ignore: owner relay command triggers
 	"answer for me:", "answer for me：", // i18n-ignore: owner relay command triggers
-	"在会里说：", "在会里说:", "会里说：", "会里说:", "帮我在会里说：", "帮我在会里说:", // i18n-ignore: owner relay command triggers
+	"在会里说：", "在会里说:", "会里说：", "会里说:", "会议里说：", "会议里说:", "帮我在会里说：", "帮我在会里说:", // i18n-ignore: owner relay command triggers
 	"替我说：", "替我说:", "替我答：", "替我答:", // i18n-ignore: owner relay command triggers
-	"会議で言って：", "会議で言って:", "代わりに伝えて：", "代わりに伝えて:", // i18n-ignore: owner relay command triggers
+	"会議で言って：", "会議で言って:", "会議で伝えて：", "会議で伝えて:", "代わりに伝えて：", "代わりに伝えて:", // i18n-ignore: owner relay command triggers
 }
 
 func parseRelayCommand(raw string) (string, bool) {
 	trimmed := strings.TrimSpace(raw)
-	lower := strings.ToLower(trimmed)
+	runes := []rune(trimmed)
 	for _, p := range relayCommandPrefixes {
-		if strings.HasPrefix(lower, strings.ToLower(p)) {
-			body := strings.TrimSpace(trimmed[len(p):])
+		prunes := []rune(p)
+		if len(runes) >= len(prunes) && strings.EqualFold(string(runes[:len(prunes)]), p) {
+			body := strings.TrimSpace(string(runes[len(prunes):]))
 			if body != "" {
 				return body, true
 			}

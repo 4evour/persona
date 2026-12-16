@@ -468,6 +468,9 @@ func EvaluateAgentCard(
 		return allowGate(assistantwire.AutonomousActionAgentPlan, "plan:"+ix.SessionID, "autonomous_agent_plan")
 	}
 	inner := canonicalInnerTool(ix.ToolName)
+	if strings.EqualFold(inner, "meeting_relay") {
+		return denyGate("meeting_relay_owner_only")
+	}
 	switch inner {
 	case settings.ToolName:
 		return evaluatePersonaSettingsCard(ix)

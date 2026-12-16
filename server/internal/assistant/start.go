@@ -1414,6 +1414,9 @@ func (s *Service) launchAppConversation(ctx context.Context, app appConversation
 	if err != nil {
 		return appConversationStarted{}, err
 	}
+	if app.Via != "" {
+		s.noteAutonomySendTurn(firstNonEmpty(sess.MachineID, p.MachineID), sess.SessionID, p.Text, true)
+	}
 	if owner {
 		// The node runs the first message with the start, and no owner message is seen for it (AvailOwnerSpoke): without
 		// this its round would be RoundOther, and a usage limit or gateway failure on it would wait instead of falling back.

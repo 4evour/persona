@@ -134,10 +134,12 @@ func (s *Recordings) meetingRoutes() {
 			view.Lines, view.More = &lines, more
 		}
 		if sid := strings.TrimSpace(r.URL.Query().Get("session_id")); sid != "" {
-			hasExcerpts := (view.Mentions != nil && len(*view.Mentions) > 0) ||
+			hasExternal := (view.Topics != nil && len(*view.Topics) > 0) ||
+				(view.Mentions != nil && len(*view.Mentions) > 0) ||
 				(view.Highlights != nil && len(*view.Highlights) > 0) ||
-				(view.Lines != nil && len(*view.Lines) > 0)
-			if hasExcerpts {
+				(view.Lines != nil && len(*view.Lines) > 0) ||
+				strings.TrimSpace(liveMeetingTitle(rec)) != ""
+			if hasExternal {
 				if marker, ok := s.h.(externalDataTurnMarker); ok {
 					marker.MarkExternalDataTurn(strings.TrimSpace(r.URL.Query().Get("session_machine")), sid, toolMeetingLiveState)
 				}

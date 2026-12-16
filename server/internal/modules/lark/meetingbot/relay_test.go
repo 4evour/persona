@@ -515,6 +515,61 @@ func TestMentionCardRelayRetryAfterFailureDifferentTextAndCleanup(t *testing.T) 
 	})
 }
 
+func TestAlreadyRelayedWarningAdvisesParsableCommandInAllLocales(t *testing.T) {
+	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+		msg := i18n.T(lang, "botcard-meeting.relay_already_different_text", i18n.Args{"prev": "PREV", "next": "NEXT"})
+		end := strings.LastIndex(msg, "NEXT")
+		if end < 0 {
+			t.Fatalf("%s: missing NEXT in %q", lang, msg)
+		}
+		start, q := -1, ""
+		for _, open := range []string{"“", "「", "\""} {
+			if i := strings.LastIndex(msg[:end], open); i > start {
+				start, q = i, open
+			}
+		}
+		if start < 0 {
+			t.Fatalf("%s: missing quoted command in %q", lang, msg)
+		}
+		cmd := msg[start+len(q) : end+len("NEXT")]
+		body, ok := parseRelayCommand(cmd)
+		if !ok || body != "NEXT" {
+			t.Fatalf("%s: advised command %q did not parse to NEXT (ok=%v body=%q)", lang, cmd, ok, body)
+		}
+	}
+}
+
+func TestMentionCardDifferentWordingWhileInFlightIsRefused(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc, sess, host, aconn := newRelayTestEnv(t, true)
+		host.speakPCM = makeSpeechPCM(24000, 2*time.Second, 1500)
+		runCtx, stop := context.WithCancel(context.Background())
+		defer stop()
+		svc.mu.Lock()
+		svc.runCtx = runCtx
+		svc.mu.Unlock()
+		sess.observeDownlinkPCM(makeSpeechPCM(16000, 40*time.Millisecond, 4000))
+
+		cb := context.Background()
+		first, err := svc.HandleMentionCardAction(cb, sess.recordingID, "mnt-inflight", string(recordingwire.MentionActionRelay), "Sentence one.")
+		if err != nil || first == nil || first.Toast == nil || first.Toast.Type != "info" {
+			t.Fatalf("first relay = (%+v, %v), want info toast", first, err)
+		}
+		second, err := svc.HandleMentionCardAction(cb, sess.recordingID, "mnt-inflight", string(recordingwire.MentionActionRelay), "Sentence two, different.")
+		if err != nil || second == nil || second.Toast == nil || second.Toast.Type != "warning" {
+			t.Fatalf("second different-wording while in-flight = (%+v, %v), want warning toast", second, err)
+		}
+		if !strings.Contains(second.Toast.Content, "Sentence one.") || !strings.Contains(second.Toast.Content, "Sentence two, different.") {
+			t.Fatalf("warning toast must quote both sentences, got %q", second.Toast.Content)
+		}
+		svc.wg.Wait()
+		single := len(host.speakPCM)
+		if aconn.pcmBytes != single {
+			t.Fatalf("expected exactly one relay spoken (%d bytes), got %d bytes", single, aconn.pcmBytes)
+		}
+	})
+}
+
 type failWriteAudioConn struct{ relayFakeAudioConn }
 
 func (*failWriteAudioConn) WriteBinary(context.Context, []byte) error {

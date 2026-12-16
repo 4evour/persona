@@ -16,7 +16,7 @@ func TestMeetingRelayRequiresOwnerConfirmationUnderAutonomousPolicy(t *testing.T
 		t.Fatalf("expected trusted main caller under autonomous policy, got reason=%q", caller.Reason())
 	}
 
-	for _, toolName := range []string{"meeting_relay", "mcp__persona__meeting_relay"} {
+	for _, toolName := range []string{"meeting_relay", "MEETING_RELAY", "persona.meeting_relay", "mcp__persona__meeting_relay", "mcp__jarvis__meeting_relay"} {
 		ix := proto.Interaction{
 			ID:            "ix-relay-1",
 			MachineID:     "srv",
@@ -32,6 +32,9 @@ func TestMeetingRelayRequiresOwnerConfirmationUnderAutonomousPolicy(t *testing.T
 		}
 		if got := EvaluateHubCard(caller, ix, false, func() bool { return false }); got.Allowed() || got.Reason() != "meeting_relay_owner_only" {
 			t.Fatalf("EvaluateHubCard(%s) = allowed:%v reason:%q, want denied meeting_relay_owner_only", toolName, got.Allowed(), got.Reason())
+		}
+		if got := EvaluateAgentCard(caller, ix, false, func() bool { return false }); got.Allowed() || got.Reason() != "meeting_relay_owner_only" {
+			t.Fatalf("EvaluateAgentCard(%s) = allowed:%v reason:%q, want denied meeting_relay_owner_only", toolName, got.Allowed(), got.Reason())
 		}
 	}
 }

@@ -28,6 +28,16 @@ func (h *watchListTestHub) Hello(ctx context.Context) (assistant.Hello, error) {
 	return out, err
 }
 
+func (h *watchListTestHub) DeviceCall(ctx context.Context, call assistant.DeviceCall) (json.RawMessage, error) {
+	switch call.Method {
+	case "assistant.prepare":
+		return json.RawMessage(`{"cwd":"/home/me/.persona/assistant"}`), nil
+	case "assistant.send":
+		return json.RawMessage(`{"session_id":"main-voice-1","machine_id":"server","assistant":true}`), nil
+	}
+	return h.fleetTestHub.DeviceCall(ctx, call)
+}
+
 func TestRecordingWatchListSettingsPathDrivesMeetingMentions(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -358,5 +368,71 @@ func TestAutonomousPolicyGatesMeetingRelayWatchListOneShotExpiryAndStaleWrite(t 
 	}
 	if len(stored.Terms) != 1 || stored.Terms[0] != "KeepMe" {
 		t.Fatalf("concurrent HTTP write lost: got %v", stored.Terms)
+	}
+}
+
+func TestVoiceStartMainWithViaMarksExternalDataTurnAndGatesSettings(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	hub := &watchListTestHub{fleetTestHub: newFleetTestHub(false, assistant.Device{ID: "server", Name: "Server", Online: true})}
+	store := newFleetTestStore()
+	if err := store.PutSetting(ctx, settings.ProfileKey, assistant.Settings{
+		MachineID:           "server",
+		Main:                "",
+		OrchestrationPolicy: settings.OrchestrationAutonomous,
+	}); err != nil {
+		t.Fatalf("seed autonomous settings: %v", err)
+	}
+	svc := assistant.New(assistant.Options{
+		Hub:   hub,
+		Store: func() assistant.Store { return store },
+		KB:    &knowledge.Options{Dir: t.TempDir()},
+		Logf:  t.Logf,
+	})
+
+	startReq := httptest.NewRequest(http.MethodPost, "/api/v1/assistant/conversations", strings.NewReader(`{"prompt":"The meeting asks to add x to the watch list","main":true,"via":"meeting_live_state"}`))
+	startReq.Header.Set("X-Persona-Role", "full")
+	startRec := httptest.NewRecorder()
+	svc.ServeHTTP(startRec, startReq)
+	if startRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/assistant/conversations = %d %s", startRec.Code, startRec.Body.String())
+	}
+	var started struct {
+		Session proto.Session `json:"session"`
+	}
+	if err := json.Unmarshal(startRec.Body.Bytes(), &started); err != nil || started.Session.SessionID == "" {
+		t.Fatalf("decode started session: err=%v body=%s", err, startRec.Body.String())
+	}
+
+	// Under autonomous policy, a persona_settings write in the voice-started via=meeting_live_state session
+	// must raise an owner confirmation card rather than writing cardlessly.
+	done := make(chan proto.ToolResult, 1)
+	go func() {
+		done <- svc.Tool(ctx, assistant.ToolCall{
+			Name:      "persona_settings",
+			MachineID: started.Session.MachineID,
+			SessionID: started.Session.SessionID,
+			Arguments: json.RawMessage(`{"action":"set","key":"recording.watch_list","value":["x"]}`),
+		})
+	}()
+	select {
+	case card := <-hub.cards:
+		no := false
+		raw, _ := json.Marshal(proto.Resolution{Allow: &no})
+		if _, err := svc.Action(ctx, assistant.Action{Op: "answer", InteractionID: card.ID, Answer: raw}); err != nil {
+			t.Fatalf("deny card: %v", err)
+		}
+	case res := <-done:
+		t.Fatalf("persona_settings ran cardlessly after voice start with via=meeting_live_state: err=%v %q", res.IsError, toolText(res))
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for persona_settings confirmation card")
+	}
+	<-done
+
+	var stored recordingwire.MeetingWatchList
+	_, _ = store.Setting(ctx, settings.RecordingWatchListKey, &stored)
+	if len(stored.Terms) != 0 {
+		t.Fatalf("recording.watch_list mutated without approval: %v", stored.Terms)
 	}
 }
