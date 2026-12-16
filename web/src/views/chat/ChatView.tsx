@@ -791,6 +791,15 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     idle: idle || state === "needs_you", pendingInput: () => previewInput.current,
     onNewestItemsRequested: isMain ? onMainNewestItemsRequested : onNewestItemsRequested, onFirstItemsRead, isFollowing,
   });
+  // Keep the accepted send's tag through recovery even after its optimistic bubble expires.
+  const sendEchoDeadlines = useMemo(() => new Map<string, number>(), [mid, sid, shownManager, mainCache?.scope]);
+  const catchUpOnEcho = useCallback((ids: string[], resolved: () => boolean) => {
+    const expires = live.catchUp?.(resolved);
+    if (expires === undefined) return;
+    const now = Date.now();
+    for (const [id, deadline] of sendEchoDeadlines) if (deadline <= now) sendEchoDeadlines.delete(id);
+    for (const id of ids) sendEchoDeadlines.set(id, expires);
+  }, [live.catchUp, sendEchoDeadlines]);
   const hubFeatures = useStore((s) => s.features);
   const sessionClearScope = `${mid}/${sid}`;
   const clearTargetOnline = useStore((s) => s.machines.find((m) => m.id === displayMachineId)?.online);
@@ -1367,7 +1376,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     if (outbox.length) settleOutbox(mid, sid, users);
     if (!pending.length) return;
     const tail = lastSeg?.user;
-    const unclaimed = tail && !tail.queued && !claimed.current.has(tail.id) ? tail.id : undefined;
+    const unclaimed = tail && !claimed.current.has(tail.id) ? tail.id : undefined;
     const shown = echoed(pending, users, pendingSent, claimed.current);
     if (!shown.size) return;
     // The echo can be the only activity we see before this turn settles, even with saved work beside it.
@@ -1375,6 +1384,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     const drop = new Set([...shown].map((p) => p.id));
     const key = outboxKey(mid, sid);
     for (const id of drop) {
+      sendEchoDeadlines.delete(id);
       forgetOutgoing(key, id);
       settleMessageEcho(mid, sid, id);
     }
@@ -1713,16 +1723,16 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     if (!promotedIds.length) return;
     setPending((ps) => promoteDequeuedToHandoff(ps, ownQueued, now).nextPending);
     const key = outboxKey(mid, sid);
-    const echoes: (() => boolean)[] = [];
+    const echoes: { id: string; echoed: () => boolean }[] = [];
     for (const id of promotedIds) {
       const entry = pending.find((p) => p.id === id);
       acceptOutgoing(key, id, now);
       const echoed = resumeMessageHandoff(mid, sid, id, entry?.raw);
-      if (echoed) echoes.push(echoed);
+      if (echoed) echoes.push({ id, echoed });
     }
-    if (echoes.length) live.catchUp?.(() => echoes.every((echoed) => echoed()));
+    if (echoes.length) catchUpOnEcho(echoes.map(({ id }) => id), () => echoes.every(({ echoed }) => echoed()));
     if (atEnd.current) follow(true);
-  }, [pending, ownQueued, mid, sid, follow, live.catchUp]);
+  }, [pending, ownQueued, mid, sid, follow, catchUpOnEcho]);
   const dragging = useRef(false);
   const pointerButtons = useRef<number | undefined>(undefined);
   const firstLiveSeq = earlier.liveItems[0]?.seq ?? Infinity;
@@ -2432,7 +2442,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         // a Codex's first message: the answer is the thread it began, where the conversation goes on (lib/codex-waiting.ts)
         const began = reply?.session;
         // A queued send can leave the queue before its row renders. Keep checking until the queue or transcript claims it.
-        if (!reply?.waits_on_computer && (!began?.session_id || began.session_id === sid)) live.catchUp?.(flight.accepted);
+        if (!reply?.waits_on_computer && (!began?.session_id || began.session_id === sid)) catchUpOnEcho([id], flight.accepted);
         if (began?.session_id && began.session_id !== sid) {
           upsertSession({ ...began, machine_id: mid });
           if (inPage) navigate({ name: "session", mid, sid: began.session_id }, true);
@@ -2477,7 +2487,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `failed` reads only stable setters and these
-    [mid, sid, session, assistant, closeWindow, cancelNavigation, follow, inPage, live.catchUp],
+    [mid, sid, session, assistant, closeWindow, cancelNavigation, follow, inPage, catchUpOnEcho],
   );
 
   /** Keeps a message that did not go as a failed bubble where it was sent, with why, "Retry" and "Delete", the box empty
@@ -2977,15 +2987,19 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   );
   const confirmingEmpty = needsConfirmRead || needsEmptyGrace;
   const rawLastUser = rawLast?.kind === "segment" ? rawLast.seg.user?.id : undefined;
+  const tailEchoId = lastSeg?.user?.client_msg_id;
+  const lateEcho = tailEchoId && rawLastUser === lastSeg?.user?.id && (sendEchoDeadlines.get(tailEchoId) ?? 0) > Date.now();
+  const recentlyWorking = emptyVerifyRef.current.episodeWorked && rawLastUser === emptyVerifyRef.current.workingUser &&
+    Date.now() - (emptyVerifyRef.current.workingEndedAt ?? -Infinity) < EMPTY_TURN_RECENT_MS;
   // The transcript can display narration as the latest answer even though later work makes the reply unfinished.
-  const catchUpUser = canVerifyTurn && !confirmingEmpty && emptyVerifyRef.current.episodeWorked &&
-    rawLast?.kind === "segment" && !rawLast.seg.cut && (emptyCandidateKey || rawLast.seg.answer) &&
-    rawLastUser === emptyVerifyRef.current.workingUser &&
-    Date.now() - (emptyVerifyRef.current.workingEndedAt ?? -Infinity) < EMPTY_TURN_RECENT_MS ? rawLastUser : undefined;
+  const catchUpUser = canVerifyTurn && !confirmingEmpty && (recentlyWorking || lateEcho) &&
+    rawLast?.kind === "segment" && !rawLast.seg.cut && (emptyCandidateKey || rawLast.seg.answer) ? rawLastUser : undefined;
   useEffect(() => {
-    if (catchUpUser) live.catchUp?.((items) => buildBlocks(items, foldBackground, inlineBackgroundFold || leaderTimelineMode === "full").some((block) =>
+    if (!catchUpUser) return;
+    if (tailEchoId) sendEchoDeadlines.delete(tailEchoId);
+    live.catchUp?.((items) => buildBlocks(items, foldBackground, inlineBackgroundFold || leaderTimelineMode === "full").some((block) =>
       block.kind === "turn" && block.turn.users.some((user) => user.id === catchUpUser) && Boolean(savedReply(block.turn.ordered))));
-  }, [chatScope, verifyEpisode, catchUpUser, foldBackground, inlineBackgroundFold, leaderTimelineMode, live.catchUp]);
+  }, [chatScope, verifyEpisode, catchUpUser, tailEchoId, sendEchoDeadlines, foldBackground, inlineBackgroundFold, leaderTimelineMode, live.catchUp]);
   // The check above looks only at the last line. A turn this page saw open that ends without its reply in hand can be
   // pushed off the end before that reply is read: a message sent, queued or worked on right after it takes the last
   // line. Such a turn gets one confirming full-page reread (and the settle grace) wherever it sits before it may say

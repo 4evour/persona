@@ -554,12 +554,13 @@ describe("ChatView catches up when the main chat's live delivery goes quiet", ()
     expect(afterReads).toHaveLength(0);
   });
 
-  it.each(["folded work", "narration before a tool call"] as const)("keeps recovering after a send's echo and %s arrive while the session stays idle", async (kind) => {
-    const prefix = [question, answer];
+  it.each(["folded work", "narration before a tool call", "a queued interjection before narration and a tool call"] as const)("keeps recovering when a send echoes into an idle session with %s", async (kind) => {
+    const interjection = kind === "a queued interjection before narration and a tool call";
+    const prefix = interjection ? [question, thinking] : [question, answer];
     const { newestReads, afterReads, setPage } = await mountMain("idle", prefix);
     const echo = await acceptSend();
     const fold: Item = { id: "work", seq: 14, role: "assistant", kind: "fold", fold: { items: 1, tools: 1, thoughts: 0, through_seq: 14 } };
-    const work = [...prefix, hub.tie(echo), ...(kind === "folded work" ? [fold] : narratedWork(14))];
+    const work = [...prefix, hub.tie(interjection ? { ...echo, queued: true } : echo), ...(kind === "folded work" ? [fold] : narratedWork(14))];
     setPage(work);
     await settle(2100);
     expect(store.getSession(MID, SID)?.state).toBe("idle");
@@ -575,6 +576,34 @@ describe("ChatView catches up when the main chat's live delivery goes quiet", ()
     expect(host.textContent).toContain(reply.text);
     expect(noReply()).toBe(false);
     expect(newestReads).toHaveLength(beforeReply + 1);
+    expect(afterReads).toHaveLength(0);
+  });
+
+  it("recovers the reply after a tagged echo arrives past the pending bubble's expiry", async () => {
+    const prefix = [question, answer];
+    const { newestReads, afterReads, setPage } = await mountMain("idle", prefix);
+    const echo = await acceptSend();
+    expect(host.textContent).toContain(sent);
+    await settle(61_000);
+    expect(host.textContent).not.toContain(sent);
+    expect(newestReads).toHaveLength(6);
+
+    const work = [...prefix, hub.tie(echo), ...narratedWork(14)];
+    setPage(work);
+    await settle(45_000); // The last echo read is roughly 105 seconds after acceptance.
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(newestReads).toHaveLength(7);
+    expect(store.getSession(MID, SID)?.state).toBe("idle");
+    expect(host.querySelector('[data-user-bubble][data-items="u#13"]')?.textContent).toContain(sent);
+
+    const reply: Item = { ...answer, id: "a#16", seq: 16, text: "Today's run passed after checking the logs.", ts: echo.ts };
+    expect(host.textContent).not.toContain(reply.text);
+    setPage([...work, reply]);
+    await settle(2300);
+    expect(host.textContent).toContain(reply.text);
+    expect(noReply()).toBe(false);
+    await settle(125_000);
+    expect(newestReads).toHaveLength(8);
     expect(afterReads).toHaveLength(0);
   });
 

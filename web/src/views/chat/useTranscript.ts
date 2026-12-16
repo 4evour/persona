@@ -42,6 +42,7 @@ function preloadReconcile(): Promise<ReconcileHistoryTail | undefined> {
 
 /** How often a page checks whether it is behind (a pure comparison; nothing is asked unless it is, lib/stale-page.ts). */
 const STALE_TICK_MS = 2000;
+const CATCH_UP_WINDOW_MS = 120_000;
 // Give the reply item time to follow the idle status when the stream's end event is missing.
 const IDLE_PREVIEW_GRACE_MS = 2000;
 /** When each session was last asked for what its stream may have lost: kept across remounts, so reopening a page does not ask again at once. */
@@ -296,8 +297,8 @@ export interface Transcript {
   reload: () => void;
   /** Silent background page read (no spinner or WS resubscribe unless history changed). */
   refresh?: () => Promise<void> | void;
-  /** Bounded newest-page recovery after an empty turn or an accepted send without an echo. */
-  catchUp?: (resolved?: (items: Item[]) => boolean) => void;
+  /** Start bounded newest-page recovery and return its deadline, if needed. */
+  catchUp?: (resolved?: (items: Item[]) => boolean) => number | undefined;
 }
 
 /** One delta: the reply so far is throttled; "" (the turn's end) goes out at once and drops what was pending. */
@@ -1108,10 +1109,12 @@ export function useTranscript(mid: string, sid: string, opts: {
       const delivery = liveDelivery;
       const revision = revs.sending();
       const started = Date.now();
+      const expires = started + CATCH_UP_WINDOW_MS;
       void import("./transcript-catch-up").then(({ catchUpNewest }) => {
-        catchUpNewest(ctl.signal, started, () => liveDelivery !== delivery || revs.sending() !== revision || Boolean(resolved?.(latest)), isHiddenOrOffline,
+        catchUpNewest(ctl.signal, started, expires, () => liveDelivery !== delivery || revs.sending() !== revision || Boolean(resolved?.(latest)), isHiddenOrOffline,
           (signal) => gapTimer.current === undefined ? gatedPull(() => readPage(false, { catchUp: signal })) : undefined);
       }).catch(() => {});
+      return expires;
     };
     const queueGapFill = (delay = 1500) => {
       if (dead || replacing.current) return;

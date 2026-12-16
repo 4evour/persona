@@ -1,15 +1,14 @@
 // Give the normal echo time to arrive, then space the newest-page reads out over a slow turn.
 const DELAYS = [2000, 4000, 8000, 16_000, 30_000, 45_000];
-const WINDOW_MS = 120_000;
 
 export function catchUpNewest(
   owner: AbortSignal,
   started: number,
+  expires: number,
   resolved: () => boolean,
   paused: () => boolean,
   read: (signal: AbortSignal) => Promise<void> | undefined,
 ): void {
-  const expires = started + WINDOW_MS;
   const left = expires - Date.now();
   if (owner.aborted || left <= 0 || resolved()) return;
   // Each target keeps its deadline. The transcript's gate serializes reads for overlapping targets.
