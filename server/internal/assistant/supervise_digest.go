@@ -1710,7 +1710,7 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 	if g.Kind == sigNoProgress {
 		e.Calls, e.Waits = g.Calls, g.Waits
 	}
-	if g.Kind == sigRecheck || g.Kind == sigOwnerCannot {
+	if g.Kind == sigRecheck || g.Kind == sigOwnerCannot || g.Kind == sigIdle && g.Handoff && g.Decision != nil {
 		e.Decision = g.Decision
 	}
 	if g.Kind == sigParkedDue || g.Kind == sigParkedSummary {

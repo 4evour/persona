@@ -9,11 +9,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/decisionformat"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/larkhost"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/prompts"
 )
 
 // passWords accepts bare approval, optionally prefixed with the Chinese word for "verify" and followed by one or two
@@ -147,6 +149,11 @@ func (s *Service) acceptReply(ctx context.Context, messageID, text string, media
 			why := decisionNotDeliveredReason(result.undelivered, l)
 			s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "assistant-reports.accept_decided_not_sent", i18n.Args{"error": why}))
 		} else if result.taken {
+			if result.supervisorHandled {
+				if cur, ok := s.askCopy(id); ok {
+					ask = cur
+				}
+			}
 			s.chat().Note(ctx, larkhost.Target{}, messageID, acceptedNote(l, &ask))
 		} else { // not this round that waits: answered as its button answers (the lark module's card_actions.go), not swallowed
 			s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "assistant-feishu_cards.already_handled"))
@@ -174,7 +181,7 @@ func (s *Service) acceptReply(ctx context.Context, messageID, text string, media
 		}
 	}
 	// The shared text path locks the task and records replies that need no Agent relay.
-	if decideAsk(&ask) && (ask.OutsideID != "" || ask.Check != "") {
+	if decideAsk(&ask) && (ask.OutsideID != "" || ask.Check != "" || decisionformat.RoutesToSupervisorOnly(ask.WhyOwner, false)) {
 		result, err := s.answerDecisionText(ctx, id, ask.AskedAt.UTC().Format(timeKeyLayout), text)
 		switch {
 		case errors.Is(err, errAcceptStore):
@@ -237,11 +244,12 @@ func (s *Service) acceptReply(ctx context.Context, messageID, text string, media
 			i18n.Args{"error": clip(oneLine(reopenErr.Error()), 120)}), media))
 		return true
 	}
-	question, msg := i18n.T(l, "assistant-reports.accept_question"), i18n.T(l, "assistant-reports.accept_to_agent", i18n.Args{"feedback": text})
+	question, msg, reason := i18n.T(l, "assistant-reports.accept_question"), i18n.T(l, "assistant-reports.accept_to_agent", i18n.Args{"feedback": text}), ""
 	switch {
 	case decideAsk(&ask):
 		question = cmp.Or(ask.Reason, i18n.T(l, "assistant-reports.verdict_decide"))
-		msg = i18n.T(l, "assistant-reports.verdict_decided_to_agent", i18n.Args{"decision": text})
+		msg = decisionAnswerRelay(l, &ask, decisionformat.AnswerRelayReply, text, "", false)
+		reason = decisionformat.RecordReason(l, "", false)
 	case ask.Conclusion:
 		msg = i18n.T(l, "assistant-reports.verdict_to_agent", i18n.Args{"feedback": text})
 	}
@@ -251,7 +259,7 @@ func (s *Service) acceptReply(ctx context.Context, messageID, text string, media
 	if st := s.todoDB(); st != nil {
 		at := decisionNow()
 		if ok, err := s.insertDecision(ctx, st, db.TodoDecisionRow{ID: "dec_" + randomHex(8), TodoID: id,
-			Question: question, Choice: decisionText(text), Source: db.DecisionManual,
+			Question: question, Choice: decisionText(text), Reason: reason, Source: db.DecisionManual,
 			SourceMessage: "feishu-" + messageID, CreatedAt: at}); err != nil {
 			s.logf("task %s: acceptance decision: %v", id, err)
 		} else if ok {
@@ -346,8 +354,13 @@ func (s *Service) decisionNotDelivered(ctx context.Context, id string, askedAt t
 // handUndeliveredDecision tells task id's supervisor to pass on the owner's decision choice on round askedAt, which
 // did not reach the Agent (reason: why).
 func (s *Service) handUndeliveredDecision(ctx context.Context, id string, askedAt time.Time, choice, reason string) {
+	var dec *prompts.SuperviseDecision
+	if a, ok := s.askCopy(id); ok && a.AskedAt.Equal(askedAt) {
+		dec = s.signalDecision(ctx, &a)
+	}
 	s.signal(superviseSignal{Todo: id, Kind: sigIdle, Key: "undelivered|" + askedAt.UTC().Format(time.RFC3339Nano), Handoff: true,
-		Detail: i18n.T(s.botLang(ctx), "assistant-reports.decision_not_delivered", i18n.Args{"decision": clip(oneLine(choice), 200), "error": reason})})
+		Detail:   i18n.T(s.botLang(ctx), "assistant-reports.decision_not_delivered", i18n.Args{"decision": clip(oneLine(choice), 200), "error": reason}),
+		Decision: dec})
 }
 
 // acceptTry marks task id verified; result.taken is false when already handled, never asked, or asked before the latest

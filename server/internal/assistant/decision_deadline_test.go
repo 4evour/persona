@@ -34,7 +34,7 @@ func TestReversibleDecisionTakesTheDefaultAtTheDeadline(t *testing.T) {
 	pastDeadline(t, s, todo.ID)
 	s.sweepDecisionDeadlines(time.Now())
 	got := sentToAgent(f)[sent:]
-	want := i18n.T(s.botLang(context.Background()), "assistant-reports.verdict_default_to_agent", i18n.Args{"option": "先灰度 10%"})
+	want := i18n.T(s.botLang(context.Background()), "assistant-reports.verdict_default_leads_to_agent", i18n.Args{"question": "先灰度还是直接全量", "option": "先灰度 10%", "leads_to": "照推荐的做"})
 	if len(got) != 1 || got[0] != want {
 		t.Fatalf("to the agent: %q, want %q", got, want)
 	}

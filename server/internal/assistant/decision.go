@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/decisionformat"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
@@ -607,6 +608,55 @@ func (s *Service) settleFindingDrop(ctx context.Context, t Todo, a *acceptAsk, c
 	return acceptResult{taken: true, supervisorHandled: true}, nil
 }
 
+func (s *Service) settleAcceptanceDecision(ctx context.Context, t Todo, a *acceptAsk, selected DecisionOption, optIdx int, row db.TodoDecisionRow, kind, leadsTo string) (acceptResult, error) {
+	id, l := t.ID, s.botLang(ctx)
+	if !a.AskedAt.IsZero() {
+		if err := s.requireUnrecordedDecision(ctx, id, a.AskedAt); err != nil {
+			return acceptResult{}, err
+		}
+	}
+	decisionID := projection.DecisionAskID(a.AskedAt)
+	if st := s.todoDB(); st != nil {
+		at := decisionNow()
+		row.ID, row.TodoID, row.CreatedAt = cmp.Or(row.ID, "dec_"+randomHex(8)), id, at
+		if !a.AskedAt.IsZero() {
+			row.AskID = decisionReceiptKey(a.AskedAt)
+		}
+		if row.SourceMessage == "" {
+			row.SourceMessage = row.AskID
+		}
+		if optIdx >= 0 {
+			row = ownerDecisionProvenance(ctx, t, *a, selected, row)
+		}
+		if ok, err := s.insertDecision(ctx, st, row); err != nil {
+			return acceptResult{}, err
+		} else if !ok {
+			return acceptResult{}, errRecordedChoice(row.Choice)
+		}
+		decisionID = row.ID
+		if !a.ByDefault {
+			s.ownerDecided(id, row.ID, a.WhyOwner)
+		}
+		s.decisionsChanged(ctx, id, at)
+	}
+	if err := s.userDecided(ctx, id, a.AskedAt); err != nil {
+		return acceptResult{}, err
+	}
+	if !a.ByDefault {
+		s.deadlineAnswered(ctx, id, a.AskedAt)
+		if optIdx >= 0 {
+			s.issueCompositeOneShot(ctx, t, a, optIdx, decisionID)
+		}
+	}
+	s.endAskWithTextDelivery(ctx, id, a.AskedAt, "", row.Choice, decisionTextRecorded)
+	s.signal(superviseSignal{
+		Todo: id, Kind: sigIdle, Key: "acceptance-decided|" + a.AskedAt.UTC().Format(time.RFC3339Nano), Handoff: true,
+		Detail:   decisionformat.AcceptanceSupervisorDetail(l, kind, a.Headline, a.Reason, row.Choice, leadsTo),
+		Decision: s.signalDecision(ctx, a),
+	})
+	return acceptResult{taken: true, supervisorHandled: true}, nil
+}
+
 // errDecisionOption: the option named is none of the decision's.
 var errDecisionOption = errors.New("option is not one of the decision's options")
 
@@ -714,15 +764,24 @@ func (s *Service) chooseOptionLocked(ctx context.Context, id, asked, label strin
 	if err != nil {
 		return acceptResult{}, err
 	}
-	l := s.botLang(ctx)
+	l, leadsTo := s.botLang(ctx), fullOptionLeadsTo(a, i)
 	s.deadlineAnswered(ctx, id, a.AskedAt) // their own answer: no default at its deadline, even if the send fails
-	msg := i18n.T(l, "assistant-reports.decision_chosen_to_agent", i18n.Args{"option": label, "leads_to": fullOptionLeadsTo(a, i)})
+	at, proof, ref := decisionNow(), ownerChatDecisionProof(ctx), relayedDecisionRef(ctx)
+	row := db.TodoDecisionRow{ID: "dec_" + randomHex(8), TodoID: id,
+		Question: cmp.Or(a.Reason, i18n.T(l, "assistant-reports.verdict_decide")), Choice: decisionText(label),
+		Source: db.DecisionManual, SourceMachine: ref.MachineID, SourceSession: ref.SessionID,
+		Reason: proof.Reason, SourceMessage: proof.SourceMessage, CreatedAt: at}
+	grantsExecute := ownerDecisionProvenance(ctx, t, *a, a.Options[i], row).GrantsExecute
+	row.Reason = decisionformat.AppendRecordReason(l, row.Reason, leadsTo, grantsExecute)
+	if a.Check == "" && decisionformat.RoutesToSupervisorOnly(a.WhyOwner, grantsExecute) {
+		result, err := s.settleAcceptanceDecision(ctx, t, a, a.Options[i], i, row, decisionformat.AnswerRelayChosen, leadsTo)
+		if err == nil {
+			completeDismissal()
+		}
+		return result, err
+	}
+	msg := decisionAnswerRelay(l, a, decisionformat.AnswerRelayChosen, label, leadsTo, grantsExecute)
 	if a.Check == "" && !supervisorDecisionSettlement(ctx) {
-		at := decisionNow()
-		row := db.TodoDecisionRow{ID: "dec_" + randomHex(8), TodoID: id,
-			Question: cmp.Or(a.Reason, i18n.T(l, "assistant-reports.verdict_decide")), Choice: decisionText(label),
-			Source: db.DecisionManual, SourceMachine: relayedDecisionRef(ctx).MachineID, SourceSession: relayedDecisionRef(ctx).SessionID,
-			Reason: ownerChatDecisionProof(ctx).Reason, SourceMessage: ownerChatDecisionProof(ctx).SourceMessage, CreatedAt: at}
 		result, decisionID, err := s.takeRecordedDecisionAnswer(ctx, id, t, a, row, msg, label)
 		if err != nil {
 			return acceptResult{}, err
@@ -749,16 +808,11 @@ func (s *Service) chooseOptionLocked(ctx context.Context, id, asked, label strin
 	}
 	decisionID := projection.DecisionAskID(a.AskedAt)
 	if st := s.todoDB(); st != nil {
-		at, dec := decisionNow(), "dec_"+randomHex(8)
-		row := db.TodoDecisionRow{ID: dec, TodoID: id,
-			Question: cmp.Or(a.Reason, i18n.T(l, "assistant-reports.verdict_decide")), Choice: decisionText(label),
-			Source: db.DecisionManual, SourceMachine: relayedDecisionRef(ctx).MachineID, SourceSession: relayedDecisionRef(ctx).SessionID,
-			Reason: ownerChatDecisionProof(ctx).Reason, SourceMessage: ownerChatDecisionProof(ctx).SourceMessage, CreatedAt: at}
 		if ok, err := s.insertDecision(ctx, st, ownerDecisionProvenance(ctx, t, *a, a.Options[i], row)); err != nil {
 			s.logf("task %s: decision: %v", id, err)
 		} else if ok {
-			decisionID = dec
-			s.ownerDecided(id, dec, a.WhyOwner)
+			decisionID = row.ID
+			s.ownerDecided(id, row.ID, a.WhyOwner)
 			s.decisionsChanged(ctx, id, at)
 		}
 	}
@@ -902,13 +956,24 @@ func (s *Service) answerDecisionTextLocked(ctx context.Context, st todoStore, t 
 	}
 	s.deadlineAnswered(ctx, id, a.AskedAt)
 	var item FeedItem
-	var sendErr error
-	at := decisionNow()
+	l, at := s.botLang(ctx), decisionNow()
 	ref, proof := relayedDecisionRef(ctx), ownerChatDecisionProof(ctx) // task_decided's words name their source (#33302)
 	row := db.TodoDecisionRow{ID: "dec_" + randomHex(8), TodoID: id,
-		Question: cmp.Or(a.Reason, i18n.T(s.botLang(ctx), "assistant-reports.verdict_decide")), Choice: decisionText(text),
+		Question: cmp.Or(a.Reason, i18n.T(l, "assistant-reports.verdict_decide")), Choice: decisionText(text),
 		Reason: proof.Reason, Source: db.DecisionManual, SourceMachine: ref.MachineID, SourceSession: ref.SessionID,
-		SourceMessage: cmp.Or(proof.SourceMessage, item.ID), CreatedAt: at}
+		SourceMessage: proof.SourceMessage, CreatedAt: at}
+	if a.Check == "" && decisionformat.RoutesToSupervisorOnly(a.WhyOwner, false) {
+		leadsTo := ""
+		if option := slices.IndexFunc(a.Options, func(o DecisionOption) bool { return o.Label == row.Choice }); option >= 0 {
+			leadsTo = fullOptionLeadsTo(a, option)
+		}
+		row.Reason = decisionformat.AppendRecordReason(l, row.Reason, leadsTo, false)
+		result, err := s.settleAcceptanceDecision(ctx, t, a, DecisionOption{}, -1, row, decisionformat.AnswerRelayReply, leadsTo)
+		if err == nil {
+			completeDismissal()
+		}
+		return FeedItem{}, result, err
+	}
 	if a.Check == "" {
 		result, _, err := s.takeRecordedDecisionAnswer(ctx, id, t, a, row, text, "")
 		if err != nil {
@@ -921,34 +986,15 @@ func (s *Service) answerDecisionTextLocked(ctx context.Context, st todoStore, t 
 		return item, result, nil
 	}
 	if _, err := s.insertDecision(ctx, st, row); err != nil {
-		if a.Check == "" && sendErr == nil { // The Agent already has the words.
-			err = wordsSent{err}
-		}
 		return FeedItem{}, acceptResult{}, err
 	}
 	completeDismissal()
 	s.decisionsChanged(ctx, id, at)
-	result := acceptSucceeded()
-	delivery := decisionTextAgent
-	switch {
-	case a.Check != "":
-		delivery = decisionTextRecorded
-		if err := s.checkDecided(ctx, t, a, row.Choice, false); err != nil {
-			return FeedItem{}, acceptResult{}, err
-		}
-	case sendErr != nil:
-		delivery = decisionTextRecorded
-		result, err = s.decisionNotDelivered(ctx, id, a.AskedAt, text, sendErr)
-		if err != nil {
-			return FeedItem{}, acceptResult{}, err
-		}
-	default:
-		if err := s.userDecided(ctx, id, a.AskedAt); err != nil {
-			return FeedItem{}, acceptResult{}, wordsSent{err}
-		}
+	if err := s.checkDecided(ctx, t, a, row.Choice, false); err != nil {
+		return FeedItem{}, acceptResult{}, err
 	}
-	s.endAskWithTextDelivery(ctx, id, a.AskedAt, "", row.Choice, delivery)
-	return item, result, nil
+	s.endAskWithTextDelivery(ctx, id, a.AskedAt, "", row.Choice, decisionTextRecorded)
+	return item, acceptSucceeded(), nil
 }
 
 // endAsk marks task id's decision asked at as answered (response: the fixed answer it got, or chosen: the option

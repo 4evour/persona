@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistant/decisionformat"
+	"github.com/nwverse/persona/server/internal/i18n"
 )
 
 // The decision text helpers live in decisionformat (#25309); the root keeps its names for them.
@@ -76,4 +77,8 @@ func fullCostOfWaiting(a *acceptAsk) string {
 		return ""
 	}
 	return cmp.Or(a.CostOfWaitingFull, a.CostOfWaiting)
+}
+
+func decisionAnswerRelay(l i18n.Lang, a *acceptAsk, kind, choice, leadsTo string, grantsExecute bool) string {
+	return decisionformat.AnswerRelay(l, kind, a.Headline, a.Reason, choice, leadsTo, grantsExecute)
 }

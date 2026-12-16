@@ -14,14 +14,28 @@ import (
 // mark, a long one as a paste: its card answers for a task's Agent are relays and a task leader's supervision message
 // is the system's, in every language, never the owner's typing (#24235).
 func TestPersonaTypedLinesAreNotTheOwners(t *testing.T) {
-	args := i18n.Args{"option": "Ship it behind a flag first\nthen widen it", "decision": "Go ahead", "feedback": "The header is cut off", "leads_to": "a smaller first release"}
-	keys := []string{"accept_to_agent", "verdict_to_agent", "verdict_decided_to_agent", "verdict_take_to_agent", "verdict_default_to_agent", "decision_chosen_to_agent"}
+	args := i18n.Args{"question": "Roll out behind a flag first?", "option": "Ship it behind a flag first\nthen widen it", "decision": "Go ahead", "feedback": "The header is cut off", "leads_to": "a smaller first release"}
+	keys := []string{
+		"accept_to_agent", "verdict_to_agent", "verdict_decided_to_agent",
+		"verdict_take_to_agent", "verdict_take_leads_to_agent", "verdict_take_execute_to_agent", "verdict_take_execute_noleads_to_agent",
+		"verdict_default_to_agent", "verdict_default_leads_to_agent",
+		"decision_chosen_to_agent", "decision_chosen_noleads_to_agent", "decision_chosen_execute_to_agent", "decision_chosen_execute_noleads_to_agent",
+	}
 	for _, l := range i18n.Langs {
 		for _, key := range keys {
 			text := i18n.T(l, "assistant-reports."+key, args)
 			v := judgeOwnerLine(ownerLine{item: ownerText(1, ownerT0, text), typedTurn: true})
 			if v.source != ownerSourceRelay || !strings.Contains(v.why, key) {
 				t.Errorf("%s %s: %s (%s)", l, key, v.source, v.why)
+			}
+		}
+		for _, retiredKey := range []string{"verdict_decided_to_agent", "verdict_take_to_agent", "verdict_default_to_agent", "decision_chosen_to_agent"} {
+			for _, tpl := range i18n.Retired(l)["assistant-reports."+retiredKey] {
+				text := strings.NewReplacer("{option}", args["option"].(string), "{decision}", args["decision"].(string), "{leads_to}", args["leads_to"].(string)).Replace(tpl)
+				v := judgeOwnerLine(ownerLine{item: ownerText(1, ownerT0, text), typedTurn: true})
+				if v.source != ownerSourceRelay || !strings.Contains(v.why, retiredKey) {
+					t.Errorf("%s retired %s: %s (%s)", l, retiredKey, v.source, v.why)
+				}
 			}
 		}
 	}

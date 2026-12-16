@@ -436,11 +436,18 @@ type larkGrantStart struct {
 	params  map[string]any
 }
 
+type larkGrantSend struct {
+	machine string
+	session string
+	text    string
+}
+
 type larkGrantHub struct {
 	mu       sync.Mutex
 	sessions map[string][]proto.Session
 	posts    []string
 	starts   []larkGrantStart
+	sends    []larkGrantSend
 	nextCard int
 	nextSess int
 }
@@ -513,11 +520,16 @@ func (h *larkGrantHub) DeviceCall(_ context.Context, call w.DeviceCall) (json.Ra
 		}
 		return json.RawMessage(`{"ok":false}`), nil
 	case w.DeviceSessionItems:
-		return json.Marshal(map[string]any{
-			"items": []proto.Item{
-				{Seq: 1, Role: "user", Kind: proto.KindText, Text: "Investigate and prepare the fix."},
-			},
-		})
+		sid, _ := args["session_id"].(string)
+		items := []proto.Item{
+			{Seq: 1, Role: "user", Kind: proto.KindText, Text: "Investigate and prepare the fix."},
+		}
+		for i, s := range h.sends {
+			if s.machine == call.Device && s.session == sid {
+				items = append(items, proto.Item{Seq: i + 2, Role: "user", Kind: proto.KindText, Text: s.text, TS: time.Now().UTC()})
+			}
+		}
+		return json.Marshal(map[string]any{"items": items})
 	case w.DeviceLaunchersList:
 		return json.Marshal(map[string]any{
 			"launchers": []proto.Launcher{
@@ -560,7 +572,12 @@ func (h *larkGrantHub) DeviceCall(_ context.Context, call w.DeviceCall) (json.Ra
 		h.sessions[call.Device] = append(h.sessions[call.Device], sess)
 		h.starts = append(h.starts, larkGrantStart{machine: call.Device, params: args})
 		return json.Marshal(map[string]any{"session": sess})
-	case w.DeviceSessionSend, w.DeviceSessionSendOnce, w.DeviceSessionRename, w.DeviceSessionRenameTabIfCurrent:
+	case w.DeviceSessionSend, w.DeviceSessionSendOnce, w.DeviceAssistantSend:
+		sid, _ := args["session_id"].(string)
+		text, _ := args["text"].(string)
+		h.sends = append(h.sends, larkGrantSend{machine: call.Device, session: sid, text: text})
+		return json.RawMessage(`{"ok":true}`), nil
+	case w.DeviceSessionRename, w.DeviceSessionRenameTabIfCurrent:
 		return json.RawMessage(`{"ok":true}`), nil
 	default:
 		return json.RawMessage(`{}`), nil
@@ -609,6 +626,18 @@ func (h *larkGrantHub) recordedStarts() []larkGrantStart {
 	return slices.Clone(h.starts)
 }
 
+func (h *larkGrantHub) sentTo(machine, session string) []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []string
+	for _, s := range h.sends {
+		if (machine == "" || s.machine == machine) && (session == "" || s.session == session) {
+			out = append(out, s.text)
+		}
+	}
+	return out
+}
+
 func (h *larkGrantHub) latestCardID() string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -629,6 +658,8 @@ type larkGrantEnv struct {
 type decisionSeed struct {
 	recommend  string
 	whyOwner   string
+	headline   string
+	reason     string
 	reversible bool
 	deadline   string
 	options    []map[string]any
@@ -698,17 +729,24 @@ func (e *larkGrantEnv) raiseDecision(seed decisionSeed) (cardID, askedAt string)
 	if seed.recommend == "" {
 		seed.recommend = grantWritableChoice
 	}
+	reason := seed.reason
+	if reason == "" {
+		reason = "Choose whether to authorize writable continuation on server."
+	}
 	args := map[string]any{
 		"todo_id":         e.todoID,
 		"verdict":         "needs_user",
 		"why_owner":       seed.whyOwner,
 		"prior_decision":  "none",
 		"new_context":     "Read-only audit confirmed root cause and fix plan.",
-		"reason":          "Choose whether to authorize writable continuation on server.",
+		"reason":          reason,
 		"recommend":       seed.recommend,
 		"options":         seed.options,
 		"cost_of_waiting": "The fix stays blocked until decided.",
 		"reversible":      seed.reversible,
+	}
+	if seed.headline != "" {
+		args["headline"] = seed.headline
 	}
 	if seed.deadline != "" {
 		args["deadline"] = seed.deadline
