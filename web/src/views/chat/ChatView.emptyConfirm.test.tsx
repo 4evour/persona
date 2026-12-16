@@ -416,6 +416,7 @@ describe("ChatView catches up when the main chat's live delivery goes quiet", ()
     { ...answer, id: "p#narration", seq, text: "I will check the last file." },
     { id: "p#tool", seq: seq + 1, role: "assistant", kind: "tool_use", tool_name: "Read", tool_use_id: "read-log" },
   ];
+  const foldedWork: Item = { id: "work", seq: 14, role: "assistant", kind: "fold", fold: { items: 1, tools: 1, thoughts: 0, through_seq: 14 } };
 
   async function mountMain(state: "idle" | "working", initial: Item[]) {
     const main = makeCase({ state, assistant: true }, initial);
@@ -554,20 +555,23 @@ describe("ChatView catches up when the main chat's live delivery goes quiet", ()
     expect(afterReads).toHaveLength(0);
   });
 
-  it.each(["folded work", "narration before a tool call", "a queued interjection before narration and a tool call"] as const)("keeps recovering when a send echoes into an idle session with %s", async (kind) => {
-    const interjection = kind === "a queued interjection before narration and a tool call";
+  it.each([
+    { kind: "folded work", interjection: false, folded: true },
+    { kind: "narration before a tool call", interjection: false, folded: false },
+    { kind: "a queued interjection before narration and a tool call", interjection: true, folded: false },
+    { kind: "a queued interjection followed only by folded work", interjection: true, folded: true },
+  ])("keeps recovering when a send echoes into an idle session with $kind", async ({ interjection, folded }) => {
     const prefix = interjection ? [question, thinking] : [question, answer];
     const { newestReads, afterReads, setPage } = await mountMain("idle", prefix);
     const echo = await acceptSend();
-    const fold: Item = { id: "work", seq: 14, role: "assistant", kind: "fold", fold: { items: 1, tools: 1, thoughts: 0, through_seq: 14 } };
-    const work = [...prefix, hub.tie(interjection ? { ...echo, queued: true } : echo), ...(kind === "folded work" ? [fold] : narratedWork(14))];
+    const work = [...prefix, hub.tie(interjection ? { ...echo, queued: true } : echo), ...(folded ? [foldedWork] : narratedWork(14))];
     setPage(work);
     await settle(2100);
     expect(store.getSession(MID, SID)?.state).toBe("idle");
     expect(host.querySelector('[data-user-bubble][data-items="u#13"]')?.textContent).toContain(sent);
     await settle(1100);
     await act(async () => { await vi.dynamicImportSettled(); });
-    expect(noReply()).toBe(kind === "folded work");
+    expect(noReply()).toBe(folded && !interjection);
     const beforeReply = newestReads.length;
 
     const reply: Item = { ...answer, id: "a#16", seq: 16, text: "Today's run passed after checking the logs.", ts: echo.ts };
@@ -575,6 +579,58 @@ describe("ChatView catches up when the main chat's live delivery goes quiet", ()
     await settle(2300);
     expect(host.textContent).toContain(reply.text);
     expect(noReply()).toBe(false);
+    expect(newestReads).toHaveLength(beforeReply + 1);
+    expect(afterReads).toHaveLength(0);
+  });
+
+  it("recovers the reply when another client's tag comes first in a merged queued echo", async () => {
+    const prefix = [question, thinking];
+    const { newestReads, afterReads, setPage } = await mountMain("idle", prefix);
+    const echo = await acceptSend();
+    const first: Item = { ...echo, id: "merged#0", text: "Check yesterday's run too", client_msg_id: "another-client", queued: true };
+    const work = [...prefix, first, hub.tie({ ...echo, id: "merged#1", queued: true }), ...narratedWork(14)];
+    setPage(work);
+    await settle(2100);
+    const merged = host.querySelector('[data-user-bubble][data-items="merged#0"]');
+    expect(merged?.textContent).toContain(first.text);
+    expect(merged?.textContent).toContain(sent);
+    expect(newestReads).toHaveLength(2);
+
+    const reply: Item = { ...answer, id: "a#16", seq: 16, text: "Both runs passed.", ts: echo.ts };
+    setPage([...work, reply]);
+    await settle(2300);
+    expect(host.textContent).toContain(reply.text);
+    await settle(125_000);
+    expect(newestReads).toHaveLength(3);
+    expect(afterReads).toHaveLength(0);
+  });
+
+  it("keeps a queued POST's tag through empty-response confirmation after a late non-queued echo", async () => {
+    const prefix = [question, answer];
+    const { newestReads, afterReads, setPage } = await mountMain("idle", prefix);
+    const echo = await acceptSend({ queued: true });
+    await settle(40_000);
+    expect(host.querySelector('[data-user-bubble][data-items="u#13"]')).toBeNull();
+    const beforeEcho = newestReads.length;
+
+    const work = [...prefix, hub.tie(echo), foldedWork];
+    setPage(work);
+    await act(async () => hub.push({ type: "items", machine_id: MID, session_id: SID, history: "h1", items: [echo, foldedWork], from_seq: 12, to_seq: 14 }));
+    await settle(100);
+    expect(noReply()).toBe(false);
+    await settle(1050);
+    expect(store.getSession(MID, SID)?.state).toBe("idle");
+    expect(host.querySelector('[data-user-bubble][data-items="u#13"]')?.textContent).toContain(sent);
+    expect(noReply()).toBe(true);
+    const beforeReply = newestReads.length;
+    expect(beforeReply).toBe(beforeEcho + 1);
+
+    const reply: Item = { ...answer, id: "a#15", seq: 15, text: "Today's run passed after the queued send.", ts: echo.ts };
+    setPage([...work, reply]);
+    await settle(2300);
+    expect(host.textContent).toContain(reply.text);
+    expect(noReply()).toBe(false);
+    await settle(125_000);
     expect(newestReads).toHaveLength(beforeReply + 1);
     expect(afterReads).toHaveLength(0);
   });

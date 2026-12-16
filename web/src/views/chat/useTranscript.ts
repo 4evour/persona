@@ -42,7 +42,7 @@ function preloadReconcile(): Promise<ReconcileHistoryTail | undefined> {
 
 /** How often a page checks whether it is behind (a pure comparison; nothing is asked unless it is, lib/stale-page.ts). */
 const STALE_TICK_MS = 2000;
-const CATCH_UP_WINDOW_MS = 120_000;
+export const CATCH_UP_WINDOW_MS = 120_000;
 // Give the reply item time to follow the idle status when the stream's end event is missing.
 const IDLE_PREVIEW_GRACE_MS = 2000;
 /** When each session was last asked for what its stream may have lost: kept across remounts, so reopening a page does not ask again at once. */
@@ -297,8 +297,8 @@ export interface Transcript {
   reload: () => void;
   /** Silent background page read (no spinner or WS resubscribe unless history changed). */
   refresh?: () => Promise<void> | void;
-  /** Start bounded newest-page recovery and return its deadline, if needed. */
-  catchUp?: (resolved?: (items: Item[]) => boolean) => number | undefined;
+  /** Recover the newest page. A tracked reply keeps its window across live progress. */
+  catchUp?: (resolved?: (items: Item[]) => boolean, reply?: { canRead: () => boolean; onDone: () => void }) => void;
 }
 
 /** One delta: the reply so far is throttled; "" (the turn's end) goes out at once and drops what was pending. */
@@ -1104,17 +1104,25 @@ export function useTranscript(mid: string, sid: string, opts: {
         (e: unknown) => { endPull(gateKey, isAbort(e) ? "aborted" : "failed", Date.now()); throw e; },
       );
     };
-    catchUp.current = (resolved) => {
-      if (dead || readOnly || resolved?.(latest)) return;
-      const delivery = liveDelivery;
-      const revision = revs.sending();
+    catchUp.current = (resolved, reply) => {
+      if (dead || readOnly || resolved?.(latest)) { reply?.onDone(); return; }
+      let delivery = liveDelivery;
+      let revision = revs.sending();
+      const liveMoved = () => liveDelivery !== delivery || revs.sending() !== revision;
       const started = Date.now();
       const expires = started + CATCH_UP_WINDOW_MS;
       void import("./transcript-catch-up").then(({ catchUpNewest }) => {
-        catchUpNewest(ctl.signal, started, expires, () => liveDelivery !== delivery || revs.sending() !== revision || Boolean(resolved?.(latest)), isHiddenOrOffline,
-          (signal) => gapTimer.current === undefined ? gatedPull(() => readPage(false, { catchUp: signal })) : undefined);
-      }).catch(() => {});
-      return expires;
+        catchUpNewest(ctl.signal, started, expires, () => Boolean(resolved?.(latest)) || (!reply && liveMoved()), isHiddenOrOffline,
+          (signal) => {
+            if (reply && liveMoved()) {
+              // Give live delivery this attempt. Keep the remaining attempts in case it goes quiet again.
+              delivery = liveDelivery;
+              revision = revs.sending();
+              return;
+            }
+            if (gapTimer.current === undefined && (!reply || reply.canRead())) return gatedPull(() => readPage(false, { catchUp: signal }));
+          }, reply?.onDone);
+      }).catch(() => reply?.onDone());
     };
     const queueGapFill = (delay = 1500) => {
       if (dead || replacing.current) return;

@@ -8,9 +8,10 @@ export function catchUpNewest(
   resolved: () => boolean,
   paused: () => boolean,
   read: (signal: AbortSignal) => Promise<void> | undefined,
+  onDone?: () => void,
 ): void {
   const left = expires - Date.now();
-  if (owner.aborted || left <= 0 || resolved()) return;
+  if (owner.aborted || left <= 0 || resolved()) { onDone?.(); return; }
   // Each target keeps its deadline. The transcript's gate serializes reads for overlapping targets.
   const controller = new AbortController();
   let attempt = 0;
@@ -20,11 +21,13 @@ export function catchUpNewest(
     window.removeEventListener("online", wake);
   };
   const stop = () => {
+    if (controller.signal.aborted) return;
     clearTimeout(timer);
     clearTimeout(deadline);
     clearWake();
     owner.removeEventListener("abort", stop);
     controller.abort();
+    onDone?.();
   };
   const wake = () => {
     if (paused()) return;
