@@ -129,6 +129,51 @@ class ReleaseMergeGateTests(unittest.TestCase):
         with self.assertRaises(gate.ReleaseMergeError):
             verify(absent)
 
+    def test_default_check_output_pipes_stderr_for_gh_api_errors(self):
+        calls = []
+
+        def response(command, **kwargs):
+            calls.append((command, kwargs))
+            return self.successful(command, **kwargs)
+
+        with patch.object(gate.subprocess, "check_output", side_effect=response):
+            gate.require_verified(self.repo, 7, COMMIT, self.title)
+
+        contents = [(command, kwargs) for command, kwargs in calls if "/contents/" in command[2]]
+        self.assertTrue(contents)
+        for command, kwargs in contents:
+            self.assertTrue(kwargs.get("text"))
+            self.assertEqual(kwargs.get("stderr"), subprocess.PIPE)
+
+    def test_stderr_only_not_found_falls_back_but_other_stderr_fails_closed(self):
+        seen_kwargs = []
+
+        def verify(stderr):
+            def api(command, **kwargs):
+                endpoint = command[2]
+                if "/contents/.github/release-prs/" in endpoint:
+                    self.assertTrue(endpoint.endswith(f"/0.9.2-beta.2.json?ref={MERGE}"))
+                    seen_kwargs.append(kwargs)
+                    raise subprocess.CalledProcessError(1, command, output="", stderr=stderr)
+                return self.successful(command, **kwargs)
+            return gate.require_verified(self.repo, 7, COMMIT, self.title, runner=api)
+
+        with self.assertRaises(gate.ReleaseMergeError):
+            verify("gh: No commit found for the ref deadbeef (HTTP 404)")
+        self.assertEqual(seen_kwargs[-1], {"text": True})
+
+        self.proof["commit"] = MERGE
+        self.assertEqual(verify("gh: Not Found (HTTP 404)"), self.proof)
+
+        for stderr in ("gh: No commit found for the ref deadbeef (HTTP 404)",
+                       "gh: HTTP 500 Internal Server Error",
+                       "gh: 403 Forbidden",
+                       "network error",
+                       ""):
+            with self.subTest(stderr=stderr):
+                with self.assertRaises(gate.ReleaseMergeError):
+                    verify(stderr)
+
     def test_matching_noncanonical_digests_cannot_authorize_a_merge(self):
         # Even if both sources agree, only the canonical GitHub digest is valid.
         for digest in ("d"*64, "sha256:sha256:" + "d"*64, "sha512:" + "d"*64, "sha256:" + "D"*64):

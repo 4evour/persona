@@ -84,16 +84,31 @@ def resolve_repository(env=None, runner=None):
 def verified_run(repository, number, head, merge, title, branch, *, merged=False, run_id=0, runner=None):
     """The same check owns the receipt before merge and after a fresh main build."""
     runner = runner or subprocess.check_output
+    capture_stderr = runner is subprocess.check_output
+
     def api(endpoint, *options):
-        return runner(["gh", "api", f"repos/{repository}/{endpoint}", *options], text=True)
+        kwargs = {"text": True}
+        # The real CLI reports some GitHub API errors only on stderr.
+        if capture_stderr:
+            kwargs["stderr"] = subprocess.PIPE
+        return runner(["gh", "api", f"repos/{repository}/{endpoint}", *options], **kwargs)
 
     def read_descriptor(path):
         try:
             response = api(f"contents/{path.as_posix()}?ref={merge}")
         except subprocess.CalledProcessError as exc:
-            # A missing ref also returns 404, with a different GitHub message.
-            error = json.loads(exc.output or "{}")
-            if error.get("status") == "404" and error.get("message") == "Not Found":
+            # A missing descriptor is a benign 404. A missing ref also returns
+            # 404 but with a different message, and every other error stays closed.
+            output = (exc.output or "").strip()
+            if output:
+                try:
+                    error = json.loads(output)
+                except json.JSONDecodeError:
+                    error = None
+                if isinstance(error, dict) and str(error.get("status")) == "404" \
+                        and error.get("message") == "Not Found":
+                    return None
+            elif "Not Found (HTTP 404)" in (exc.stderr or ""):
                 return None
             raise
         return base64.b64decode(json.loads(response)["content"])
