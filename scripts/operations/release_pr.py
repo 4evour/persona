@@ -98,6 +98,13 @@ def tags(repository, runner=subprocess.check_output):
     return result
 
 
+def stable_parts(tag):
+    match = STABLE.fullmatch(tag)
+    if not match:
+        raise ReleaseError("expected a stable semantic version")
+    return tuple(map(int, match.groups()))
+
+
 def next_version(repository, beta, requested="", runner=subprocess.check_output, stable_tag="", reserved=()):
     known = tags(repository, runner)
     if not beta:
@@ -111,10 +118,7 @@ def next_version(repository, beta, requested="", runner=subprocess.check_output,
         return requested
     stable = []
     if stable_tag:
-        match = STABLE.fullmatch(stable_tag)
-        if not match:
-            raise ReleaseError("latest stable Release is not a semantic version")
-        base = tuple(map(int, match.groups()))
+        base = stable_parts(stable_tag)
     else:
         for tag in known:
             match = STABLE.fullmatch(tag)
@@ -154,22 +158,34 @@ def feature_subject(subject):
 
 
 def stable_version(stable_tag, subjects):
-    match = STABLE.fullmatch(stable_tag)
-    if not match:
-        raise ReleaseError("latest stable release has no semantic version")
+    major, minor, patch = stable_parts(stable_tag)
     if any(feature_subject(subject) for subject in subjects):
-        major, minor, _ = map(int, match.groups())
         return "%d.%d.0" % (major, minor + 1)
-    major, minor, patch = map(int, match.groups())
     return "%d.%d.%d" % (major, minor, patch + 1)
 
 
-def schedule_version(repository, channel, stable_tag, commit, previous_commit, subjects, reserved=()):
+def scheduled_bridge(policy):
+    """Mirror ValidateReleaseTransition's conditions for an ordinary release."""
+    if policy["min_client_protocol"] > 0 or policy["min_app_build"] > 0:
+        return "required"
+    for track in (policy["hub"], policy["manager"]):
+        if track["read"][0] > 1 or track["write"][0] > 1 or track["from"] > 0:
+            return "required"
+    return "none"
+
+
+def schedule_version(repository, channel, stable_tag, commit, previous_commit, subjects, reserved=(),
+                     *, bridge="none", recommended_bridge=""):
     if not isinstance(commit, str) or not SHA.fullmatch(commit):
         raise ReleaseError("the scheduler requires a full main commit")
     if channel == "beta":
         if previous_commit == commit:
             return None
+        if bridge == "required":
+            # A beta precedes the stable release with the same version core.
+            anchor = "v" + recommended_bridge.removeprefix("v")
+            if stable_parts(stable_tag) <= stable_parts(anchor):
+                stable_tag = "v" + stable_version(stable_tag, subjects)
         return next_version(repository, True, stable_tag=stable_tag, reserved=reserved)
     if channel != "release":
         raise ReleaseError("schedule channel must be release or beta")
@@ -731,6 +747,7 @@ def main(argv=None):
     version.add_argument("--stable-tag", default="")
     version.add_argument("--reserved", nargs="*", default=[])
     schedule = sub.add_parser("schedule-version")
+    schedule.add_argument("--bridge", choices=("auto", "none", "self", "required"), default="auto")
     schedule.add_argument("--stable-tag", required=True)
     schedule.add_argument("--commit", required=True)
     schedule.add_argument("--previous-commit", required=True)
@@ -792,9 +809,12 @@ def main(argv=None):
         print(next_version(args.repository, args.channel == "beta", args.version, stable_tag=args.stable_tag, reserved=args.reserved))
     elif args.command == "schedule-version":
         subjects = args.subjects.read_text().splitlines()
-        selected = schedule_version(args.repository, args.channel, args.stable_tag, args.commit, args.previous_commit, subjects, args.reserved)
+        policy = json.loads(Path(POLICY_PATH).read_text())
+        bridge = scheduled_bridge(policy) if args.bridge == "auto" else args.bridge
+        selected = schedule_version(args.repository, args.channel, args.stable_tag, args.commit, args.previous_commit,
+                                    subjects, args.reserved, bridge=bridge, recommended_bridge=policy["recommended_bridge"])
         if selected:
-            print(selected)
+            print(selected, bridge)
         else:
             print('No new release needed; the exact source is already published.')
     elif args.command == "next-build":

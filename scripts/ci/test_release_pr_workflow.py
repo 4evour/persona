@@ -356,11 +356,11 @@ class ReleaseWorkflowTests(unittest.TestCase):
         text = SCHEDULE.read_text()
         schedule = yaml.load(text, Loader=yaml.BaseLoader)
         lines = schedule["jobs"]["plan"]["steps"][1]["run"].splitlines()
-        first = next(index for index, line in enumerate(lines) if "version_command=(python3" in line)
-        end = next(index for index in range(first, len(lines)) if lines[index].strip() == 'version="$("${version_command[@]}")"')
+        first = next(index for index, line in enumerate(lines) if "planner=(python3" in line)
+        end = next(index for index in range(first, len(lines)) if lines[index].startswith("selection="))
         fragment = "\n".join(lines[first:end + 1])
-        prefix = ["scripts/operations/release_pr.py", "--repository", "nwverse/persona", "--channel", "beta",
-                  "schedule-version", "--stable-tag", "v0.9.1", "--commit", "c" * 40, "--previous-commit",
+        prefix = ["./release-ops/release_pr.py", "--repository", "nwverse/persona", "--channel", "beta",
+                  "schedule-version", "--bridge", "auto", "--stable-tag", "v0.9.1", "--commit", "c" * 40, "--previous-commit",
                   "d" * 40, "--subjects", "release-subjects.txt", "--reserved"]
         for name, refs, expected in (("multiple", "0.9.1-beta.9\n0.9.1-beta.10\n", ["0.9.1-beta.9", "0.9.1-beta.10"]),
                                      ("unterminated", "0.9.1-beta.9\n0.9.1-beta.10", ["0.9.1-beta.9", "0.9.1-beta.10"]),
@@ -375,7 +375,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 argv_log = fixture / "python-argv.txt"
                 env = {"PATH": str(fixture) + os.pathsep + os.environ["PATH"], "PYTHON_ARGV_LOG": str(argv_log),
                        "REPOSITORY": "nwverse/persona", "CHANNEL": "beta", "stable": "v0.9.1",
-                       "commit": "c" * 40, "previous": "d" * 40}
+                       "commit": "c" * 40, "previous": "d" * 40, "REQUESTED_BRIDGE": "auto", "RUNNER_TEMP": "."}
                 result = subprocess.run([host_bash.bash(), "-c", "set -euo pipefail\n" + fragment], cwd=fixture, env=env,
                                         capture_output=True, text=True, timeout=20)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -383,6 +383,51 @@ class ReleaseWorkflowTests(unittest.TestCase):
         reserved_command = next(line for line in lines if "--reserved" in line)
         self.assertNotRegex(reserved_command, r"--reserved\s+\$\(",
                             "reserved versions must not use an unquoted command substitution (SC2046)")
+
+    def test_schedule_uses_selected_policy_and_retries_on_the_same_beta_base(self):
+        schedule = yaml.load(SCHEDULE.read_text(), Loader=yaml.BaseLoader)
+        select, create = schedule["jobs"]["plan"]["steps"][1:3]
+        self.assertEqual(schedule["on"]["workflow_dispatch"]["inputs"]["bridge"]["default"], "auto")
+        self.assertEqual(select["env"]["REQUESTED_BRIDGE"], "${{ inputs.bridge || 'auto' }}")
+        self.assertEqual(create["env"]["BRIDGE"], "${{ steps.select.outputs.bridge }}")
+        script = select["run"]
+        start = script.index("planner=(python3")
+        self.assertLess(script.index('git switch --detach "$green_commit"'), start)
+        fragment = script[start:script.index('gh api "repos/$REPOSITORY/pulls', start)]
+        fragment += script[script.rindex("{\n  printf 'version="):]
+        for channel, requested, floor, expected, role in (
+            ("beta", "auto", 2, "0.21.0-beta.7", "required"),
+            ("beta", "auto", 0, "0.20.0-beta.7", "none"),
+            ("beta", "none", 2, "0.20.0-beta.7", "none"),
+            ("beta", "required", 0, "0.21.0-beta.7", "required"),
+            ("release", "auto", 2, "0.21.0", "required"),
+            ("release", "self", 0, "0.21.0", "self"),
+        ):
+            with self.subTest(channel=channel, requested=requested, floor=floor), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                planner = root / "release-ops/release_pr.py"
+                planner.parent.mkdir()
+                planner.write_bytes((ROOT / "scripts/operations/release_pr.py").read_bytes())
+                policy = root / "server/internal/upgrade/testdata/release-policy.json"
+                policy.parent.mkdir(parents=True)
+                track = {"read": [1, 2], "write": [1, 2], "from": 0}
+                policy.write_text(json.dumps(dict(min_client_protocol=floor, min_app_build=0, hub=track,
+                                                  manager=track, recommended_bridge="v0.20.0")))
+                (root / "release-subjects.txt").write_text("feat: change\n")
+                (root / "release-reserved.txt").write_text("0.20.0-beta.5-r1\n")
+                git = root / "git"
+                git.write_text("#!/bin/sh\nprintf '%s\\trefs/tags/v0.20.0-beta.4\\n' " + "a"*40 + "\n")
+                git.chmod(0o755)
+                out = root / "outputs"
+                env = dict(os.environ, PATH=directory + os.pathsep + os.environ["PATH"], RUNNER_TEMP=directory,
+                           GITHUB_OUTPUT=str(out), CHANNEL=channel, REQUESTED_BRIDGE=requested, REPOSITORY="nwverse/persona",
+                           stable="v0.20.0", previous="d"*40, commit="c"*40, ci_run_id="121")
+                # GitHub reports the first choice taken even though the tag listing has not caught up.
+                result = subprocess.run([host_bash.bash(), "-c", "set -euo pipefail\ngh() { return 0; }\n" + fragment],
+                                        cwd=root, env=env, text=True, capture_output=True, timeout=20)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                outputs = dict(line.split("=", 1) for line in out.read_text().splitlines())
+                self.assertEqual((outputs["version"], outputs["bridge"]), (expected, role))
 
     def test_verified_pr_merges_then_main_is_reverified_before_publication(self):
         text = PR.read_text()

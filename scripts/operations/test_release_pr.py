@@ -198,6 +198,38 @@ class ReleasePRTests(unittest.TestCase):
                     self.assertEqual(release.stable_version("v0.9.1", [subject]), "0.9.2")
 
 
+    def test_scheduled_bridge_tracks_client_floors_and_each_database_minimum(self):
+        policy = dict(release.BOOTSTRAP_POLICY, recommended_bridge="v0.9.1")
+        self.assertEqual(release.scheduled_bridge(policy), "none")
+        for floor in ("min_client_protocol", "min_app_build"):
+            with self.subTest(floor=floor):
+                self.assertEqual(release.scheduled_bridge({**policy, floor: 1}), "required")
+        for name in ("hub", "manager"):
+            for field, value, role in (("read", [1, 4], "none"), ("write", [1, 4], "none"),
+                                       ("read", [2, 3], "required"), ("write", [2, 3], "required"),
+                                       ("from", 1, "required")):
+                with self.subTest(track=name, field=field, value=value):
+                    track = {**policy[name], field: value}
+                    self.assertEqual(release.scheduled_bridge({**policy, name: track}), role)
+
+    def test_required_beta_moves_past_the_anchor_without_resetting_reserved_numbers(self):
+        known = {"v0.9.1-beta.8": COMMIT}
+        with patch.object(release, "tags", return_value=known):
+            for stable, anchor, subject, expected in (
+                ("v0.9.1", "v0.9.1", "fix: update", "0.9.2"),
+                ("v0.9.1", "0.9.1", "feat: update", "0.10.0"),
+                ("v0.9.1", "v0.9.2", "feat: update", "0.10.0"),
+                ("v0.10.0", "v0.9.1", "feat: update", "0.10.0"),
+            ):
+                with self.subTest(stable=stable, anchor=anchor, subject=subject):
+                    selected = release.schedule_version("nwverse/persona", "beta", stable, COMMIT, OTHER,
+                                                        [subject], ["0.9.2-beta.9-r2"], bridge="required",
+                                                        recommended_bridge=anchor)
+                    self.assertEqual(selected, expected + "-beta.10")
+            with self.assertRaises(release.ReleaseError):
+                release.schedule_version("nwverse/persona", "beta", "v0.9.1", COMMIT, OTHER, [],
+                                         bridge="required", recommended_bridge="v0.9.1-beta.2")
+
     def test_orphaned_release_branches_reserve_their_versions(self):
         with patch.object(release, "tags", return_value={"v0.9.1": "a" * 40, "v0.9.1-beta.1": "b" * 40, "v0.9.1-beta.8": "c" * 40}):
             self.assertEqual(release.next_version("nwverse/persona", True, stable_tag="v0.9.1",
