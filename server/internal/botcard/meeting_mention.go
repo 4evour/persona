@@ -291,10 +291,10 @@ func matchesFlattenedMeetingMentionCard(rendered string, hasRecordingURL bool) b
 	return false
 }
 
-// IsDegradedCardWithTitle reports whether interactive card JSON is Feishu's default degraded
-// Card JSON 2.0 read-back (non-empty header title plus a single client-upgrade placeholder row)
-// whose stripped body could have been an unregistered meeting alert, live card, or audio grant.
-// Untitled degraded cards (such as Persona's ordinary Markdown answer cards) return false.
+// IsDegradedCardWithTitle reports whether interactive card JSON is Feishu's degraded Card JSON 2.0
+// read-back (non-empty header title plus only image/blank nodes and a single client-upgrade or
+// unsupported-card placeholder text) whose stripped body could have been an unregistered meeting
+// alert, live card, or audio grant. Untitled degraded cards (ordinary Markdown answer cards) return false.
 func IsDegradedCardWithTitle(content string) bool {
 	var card struct {
 		Title    string       `json:"title"`
@@ -303,24 +303,94 @@ func IsDegradedCardWithTitle(content string) bool {
 	if json.Unmarshal([]byte(content), &card) != nil || strings.TrimSpace(card.Title) == "" {
 		return false
 	}
-	if len(card.Elements) != 1 {
+	if len(card.Elements) == 0 || len(card.Elements) > 3 {
 		return false
 	}
-	var b strings.Builder
-	writeNodes(&b, card.Elements[0], nil, nil)
-	row := strings.ToLower(strings.TrimSpace(b.String()))
-	if row == "" {
+	var textParts []string
+	for _, row := range card.Elements {
+		for _, n := range row {
+			switch n.Tag {
+			case "img", "media":
+				continue
+			case "text":
+				if s := strings.TrimSpace(n.Text); s != "" {
+					textParts = append(textParts, s)
+				}
+			default:
+				return false
+			}
+		}
+	}
+	if len(textParts) != 1 {
 		return false
 	}
+	lower := strings.ToLower(textParts[0])
 	for _, marker := range []string{
-		"请升级至最新版本", // i18n-ignore: Feishu Card 2.0 degraded read-back placeholder
-		"請升級至最新版本", // i18n-ignore: Feishu Card 2.0 degraded read-back placeholder
+		"请升级",  // i18n-ignore: Feishu Card 2.0 degraded read-back placeholder
+		"請升級",  // i18n-ignore: Feishu Card 2.0 degraded read-back placeholder
+		"最新版本", // i18n-ignore: Feishu Card 2.0 degraded read-back placeholder
 		"please upgrade",
 		"upgrade to the latest",
+		"update the app",
+		"not supported",
 		"最新バージョン", // i18n-ignore: Feishu Card 2.0 degraded read-back placeholder
 		"アップグレード", // i18n-ignore: Feishu Card 2.0 degraded read-back placeholder
+		"업그레이드",   // i18n-ignore: Feishu Card 2.0 degraded read-back placeholder
+		"최신 버전",   // i18n-ignore: Feishu Card 2.0 degraded read-back placeholder
 	} {
-		if strings.Contains(row, marker) {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsPossibleMeetingCardReadBack reports whether an unregistered interactive card read-back could be a
+// meeting card whose body was either degraded to a client-upgrade placeholder (with a non-empty title)
+// or flattened in a reduced status state (such as a "keep listening" mention alert with no context or
+// live link: a non-empty title, a mention subtitle row, and a following "▶ <speaker>: ..." line).
+func IsPossibleMeetingCardReadBack(content string) bool {
+	if IsDegradedCardWithTitle(content) {
+		return true
+	}
+	var card struct {
+		Title    string       `json:"title"`
+		Elements [][]richNode `json:"elements"`
+	}
+	if json.Unmarshal([]byte(content), &card) != nil || strings.TrimSpace(card.Title) == "" || len(card.Elements) < 2 {
+		return false
+	}
+	sawMentionSubtitle := false
+	for _, row := range card.Elements {
+		var b strings.Builder
+		writeNodes(&b, row, nil, nil)
+		line := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(b.String()), "*"))
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "▶ ") {
+			if sawMentionSubtitle && (strings.Contains(line, ": ") || strings.Contains(line, "：")) {
+				return true
+			}
+			continue
+		}
+		if hasMeetingMentionSubtitle(line) {
+			sawMentionSubtitle = true
+		}
+	}
+	return false
+}
+
+func hasMeetingMentionSubtitle(line string) bool {
+	for _, marker := range []string{
+		" mentioned ",
+		"Matched:",
+		" 提到了 ", // i18n-ignore: flattened meeting mention alert subtitle
+		"命中：",   // i18n-ignore: flattened meeting mention alert subtitle
+		"に言及",   // i18n-ignore: flattened meeting mention alert subtitle
+		"一致：",   // i18n-ignore: flattened meeting mention alert subtitle
+	} {
+		if strings.Contains(line, marker) {
 			return true
 		}
 	}

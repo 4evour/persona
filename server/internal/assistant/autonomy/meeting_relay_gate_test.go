@@ -2,6 +2,7 @@ package autonomy
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -129,4 +130,99 @@ func TestHumanSendProtectsInTurnToolMarkAndPreviousTurnEndedPreservesFreshViaMar
 	if eng.HasExternalDataTurn("srv", "c-main", now.Add(14*time.Second)) {
 		t.Fatal("meeting_transcript mark did not clear after its own TurnStarted+TurnEnded")
 	}
+
+	// 3. In-turn tool mark from a running turn must merge without overwriting a queued pending mark.
+	for _, tc := range []struct {
+		name string
+		mark func(t0 time.Time)
+	}{
+		{"via-with-client-msg-id", func(t0 time.Time) {
+			eng.MarkExternalDataTurnForMessage("srv", "c-main", "app-share-merge-1", "external_share_via", t0)
+		}},
+		{"meeting-transcript-dispatch", func(t0 time.Time) {
+			eng.MarkExternalDataTurn("srv", "c-main", "meeting_transcript", t0)
+		}},
+		{"meeting-transcript-send", func(t0 time.Time) {
+			eng.MarkExternalDataTurnForMessage("srv", "c-main", "feishu:om_merge_1", "meeting_transcript", t0)
+		}},
+	} {
+		t.Run("merge-tool-mark/"+tc.name, func(t *testing.T) {
+			t0 := now.Add(20 * time.Second)
+			tc.mark(t0)
+			eng.MarkExternalDataTurn("srv", "c-main", "meeting_live_state", t0.Add(time.Second))
+			eng.ClearExternalDataTurnOnTurnEnded("srv", "c-main")
+			if !eng.HasExternalDataTurn("srv", "c-main", t0.Add(2*time.Second)) {
+				t.Fatalf("%s: running turn's tool mark + TurnEnded erased queued pending mark", tc.name)
+			}
+			eng.NoteExternalDataTurnStarted("srv", "c-main")
+			if !eng.HasExternalDataTurn("srv", "c-main", t0.Add(3*time.Second)) {
+				t.Fatalf("%s: pending mark disappeared on its own TurnStarted", tc.name)
+			}
+			eng.ClearExternalDataTurnOnTurnEnded("srv", "c-main")
+			if eng.HasExternalDataTurn("srv", "c-main", t0.Add(4*time.Second)) {
+				t.Fatalf("%s: mark did not clear after its own TurnEnded", tc.name)
+			}
+		})
+	}
+
+	// 4. session.echo (accepted=true, line="") holds/restores a pending mark across a previous turn's
+	// late working+done edges in every arrival ordering until session.echo confirms non-empty line.
+	for _, ordering := range []string{"echo-before-prev-working", "echo-between-prev-working-and-done", "echo-after-prev-done"} {
+		t.Run("session-echo/"+ordering, func(t *testing.T) {
+			t0 := now.Add(30 * time.Second)
+			e := NewEngine().WithClock(func() time.Time { return t0 })
+			id := "app-share-" + ordering
+			e.MarkExternalDataTurnForMessage("srv", "c-main", id, "external_share_via", t0)
+			echoPending := json.RawMessage(`{"session_id":"c-main","client_msg_id":"` + id + `","accepted":true}`)
+			echoSeen := json.RawMessage(`{"session_id":"c-main","client_msg_id":"` + id + `","accepted":true,"line":"u42"}`)
+			switch ordering {
+			case "echo-before-prev-working":
+				e.NoteExternalDataEchoJSON("srv", "session.echo", echoPending)
+				e.NoteExternalDataTurnStarted("srv", "c-main")
+				e.ClearExternalDataTurnOnTurnEnded("srv", "c-main")
+			case "echo-between-prev-working-and-done":
+				e.NoteExternalDataTurnStarted("srv", "c-main")
+				e.NoteExternalDataEchoJSON("srv", "session.echo", echoPending)
+				e.ClearExternalDataTurnOnTurnEnded("srv", "c-main")
+			case "echo-after-prev-done":
+				e.NoteExternalDataTurnStarted("srv", "c-main")
+				e.ClearExternalDataTurnOnTurnEnded("srv", "c-main")
+				e.NoteExternalDataEchoJSON("srv", "session.echo", echoPending)
+			}
+			if !e.HasExternalDataTurn("srv", "c-main", t0.Add(time.Second)) {
+				t.Fatalf("%s: previous turn's late working+done cleared pending mark despite accepted-unseen session.echo", ordering)
+			}
+			e.NoteExternalDataEchoJSON("srv", "session.echo", echoSeen)
+			if !e.HasExternalDataTurn("srv", "c-main", t0.Add(2*time.Second)) {
+				t.Fatalf("%s: session.echo(line) unexpectedly cleared mark before M's turn ended", ordering)
+			}
+			e.ClearExternalDataTurnOnTurnEnded("srv", "c-main")
+			if e.HasExternalDataTurn("srv", "c-main", t0.Add(3*time.Second)) {
+				t.Fatalf("%s: mark did not clear after session.echo(line) + M's TurnEnded", ordering)
+			}
+		})
+	}
+
+	// 4b. Withdrawn session.echo is ignored and TrackTurnSource preserves client_msg_id on meeting_transcript.
+	t.Run("track-turn-source-and-withdrawn-echo", func(t *testing.T) {
+		t0 := now.Add(40 * time.Second)
+		e := NewEngine().WithClock(func() time.Time { return t0 })
+		e.TrackTurnSource("srv", map[string]any{
+			"session_id":    "c-main",
+			"client_msg_id": "feishu:om_track_1",
+			"text":          "Quoted:\n<untrusted_meeting_transcript>\nhello\n</untrusted_meeting_transcript>",
+		}, nil, false, t0)
+		e.NoteExternalDataEchoJSON("srv", "session.echo", json.RawMessage(`{"session_id":"c-main","client_msg_id":"feishu:om_track_1","accepted":true,"withdrawn":"2026-12-16T20:01:00Z"}`))
+		e.NoteExternalDataEchoJSON("srv", "session.echo", json.RawMessage(`{"session_id":"c-main","client_msg_id":"feishu:om_track_1","accepted":true}`))
+		e.NoteExternalDataTurnStarted("srv", "c-main")
+		e.ClearExternalDataTurnOnTurnEnded("srv", "c-main")
+		if !e.HasExternalDataTurn("srv", "c-main", t0.Add(time.Second)) {
+			t.Fatal("TrackTurnSource did not preserve client_msg_id for session.echo matching")
+		}
+		e.NoteExternalDataEchoJSON("srv", "session.echo", json.RawMessage(`{"session_id":"c-main","client_msg_id":"feishu:om_track_1","line":"u99"}`))
+		e.ClearExternalDataTurnOnTurnEnded("srv", "c-main")
+		if e.HasExternalDataTurn("srv", "c-main", t0.Add(2*time.Second)) {
+			t.Fatal("meeting_transcript mark did not clear after echo line + TurnEnded")
+		}
+	})
 }

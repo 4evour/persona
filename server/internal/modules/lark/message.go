@@ -418,7 +418,7 @@ func (s core) botQuote(ctx context.Context, id string, lang i18n.Lang, it botcar
 		if recID, mid, ok := botcard.DetectMeetingMentionCard(it.Body.Content); ok {
 			return &prompts.BotQuote{ID: id, Who: "Meeting alert", Text: prompts.RenderMeetingQuotePointer(recID, mid)}, nil
 		}
-		if botcard.IsDegradedCardWithTitle(it.Body.Content) || it.Sender.SenderType == "user" {
+		if botcard.IsPossibleMeetingCardReadBack(it.Body.Content) || it.Sender.SenderType == "user" {
 			c := botcard.ParseContent(it.MsgType, it.Body.Content, it.MentionList())
 			body := c.Text
 			if body == "" {

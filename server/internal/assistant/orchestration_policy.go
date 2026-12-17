@@ -292,14 +292,7 @@ func (s *Service) tryAutonomousPhoneWrite(ctx context.Context, machine, session,
 }
 
 func (s *Service) trackAutonomyTurnSource(device string, p map[string]any, source *proto.MessageSource) {
-	id, _ := p["session_id"].(string)
-	if id == "" {
-		return
-	}
-	text, _ := p["text"].(string)
-	if reason := autonomy.DetectExternalDataTurn(text, source, meetingSource(p)); reason != "" {
-		s.autonomyEngine().MarkExternalDataTurn(s.canonical(device), id, reason, time.Now())
-	}
+	s.autonomyEngine().TrackTurnSource(s.canonical(device), p, source, meetingSource(p), time.Now())
 }
 
 func (s *Service) noteAutonomySendTurn(machine, session, clientMsgID, text string, viaMarked bool) {

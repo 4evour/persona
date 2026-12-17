@@ -21,6 +21,13 @@ type watchListTestHub struct {
 	*fleetTestHub
 }
 
+type watchListTestDevices struct {
+	*fleetTestDevices
+	connectedAt time.Time
+}
+
+func (d *watchListTestDevices) ConnectedAt(string) time.Time { return d.connectedAt }
+
 func (h *watchListTestHub) Hello(ctx context.Context) (assistant.Hello, error) {
 	out, err := h.fleetTestHub.Hello(ctx)
 	out.Owner = "Alice"
@@ -514,12 +521,28 @@ func TestPreviousTurnEndedPreservesFreshViaMarkUntilTurnStarts(t *testing.T) {
 		t.Fatalf("seed autonomous settings: %v", err)
 	}
 	svc := assistant.New(assistant.Options{
-		Hub:   hub,
-		Store: func() assistant.Store { return store },
-		KB:    &knowledge.Options{Dir: t.TempDir()},
-		Logf:  t.Logf,
+		Hub:     hub,
+		Devices: &watchListTestDevices{fleetTestDevices: &fleetTestDevices{hub: hub.fleetTestHub}, connectedAt: time.Now().Add(-time.Minute)},
+		Store:   func() assistant.Store { return store },
+		KB:      &knowledge.Options{Dir: t.TempDir()},
+		Logf:    t.Logf,
 	})
+	listMain := func(status string, rev int64) {
+		state := proto.StateIdle
+		if status == proto.StatusWorking {
+			state = proto.StateWorking
+		}
+		hub.mu.Lock()
+		hub.sessions["server"] = []proto.Session{{
+			SessionID: "main-1", MachineID: "server", Cwd: "/home/me/.persona/assistant",
+			Assistant: true, Agent: "claude", Status: status, State: state, Rev: rev, UpdatedAt: time.Now(),
+		}}
+		hub.mu.Unlock()
+		svc.NodeEvent("server", "sessions.changed", json.RawMessage(`{}`))
+	}
 
+	// Previous turn is working when the via message is queued.
+	listMain(proto.StatusWorking, 1)
 	if _, err := svc.SendParams(ctx, assistant.SendParams{
 		MachineID: "server",
 		SessionID: "main-1",
@@ -532,8 +555,8 @@ func TestPreviousTurnEndedPreservesFreshViaMarkUntilTurnStarts(t *testing.T) {
 		t.Fatalf("SendParams(via): %v", err)
 	}
 
-	// Previous turn finishes after the via mark was recorded, before the via turn itself starts.
-	svc.TurnEnded(ctx, assistant.SessionRef{MachineID: "server", SessionID: "main-1"})
+	// Previous turn finishes on the node session list before the via turn starts -> mark survives.
+	listMain(proto.StatusDone, 2)
 
 	done := make(chan proto.ToolResult, 1)
 	go func() {
@@ -558,9 +581,10 @@ func TestPreviousTurnEndedPreservesFreshViaMarkUntilTurnStarts(t *testing.T) {
 	}
 	<-done
 
-	// Once the via turn itself starts and ends, the mark clears and a subsequent trusted write runs autonomously.
-	svc.TurnStarted(ctx, assistant.SessionRef{MachineID: "server", SessionID: "main-1"})
-	svc.TurnEnded(ctx, assistant.SessionRef{MachineID: "server", SessionID: "main-1"})
+	// Once the via turn itself runs working -> done on the node session list, the mark clears and
+	// a subsequent trusted write runs autonomously without a card.
+	listMain(proto.StatusWorking, 3)
+	listMain(proto.StatusDone, 4)
 	res := svc.Tool(ctx, assistant.ToolCall{
 		Name:      "persona_settings",
 		MachineID: "server",
@@ -568,7 +592,7 @@ func TestPreviousTurnEndedPreservesFreshViaMarkUntilTurnStarts(t *testing.T) {
 		Arguments: json.RawMessage(`{"action":"set","key":"recording.watch_list","value":["trusted"]}`),
 	})
 	if res.IsError {
-		t.Fatalf("expected autonomous write after via turn ended, got error: %s", toolText(res))
+		t.Fatalf("expected autonomous write after via turn ended on node list, got error: %s", toolText(res))
 	}
 }
 
@@ -586,12 +610,26 @@ func TestForwardedThirdPartyCardTaintsOnlyItsOwnTurnWhileOrdinaryPersonaCardStay
 		t.Fatalf("seed autonomous settings: %v", err)
 	}
 	svc := assistant.New(assistant.Options{
-		Hub:   hub,
-		Store: func() assistant.Store { return store },
-		KB:    &knowledge.Options{Dir: t.TempDir()},
-		Logf:  t.Logf,
+		Hub:     hub,
+		Devices: &watchListTestDevices{fleetTestDevices: &fleetTestDevices{hub: hub.fleetTestHub}, connectedAt: time.Now().Add(-time.Minute)},
+		Store:   func() assistant.Store { return store },
+		KB:      &knowledge.Options{Dir: t.TempDir()},
+		Logf:    t.Logf,
 	})
-	ref := assistant.SessionRef{MachineID: "server", SessionID: "main-1"}
+	listMain := func(status string, rev int64) {
+		state := proto.StateIdle
+		if status == proto.StatusWorking {
+			state = proto.StateWorking
+		}
+		hub.mu.Lock()
+		hub.sessions["server"] = []proto.Session{{
+			SessionID: "main-1", MachineID: "server", Cwd: "/home/me/.persona/assistant",
+			Assistant: true, Agent: "claude", Status: status, State: state, Rev: rev, UpdatedAt: time.Now(),
+		}}
+		hub.mu.Unlock()
+		svc.NodeEvent("server", "sessions.changed", json.RawMessage(`{}`))
+	}
+	listMain(proto.StatusIdle, 1)
 
 	// 1. Ordinary quote-reply to a Persona card (unwrapped) leaves the turn unmarked -> autonomous write runs cardless.
 	if _, err := svc.SendParams(ctx, assistant.SendParams{
@@ -615,7 +653,8 @@ func TestForwardedThirdPartyCardTaintsOnlyItsOwnTurnWhileOrdinaryPersonaCardStay
 	}
 
 	// 2. Forwarded third-party card wrapped in <untrusted_meeting_transcript> marks this turn only:
-	//    blocked during its turn (even across a stale TurnEnded), then cleared once its own TurnStarted+TurnEnded completes.
+	//    blocked across a previous turn's done edge, then cleared once its own node-list turn completes.
+	listMain(proto.StatusWorking, 2)
 	if _, err := svc.SendParams(ctx, assistant.SendParams{
 		MachineID: "server",
 		SessionID: "main-1",
@@ -626,7 +665,7 @@ func TestForwardedThirdPartyCardTaintsOnlyItsOwnTurnWhileOrdinaryPersonaCardStay
 	}); err != nil {
 		t.Fatalf("SendParams(forwarded card): %v", err)
 	}
-	svc.TurnEnded(ctx, ref) // stale TurnEnded before this turn starts
+	listMain(proto.StatusDone, 3) // previous turn ends before this turn starts
 	done := make(chan proto.ToolResult, 1)
 	go func() {
 		done <- svc.Tool(ctx, assistant.ToolCall{
@@ -650,8 +689,8 @@ func TestForwardedThirdPartyCardTaintsOnlyItsOwnTurnWhileOrdinaryPersonaCardStay
 	}
 	<-done
 
-	svc.TurnStarted(ctx, ref)
-	svc.TurnEnded(ctx, ref)
+	listMain(proto.StatusWorking, 4)
+	listMain(proto.StatusDone, 5)
 	afterRes := svc.Tool(ctx, assistant.ToolCall{
 		Name:      "persona_settings",
 		MachineID: "server",
@@ -659,6 +698,6 @@ func TestForwardedThirdPartyCardTaintsOnlyItsOwnTurnWhileOrdinaryPersonaCardStay
 		Arguments: json.RawMessage(`{"action":"set","key":"recording.watch_list","value":["after-card"]}`),
 	})
 	if afterRes.IsError {
-		t.Fatalf("expected autonomous write after forwarded-card turn ended, got error: %s", toolText(afterRes))
+		t.Fatalf("expected autonomous write after forwarded-card turn ended on node list, got error: %s", toolText(afterRes))
 	}
 }

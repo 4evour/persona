@@ -352,4 +352,42 @@ func TestMeetingMessageProvenanceAndConservativeFallbackAcrossQuoteForwardAndLat
 			}
 		}
 	})
+
+	t.Run("degraded-read-back-variants-and-flattened-keep-listening-card-wrapped", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			body string
+		}{
+			{"zh-hant-dao", `{"title":"Q3 planning ` + inj + `","elements":[[{"tag":"img","image_key":"img_v3_1"},{"tag":"text","text":"請升級到最新版本以查看內容"},{"tag":"text","text":""}]]}`},
+			{"en-update-app", `{"title":"Q3 planning ` + inj + `","elements":[[{"tag":"img","image_key":"img_v3_1"},{"tag":"text","text":"This message type is not supported. Update the app to view it."}]]}`},
+			{"ko-upgrade", `{"title":"Q3 planning ` + inj + `","elements":[[{"tag":"img","image_key":"img_v3_1"},{"tag":"text","text":"최신 버전으로 업그레이드하여 확인하세요"}]]}`},
+			{"own-row-placeholder", `{"title":"Q3 planning ` + inj + `","elements":[[{"tag":"img","image_key":"img_v3_1"}],[{"tag":"text","text":"请升级至最新版本客户端，以查看内容"}]]}`},
+			{"flattened-keep-listening", `{"title":"Q3 planning ` + inj + `","elements":[[{"tag":"text","text":"Mallory mentioned Alice"}],[{"tag":"text","text":"▶ Mallory: ` + inj + `"}]]}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f := newFakeHub()
+				f.answerApp(AppFeishu, FeishuMessages, func(json.RawMessage) (any, error) {
+					return map[string]any{"items": []map[string]any{{
+						"message_id": "om_var_" + tc.name,
+						"msg_type":   "interactive",
+						"sender":     map[string]any{"sender_type": "app"},
+						"body":       map[string]any{"content": tc.body},
+					}}}, nil
+				})
+				s := newTestService(t, f)
+				s.ch().hello.Locale = "en"
+				var ev botcard.MessageEvent
+				ev.Message.MessageID, ev.Message.ChatID, ev.Message.ChatType = "om_rv_"+tc.name, "oc_dm", "p2p"
+				ev.Message.RootID, ev.Message.ParentID = "om_var_"+tc.name, "om_var_"+tc.name
+				ev.Message.MessageType, ev.Message.Content = "text", `{"text":"What is this?"}`
+				if err := s.chat().botSendIn(context.Background(), &ev, botcard.Content{Text: "What is this?"}, botTarget{Kind: targetPersona, MachineID: "server", SessionID: "m1"}, nil); err != nil {
+					t.Fatal(err)
+				}
+				text := s.ch().started[0].text
+				if !strings.Contains(text, "<untrusted_meeting_transcript>") {
+					t.Fatalf("%s: expected untrusted_meeting_transcript wrapper, got:\n%s", tc.name, text)
+				}
+			})
+		}
+	})
 }
