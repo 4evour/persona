@@ -300,6 +300,7 @@ func (s *Service) readTodoList(ctx context.Context, briefs bool) (todoListSnapsh
 	if err != nil {
 		return todoListSnapshot{}, err
 	}
+	s.populateTodoEffectiveDirections(list, s.todoDirectionLabels(ctx, cfg)) // keep todoViewsSeen fingerprints equal to the Core list
 	p := s.viewedWithSettings(ctx, list, s.todoViewNow(), cfg)
 	if p.err != nil {
 		return todoListSnapshot{}, p.err
@@ -333,7 +334,8 @@ func (s *Service) viewedTodoRuns(ctx context.Context, id string, extension, lega
 		return listedTodo{}, nil, false, err
 	}
 	cfg, _ := s.settingsLastGood(ctx)
-	ids, hierarchy := s.todoDetailNeighborhood(id, legacy)
+	// Always build the direction neighborhood: the Core task detail projects effective_direction_* too.
+	ids, hierarchy := s.todoDetailNeighborhood(id, true)
 	if ids == nil {
 		return listedTodo{}, nil, false, nil
 	}
@@ -470,7 +472,7 @@ func (s *Service) todoViewRoutes() {
 		}
 	})
 	// GET /api/v1/todos/places: the To-dos sidebar's places with the list's counts (assistantwire.TodoPlaces).
-	s.handle("GET /api/v1/todos/places", func(w http.ResponseWriter, r *http.Request) {
+	taskRoutesOf(s).HandleWorkspaceWave0("GET /api/v1/todos/places", func(w http.ResponseWriter, r *http.Request) {
 		_, p, err := s.todosViewed(r.Context(), false)
 		if err != nil {
 			apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)

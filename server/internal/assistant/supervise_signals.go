@@ -8,6 +8,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
 	"github.com/nwverse/persona/server/internal/assistant/custody"
 	"github.com/nwverse/persona/server/internal/assistant/matter/truth"
+	"github.com/nwverse/persona/server/internal/assistant/reportline"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	taskprojection "github.com/nwverse/persona/server/internal/assistant/task/projection"
@@ -146,7 +147,12 @@ type superviseSignal struct {
 	WakeDelivery    *stuckWakeDelivery `json:"wake_delivery,omitempty"`
 	WorkerSet       string             `json:"worker_set,omitempty"` // accepted child generation of an orphaned leader
 	Todo, Kind, Key string
-	TaskResultID    string `json:"task_result_id,omitempty"`
+	// Held marks a sigEscalated whose decision is still held for the briefing (can_wait, no phone
+	// push and no card yet): the main digest renders the not-pushed variant (#33596). HeldTimeout
+	// marks the 2h no-briefing fallback rather than a decision blocking the direction's only work.
+	Held         bool   `json:"held,omitempty"`
+	HeldTimeout  bool   `json:"held_timeout,omitempty"`
+	TaskResultID string `json:"task_result_id,omitempty"`
 	// Handoff is an idle-shaped report that an owner's decision or review rework did not reach the agent.
 	// It is not a turn-end stop, so a native wakeup must not defer it.
 	Handoff bool
@@ -519,8 +525,10 @@ type superviseBook struct {
 	failSeen map[string]failSeen
 	// closeoutScanned bounds startup reconciliation; durable Automatic.Turn prevents replay across restarts.
 	closeoutScanned map[string]bool
-	// lines are the reports being paraphrased for the Progress row (report_line.go; the tests wait on them).
-	lines sync.WaitGroup
+	// lines are the reports being paraphrased for the Progress row (report_line.go; the tests wait on them), paced
+	// by reportLines.
+	lines       sync.WaitGroup
+	reportLines reportline.Lines
 	// inboxReminders answers the Inbox's side of a queued reminder's recheck (supervise_digest.go); the Inbox module
 	// sets it when it registers (inbox_module.go), before any digest runs.
 	inboxReminders inboxReminderReader
@@ -1524,7 +1532,8 @@ func (s *Service) runDigestTimer() {
 }
 
 // stopSuperviseTimers prevents new digest timers from arming, disarms any pending timer, and waits for any in-flight
-// digest callback to finish. Explicit sendDigest calls with a live context still run.
+// digest callback to finish; it drops the report lines waiting for their window the same way. Explicit sendDigest
+// calls with a live context still run.
 func (s *Service) stopSuperviseTimers() {
 	b := &s.supervise
 	b.mu.Lock()
@@ -1542,6 +1551,7 @@ func (s *Service) stopSuperviseTimers() {
 	}
 	b.mu.Unlock()
 	b.digestMu.Unlock()
+	b.reportLines.Stop()
 }
 
 // watchSignals are what t and its agents show now that the supervisor should hear of, by their state alone: a task
@@ -1616,7 +1626,7 @@ func watchSignals(t Todo, agents []proto.Session, now time.Time, groups ...super
 		case c.Assistant && (c.State != proto.StateWorking || c.BackgroundWorking):
 			// An assistant conversation (a task leader) waits on its workers, each told of on its own; a message always reaches it.
 		default:
-			if cleanlyStoppedAgent(c) || taskprojection.AliveBackgroundWork(c, now) {
+			if taskapp.CleanlyStoppedAgent(c) || taskprojection.AliveBackgroundWork(c, now) {
 				continue
 			}
 			moved := taskprojection.LastSessionProgress(c)
@@ -1641,7 +1651,6 @@ func watchSignals(t Todo, agents []proto.Session, now time.Time, groups ...super
 	}
 	return out
 }
-func cleanlyStoppedAgent(c proto.Session) bool { return taskapp.CleanlyStoppedAgent(c) }
 
 func stalledSignalKey(session string, moved time.Time) string {
 	return session + "@" + moved.UTC().Format(time.RFC3339)
@@ -1958,13 +1967,22 @@ func (s *Service) sweepMatters(ctx context.Context, now time.Time, lists machine
 			sweep.Follow(f.TodoID, f.At)
 		}
 	}
+	pendingWake := map[string]bool{}
+	s.supervise.mu.Lock()
+	for _, g := range s.supervise.pending {
+		if g.Todo != "" && !g.matterWake() && g.level() != supervisionInfo {
+			pendingWake[g.Todo] = true
+		}
+	}
+	s.supervise.mu.Unlock()
 taskLoop:
 	for _, t := range tasks {
 		var until time.Time
-		if p := t.Supervision.parking(); p != nil && slices.Contains(parkWaitingOn, p.WaitingOn) && p.Reason != "" {
+		if p := t.Supervision.parking(); p != nil && p.Reason != "" &&
+			(slices.Contains(parkWaitingOn, p.WaitingOn) || p.WaitingOn == parkTodoHandoff) {
 			until = p.Until
 		}
-		working := s.matterReviewActive(t, now)
+		working := pendingWake[t.ID] || s.matterReviewActive(t, now)
 		if !waits.Complete() { // A timed-out scan must not start new unbounded node reads.
 			for _, a := range t.Agents {
 				if _, ok := lists[a.MachineID]; !ok && a.active() {
@@ -1975,7 +1993,14 @@ taskLoop:
 		}
 		for _, c := range s.taskAgentsIn(ctx, t, lists) {
 			c.State = c.FoldedState()
-			if silentRow(c) || upstreamRow(c) || unverifiedAgyTurn(c) || cleanlyStoppedAgent(c) {
+			if silentRow(c) || upstreamRow(c) || unverifiedAgyTurn(c) {
+				continue
+			}
+			if taskapp.CleanlyStoppedAgent(c) {
+				if todoruntime.RecentlyActive(c, now, superviseAllStoppedAfter) {
+					working = true
+					break
+				}
 				continue
 			}
 			_, spin := s.noProgressSignal(t, c, now)
@@ -2008,15 +2033,25 @@ func (s *Service) matterReviewActive(t Todo, now time.Time) bool {
 	if w := v.Waits; w != nil && w.CardlessToldAt == nil && (w.InteractionID != "" || now.Sub(w.At) < cardlessSettle) {
 		return true
 	}
+	if r := v.decidedPark(); r != nil && r.DecidedTold.IsZero() {
+		return true
+	}
+	if r := v.legacyOwnerPriorityReview(); r != nil && r.Decided == "" && r.RestateAt.IsZero() {
+		return true
+	}
 	switch v.state(t) {
 	case reviewPending:
 		return now.Sub(cardlessSince(t)) < cardlessSettle
 	case reviewRework:
 		return now.Sub(v.UpdatedAt) < superviseAllStoppedAfter
 	case reviewParked:
-		if p := v.parking(); p != nil && p.WaitingOn == parkCoveredBy {
-			_, err := s.validateCoveredByTarget(t.ID, t.CoveredBy)
-			return err == nil
+		if p := v.parking(); p != nil {
+			if p.WaitingOn == parkCoveredBy {
+				_, err := s.validateCoveredByTarget(t.ID, t.CoveredBy)
+				return err == nil
+			}
+			_, due := parkedDueSignal(t, now)
+			return truth.ParkDueActive(due, p.DueAt, p.Until, p.DueDeliveredAt, p.DueResends, maxParkedDueResends, parkedDueResendAfter, now)
 		}
 	}
 	return false
