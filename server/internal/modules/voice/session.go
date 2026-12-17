@@ -425,7 +425,10 @@ func (c *conversation) begin() error {
 	output := c.callVoiceOutput(p)
 	var tts TTSEndpoint
 	if output == VoiceOutputTTS {
-		tts = c.pl.cfg.TTSFor(p)
+		tts, err = c.pl.cfg.TTSFor(c.ctx, p)
+		if err != nil {
+			return err
+		}
 	}
 	useTTS := tts.Configured()
 	if output == VoiceOutputConvert {

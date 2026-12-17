@@ -145,3 +145,25 @@ func TestVoiceOutputFollowsTheProvidersTTS(t *testing.T) {
 		})
 	}
 }
+
+// Choosing a call's voice never reads its provider's credential (TTSFor does, for a provider's own tts_url, #34255):
+// with a key file that cannot be read, a provider's own TTS is still the call voice when voice_output is unset (the
+// call's start then fails on the credential, as its upstream's would), and with original or convert it is never read.
+func TestCallVoiceOutputReadsNoCredential(t *testing.T) {
+	for mode, want := range map[string]string{"": VoiceOutputTTS, VoiceOutputOriginal: VoiceOutputOriginal, VoiceOutputConvert: VoiceOutputConvert} {
+		p := Provider{ID: "p", URL: "wss://live.example.com/v1/live", TTSURL: "https://tts.example.com", KeyFile: "/nonexistent/key"}
+		cfg := Config{Providers: []Provider{p}, VoiceOutput: mode, VCURL: "https://vc.example.com"}
+		cfg.validateTTS()
+		cfg.validateVC()
+		if got := cfg.CallVoiceOutputFor(&cfg.Providers[0]); got != want {
+			t.Fatalf("voice_output %q: %q, want %q", mode, got, want)
+		}
+		if slices.Contains(cfg.Warnings, WarnVoiceOutputNoTTS) {
+			t.Fatalf("voice_output %q: warned no TTS for a provider with its own tts_url", mode)
+		}
+	}
+	p := Provider{ID: "p", TTSURL: "https://tts.example.com", KeyFile: "/nonexistent/key"}
+	if _, err := (&Config{}).TTSFor(t.Context(), &p); err == nil {
+		t.Fatal("TTSFor read no credential: the test does not test what it says")
+	}
+}

@@ -67,14 +67,14 @@ func (c *Config) VC() VCEndpoint {
 func (c *Config) CallVoiceOutput() string { return c.CallVoiceOutputFor(nil) }
 
 // CallVoiceOutputFor is how the voice of a call on provider p (nil: none in particular) is made, its TTS the one p
-// resolves (TTSFor): voice_output when what it needs is set, else the original voice; unset, TTS when there is one and
+// resolves (TTSFor; whether it has one, hasTTSFor, never reads p's credential): voice_output when what it needs is set, else the original voice; unset, TTS when there is one and
 // the original voice otherwise (as before voice_output). A pipeline upstream has no voice of its own: TTS when there is
 // one, never conversion. Dictation is neither (callVoiceOutput).
 func (c *Config) CallVoiceOutputFor(p *Provider) string {
 	if c == nil {
 		return VoiceOutputOriginal
 	}
-	hasTTS := c.TTSFor(p).Configured()
+	hasTTS := c.hasTTSFor(p)
 	mode := strings.TrimSpace(c.VoiceOutput)
 	if p != nil && p.Dialect == DialectPipeline {
 		mode = ""
@@ -152,7 +152,7 @@ func (c *Config) validateVC() {
 	switch c.VoiceOutput {
 	case "", VoiceOutputOriginal:
 	case VoiceOutputTTS:
-		if !c.HasTTS() && !slices.ContainsFunc(c.Providers, func(p Provider) bool { return c.TTSFor(&p).Configured() }) {
+		if !c.HasTTS() && !slices.ContainsFunc(c.Providers, func(p Provider) bool { return c.hasTTSFor(&p) }) {
 			c.Warnings = append(c.Warnings, WarnVoiceOutputNoTTS) // no TTS for any provider
 		}
 	case VoiceOutputConvert:

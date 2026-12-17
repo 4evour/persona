@@ -330,15 +330,15 @@ func (c *catalog) voices(ctx context.Context, id string) (voiceList, error) {
 	case VoiceOutputConvert:
 		return c.vcVoices(ctx, c.cfg.VC()), nil
 	case VoiceOutputTTS:
-		return c.ttsVoices(ctx, c.cfg.TTSFor(p)), nil
+		tts, err := c.cfg.TTSFor(ctx, p)
+		if err != nil {
+			c.logf("voices: provider %s: %s", p.ID, fetchFailure(fmt.Errorf("%w: %w", errCredential, err)))
+		} else if tts.Configured() {
+			return c.ttsVoices(ctx, tts), nil
+		}
 	}
 	switch p.Dialect {
-	case DialectPipeline:
-		if tts := c.cfg.TTS(); tts.Configured() {
-			return c.ttsVoices(ctx, tts), nil // its calls always speak through TTS (callVoiceOutput)
-		}
-		return builtinVoices(p.Dialect), nil
-	case DialectCodex, DialectRealtime, DialectFake, DialectVolc:
+	case DialectCodex, DialectRealtime, DialectFake, DialectVolc, DialectPipeline:
 		return builtinVoices(p.Dialect), nil
 	}
 	if model == "" {
