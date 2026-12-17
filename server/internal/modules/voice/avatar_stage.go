@@ -275,7 +275,10 @@ func (c *conversation) avatarUpConverted(now time.Time) {
 	a.upLead, a.upTag, a.upLeadDone = "", "", false
 	if len(a.upNext) > 0 {
 		l := a.upNext[0]
-		a.upNext = a.upNext[1:]
+		a.upNext[0] = avatarUpLead{}
+		if a.upNext = a.upNext[1:]; len(a.upNext) == 0 {
+			a.upNext = nil
+		}
 		a.upLead, a.upTag, a.upLeadDone = l.lead, l.tag, l.done
 	}
 	c.avatarUpRoute(now)

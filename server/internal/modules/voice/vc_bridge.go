@@ -410,7 +410,7 @@ func (b *vcBridge) Clear() {
 	if b.link != nil {
 		b.newGenLocked()
 	} else {
-		b.sentAbs, b.conv, b.convEnd, b.flushes, b.flushedTo, b.doneTo = -1, nil, -1, nil, -1, -1
+		b.sentAbs, b.conv, b.convEnd, b.flushes, b.flushedTo, b.doneTo, b.rs = -1, nil, -1, nil, -1, -1, nil
 	}
 }
 
@@ -997,7 +997,7 @@ func (b *vcBridge) controlLocked(l *vcLink, data []byte) {
 		if l.readyBy != nil {
 			l.readyBy.Stop()
 		}
-		allowed := ""
+		declared, allowed := m.Latency, ""
 		if most := float64(b.tm.latencyMost / time.Millisecond); m.Latency > most {
 			m.Latency, allowed = most, fmt.Sprintf(" (allowed for up to %v)", b.tm.latencyMost)
 		}
@@ -1008,7 +1008,7 @@ func (b *vcBridge) controlLocked(l *vcLink, data []byte) {
 			l.rate = m.Rate
 		}
 		b.rs = nil
-		b.logf("voice conversion: ready, %d Hz, latency %.0f ms%s", l.rate, max(m.Latency, 0), allowed)
+		b.logf("voice conversion: ready, %d Hz, latency %.0f ms%s", l.rate, max(declared, 0), allowed)
 		b.sendPendingLocked()
 		b.armLocked() // the deadlines now allow for its delay
 	case "ended":
@@ -1063,6 +1063,9 @@ func (b *vcBridge) convertedLocked(l *vcLink, data []byte) {
 		p, pcm = b.resampleLocked(l, p, pcm)
 	}
 	b.placeLocked(p, pcm)
+	if b.rs != nil && b.rsAt+b.rsOut > b.sentAbs {
+		b.rs = nil // its output ran past the source sent and was cut there: nothing more of that run is placed
+	}
 	b.pumpLocked()
 }
 
@@ -1090,14 +1093,17 @@ func (b *vcBridge) resampleLocked(l *vcLink, p int64, pcm []byte) (int64, []byte
 	return at, out
 }
 
-// endRunLocked ends the resampler's run: the samples it held back go in after its output, and the next chunk starts a
-// new run at its own position.
+// endRunLocked ends the resampler's run: the samples it held back go in right after its output, up to the end of the
+// run's own source (never into source sent after it, and never after a gap, which would have the source fill it), and
+// the next chunk starts a new run at its own position.
 func (b *vcBridge) endRunLocked() {
 	if b.rs == nil {
 		return
 	}
-	if tail := b.rs.flush(); len(tail) > 0 {
-		b.placeLocked(b.rsAt+b.rsOut, tail)
+	at := b.rsAt + b.rsOut
+	if tail := b.rs.flush(); len(tail) > 0 && at <= b.convEnd {
+		n := min(int64(len(tail)/2), max(b.rsNext-at, 0))
+		b.placeLocked(at, tail[:n*2])
 	}
 	b.rs = nil
 }

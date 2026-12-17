@@ -245,3 +245,103 @@ func TestVCBreakerDialsAsItsWindowEndsWithoutAReply(t *testing.T) {
 		t.Fatalf("%d connections", fc.connCount())
 	}
 }
+
+// A converter at a rate of its own that pads Reply 1's chunk past its source (a 60 ms block for 40 ms of source): the
+// padding is cut, and what its resampler still holds of that chunk never plays at the start of Reply 2, whether
+// Reply 1's ended comes after Reply 2's source was sent or not at all before Reply 2's audio: every sample of Reply 2
+// is Reply 2's converted audio, none the source and none Reply 1's padding.
+func TestReview2AdvResamplerOversizedChunkCorruptsNextReply(t *testing.T) {
+	const (
+		src    = 10000  // the source
+		convR1 = -10000 // Reply 1 converted
+		padR1  = -20000 // Reply 1's padding
+		convR2 = -15000 // Reply 2 converted
+	)
+	for _, withEnded := range []bool{true, false} {
+		name := "reply2_chunk_without_r1_ended"
+		if withEnded {
+			name = "r1_ended_after_reply2_sent"
+		}
+		t.Run(name, func(t *testing.T) {
+			fc := newFakeConverter(t, false)
+			fc.readyRate = 22050
+			h := newVCHarness(t, fc.url(), "", nil)
+			h.b.Reply()
+			h.b.Audio(vcTone(src, 960))
+			h.b.End()
+			conn := fc.conn(t)
+			conn.samples(t, 960)
+			end1 := conn.next(t, "end").m["reply"]
+			conn.out(0, 0, append(vcTone(convR1, 882), vcTone(padR1, 441)...)) // 1440 samples at 24 kHz for 960
+			got1 := h.reply()
+			for i := 0; i+1 < len(got1); i += 2 {
+				if s := int16(binary.LittleEndian.Uint16(got1[i:])); s >= 0 { // its last sample leans into the padding
+					t.Fatalf("reply 1 sample %d is not converted: %d", i/2, s)
+				}
+			}
+
+			h.b.Reply()
+			h.b.Audio(vcTone(src, 960))
+			h.b.End()
+			conn.samples(t, 960)
+			end2 := conn.next(t, "end").m["reply"]
+			if withEnded {
+				conn.text(map[string]any{"type": "ended", "reply": end1})
+			}
+			conn.out(0, 960, vcTone(convR2, 882))
+			conn.text(map[string]any{"type": "ended", "reply": end2})
+			sameAudio(t, "reply 2", h.reply(), vcTone(convR2, 960))
+		})
+	}
+}
+
+// Deterministic checks of a declared delay of a minute and of a converter that never says ready: the first falls back
+// exactly at the 2 s cap plus the margin, never a minute later; the second has each unready socket closed as its reply
+// falls back, and once the breaker's 5 minutes end the converter is dialed with no reply under way and the next reply
+// is converted.
+func TestReview2DeterministicRound1Checks(t *testing.T) {
+	t.Run("huge_latency_ms_60000_falls_back_within_cap", func(t *testing.T) {
+		fc := newFakeConverter(t, false)
+		fc.latencyMS = 60_000
+		h := newVCHarness(t, fc.url(), "", nil)
+		h.b.Reply()
+		h.b.Audio(vcSrc(0, 4800))
+		h.b.End()
+		fc.conn(t).samples(t, 4800)
+		const capDeadline = 2*time.Second + vcLatencyMargin
+		h.clock.Advance(capDeadline - time.Millisecond)
+		if h.logged("voice_convert_fallback") {
+			t.Fatalf("fell back before the cap: %q", h.logs)
+		}
+		h.clock.Advance(time.Millisecond)
+		if !h.logged("voice_convert_fallback: reason " + vcWhyFirstAudio) {
+			t.Fatalf("still silent past the cap: %q", h.logs)
+		}
+		sameAudio(t, "the reply", h.reply(), vcSrc(0, 4800))
+	})
+	t.Run("never_ready_link_closes_and_does_not_wedge_later_replies", func(t *testing.T) {
+		fc := newFakeConverter(t, false)
+		fc.setSilent(true)
+		h := newVCHarness(t, fc.url(), "", nil)
+		at := int64(0)
+		for range vcBreakAfter {
+			h.b.Reply()
+			h.b.Audio(vcSrc(at, 960))
+			h.b.End()
+			conn := fc.conn(t)
+			conn.next(t, "start")
+			h.clock.Advance(vcFirstAudioMost)
+			sameAudio(t, "a reply on a converter that never says ready", h.reply(), vcSrc(at, 960))
+			conn.closed(t)
+			at += 960
+		}
+		fc.setSilent(false)
+		fc.set(true, false)
+		h.clock.Advance(vcBreakFor)
+		fc.conn(t).next(t, "start") // dialed as the pause ends, with no reply under way
+		h.b.Reply()
+		h.b.Audio(vcSrc(at, 960))
+		h.b.End()
+		sameAudio(t, "the reply after the pause", h.reply(), vcConv(at, 960))
+	})
+}
