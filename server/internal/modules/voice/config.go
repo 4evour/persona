@@ -74,6 +74,12 @@ type Config struct {
 	TTSSampleRate   int    `json:"tts_sample_rate,omitempty"`
 	TTSSendLanguage *bool  `json:"tts_send_language,omitempty"`
 	TTSKey          string `json:"-"`
+	// How a call's voice is made (#34065, vc_config.go): VoiceOutput original, tts or convert ("" automatic: tts when
+	// TTSURL is set, else original), and the voice converter convert uses. VCKey comes only from extension secrets
+	// (never JSON).
+	VoiceOutput string `json:"voice_output,omitempty"`
+	VCURL       string `json:"vc_url,omitempty"`
+	VCKey       string `json:"-"`
 	// The avatar stage's settings (#29340, avatar_config.go): empty AvatarURL leaves calls without an avatar. The
 	// service's key and the room's API key and secret come only from extension secrets (never JSON).
 	AvatarURL           string `json:"avatar_url,omitempty"`
@@ -99,11 +105,13 @@ type Config struct {
 	Setup string `json:"-"`
 	// Warnings are settings that were not taken (WarnFormIDTaken, WarnFormNoKey, WarnDefaultUnknown, WarnArchiveDir,
 	// WarnSTTURL, WarnSTTModel, WarnPipelineNoSTT, WarnPipelineNoTTS, WarnTTSURL, WarnTTSModel, WarnTTSDefaultVoice,
-	// WarnTTSSampleRate, and the avatar's WarnAvatar…).
+	// WarnTTSSampleRate, WarnVCURL, WarnVoiceOutput, WarnVoiceOutputNoTTS, WarnVoiceOutputNoVC, and the avatar's
+	// WarnAvatar…).
 	Warnings []string `json:"-"`
 
 	stt    STTEndpoint
 	tts    TTSEndpoint
+	vc     VCEndpoint
 	avatar AvatarEndpoint
 }
 
@@ -158,6 +166,9 @@ type Form struct {
 	TTSDefaultVoice string `json:"tts_default_voice"`
 	TTSSampleRate   int    `json:"tts_sample_rate"`
 	TTSSendLanguage *bool  `json:"tts_send_language,omitempty"`
+	// The call's voice output and voice converter (#34065, vc_config.go).
+	VoiceOutput string `json:"voice_output"`
+	VCURL       string `json:"vc_url"`
 	// The avatar stage's settings (#29340, avatar_config.go).
 	AvatarURL     string `json:"avatar_url"`
 	AvatarDialect string `json:"avatar_dialect"`
@@ -171,11 +182,13 @@ type Form struct {
 
 // Sources are where the built-in extension's settings come from (docs/assistant/voice.md "How the extension receives config").
 type Sources struct {
-	// Form is the settings form (PERSONA_EXTENSION_CONFIG), Key, STTKey and TTSKey its secrets (PERSONA_EXTENSION_SECRETS).
+	// Form is the settings form (PERSONA_EXTENSION_CONFIG), Key, STTKey, TTSKey and VCKey its secrets
+	// (PERSONA_EXTENSION_SECRETS).
 	Form   json.RawMessage
 	Key    string
 	STTKey string
 	TTSKey string
+	VCKey  string
 	// The avatar's secrets (#29340): the service's key and the room's API key and secret.
 	AvatarKey, AvatarRoomAPIKey, AvatarRoomAPISecret string
 	// HubJSON is the config of the hub.json entry the hub took over (PERSONA_VOICE_HUB_CONFIG): providers, default,
@@ -209,6 +222,9 @@ func Merge(s Sources) (Config, error) {
 			}
 			if strings.TrimSpace(c.TTSURL) != "" {
 				c.TTSKey = strings.TrimSpace(s.TTSKey)
+			}
+			if strings.TrimSpace(c.VCURL) != "" {
+				c.VCKey = strings.TrimSpace(s.VCKey)
 			}
 			c.AvatarKey, c.AvatarRoomAPIKey, c.AvatarRoomAPISecret = s.AvatarKey, s.AvatarRoomAPIKey, s.AvatarRoomAPISecret
 			return c, c.validate()
@@ -257,6 +273,14 @@ func Merge(s Sources) (Config, error) {
 		c.TTSKey = strings.TrimSpace(s.TTSKey)
 	}
 	c.validateTTS()
+	// The vc_key secret is bound to the settings form's vc_url, as tts_key is to tts_url (#34065).
+	formVCURL := strings.TrimSpace(f.VCURL)
+	c.VCURL = firstNonEmpty(formVCURL, strings.TrimSpace(c.VCURL))
+	if formVCURL != "" {
+		c.VCKey = strings.TrimSpace(s.VCKey)
+	}
+	c.VoiceOutput = firstNonEmpty(strings.TrimSpace(f.VoiceOutput), strings.TrimSpace(c.VoiceOutput))
+	c.validateVC()
 	// The avatar is the form's only: its secrets are the extension's, and nothing of it comes from hub.json.
 	c.AvatarURL, c.AvatarDialect, c.AvatarID, c.AvatarRoomURL, c.AvatarVideo = f.AvatarURL, f.AvatarDialect, f.AvatarID, f.AvatarRoomURL, f.AvatarVideo
 	c.AvatarKey, c.AvatarRoomAPIKey, c.AvatarRoomAPISecret = s.AvatarKey, s.AvatarRoomAPIKey, s.AvatarRoomAPISecret
@@ -393,7 +417,7 @@ func LoadConfig() (Config, error) {
 		}
 	}
 	cfg, err := Merge(Sources{Form: json.RawMessage(extensionEnv("CONFIG")), Key: secrets["key"], STTKey: secrets["stt_key"], TTSKey: secrets["tts_key"],
-		AvatarKey: secrets["avatar_key"], AvatarRoomAPIKey: secrets["avatar_room_api_key"],
+		VCKey: secrets["vc_key"], AvatarKey: secrets["avatar_key"], AvatarRoomAPIKey: secrets["avatar_room_api_key"],
 		AvatarRoomAPISecret: secrets["avatar_room_api_secret"],
 		HubJSON:             json.RawMessage(identity.Getenv("PERSONA_VOICE_HUB_CONFIG")),
 		Gateway:             json.RawMessage(identity.Getenv("PERSONA_VOICE_GATEWAY_CONFIG")),
@@ -491,6 +515,7 @@ func (c *Config) validate() error {
 	}
 	c.validateSTT()
 	c.validateTTS()
+	c.validateVC()
 	c.validateAvatar()
 	if err := c.validateProviders(); err != nil {
 		return err

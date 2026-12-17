@@ -229,7 +229,7 @@ func TestVoiceManifest(t *testing.T) {
 	if parsed.Kind() != "voice" || parsed.Name != i18n.T(i18n.En, "hub-voice_extension.manifest_name") || !parsed.Permissions.FullHub() || !slices.Equal(parsed.Activation(), []string{extension.OnStartup}) {
 		t.Fatalf("%+v", parsed)
 	}
-	wantSecrets := append([]string{voiceSecretKey, voiceSTTSecretKey, voiceTTSSecretKey}, voiceAvatarSecrets...)
+	wantSecrets := append([]string{voiceSecretKey, voiceSTTSecretKey, voiceTTSSecretKey, voiceVCSecretKey}, voiceAvatarSecrets...)
 	if len(parsed.Secrets) != len(wantSecrets) {
 		t.Fatalf("the keys are optional secrets: %+v", parsed.Secrets)
 	}
@@ -249,6 +249,9 @@ func TestVoiceManifest(t *testing.T) {
 		`{"tts_url":"https://tts.example.com","tts_model":"default","tts_default_voice":"af_heart","tts_sample_rate":24000,"tts_send_language":false}`,
 		`{"tts_url":"http://127.0.0.1:8880/prefix/v1/audio/speech","tts_model":"org/model-v1","tts_sample_rate":8000,"tts_send_language":true}`,
 		`{"tts_url":"http://[::1]:8880","tts_sample_rate":48000}`,
+		`{"voice_output":"original"}`, `{"voice_output":"tts","tts_url":"https://tts.example.com"}`,
+		`{"voice_output":"convert","vc_url":"https://vc.example.com"}`, `{"vc_url":"http://127.0.0.1:9880/prefix/v1/audio/convert"}`,
+		`{"vc_url":"http://[::1]:9880"}`,
 		`{"avatar_url":"https://avatar.example.com/launch","avatar_dialect":"generic","avatar_id":"anna","avatar_room_url":"wss://rooms.example.com","avatar_video":"720@25"}`,
 		`{"avatar_video":"448x768@25"}`,
 		`{"avatar_url":"http://127.0.0.1:8790/launch","avatar_room_url":"ws://127.0.0.1:7880"}`,
@@ -260,6 +263,9 @@ func TestVoiceManifest(t *testing.T) {
 	for _, bad := range []string{`{"url":"ftp://live.example.com"}`, `{"url":"wss://"}`, `{"url":"http://"}`, `{"dialect":"fake"}`, `{"input_rate":8000}`,
 		`{"models":["has space"]}`, `{"key_command":"cat ~/.ssh/id_rsa"}`, `{"ssh":"elsewhere"}`, `{"key_file":"/etc/shadow"}`,
 		`{"tools":true}`, `{"providers":[]}`, `{"key":"in the config"}`, `{"stt_key":"in the config"}`, `{"tts_key":"in the config"}`,
+		`{"vc_key":"in the config"}`, `{"voice_output":"auto"}`, `{"voice_output":""}`, `{"voice_output":true}`,
+		`{"vc_url":"wss://vc.example.com"}`, `{"vc_url":"https://"}`, `{"vc_url":"https://user:pass@vc.example.com"}`,
+		`{"vc_url":"https://vc.example.com?k=1"}`, `{"vc_url":"https://vc.example.com#x"}`,
 		`{"stt_url":"wss://stt.example.com"}`, `{"stt_url":"https://"}`, `{"stt_url":"https://user:pass@stt.example.com"}`,
 		`{"stt_url":"https://stt.example.com?k=1"}`, `{"stt_model":"has space"}`,
 		`{"tts_url":"wss://tts.example.com"}`, `{"tts_url":"https://"}`, `{"tts_url":"https://user:pass@tts.example.com"}`,
@@ -281,13 +287,18 @@ func TestVoiceManifest(t *testing.T) {
 		if got := ts.Secret(l, parsed.Secrets[2]); got.Title != i18n.T(l, "hub-voice_extension.manifest_tts_key_title") {
 			t.Errorf("%s tts_key title = %q", l, got.Title)
 		}
+		if got := ts.Secret(l, parsed.Secrets[3]); got.Title != i18n.T(l, "hub-voice_extension.manifest_vc_key_title") ||
+			got.Description != i18n.T(l, "hub-voice_extension.manifest_vc_key_description") {
+			t.Errorf("%s vc_key = %+v", l, got)
+		}
 		for i, name := range voiceAvatarSecrets {
-			if got := ts.Secret(l, parsed.Secrets[3+i]); got.Title != i18n.T(l, "hub-voice_extension.manifest_"+name+"_title") {
+			if got := ts.Secret(l, parsed.Secrets[4+i]); got.Title != i18n.T(l, "hub-voice_extension.manifest_"+name+"_title") {
 				t.Errorf("%s %s title = %q", l, name, got.Title)
 			}
 		}
 		loc := ts.Schema(l, schema)
 		var foundSTTURL, foundSTTModel, foundPipelineChoice, foundTTSURL, foundTTSSendLanguage, foundAvatarURL, foundListen, foundListenModels bool
+		var foundVoiceOutput, foundVCURL bool
 		for _, f := range loc.Fields {
 			switch f.Name {
 			case "dialect":
@@ -304,6 +315,18 @@ func TestVoiceManifest(t *testing.T) {
 				foundTTSURL = f.Title == i18n.T(l, "hub-voice_extension.manifest_tts_url_title")
 			case "tts_send_language":
 				foundTTSSendLanguage = f.Title == i18n.T(l, "hub-voice_extension.manifest_tts_send_language_title")
+			case "voice_output":
+				// Three localized choices and no default: unset keeps the automatic choice.
+				choices := 0
+				for _, ch := range f.Enum {
+					if want := strings.Trim(string(ch.Value), `"`); ch.Title == i18n.T(l, "hub-voice_extension.manifest_voice_output_choice_"+want) {
+						choices++
+					}
+				}
+				foundVoiceOutput = f.Title == i18n.T(l, "hub-voice_extension.manifest_voice_output_title") && choices == 3 && len(f.Default) == 0
+			case "vc_url":
+				foundVCURL = f.Title == i18n.T(l, "hub-voice_extension.manifest_vc_url_title") &&
+					f.Description == i18n.T(l, "hub-voice_extension.manifest_vc_url_description")
 			case "avatar_url":
 				foundAvatarURL = f.Title == i18n.T(l, "hub-voice_extension.manifest_avatar_url_title")
 			case "avatar_listen":
@@ -312,6 +335,9 @@ func TestVoiceManifest(t *testing.T) {
 			case "avatar_listen_models":
 				foundListenModels = f.Title == i18n.T(l, "hub-voice_extension.manifest_avatar_listen_models_title")
 			}
+		}
+		if !foundVoiceOutput || !foundVCURL {
+			t.Errorf("%s field translation missing: voice_output=%v vc_url=%v", l, foundVoiceOutput, foundVCURL)
 		}
 		if !foundSTTURL || !foundSTTModel || !foundPipelineChoice || !foundTTSURL || !foundTTSSendLanguage || !foundAvatarURL || !foundListen || !foundListenModels {
 			t.Errorf("%s field translation missing: stt_url=%v stt_model=%v pipeline=%v tts_url=%v tts_send_language=%v avatar_url=%v avatar_listen=%v avatar_listen_models=%v",
@@ -992,6 +1018,78 @@ func TestVoiceTTSKeyOutlivesTTSURL(t *testing.T) {
 				t.Errorf("the TTS endpoint %s was sent the realtime key", service.URL)
 			}
 		}
+	})
+}
+
+// vc_key is a secret as tts_key is (#34065): it can be saved before vc_url, is sealed in the store and shown only as set,
+// reaches the extension only in PERSONA_EXTENSION_SECRETS, and stays when vc_url moves to another origin, is cleared, or
+// a bad address is refused. Conversion chosen without its address leaves the realtime voice on, with a warning.
+func TestVoiceVCKeyOutlivesVCURL(t *testing.T) {
+	onVoiceStores(t, []string{voiceExtensionID}, func(t *testing.T, store voiceTestStore) {
+		h := voiceHub(t, store)
+		mux, tok := h.routes(), h.cfg.Token
+		base := "/api/v1/extensions/voice/-/"
+		stored := func(name string) bool {
+			sealed, _ := store.ExtensionSecrets(context.Background(), voiceExtensionID)
+			return sealed[name] != ""
+		}
+		const secret = "sk-vc-secret"
+		noPlain := func(what string, out any) {
+			t.Helper()
+			if raw, _ := json.Marshal(out); strings.Contains(string(raw), secret) {
+				t.Fatalf("%s shows vc_key: %s", what, raw)
+			}
+		}
+		if code, out := call(t, mux, "PUT", base+"enabled", tok, `{"enabled": true}`); code != 200 {
+			t.Fatalf("%d %v", code, out)
+		}
+
+		// vc_key before vc_url (and before any address): kept, sealed, shown only as set.
+		code, out := call(t, mux, "PUT", base+"secrets/vc_key", tok, `{"value": "`+secret+`"}`)
+		if code != 200 || !secretSet(out, voiceVCSecretKey) {
+			t.Fatalf("vc_key before vc_url: %d %v", code, out)
+		}
+		noPlain("saving vc_key", out)
+		sealed, _ := store.ExtensionSecrets(context.Background(), voiceExtensionID)
+		if sealed[voiceVCSecretKey] == "" || strings.Contains(sealed[voiceVCSecretKey], secret) {
+			t.Fatalf("vc_key not sealed: %v", sealed)
+		}
+
+		// Conversion with its address: the key stays and reaches the extension's process only through its secrets.
+		code, out = putTestExtensionConfig(t, mux, base+"config", tok,
+			`{"config": {"url": "wss://live.example.com/v1/live", "voice_output": "convert", "vc_url": "https://vc-a.example.com"}}`)
+		if code != 200 || out["secrets_cleared"] != nil || !secretSet(out, voiceVCSecretKey) {
+			t.Fatalf("save convert config: %d %v", code, out)
+		}
+		noPlain("saving the config", out)
+		env := envOf(t, h, voiceExtensionID)
+		var envSecrets map[string]string
+		if err := json.Unmarshal([]byte(env["PERSONA_EXTENSION_SECRETS"]), &envSecrets); err != nil || envSecrets[voiceVCSecretKey] != secret {
+			t.Fatalf("PERSONA_EXTENSION_SECRETS has no vc_key (%v)", err)
+		}
+		if strings.Contains(env["PERSONA_EXTENSION_CONFIG"], secret) {
+			t.Fatal("vc_key is in PERSONA_EXTENSION_CONFIG")
+		}
+		noPlain("the extension's view", viewOf(h, voiceExtensionID))
+
+		// A bad address is refused and changes nothing.
+		code, out = putTestExtensionConfig(t, mux, base+"config", tok, `{"config": {"voice_output": "convert", "vc_url": "wss://vc.example.com"}}`)
+		if code != 400 || out["code"] != "invalid_config" || !stored(voiceVCSecretKey) {
+			t.Fatalf("invalid vc_url: %d %v", code, out)
+		}
+		// Another origin keeps the key.
+		code, out = putTestExtensionConfig(t, mux, base+"config", tok,
+			`{"config": {"url": "wss://live.example.com/v1/live", "voice_output": "convert", "vc_url": "https://vc-b.example.com/v1/audio/convert"}}`)
+		if code != 200 || out["secrets_cleared"] != nil || !secretSet(out, voiceVCSecretKey) || !stored(voiceVCSecretKey) {
+			t.Fatalf("another vc origin: %d %v", code, out)
+		}
+		// Clearing vc_url keeps it too, and conversion chosen without an address says the realtime voice is used.
+		code, out = putTestExtensionConfig(t, mux, base+"config", tok, `{"config": {"url": "wss://live.example.com/v1/live", "voice_output": "convert"}}`)
+		if code != 200 || out["secrets_cleared"] != nil || !secretSet(out, voiceVCSecretKey) || !stored(voiceVCSecretKey) {
+			t.Fatalf("clearing vc_url: %d %v", code, out)
+		}
+		want := i18n.T(i18n.Default, "hub-voice_extension.warn_voice_output_no_vc")
+		waitLong(t, "the no-address warning", func() bool { return slices.Contains(viewOf(h, voiceExtensionID).Warnings, want) })
 	})
 }
 

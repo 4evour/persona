@@ -46,6 +46,10 @@ const voiceSTTSecretKey = "stt_key"
 // with no address the key is unused.
 const voiceTTSSecretKey = "tts_key"
 
+// voiceVCSecretKey is the optional secret holding the voice conversion service's key, sent only to vc_url as
+// Authorization: Bearer. Like tts_key it is kept when vc_url changes or is cleared, and unused while vc_url is empty.
+const voiceVCSecretKey = "vc_key"
+
 // The avatar stage's secrets (#29340, docs/assistant/voice.md "Avatar"): the avatar service's optional key, sent only
 // to avatar_url, and the LiveKit server's API key and secret, which only sign tokens on the hub's machine and are never
 // sent anywhere.
@@ -128,6 +132,24 @@ func voiceConfigSchema() json.RawMessage {
 		"description": t("tts_send_language_description"),
 		"default":     true,
 	})
+	// How a call's voice is made (#34065): no default, so a form that never set it keeps the automatic choice (TTS when
+	// tts_url is set, else the realtime service's own voice); a default here would be saved by forms and change that.
+	voiceOutput, _ := json.Marshal(field{
+		"type":        "string",
+		"title":       t("voice_output_title"),
+		"description": t("voice_output_description"),
+		"oneOf": []field{
+			{"const": "original", "title": t("voice_output_choice_original")},
+			{"const": "tts", "title": t("voice_output_choice_tts")},
+			{"const": "convert", "title": t("voice_output_choice_convert")},
+		},
+	})
+	vcURL, _ := json.Marshal(field{
+		"type":        "string",
+		"title":       t("vc_url_title"),
+		"description": t("vc_url_description"),
+		"pattern":     `^https?://[^/?#@\s]+(/[^?#\s]*)?$`,
+	})
 	return json.RawMessage(`{"type":"object","properties":{` + voiceBasePropertiesSchema() +
 		`,"stt_url":` + string(sttURL) +
 		`,"stt_model":` + string(sttModel) +
@@ -136,6 +158,8 @@ func voiceConfigSchema() json.RawMessage {
 		`,"tts_default_voice":` + string(ttsDefaultVoice) +
 		`,"tts_sample_rate":` + string(ttsSampleRate) +
 		`,"tts_send_language":` + string(ttsSendLanguage) +
+		`,"voice_output":` + string(voiceOutput) +
+		`,"vc_url":` + string(vcURL) +
 		voiceAvatarPropertiesSchema() + `}}`)
 }
 
@@ -201,6 +225,8 @@ func voiceTranslations() extension.Translations {
 				"tts_default_voice":    {Title: t("tts_default_voice_title"), Description: t("tts_default_voice_description")},
 				"tts_sample_rate":      {Title: t("tts_sample_rate_title"), Description: t("tts_sample_rate_description")},
 				"tts_send_language":    {Title: t("tts_send_language_title"), Description: t("tts_send_language_description")},
+				"voice_output":         {Title: t("voice_output_title"), Description: t("voice_output_description"), Choices: map[string]string{"original": t("voice_output_choice_original"), "tts": t("voice_output_choice_tts"), "convert": t("voice_output_choice_convert")}},
+				"vc_url":               {Title: t("vc_url_title"), Description: t("vc_url_description")},
 				"avatar_url":           {Title: t("avatar_url_title"), Description: t("avatar_url_description")},
 				"avatar_dialect":       {Title: t("avatar_dialect_title"), Description: t("avatar_dialect_description"), Choices: map[string]string{"generic": t("avatar_dialect_choice_generic")}},
 				"avatar_id":            {Title: t("avatar_id_title"), Description: t("avatar_id_description")},
@@ -213,6 +239,7 @@ func voiceTranslations() extension.Translations {
 				voiceSecretKey:             {Title: "API Key", Description: ct("key_description")},
 				voiceSTTSecretKey:          {Title: t("stt_key_title"), Description: t("stt_key_description")},
 				voiceTTSSecretKey:          {Title: t("tts_key_title"), Description: t("tts_key_description")},
+				voiceVCSecretKey:           {Title: t("vc_key_title"), Description: t("vc_key_description")},
 				voiceAvatarSecretKey:       {Title: t("avatar_key_title"), Description: t("avatar_key_description")},
 				voiceAvatarRoomKeySecret:   {Title: t("avatar_room_api_key_title"), Description: t("avatar_room_api_key_description")},
 				voiceAvatarRoomSecretValue: {Title: t("avatar_room_api_secret_title"), Description: t("avatar_room_api_secret_description")},
@@ -251,6 +278,7 @@ func voiceManifest(h *Manager, voice builtinext.Voice, id, name string) *extensi
 			{Name: voiceSecretKey, Title: "API Key", Description: i18n.T(i18n.En, "hub-voice_extension.cfg_key_description")},
 			{Name: voiceSTTSecretKey, Title: t("stt_key_title"), Description: t("stt_key_description")},
 			{Name: voiceTTSSecretKey, Title: t("tts_key_title"), Description: t("tts_key_description")},
+			{Name: voiceVCSecretKey, Title: t("vc_key_title"), Description: t("vc_key_description")},
 		}, voiceAvatarSecretSpecs(t)...)}
 }
 

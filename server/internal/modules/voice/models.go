@@ -274,8 +274,11 @@ func (c *catalog) resolve(ctx context.Context, id string) (*Provider, string, er
 // marked Stale (#2411): a call can still pick a voice, and the app asks again later. Only a model id that names no
 // provider, or no upstream at all, is an error.
 func (c *catalog) voices(ctx context.Context, id string) (voiceList, error) {
-	if tts := c.cfg.TTS(); tts.Configured() {
-		return c.ttsVoices(ctx, tts), nil
+	switch c.cfg.CallVoiceOutput() {
+	case VoiceOutputTTS:
+		return c.ttsVoices(ctx, c.cfg.TTS()), nil
+	case VoiceOutputConvert:
+		return c.vcVoices(ctx, c.cfg.VC()), nil // the character voices a call's speech is converted to (#34065)
 	}
 	p, model, err := c.resolve(ctx, id)
 	if err != nil {
@@ -291,7 +294,12 @@ func (c *catalog) voices(ctx context.Context, id string) (voiceList, error) {
 		return stale(builtinVoices(p.Dialect)), nil
 	}
 	switch p.Dialect {
-	case DialectCodex, DialectRealtime, DialectFake, DialectVolc, DialectPipeline:
+	case DialectPipeline:
+		if tts := c.cfg.TTS(); tts.Configured() {
+			return c.ttsVoices(ctx, tts), nil // its calls always speak through TTS (callVoiceOutput)
+		}
+		return builtinVoices(p.Dialect), nil
+	case DialectCodex, DialectRealtime, DialectFake, DialectVolc:
 		return builtinVoices(p.Dialect), nil
 	}
 	key := "voices:" + p.ID + "/" + model

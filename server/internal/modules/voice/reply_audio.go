@@ -185,8 +185,11 @@ func (c *conversation) closeReply(cut bool) {
 // finishReplyAudio logs and resets the current reply's audio metrics when any audio arrived (mu held).
 func (c *conversation) finishReplyAudio(cut bool) {
 	source := "upstream audio"
-	if c.tts != nil {
+	switch {
+	case c.tts != nil:
 		source = "tts audio"
+	case c.vc != nil:
+		source = "converted audio"
 	}
 	if c.av != nil && c.av.relaying {
 		source, c.av.relaying = "avatar audio", false

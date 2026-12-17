@@ -39,6 +39,10 @@ func upstreamCode(err error) string {
 func (c *conversation) connect(woken bool) error {
 	c.mu.Lock()
 	p, w, model, voice, wantTextOnly := c.p, c.w, c.model, c.voice, c.wantTextOnly
+	upVoice := voice
+	if c.vcWant {
+		upVoice = "" // the converter's voice (vc_call.go): the upstream speaks in its own
+	}
 	c.mu.Unlock()
 	history, err := c.historyForConnect()
 	if err != nil {
@@ -78,7 +82,7 @@ func (c *conversation) connect(woken bool) error {
 	if c.dictation {
 		rate, partial, up, err = c.startDictation(dctx, up, p, w, model, c.instructions(in, nil))
 	} else {
-		rate, textOnly, up, err = c.startCallSession(dctx, up, p, w, model, voice, in, tools, auto, wantTextOnly)
+		rate, textOnly, up, err = c.startCallSession(dctx, up, p, w, model, upVoice, in, tools, auto, wantTextOnly)
 	}
 	if err != nil {
 		return err
@@ -127,6 +131,9 @@ func (c *conversation) connect(woken bool) error {
 			outRate = c.ttsOutRate
 		}
 		c.started, c.outRate = true, outRate
+		if c.vcWant && c.vc == nil {
+			c.vc = c.newCallVCBridge(rate) // the converter is told the rate the upstream speaks and the app plays
+		}
 		ready := map[string]any{"type": "ready", "input_rate": p.inputRate(), "output_rate": outRate, "model": c.modelID, "voice": nilIfEmpty(voice)}
 		if !c.dictation {
 			ready["streaming_tts"] = c.tts != nil
@@ -714,26 +721,22 @@ func (c *conversation) handleLocked(gen int, e event) []byte {
 		if c.dropAudio {
 			return nil // the rest of an answer cut off: the user never hears it, so it answers nothing (nudge.go)
 		}
-		if c.av != nil && c.avatarUpAudio(now, e.audio) {
-			return nil // only to the avatar: it counts as played as the avatar's audio comes back
+		if c.vc != nil {
+			c.vc.Audio(e.audio) // its converted audio comes back into upAudioOutLocked (vc_call.go)
+			return nil
 		}
-		if !c.turnsEnd && c.replyAudio.chunks > 0 && now.Sub(c.replyAudio.lastAt) > 1500*time.Millisecond {
-			c.finishReplyAudio(false) // upstream sends no turn-end signal: flush the earlier reply after a quiet gap
-			if c.meeting != nil && c.meeting.continuous {
-				c.noteMeetingReplyStartLocked(now)
-			}
-		} else if c.meeting != nil && c.meeting.continuous && c.meeting.questionEndAt.IsZero() {
-			c.noteMeetingReplyStartLocked(now)
+		pcm := c.upAudioOutLocked(now, e.audio)
+		if pcm == nil {
+			return nil
 		}
-		c.speakOut(now, len(e.audio), !now.Before(c.pace.playEnd))
 		if c.outSpace == nil || cap(c.out) <= 64 || cap(c.out)-len(c.out) > 32 {
 			select {
-			case c.out <- outFrame{audio: e.audio}:
+			case c.out <- outFrame{audio: pcm}:
 				return nil
 			default:
 			}
 		}
-		return e.audio
+		return pcm
 	case evUser:
 		if c.tts != nil && strings.TrimSpace(e.text) != "" {
 			c.confirmCutIn(time.Now(), "their caption") // before the drop of the cut reply's text ends below
@@ -785,7 +788,9 @@ func (c *conversation) handleLocked(gen int, e event) []byte {
 		c.dropAudio, c.cutAt = false, time.Time{}
 		c.replying = true
 		c.avatarTagsReset() // its lines begin anew
-		if c.tts != nil {
+		if c.vc != nil {
+			c.vc.Reply() // its reply frame and the avatar's route go with its converted audio (onVCReply)
+		} else if c.tts != nil {
 			if c.ttsCurGen != 0 {
 				c.endTTSTextLocked()
 			}
@@ -831,15 +836,11 @@ func (c *conversation) handleLocked(gen int, e event) []byte {
 			if !wasSilenced && e.id != "" && e.id == c.reply && !c.replyVoiced {
 				c.markSilentLocked(e.id)
 			}
-			if c.av != nil && c.av.upRoute == avatarRouteAvatar {
-				c.avatarEnd(0) // its end follows the avatar's playback
+			if c.vc != nil {
+				c.vc.End() // the reply closes once its converted audio is out (onVCReply)
 			} else {
-				c.closeReply(false)
+				c.upReplyEndLocked(time.Now())
 			}
-			if c.av != nil {
-				c.av.upRoute = "" // the next reply decides again
-			}
-			c.noteReadbackReplyEndLocked(time.Now())
 		}
 		c.closeAsst()
 	case evInterrupted:
@@ -935,6 +936,25 @@ func (c *conversation) handleLocked(gen int, e event) []byte {
 		c.serviceRefused(e)
 	}
 	return nil
+}
+
+// upAudioOutLocked sends a piece of the model's own speech on (mu held): the upstream's audio, or its converted audio
+// (vc_call.go). The avatar takes it when it speaks the reply; otherwise it is counted as played (the reply's audio,
+// the pacing) and returned for the app.
+func (c *conversation) upAudioOutLocked(now time.Time, pcm []byte) []byte {
+	if c.av != nil && c.avatarUpAudio(now, pcm) {
+		return nil // only to the avatar: it counts as played as the avatar's audio comes back
+	}
+	if !c.turnsEnd && c.replyAudio.chunks > 0 && now.Sub(c.replyAudio.lastAt) > 1500*time.Millisecond {
+		c.finishReplyAudio(false) // upstream sends no turn-end signal: flush the earlier reply after a quiet gap
+		if c.meeting != nil && c.meeting.continuous {
+			c.noteMeetingReplyStartLocked(now)
+		}
+	} else if c.meeting != nil && c.meeting.continuous && c.meeting.questionEndAt.IsZero() {
+		c.noteMeetingReplyStartLocked(now)
+	}
+	c.speakOut(now, len(pcm), !now.Before(c.pace.playEnd))
+	return pcm
 }
 
 // sendUp writes to the current upstream session, if it is still gen (any gen when gen < 0).

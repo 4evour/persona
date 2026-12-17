@@ -116,7 +116,7 @@ func (c *conversation) nudgeDue(now time.Time) bool {
 		return false // no session to nudge (reconnecting, paused, waking), the call is on hold, or it is over
 	case c.gate.echoes || c.askCur != "" || len(c.queue) > 0:
 		return false
-	case c.tts != nil && c.tts.Active():
+	case c.tts != nil && c.tts.Active(), c.vc != nil && c.vc.Active():
 		return false
 	case !o.result && c.meeting != nil && c.meeting.continuous:
 		return false

@@ -68,6 +68,12 @@ type Plugin struct {
 	avatarExpressions atomic.Pointer[[]string]
 	kept              sync.Mutex
 	keptNow           avatarKeptDeclared
+	// vcBreak pauses voice conversion for all calls after replies in a row whose conversion failed (vc_bridge.go,
+	// #34065); vcClock and vcTimings stand in for the wall clock and the bridge's durations in tests (nil, zero: the
+	// real ones).
+	vcBreak   vcBreaker
+	vcClock   vcClock
+	vcTimings vcTimings
 }
 
 func New(cfg Config, hubURL, hubToken string, logger *log.Logger) *Plugin {

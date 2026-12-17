@@ -120,6 +120,10 @@ type conversation struct {
 	ttsCutReply     string
 	ttsCutAt        time.Time
 	ttsTurns        []*ttsCallTurn
+	// vc is the call's voice conversion bridge with voice_output convert (vc_call.go, #34065), made as its first
+	// session starts and says its rate; vcWant: the call converts (begin), so its sessions keep their own voice.
+	vc     *vcBridge
+	vcWant bool
 	// down is the last session the service said it cannot serve (error upstream_unavailable, its model's backend is
 	// down) with its words, clipped: it closes that session right after (docs/lessons/voice.md "Errors"), so the
 	// session's loss is the service's, not the network's.
@@ -418,7 +422,11 @@ func (c *conversation) begin() error {
 	var ttsBridgeInst *ttsBridge
 	var ttsOutRate int
 	var resolvedVoice string
-	useTTS := !c.dictation && c.pl.cfg.HasTTS()
+	output := c.callVoiceOutput(p)
+	useTTS := output == VoiceOutputTTS
+	if output == VoiceOutputConvert {
+		resolvedVoice = c.resolveVCVoice(c.ctx, start.Voice, c.pl.cfg.VC())
+	}
 	if useTTS {
 		tts := c.pl.cfg.TTS()
 		ttsOutRate = ttsCallOutputRate(tts)
@@ -439,6 +447,9 @@ func (c *conversation) begin() error {
 		c.tts = ttsBridgeInst
 		c.ttsOutRate = ttsOutRate
 		c.voice = resolvedVoice
+	} else if output == VoiceOutputConvert {
+		c.vcWant = true
+		c.voice = resolvedVoice // the converter's: the upstream speaks in its own default voice
 	} else if voicePattern.MatchString(start.Voice) && !gone { // a voice of the other upstream's may not exist here
 		c.voice = start.Voice
 	}
@@ -666,6 +677,7 @@ func (c *conversation) shutdown() {
 	if tts != nil {
 		c.cancelTTSLocked(false)
 	}
+	vc := c.vc
 	listened := c.listenEndLocked()
 	c.avatarShutdown()
 	c.cancelMeetingHoldingLocked()
@@ -680,6 +692,9 @@ func (c *conversation) shutdown() {
 	c.mu.Unlock()
 	if tts != nil {
 		tts.Close()
+	}
+	if vc != nil {
+		vc.Close()
 	}
 	if listened != "" {
 		c.logf("%s", listened)
