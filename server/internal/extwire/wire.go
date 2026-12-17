@@ -59,6 +59,8 @@ var Routes = []string{
 	"POST /api/v1/meetings/bookings",
 	"DELETE /api/v1/meetings/bookings/{id}",
 	"POST /api/v1/meetings/bookings/{id}/skip",
+	"GET /api/v1/meetings/rules",
+	"PUT /api/v1/meetings/rules",
 	// Live meetings read and approval-bound relay (provider-neutral seams).
 	"GET /api/v1/meetings/live",
 	"GET /api/v1/meetings/live/{id}/context",
