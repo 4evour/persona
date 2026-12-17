@@ -45,7 +45,7 @@ export function VoiceBar({ call, session, cards, label, persona, onStopAgent }: 
   }, [ids, call]);
   if (!snap) return null;
   const line = barLine({
-    phase: snap.phase, link: snap.link, runs: snap.runs, session, cards, muted: snap.muted, asking: snap.askingID, notice: snap.notice, label,
+    phase: snap.phase, link: snap.link, runs: snap.runs, session, cards, muted: snap.muted, asking: snap.askingID, askingRemote: snap.askingRemote, notice: snap.notice, label,
     dismissed: snap.dismissed, resendable: snap.resendable,
   });
   const working = line.kind === "working" || line.kind === "paused" || line.kind === "waiting";

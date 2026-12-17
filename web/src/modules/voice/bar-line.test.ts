@@ -97,6 +97,13 @@ describe("the voice bar's second line", () => {
     expect(line({ runs: [run("r1", "held")] })).toMatchObject({ kind: "working", text: "Claude 已回复，后台仍在继续处理" });
   });
 
+  it("shows cross-computer asking line when a remote agent asks a question", () => {
+    expect(line({
+      asking: "ix-remote",
+      askingRemote: { machineID: "m2", sessionID: "s2", machineName: "Linux Box", agentLabel: "Claude Code", sessionTitle: "Fix auth" },
+    })).toMatchObject({ kind: "asking", text: "Claude Code · Linux Box 正在向你提问，直接说出你的回答即可" });
+  });
+
   it("announces only what asks for the user or stops the voice", () => {
     expect(["needsTap", "asking", "notSent", "offline", "paused"].every((k) => announced(k as never))).toBe(true);
     expect(["ready", "muted", "handing", "working", "waiting"].some((k) => announced(k as never))).toBe(false);
