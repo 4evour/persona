@@ -1312,7 +1312,7 @@ push-to-talk meeting call that dropped every frame the bot sent, so the bot neve
   reason; unlisted Go files fail the check, omitted module files are listed in `dropped` with a reason, templates and
   catalogs in `data` match byte for byte, and `persona-extension.json`'s `version` equals **exactly** the version
   `official_package.json` names at that revision (nwverse/persona-extensions#1809). Separately, the package's own Go
-  test `TestConfigWithinBuiltinSchema` (`extensions/voice/main_test.go`, run by `scripts/ci.sh`) holds the package's
+  test `TestConfigWithinBuiltinSchema` (`extensions/voice/main_test.go`, run by that repository's CI) holds the package's
   settings schema to the built-in's `voiceConfigSchema` (adding `"format": "uri"` on the network URL fields). Under the
   exact-version rule, publishing a higher version than the record would let a later persona change recorded under a
   lower patch version pass for code the package carries, so a packaging-only republish re-ports from a newer revision.
