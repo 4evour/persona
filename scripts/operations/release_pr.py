@@ -402,18 +402,17 @@ def ensure_tag(plan, gh="gh"):
 
 def release_body(body, notes, pr):
     """Validate ownership even when no signing credentials are installed."""
-    marker = f"release-pr: {pr}"
-    body = (body or "").replace("\r\n", "\n").rstrip("\n")
+    marker = f"release-pr: {pr}" if pr else ""
     owner = re.compile(r"release-pr\s*:", re.I)
     if owner.search(notes):
         raise ReleaseError("ownership must not appear in manifest notes")
     if owner.search(body):
-        if not pr or len(owner.findall(body)) != 1 or body.splitlines()[-1] != marker:
+        lines = body.splitlines()
+        if not pr or len(owner.findall(body)) != 1 or lines[-1] != marker:
             raise ReleaseError("conflicting or malformed release PR ownership")
-        body = body[:-len(marker)].rstrip()
-    if not pr:
-        return body
-    body = body.rstrip()
+        body = "\n".join(lines[:-1])
+    if pr:
+        body = body.rstrip()
     notes = notes.rstrip()
     if notes and body != notes and not body.startswith(notes + "\n\n"):
         if body and notes.endswith("\n\n" + body):
@@ -424,25 +423,26 @@ def release_body(body, notes, pr):
 
 
 def read_body(repository, tag, gh="gh"):
-    return json.loads(subprocess.check_output(
+    body = json.loads(subprocess.check_output(
         [gh, "release", "view", tag, "--repo", repository, "--json", "body"], text=True, timeout=60))["body"] or ""
+    return body.replace("\r\n", "\n").rstrip("\n")
 
 
-def finalize_body(plan, directory, gh="gh"):
+def finalize_body(plan, directory, gh="gh", *, manifest_path=None):
     repository, tag = plan["repository"], plan["tag"]
-    manifest = (directory / "downloads/latest.json").read_bytes()
+    manifest = (manifest_path or directory / "downloads/latest.json").read_bytes()
     remote = subprocess.check_output([gh, "release", "download", tag, "--repo", repository,
                                       "--pattern", "latest.json", "--output", "-"], timeout=120)
     if remote != manifest or tag_commit(repository, tag) != plan["commit"]:
         raise ReleaseError("release tag or immutable manifest changed")
     body = read_body(repository, tag, gh)
     expected = release_body(body, json.loads(manifest).get("notes", ""), plan["pr"])
-    path = directory / "body.md"
-    path.write_text(expected)
     if body != expected:
+        path = directory / "body.md"
+        path.write_text(expected)
         subprocess.run([gh, "release", "edit", tag, "--repo", repository, "--latest=false", "--notes-file", str(path)],
                        check=True, timeout=60)
-    if read_body(repository, tag, gh).replace("\r\n", "\n").rstrip() != expected:
+    if read_body(repository, tag, gh) != expected:
         raise ReleaseError("published release notes differ from the verified body")
 
 

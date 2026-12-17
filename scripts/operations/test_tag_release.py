@@ -217,7 +217,7 @@ class TagReleaseTests(unittest.TestCase):
                 tag_release.upload("example/project", "v1.0.0", assets)
 
     def release_receipt(self, build=202611110749, binary_builds=None, update_url=None, version="0.2.1", channel=None,
-                        other_update_url=None, directory_name="receipt"):
+                        other_update_url=None, directory_name="receipt", notes=""):
         """A hub receipt as publish.sh leaves it: personad for this machine (a script answering version -v), one for
         another platform (bytes with its build number, as -X main.build leaves it) and latest.json over them.
         binary_builds gives a download another build (the earlier run's)."""
@@ -241,6 +241,8 @@ class TagReleaseTests(unittest.TestCase):
             files[plat] = {"name": name, "size": len(data), "sha256": tag_release.hashlib.sha256(data).hexdigest(),
                            "binary_sha256": tag_release.hashlib.sha256(body).hexdigest()}
         manifest = {"version": version, "build": build, "files": files, "commit": self.commit, "channel": "release"}
+        if notes:
+            manifest["notes"] = notes
         if channel is not None:
             manifest["channel"] = channel
         (directory / "latest.json").write_text(json.dumps(manifest))
@@ -301,7 +303,8 @@ class TagReleaseTests(unittest.TestCase):
         return assets + [{"path": str(report_path), "name": report_path.name}]
 
     def publish_receipt(self, assets, tag, platform, label, remote_manifest=None, prerelease=False, events=None,
-                        stable_tags=None, feed_error=None, ci_assets=None, ci_conclusion="success", verify_windows=False):
+                        stable_tags=None, feed_error=None, ci_assets=None, ci_conclusion="success", verify_windows=False,
+                        body=""):
         """Run the real deterministic publisher with only its build command, GitHub CLI and tag-feed HTTP mocked."""
         data = json.loads(self.config_path.read_text())
         state = self.root / ("publication-" + label)
@@ -342,6 +345,8 @@ class TagReleaseTests(unittest.TestCase):
                     events.append(("build", command))
                 return real_run(command, **kwargs)
             events.append(("github", command))
+            if command[:3] == ["gh", "release", "edit"] and "--notes-file" in command:
+                events.append(("body", Path(command[command.index("--notes-file") + 1]).read_text()))
             if command[:3] == ["gh", "release", "download"]:
                 name = command[command.index("--pattern") + 1]
                 source = next(Path(item["path"]) for item in remote_source if item["name"] == name)
@@ -361,11 +366,14 @@ class TagReleaseTests(unittest.TestCase):
             if not command or command[0] != "gh":
                 return real_output(command, **kwargs)
             events.append(("github", command))
+            if command[:3] == ["gh", "release", "download"]:
+                self.assertEqual(command[-4:], ["--pattern", "latest.json", "--output", "-"])
+                return remote_bytes["latest.json"]
             if command[:2] == ["gh", "run"]:
                 return json.dumps([{"databaseId": 123, "status": "completed", "headSha": self.commit}] if ci_assets is not None else [])
             if command[:2] == ["gh", "api"]:
                 if command[2].endswith("/releases/latest"):
-                    latest = tag if self.release_actions(events, "edit") else "v0.1.0"
+                    latest = tag if any("--latest" in edit for edit in self.release_actions(events, "edit")) else "v0.1.0"
                     return json.dumps(dict(tag_name=latest, draft=False, prerelease=False))
                 if "/actions/runs/" in command[2]:
                     return json.dumps({"jobs": [{"name": "Sign Darwin command-line programs", "status": "completed",
@@ -375,7 +383,8 @@ class TagReleaseTests(unittest.TestCase):
                 return json.dumps([{"tagName": name} for name in stable_tags])
             self.assertEqual(command[:3], ["gh", "release", "view"])
             fields = command[-1].split(",")
-            details = {"tagName": tag, "body": "", "isDraft": False, "isPrerelease": prerelease, "isLatest": False,
+            current_body = next((value for kind, value in reversed(events) if kind == "body"), body)
+            details = {"tagName": tag, "body": current_body, "isDraft": False, "isPrerelease": prerelease, "isLatest": False,
                        "createdAt": "2026-11-11T07:49:00Z", "assets": remote if fields == ["assets"] else []}
             return json.dumps({field: details[field] for field in fields})
 
@@ -503,6 +512,51 @@ class TagReleaseTests(unittest.TestCase):
                 descriptor.write_text(json.dumps(dict(data, bridge=role)))
                 with self.subTest(role=role), self.assertRaisesRegex(ValueError, "bridge role"):
                     tag_release.release_pr.standalone_plan(*args)
+
+    def test_standalone_bridge_preserves_generated_notes_once_across_promotion_retry(self):
+        notes = "Upgrade instructions\n\n升级说明"  # i18n-ignore
+        generated = "## What's Changed\n\n* A change\n* Another change"
+        args = self.release_receipt(notes=notes), "v0.2.1", "hub", "standalone-bridge"
+        events = []
+        with self.assertRaisesRegex(tag_release.ConfigError, "latest.json"):
+            self.publish_receipt(*args, events=events, body=generated, feed_error=urllib.error.URLError("offline"))
+        self.assertEqual([value for kind, value in events if kind == "body"], [notes + "\n\n" + generated])
+        self.assertLess(events.index(("policy", "v0.2.1")), events.index(("upload", "v0.2.1")))
+        self.assertLess(events.index(("upload", "v0.2.1")), events.index(("body", notes + "\n\n" + generated)))
+        self.publish_receipt(*args, events=events, body=generated)
+        edits = self.release_actions(events, "edit")
+        self.assertEqual(len(edits), 2)
+        self.assertIn("--notes-file", edits[0])
+        self.assertIn("--latest", edits[1])
+        self.assertEqual(sum(kind == "build" for kind, _ in events), 1)
+
+    def test_standalone_hub_never_writes_a_release_owned_by_a_pr(self):
+        assets = self.release_receipt(notes="Upgrade instructions")
+        for body in ("release-pr: 7", "Changes\n\nrelease-pr: 7", "Release-PR : 8\nMore"):
+            events = []
+            with self.subTest(body=body), self.assertRaisesRegex(ValueError, "ownership"):
+                self.publish_receipt(assets, "v0.2.1", "hub", "pr-owned", events=events, body=body)
+            self.assertEqual(self.release_actions(events, "upload"), [])
+            self.assertEqual(self.release_actions(events, "edit"), [])
+
+    def test_standalone_body_readback_must_match_before_latest(self):
+        events = []
+        with patch.object(tag_release.release_pr, "read_body", return_value="Unchanged"), \
+                patch.object(tag_release, "advance_latest") as promote, \
+                self.assertRaisesRegex(ValueError, "published release notes"):
+            self.publish_receipt(self.release_receipt(notes="Upgrade instructions"), "v0.2.1", "hub",
+                                 "body-readback", events=events)
+        promote.assert_not_called()
+        self.assertEqual(len(self.release_actions(events, "edit")), 1)
+
+    def test_standalone_publication_rechecks_ownership_after_upload(self):
+        events = []
+        with patch.object(tag_release.release_pr, "read_body", side_effect=["Changes", "Changes\n\nrelease-pr: 7"]), \
+                self.assertRaisesRegex(ValueError, "ownership"):
+            self.publish_receipt(self.release_receipt(notes="Upgrade instructions"), "v0.2.1", "hub",
+                                 "ownership-changed", events=events)
+        self.assertTrue(self.release_actions(events, "upload"))
+        self.assertEqual(self.release_actions(events, "edit"), [])
 
     def test_promotion_retry_reuses_the_verified_uploaded_receipt(self):
         events = []

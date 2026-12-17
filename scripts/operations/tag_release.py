@@ -532,13 +532,10 @@ def advance_latest(repository, tag, manifest_path, plan, gh="gh"):
     if release_pr.tag_commit(repository, tag) != plan["commit"]:
         raise ConfigError("stable tag does not resolve to the verified commit")
     check_tag_feed(f"https://github.com/{repository}/releases/download/{tag}/latest.json", raw)
-    body = release_pr.read_body(repository, tag, gh).replace("\r\n", "\n").rstrip("\n")
+    body = release_pr.read_body(repository, tag, gh)
     notes = manifest.get("notes", "")
-    if plan["pr"]:
-        if body != release_pr.release_body(body, notes, plan["pr"]):
-            raise ConfigError("stable release notes or PR ownership changed")
-    elif "release-pr:" in body.lower() or (notes and not body.startswith(notes)):
-        raise ConfigError("standalone release cannot take over another release or omit its instructions")
+    if body != release_pr.release_body(body, notes, plan["pr"]):
+        raise ConfigError("stable release notes or PR ownership changed")
     if release_pr.latest_tag(repository, gh) != tag:
         release_pr.check_baseline(plan, gh)
         subprocess.run([gh, "release", "edit", tag, "--repo", repository, "--latest"], check=True, timeout=60)
@@ -557,8 +554,11 @@ def verify_hub_plan(config, tag, commit, assets):
     worktree = config["worktree"]
     if git(worktree, "rev-parse", "HEAD") != commit:
         raise ConfigError("release policy must be verified from the tagged source")
-    if channel == "release" and release_pr.latest_tag(config["repository"]) != tag:
-        release_pr.check_baseline(plan)
+    if channel == "release":
+        # Refuse PR-owned releases before uploading any standalone assets.
+        release_pr.release_body(release_pr.read_body(config["repository"], tag), "", 0)
+        if release_pr.latest_tag(config["repository"]) != tag:
+            release_pr.check_baseline(plan)
     with tempfile.TemporaryDirectory(prefix="persona-verify-hub-") as directory:
         for item in assets:
             shutil.copyfile(item["path"], Path(directory) / item["name"])
@@ -803,6 +803,7 @@ def finish_publication(config, tag, commit, platform, assets):
     write_state(state, {"tag": tag, "commit": commit, "platform": platform, "phase": "uploaded",
                         "store_verified": True, "assets": checkpoint})
     if plan and plan["channel"] == "release":
+        release_pr.finalize_body(plan, config["state_dir"], manifest_path=manifest)
         advance_latest(config["repository"], tag, manifest, plan)
     write_state(state, {"tag": tag, "commit": commit, "platform": platform, "phase": "complete", "assets": assets})
     print("Published " + platform + " " + tag, flush=True)
