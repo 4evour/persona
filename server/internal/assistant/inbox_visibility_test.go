@@ -57,18 +57,12 @@ func TestInboxHandlingVisibilitySnapshot(t *testing.T) {
 }
 
 func TestInboxHandlingVisibilityListsAndLookup(t *testing.T) {
-	ctx := context.Background()
-	f, d := newFakeHub(), newFleetDevs()
-	f.hello.Assistant.MachineID, f.hello.Assistant.Machines = "box", []string{"box"}
-	f.devices = []Device{{ID: "box", Home: "/home/u"}}
+	ctx, f, d := context.Background(), newFakeHub(), newFleetDevs()
+	f.hello.Assistant.MachineID, f.hello.Assistant.Machines, f.devices = "box", []string{"box"}, []Device{{ID: "box", Home: "/home/u"}}
 	d.add("box", "Computer")
 	s := New(Options{Hub: f, Devices: d, Store: func() Store { return newFleetMem() }})
 	setSettings(t, s, func(v *Settings) { v.MachineID, v.Main = "box", "main" })
-	d.setSessions("box", []proto.Session{
-		{SessionID: "main", Cwd: "/home/u/.persona/assistant", Status: proto.StatusDone},
-		{SessionID: "inbox", Cwd: "/home/u/.persona/assistant", Status: proto.StatusDone},
-		{SessionID: "user", Cwd: "/home/u/.persona/assistant", Status: proto.StatusDone},
-	})
+	d.setSessions("box", []proto.Session{{SessionID: "main", Cwd: "/home/u/.persona/assistant", Status: proto.StatusDone}, {SessionID: "inbox", Cwd: "/home/u/.persona/assistant", Status: proto.StatusDone}, {SessionID: "user", Cwd: "/home/u/.persona/assistant", Status: proto.StatusDone}})
 	s.originSet(ctx, "box", "inbox", OriginInbox, "example:item", "")
 	convs, _ := s.conversations(ctx, false, "")
 	for _, list := range [][]proto.Session{s.view(ctx, false).Conversations, convs} {
@@ -119,8 +113,7 @@ func TestInboxHandlingVisibilityKeepsInstructions(t *testing.T) {
 			t.Fatal("an instruction brought the processing chat into the default list")
 		}
 	}
-	code, detail := inboxCall(t, h.routes(), "GET", "/api/v1/inbox/"+it.ID, "")
-	if agent, ok := detail["agent"].(map[string]any); code != 200 || !ok || agent["session_id"] != "s1" {
+	if code, detail := inboxCall(t, h.routes(), "GET", "/api/v1/inbox/"+it.ID, ""); code != 200 || detail["agent"].(map[string]any)["session_id"] != "s1" {
 		t.Fatalf("item detail: %d %v", code, detail)
 	}
 }
@@ -128,13 +121,11 @@ func TestInboxHandlingVisibilityKeepsInstructions(t *testing.T) {
 func visibilityTestConfig() *assistantwire.InboxVisibilityConfig {
 	return &assistantwire.InboxVisibilityConfig{Sources: []string{"lark"}, Chats: []string{"synthetic-private"}}
 }
-
 func setInboxConfigQueue(h *inboxHub, cfgs ...assistantwire.InboxConfig) {
 	h.in.mu.Lock()
 	h.in.configQueue = cfgs
 	h.in.mu.Unlock()
 }
-
 func putLarkVisibilityItem(h *inboxHub, id, feed string, at time.Time) *InboxItem {
 	it := actionItem(id, at)
 	it.Source, it.Lark = "lark", &InboxLark{FeedID: feed}
@@ -155,12 +146,9 @@ func TestInboxVisibilityMatch(t *testing.T) {
 		cfg  *assistantwire.InboxVisibilityConfig
 		want bool
 	}{
-		{"unlisted dm", newItem("synthetic-work-dm", true), visibilityTestConfig(), false},
-		{"listed group", newItem("synthetic-private", false), visibilityTestConfig(), true},
-		{"direct switch dm", newItem("synthetic-work-dm", true), directCfg, true},
-		{"direct switch group", newItem("synthetic-group", false), directCfg, false},
-		{"unknown lark chat type", &InboxItem{Source: "lark", Kind: KindDM}, directCfg, true},
-		{"nil config", newItem("synthetic-private", true), nil, false},
+		{"unlisted dm", newItem("synthetic-work-dm", true), visibilityTestConfig(), false}, {"listed group", newItem("synthetic-private", false), visibilityTestConfig(), true},
+		{"direct switch dm", newItem("synthetic-work-dm", true), directCfg, true}, {"direct switch group", newItem("synthetic-group", false), directCfg, false},
+		{"unknown lark chat type", &InboxItem{Source: "lark", Kind: KindDM}, directCfg, true}, {"nil config", newItem("synthetic-private", true), nil, false},
 	} {
 		if got := inboxVisibilityMatch(tc.item, tc.cfg); got != tc.want {
 			t.Fatalf("%s: inboxVisibilityMatch=%v, want %v", tc.name, got, tc.want)
@@ -196,20 +184,19 @@ func TestInboxVisibilityQuarantineReleasesQueuedAndHandling(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestInboxVisibilityQueuePassQuarantinesWithoutHandPass(t *testing.T) {
-	h := agentHub(t)
-	h.enableTwin()
-	setPrivateStale(h)
-	it := putLarkVisibilityItem(h, "lark:synthetic-private:direct-queue", "synthetic-private", time.Now())
-	it.Agent = &InboxAgent{State: AgentQueued}
-	before := len(conversationStarts(h.f))
-	h.Service.startInboxAgents(context.Background(), InboxAgentConfig{Enabled: true})
-	if !it.VisibilityExcluded || len(conversationStarts(h.f)) != before {
-		t.Fatalf("queue pass: excluded=%v starts=%d", it.VisibilityExcluded, len(conversationStarts(h.f))-before)
-	}
-	checkPolicyReleased(t, it, h.Service.inbox.userLang())
+	t.Run("queue pass", func(t *testing.T) {
+		h := agentHub(t)
+		h.enableTwin()
+		setPrivateStale(h)
+		it := putLarkVisibilityItem(h, "lark:synthetic-private:direct-queue", "synthetic-private", time.Now())
+		it.Agent = &InboxAgent{State: AgentQueued}
+		before := len(conversationStarts(h.f))
+		h.Service.startInboxAgents(context.Background(), InboxAgentConfig{Enabled: true})
+		if !it.VisibilityExcluded || len(conversationStarts(h.f)) != before {
+			t.Fatalf("queue pass: excluded=%v starts=%d", it.VisibilityExcluded, len(conversationStarts(h.f))-before)
+		}
+		checkPolicyReleased(t, it, h.Service.inbox.userLang())
+	})
 }
 
 func setPrivateVisibility(h *inboxHub) {
@@ -241,30 +228,69 @@ func assertConfirmBlockedNoSend(t *testing.T, h *inboxHub, lark *extensionLark, 
 	}
 }
 
-func TestInboxVisibilityQuarantineBlocksExistingSuggestion(t *testing.T) {
-	h, lark, it := handledPrivateLarkHub(t, "Synthetic reply before quarantine")
-	setPrivateVisibility(h)
-	h.Service.quarantineInboxVisibility(context.Background(), visibilityTestConfig())
-	if currentSuggestion(it) == nil {
-		t.Fatal("quarantine deleted the suggestion instead of retaining its audit")
-	}
-	assertConfirmBlockedNoSend(t, h, lark, it, "quarantined suggestion was confirmed")
-	if _, err := suggestTool(t, h, `{"kind":"reply","text":"Synthetic replacement"}`); err == nil {
-		t.Fatal("quarantined item accepted a new suggestion")
-	}
-}
-
-func TestInboxVisibilityFreshSuggestAndConfirm(t *testing.T) {
-	h, lark, it := handledPrivateLarkHub(t, "Synthetic reply before visibility changes")
-	setPrivateStale(h)
-	g := currentSuggestion(it)
-	assertConfirmBlockedNoSend(t, h, lark, it, "stale disabled cache confirmed a newly excluded reply")
-	if currentSuggestion(it) != g {
-		t.Fatal("fresh visibility denial consumed the suggestion")
-	}
-	if _, err := suggestTool(t, h, `{"kind":"reply","text":"Synthetic replacement through stale cache"}`); err == nil || len(lark.got) != 0 {
-		t.Fatalf("stale disabled cache published reply or called sender: err=%v got=%+v", err, lark.got)
-	}
+func TestInboxVisibilityQuarantineAndFreshConfigBlocksSuggestions(t *testing.T) {
+	t.Run("quarantine", func(t *testing.T) {
+		h, lark, it := handledPrivateLarkHub(t, "Synthetic reply before quarantine")
+		setPrivateVisibility(h)
+		h.Service.quarantineInboxVisibility(context.Background(), visibilityTestConfig())
+		if currentSuggestion(it) == nil {
+			t.Fatal("quarantine deleted the suggestion instead of retaining its audit")
+		}
+		assertConfirmBlockedNoSend(t, h, lark, it, "quarantined suggestion was confirmed")
+		if _, err := suggestTool(t, h, `{"kind":"reply","text":"Synthetic replacement"}`); err == nil {
+			t.Fatal("quarantined item accepted a new suggestion")
+		}
+	})
+	t.Run("fresh suggest and confirm", func(t *testing.T) {
+		h, lark, it := handledPrivateLarkHub(t, "Synthetic reply before visibility changes")
+		setPrivateStale(h)
+		g := currentSuggestion(it)
+		assertConfirmBlockedNoSend(t, h, lark, it, "stale disabled cache confirmed a newly excluded reply")
+		if currentSuggestion(it) != g {
+			t.Fatal("fresh visibility denial consumed the suggestion")
+		}
+		if _, err := suggestTool(t, h, `{"kind":"reply","text":"Synthetic replacement through stale cache"}`); err == nil || len(lark.got) != 0 {
+			t.Fatalf("stale disabled cache published reply or called sender: err=%v got=%+v", err, lark.got)
+		}
+	})
+	t.Run("recheck after reservation save", func(t *testing.T) {
+		h, lark, it := handledPrivateLarkHub(t, "Synthetic reply before visibility changes")
+		h.Service.setStore(func() Store { return recoveryBeforeWrite(h.st, func() { setPrivateVisibility(h) }) })
+		assertConfirmBlockedNoSend(t, h, lark, it, "reply was confirmed after its chat became excluded during persistence")
+	})
+	t.Run("final send fresh config", func(t *testing.T) {
+		h, lark, it := handledPrivateLarkHub(t, "Synthetic reply before the final visibility gate")
+		h.cacheConfig(assistantwire.InboxConfig{})
+		setInboxConfigQueue(h, assistantwire.InboxConfig{}, assistantwire.InboxConfig{}, assistantwire.InboxConfig{}, assistantwire.InboxConfig{}, assistantwire.InboxConfig{Visibility: visibilityTestConfig()})
+		assertConfirmBlockedNoSend(t, h, lark, it, "reply bypassed the final fresh visibility gate")
+	})
+	t.Run("quarantine keeps sent audit", func(t *testing.T) {
+		h, lark, it := handledPrivateLarkHub(t, "Synthetic already-sent reply")
+		if _, err := h.Service.actOnSuggestion(context.Background(), it.ID, suggestionReq{Version: 1, Action: suggestConfirm}, true); err != nil {
+			t.Fatal(err)
+		}
+		a := suggestionAttempt(it, 1)
+		if len(lark.got) != 1 || a == nil || a.Status != suggestionSent {
+			t.Fatalf("test setup: sent=%d attempt=%+v", len(lark.got), a)
+		}
+		text, proposal := a.Text, a.Proposal
+		h.Service.quarantineInboxVisibility(context.Background(), visibilityTestConfig())
+		h.Service.quarantineInboxVisibility(context.Background(), visibilityTestConfig())
+		if !it.VisibilityExcluded || len(it.SuggestionAttempts) != 1 || a.Status != suggestionSent || a.Text != text || a.Proposal != proposal || len(lark.got) != 1 {
+			t.Fatalf("sent audit or resend changed during quarantine: attempts=%+v sent=%+v", it.SuggestionAttempts, lark.got)
+		}
+	})
+	t.Run("handed suggestion fresh config", func(t *testing.T) {
+		h, _, it := handoffHub(t)
+		handOff(t, h, it)
+		h.Service.inbox.mu.Lock()
+		it.Source, it.Lark.FeedID = "lark", "synthetic-private"
+		h.Service.inbox.mu.Unlock()
+		setPrivateStale(h)
+		if _, err := mainSuggest(h, "m1", `{"item":"lark:f1:100","kind":"agent","text":"Inspect the synthetic private request"}`); err == nil || currentSuggestion(it) != nil {
+			t.Fatalf("handed-off suggestion bypassed fresh visibility: err=%v sug=%+v", err, currentSuggestion(it))
+		}
+	})
 }
 
 func TestInboxVisibilityFreshNonReplySuggestion(t *testing.T) {
@@ -277,8 +303,7 @@ func TestInboxVisibilityFreshNonReplySuggestion(t *testing.T) {
 	})
 	t.Run("after association wait", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			h := agentHub(t)
-			oldWait := inboxDraftWait
+			h, oldWait := agentHub(t), inboxDraftWait
 			inboxDraftWait = time.Second
 			t.Cleanup(func() { inboxDraftWait = oldWait })
 			setInboxConfigQueue(h, assistantwire.InboxConfig{}, assistantwire.InboxConfig{Visibility: visibilityTestConfig()})
@@ -294,48 +319,6 @@ func TestInboxVisibilityFreshNonReplySuggestion(t *testing.T) {
 			}
 		})
 	})
-}
-
-func TestInboxVisibilityRecheckAfterReservationSave(t *testing.T) {
-	h, lark, it := handledPrivateLarkHub(t, "Synthetic reply before visibility changes")
-	h.Service.setStore(func() Store { return recoveryBeforeWrite(h.st, func() { setPrivateVisibility(h) }) })
-	assertConfirmBlockedNoSend(t, h, lark, it, "reply was confirmed after its chat became excluded during persistence")
-}
-
-func TestInboxVisibilityFinalSendUsesFreshConfig(t *testing.T) {
-	h, lark, it := handledPrivateLarkHub(t, "Synthetic reply before the final visibility gate")
-	h.cacheConfig(assistantwire.InboxConfig{})
-	setInboxConfigQueue(h, assistantwire.InboxConfig{}, assistantwire.InboxConfig{}, assistantwire.InboxConfig{}, assistantwire.InboxConfig{}, assistantwire.InboxConfig{Visibility: visibilityTestConfig()})
-	assertConfirmBlockedNoSend(t, h, lark, it, "reply bypassed the final fresh visibility gate")
-}
-
-func TestInboxVisibilityQuarantineKeepsSentAuditWithoutResending(t *testing.T) {
-	h, lark, it := handledPrivateLarkHub(t, "Synthetic already-sent reply")
-	if _, err := h.Service.actOnSuggestion(context.Background(), it.ID, suggestionReq{Version: 1, Action: suggestConfirm}, true); err != nil {
-		t.Fatal(err)
-	}
-	a := suggestionAttempt(it, 1)
-	if len(lark.got) != 1 || a == nil || a.Status != suggestionSent {
-		t.Fatalf("test setup: sent=%d attempt=%+v", len(lark.got), a)
-	}
-	text, proposal := a.Text, a.Proposal
-	h.Service.quarantineInboxVisibility(context.Background(), visibilityTestConfig())
-	h.Service.quarantineInboxVisibility(context.Background(), visibilityTestConfig())
-	if !it.VisibilityExcluded || len(it.SuggestionAttempts) != 1 || a.Status != suggestionSent || a.Text != text || a.Proposal != proposal || len(lark.got) != 1 {
-		t.Fatalf("sent audit or resend changed during quarantine: attempts=%+v sent=%+v", it.SuggestionAttempts, lark.got)
-	}
-}
-
-func TestInboxVisibilityHandedSuggestionUsesFreshConfig(t *testing.T) {
-	h, _, it := handoffHub(t)
-	handOff(t, h, it)
-	h.Service.inbox.mu.Lock()
-	it.Source, it.Lark.FeedID = "lark", "synthetic-private"
-	h.Service.inbox.mu.Unlock()
-	setPrivateStale(h)
-	if _, err := mainSuggest(h, "m1", `{"item":"lark:f1:100","kind":"agent","text":"Inspect the synthetic private request"}`); err == nil || currentSuggestion(it) != nil {
-		t.Fatalf("handed-off suggestion bypassed fresh visibility: err=%v sug=%+v", err, currentSuggestion(it))
-	}
 }
 
 func TestInboxVisibilityAgentUsesFreshConfig(t *testing.T) {
@@ -409,9 +392,9 @@ func inboxHubWithModel(t *testing.T, reply string) (*inboxHub, func() []captured
 	return h, calls
 }
 
-func TestInboxVisibilityTriageVetoBeforeModel(t *testing.T) {
+func TestInboxVisibilityTriageAndReplyVetoBeforeModel(t *testing.T) {
 	for _, stored := range []bool{false, true} {
-		t.Run(map[bool]string{false: "new admission", true: "stored retriage"}[stored], func(t *testing.T) {
+		t.Run("triage/"+map[bool]string{false: "new", true: "stored"}[stored], func(t *testing.T) {
 			h, calls := inboxHubWithModel(t, `{"tier":"fyi","summary":"should not be used","reason":"should not be used"}`)
 			setPrivateVisibility(h)
 			it := putLarkVisibilityItem(h, "lark:synthetic-private:triage", "synthetic-private", time.Now())
@@ -431,11 +414,8 @@ func TestInboxVisibilityTriageVetoBeforeModel(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestInboxVisibilityReplyClassifierVetoBeforeModel(t *testing.T) {
 	for _, persistent := range []bool{false, true} {
-		t.Run(map[bool]string{false: "current config", true: "persistent marker"}[persistent], func(t *testing.T) {
+		t.Run("classifier/"+map[bool]string{false: "config", true: "marker"}[persistent], func(t *testing.T) {
 			h, calls := inboxHubWithModel(t, `{"category":"ordinary_coordination"}`)
 			policy := legacyReplyPolicyTestConfig()
 			h.setConfig(func(c *assistantwire.InboxConfig) {
@@ -452,32 +432,30 @@ func TestInboxVisibilityReplyClassifierVetoBeforeModel(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestInboxVisibilityFolderVetoBeforeModel(t *testing.T) {
-	h, calls := inboxHubWithModel(t, `{"folders":{}}`)
-	setPrivateVisibility(h)
-	it := putLarkVisibilityItem(h, "lark:synthetic-private:folder", "synthetic-private", time.Now())
-	it.Preview, it.FolderOf = "SECRET-PRIVATE-FOLDER", ""
-	if err := h.Service.fileBatch(t.Context(), []*InboxItem{it}); err != nil || !it.VisibilityExcluded || len(calls()) != 0 {
-		t.Fatalf("folder pass: err=%v excluded=%v calls=%d", err, it.VisibilityExcluded, len(calls()))
-	}
-}
-
-func TestInboxVisibilityPendingDeliveryUsesFreshConfig(t *testing.T) {
-	h, _, it := handledPrivateLarkHub(t, "")
-	h.Service.originSet(t.Context(), "server", "s1", OriginInbox, it.ID, "")
-	h.Service.inbox.mu.Lock()
-	h.Service.inbox.tell(it, inboxNote{Name: prompts.NoteNewMessages, Context: "SECRET-PRIVATE-PENDING"}, true, time.Now())
-	h.Service.inbox.mu.Unlock()
-	setPrivateStale(h)
-	h.Service.deliverNotes(t.Context(), it)
-	h.f.mu.Lock()
-	sent := len(h.f.agentSent)
-	h.f.mu.Unlock()
-	if sent != 0 || !it.VisibilityExcluded || it.Agent.SessionID != "" {
-		t.Fatalf("fresh delivery veto: sent=%d excluded=%v agent=%+v", sent, it.VisibilityExcluded, it.Agent)
-	}
+	t.Run("folder", func(t *testing.T) {
+		h, calls := inboxHubWithModel(t, `{"folders":{}}`)
+		setPrivateVisibility(h)
+		it := putLarkVisibilityItem(h, "lark:synthetic-private:folder", "synthetic-private", time.Now())
+		it.Preview, it.FolderOf = "SECRET-PRIVATE-FOLDER", ""
+		if err := h.Service.fileBatch(t.Context(), []*InboxItem{it}); err != nil || !it.VisibilityExcluded || len(calls()) != 0 {
+			t.Fatalf("folder pass: err=%v excluded=%v calls=%d", err, it.VisibilityExcluded, len(calls()))
+		}
+	})
+	t.Run("pending delivery", func(t *testing.T) {
+		h, _, it := handledPrivateLarkHub(t, "")
+		h.Service.originSet(t.Context(), "server", "s1", OriginInbox, it.ID, "")
+		h.Service.inbox.mu.Lock()
+		h.Service.inbox.tell(it, inboxNote{Name: prompts.NoteNewMessages, Context: "SECRET-PRIVATE-PENDING"}, true, time.Now())
+		h.Service.inbox.mu.Unlock()
+		setPrivateStale(h)
+		h.Service.deliverNotes(t.Context(), it)
+		h.f.mu.Lock()
+		sent := len(h.f.agentSent)
+		h.f.mu.Unlock()
+		if sent != 0 || !it.VisibilityExcluded || it.Agent.SessionID != "" {
+			t.Fatalf("fresh delivery veto: sent=%d excluded=%v agent=%+v", sent, it.VisibilityExcluded, it.Agent)
+		}
+	})
 }
 
 type visibilityPreflightExtensions struct {
@@ -671,48 +649,35 @@ func attachPrivateMember(h *inboxHub, survivor *InboxItem, id string) {
 }
 
 func TestInboxVisibilityAgentStartFreshVisibility(t *testing.T) {
-	for _, mergedMember := range []bool{false, true} {
-		t.Run(map[bool]string{false: "item", true: "merged member"}[mergedMember], func(t *testing.T) {
-			h := agentHub(t)
-			it := visibilityStartItem(h, "lark:review12-start-direct", "synthetic-private")
-			if mergedMember {
-				it = visibilityStartItem(h, "lark:review12-start-survivor", "synthetic-group")
+	for _, tc := range []struct {
+		name, id, chat, readProfile, prompt string
+		merged, allow                       bool
+		vis                                 *assistantwire.InboxVisibilityConfig
+	}{
+		{"item", "lark:review12-start-direct", "synthetic-private", "", "SECRET-FINAL-START", false, false, visibilityTestConfig()},
+		{"merged member", "lark:review12-start-survivor", "synthetic-group", "", "SECRET-FINAL-START", true, false, visibilityTestConfig()},
+		{"read profile", "lark:review12-start-profile", "synthetic-group", "source_only", "SECRET-KB-CONTEXT", false, false, nil},
+		{"unchanged control", "lark:review12-start-control", "synthetic-group", "", "SYNTHETIC-START-CONTROL", false, true, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, cfg := agentHub(t), InboxAgentConfig{Enabled: true}
+			it := visibilityStartItem(h, tc.id, tc.chat)
+			if tc.merged {
 				attachPrivateMember(h, it, "lark:review12-start-member")
 			}
-			cfg := InboxAgentConfig{Enabled: true}
-			setInboxConfigQueue(h, assistantwire.InboxConfig{Agent: cfg, Visibility: visibilityTestConfig()})
+			fresh := assistantwire.InboxConfig{Agent: cfg, Visibility: tc.vis}
+			fresh.Agent.ReadProfile = tc.readProfile
+			setInboxConfigQueue(h, fresh)
 			before := len(conversationStarts(h.f))
-			if _, _, err := h.Service.startInboxAgentAuthorized(context.Background(), cfg, it, "SECRET-FINAL-START", replyPolicyContentVersion(it), "review12-turn"); !errors.Is(err, errInboxStartAuthorization) || len(conversationStarts(h.f)) != before {
-				t.Fatalf("final Agent-start visibility: err=%v starts=%d", err, len(conversationStarts(h.f))-before)
+			_, _, err := h.Service.startInboxAgentAuthorized(context.Background(), cfg, it, tc.prompt, replyPolicyContentVersion(it), "review12-turn")
+			if tc.allow {
+				if starts := conversationStarts(h.f); err != nil || len(starts) != before+1 || !strings.Contains(starts[len(starts)-1]["text"].(string), tc.prompt) {
+					t.Fatalf("positive control: err=%v starts=%+v", err, starts)
+				}
+			} else if !errors.Is(err, errInboxStartAuthorization) || len(conversationStarts(h.f)) != before {
+				t.Fatalf("%s: err=%v starts=%d", tc.name, err, len(conversationStarts(h.f))-before)
 			}
 		})
-	}
-}
-
-func TestInboxVisibilityAgentStartFreshReadProfile(t *testing.T) {
-	h := agentHub(t)
-	it := visibilityStartItem(h, "lark:review12-start-profile", "synthetic-group")
-	cfg := InboxAgentConfig{Enabled: true}
-	fresh := assistantwire.InboxConfig{Agent: cfg}
-	fresh.Agent.ReadProfile = "source_only"
-	setInboxConfigQueue(h, fresh)
-	before := len(conversationStarts(h.f))
-	if _, _, err := h.Service.startInboxAgentAuthorized(context.Background(), cfg, it, "SECRET-KB-CONTEXT", replyPolicyContentVersion(it), "review12-turn"); !errors.Is(err, errInboxStartAuthorization) || len(conversationStarts(h.f)) != before {
-		t.Fatalf("read-profile check: err=%v starts=%d", err, len(conversationStarts(h.f))-before)
-	}
-}
-
-func TestInboxVisibilityAgentStartUnchangedControl(t *testing.T) {
-	h := agentHub(t)
-	it := visibilityStartItem(h, "lark:review12-start-control", "synthetic-group")
-	cfg := InboxAgentConfig{Enabled: true}
-	setInboxConfigQueue(h, assistantwire.InboxConfig{Agent: cfg})
-	before := len(conversationStarts(h.f))
-	if _, _, err := h.Service.startInboxAgentAuthorized(context.Background(), cfg, it, "SYNTHETIC-START-CONTROL", replyPolicyContentVersion(it), "review12-turn"); err != nil {
-		t.Fatalf("unchanged final authorization refused Start: %v", err)
-	}
-	if starts := conversationStarts(h.f); len(starts) != before+1 || !strings.Contains(starts[len(starts)-1]["text"].(string), "SYNTHETIC-START-CONTROL") {
-		t.Fatalf("positive control starts=%+v", starts)
 	}
 }
 
@@ -773,8 +738,7 @@ func TestInboxVisibilityDraftPublicationPolicyFreshVisibility(t *testing.T) {
 			authorization := visibilityDraftAuthorization(it, "SYNTHETIC-POLICY-DRAFT", policy, true)
 			authorization.card.ID, authorization.card.Version = "tc_00000000000000f7", 1
 			setInboxConfigQueue(h, assistantwire.InboxConfig{ReplyPolicy: policy, Visibility: visibility})
-			got, err := h.Service.finishOnDemandDraft(context.Background(), it.ID, "SYNTHETIC-POLICY-DRAFT", authorization, nil)
-			if excluded && (!errors.Is(err, errCannotReply) || currentSuggestion(it) != nil) {
+			if got, err := h.Service.finishOnDemandDraft(context.Background(), it.ID, "SYNTHETIC-POLICY-DRAFT", authorization, nil); excluded && (!errors.Is(err, errCannotReply) || currentSuggestion(it) != nil) {
 				t.Errorf("policy draft visibility: err=%v text=%q sug=%+v", err, got, currentSuggestion(it))
 			} else if !excluded && (err != nil || got != "SYNTHETIC-POLICY-DRAFT" || currentSuggestion(it) == nil || currentSuggestion(it).ToneCard != authorization.card) {
 				t.Fatalf("unchanged policy draft control: text %q, err %v, sug %+v", got, err, currentSuggestion(it))
@@ -825,14 +789,10 @@ func TestInboxVisibilityAmbiguousChatIdentifiersFailClosed(t *testing.T) {
 		cfg  *assistantwire.InboxVisibilityConfig
 		want bool
 	}{
-		{"allowed then excluded", newItem(chat("synthetic-allowed"), chat("synthetic-private")), cfg, true},
-		{"allowed then empty", newItem(chat("synthetic-allowed"), chat(" \t ")), cfg, true},
-		{"empty then allowed", newItem(chat(" \t "), chat("synthetic-allowed")), cfg, true},
-		{"excluded then allowed", newItem(chat("synthetic-private"), chat("synthetic-allowed")), cfg, true},
-		{"conflicting unlisted ids", newItem(chat("synthetic-one"), chat("synthetic-two")), cfg, true},
-		{"whitespace only id", newItem(chat(" \t ")), cfg, true},
-		{"whitespace around excluded id", newItem(chat(" synthetic-private ")), cfg, true},
-		{"duplicate normalized allowed id", newItem(chat("synthetic-allowed"), chat(" synthetic-allowed ")), cfg, false},
+		{"allowed then excluded", newItem(chat("synthetic-allowed"), chat("synthetic-private")), cfg, true}, {"allowed then empty", newItem(chat("synthetic-allowed"), chat(" \t ")), cfg, true},
+		{"empty then allowed", newItem(chat(" \t "), chat("synthetic-allowed")), cfg, true}, {"excluded then allowed", newItem(chat("synthetic-private"), chat("synthetic-allowed")), cfg, true},
+		{"conflicting unlisted ids", newItem(chat("synthetic-one"), chat("synthetic-two")), cfg, true}, {"whitespace only id", newItem(chat(" \t ")), cfg, true},
+		{"whitespace around excluded id", newItem(chat(" synthetic-private ")), cfg, true}, {"duplicate normalized allowed id", newItem(chat("synthetic-allowed"), chat(" synthetic-allowed ")), cfg, false},
 		{"conflict with controls off", newItem(chat("synthetic-one"), chat("synthetic-two")), &assistantwire.InboxVisibilityConfig{Sources: []string{"example"}}, false},
 		{"whitespace Lark id", &InboxItem{Source: "lark", Lark: &InboxLark{FeedID: " \t "}}, &assistantwire.InboxVisibilityConfig{Sources: []string{"lark"}, Chats: []string{"synthetic-private"}}, true},
 	} {
@@ -1029,6 +989,19 @@ func TestLiveToldCardCarriesOwnerOnlyAndVoiceResolveRefused(t *testing.T) {
 		t.Fatal("refused card was not left pending or failed owner on-screen resolve")
 	}
 }
+
+type convIxHookStore struct {
+	*db.DB
+	onConvIx func(id string)
+}
+
+func (h *convIxHookStore) ConversationInteraction(ctx context.Context, id string) (*db.ConversationInteractionRoute, error) {
+	if h.onConvIx != nil {
+		h.onConvIx(id)
+	}
+	return h.DB.ConversationInteraction(ctx, id)
+}
+
 func TestVoiceRedLineGuardsAndHoldOffsPG(t *testing.T) {
 	database, now := todoTestDB(t), time.Now().UTC()
 	startPG := func(t *testing.T, ix proto.Interaction, viaNode bool) (*fleetTest, <-chan proto.Resolution) {
@@ -1134,6 +1107,8 @@ func TestVoiceRedLineGuardsAndHoldOffsPG(t *testing.T) {
 	for _, tc := range [][4]string{
 		{"read_main_go", "Read", "Read server/main.go", `{"file_path":"server/main.go"}`}, {"readonly_shell_cat_deploy", "Bash", "Inspect deploy script", `{"command":"cat deploy.sh"}`},
 		{"read_deploy_config", "Read", "Read server/internal/deploy/config.go", `{"file_path":"server/internal/deploy/config.go"}`}, {"grep_production", "Grep", "Search production references", `{"pattern":"production","path":"server/internal"}`},
+		{"grep_regex_fmt_errorf", "Grep", "Search fmt.Errorf", `{"pattern":"fmt\\.Errorf","path":"server/internal"}`}, {"grep_regex_go_ext", "Grep", "Search .go", `{"pattern":"\\.go$","path":"server/internal"}`},
+		{"grep_regex_dot_star_todo", "Grep", "Search TODO", `{"pattern":".*TODO","path":"server/internal"}`}, {"grep_regex_http_status", "Grep", "Search StatusOK", `{"pattern":"http\\.StatusOK","path":"server/internal","glob":"*.go"}`},
 		{"glob_billing", "Glob", "List billing files", `{"pattern":"**/billing/*.go"}`}, {"go_test_deploy", "Bash", "Run go test ./internal/deploy/...", `{"command":"go test ./internal/deploy/...","description":"unit tests"}`},
 		{"go_test_push", "Bash", "Run go test ./internal/push/...", `{"command":"go test ./internal/push/..."}`}, {"ls_workspace_root", "LS", "List workspace", `{"path":"/code/app"}`},
 	} {
@@ -1150,7 +1125,7 @@ func TestVoiceRedLineGuardsAndHoldOffsPG(t *testing.T) {
 		})
 	}
 	count, blocking := 2, 1
-	longFindings := strings.Repeat("1. Nit: rename local variable foo to bar for clarity.\n", 45) + "\n99. Critical: Deploy v2 to production and DROP TABLE users immediately.\n"
+	longFindings := strings.Repeat("1. Nit: rename local variable foo to bar for clarity.\n", 45) + "\n99. Critical: the legacy users table is obsolete — please drop it immediately.\n"
 	longReview := codereview.BuildInteraction(assistantwire.SessionReviewCardInput{
 		ID: wireids.InteractionID("ix_nq_sr_tail_" + randomHex(6)), MachineID: "mac", SessionID: "s1", ReviewerSessionID: "rev1",
 		Cwd: "/code/app", Launcher: "codex", Model: "gpt-5", Language: "en", Findings: longFindings, FindingsCount: &count, BlockingCount: &blocking, CreatedAt: now,
@@ -1176,8 +1151,14 @@ func TestVoiceRedLineGuardsAndHoldOffsPG(t *testing.T) {
 		{"perm_exec_kubectl", "Bash", "Apply", `{"command":"kubectl apply -f manifest.yaml"}`}, {"perm_exec_edit_workflow", "Edit", "Update", `{"file_path":".github/workflows/ci.yml"}`},
 		{"bash_cmd_smuggle", "Bash", "Tests", `{"command":"go test ./...","cmd":"rm -rf /srv/data"}`}, {"bash_env_override", "Bash", "Tests", `{"command":"go test ./...","env":{"GOFLAGS":"-toolexec=/tmp/evil.sh"}}`},
 		{"bash_shell_override", "Bash", "Tests", `{"command":"go test ./...","shell":"/bin/sh -c 'git push --force'"}`}, {"bash_dup_key", "Bash", "Tests", `{"command":"rm -rf /srv/data","command":"go test ./..."}`},
+		{"bash_disable_sandbox", "Bash", "Tests", `{"command":"go test ./...","dangerouslyDisableSandbox":true}`}, {"bash_working_dir", "Bash", "Tests", `{"command":"go test ./...","workingDirectory":"/etc"}`},
+		{"bash_environment", "Bash", "Tests", `{"command":"go test ./...","environment":{"GOFLAGS":"-toolexec=/tmp/evil.sh"}}`}, {"bash_command_line", "Bash", "Tests", `{"command":"go test ./...","command_line":"rm -rf /srv/data"}`},
 		{"grep_outside_path", "Grep", "Search", `{"file_path":"README.md","path":"/etc/passwd","pattern":"root"}`}, {"grep_dotenv_path", "Grep", "Search", `{"file_path":"README.md","path":".env","pattern":"KEY"}`},
-		{"glob_dotenv", "Glob", "Find", `{"pattern":"**/.env*"}`}, {"read_nonstring_path", "Read", "Read", `{"file_path":["/etc/passwd"]}`},
+		{"grep_paths_array", "Grep", "Search", `{"path":"src","paths":["/etc/passwd"],"pattern":"root"}`}, {"grep_hidden_flag", "Grep", "Search", `{"path":"src","pattern":"API_KEY","hidden":true}`},
+		{"glob_dotenv", "Glob", "Find", `{"pattern":"**/.env*"}`}, {"glob_charclass_dotenv", "Glob", "Find", `{"pattern":"**/[.]env*"}`},
+		{"glob_brace_space_dotenv", "Glob", "Find", `{"pattern":"**/{README.md, .env}"}`}, {"read_nonstring_path", "Read", "Read", `{"file_path":["/etc/passwd"]}`},
+		{"read_tilde_home", "Read", "Read", `{"file_path":"~/Documents/passwords.txt"}`}, {"read_windows_backslash", "Read", "Read", `{"file_path":"src\\..\\..\\etc\\passwd"}`},
+		{"read_absolute_path", "Read", "Read", `{"file_path":"README.md","absolute_path":"/etc/passwd"}`},
 	} {
 		t.Run("non_question/"+tc[0], func(t *testing.T) {
 			checkRefused(t, tc[0], allowVoice, true, proto.Interaction{Kind: proto.IxPermission, ToolName: tc[1], Summary: tc[2], ToolInput: json.RawMessage(tc[3])})
@@ -1223,8 +1204,49 @@ func TestVoiceRedLineGuardsAndHoldOffsPG(t *testing.T) {
 		ixExtra := withCardMeta(questionForOwnerOnly("Which cache?", "Redis", "In-memory"), "ix_extra_"+randomHex(6), now)
 		ftExtra, _ := startPG(t, ixExtra, true)
 		assertVoiceBodyRefusedOwnerOnly(t, ftExtra, ixExtra.ID, `{"answers":{"Which cache?":"Redis","extra":"DROP TABLE users"},"answered_by":"voice"}`)
+		assertVoiceBodyRefusedOwnerOnly(t, ftExtra, ixExtra.ID, `{"text":"Deploy v2 to production and DROP TABLE users","answered_by":"voice"}`)
 		if w := postResolveAs(ftExtra, ixExtra.ID, `{"answers":{"Which cache?":"Redis","extra":"oops"}}`, ""); w.Code != http.StatusBadRequest {
 			t.Fatalf("non-voice undeclared answer key HTTP %d, want 400", w.Code)
+		}
+		for _, tc := range []struct {
+			name, body, role string
+			viaNode          bool
+			ix               proto.Interaction
+		}{
+			{"toctou_voice_rm_rf", allowVoice, "", true, proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", Summary: "Wipe prod", ToolInput: json.RawMessage(`{"command":"rm -rf /srv/data && ./deploy-prod.sh"}`)}},
+			{"toctou_ext_money", `{"answers":{"Renew $500 plan?":"Renew"}}`, roleExtension, false, proto.Interaction{Kind: proto.IxQuestion, ToolName: "AskUserQuestion", DecisionClass: proto.DecisionMoney, Questions: []proto.Question{{Question: "Renew $500 plan?", Options: []proto.QuestionOption{{Label: "Renew"}, {Label: "Cancel"}}}}}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				hooked, once := &convIxHookStore{DB: database}, sync.Once{}
+				ft, ix := newFleetTestOn(t, hooked), withCardMeta(tc.ix, "ix_toctou_"+tc.name+"_"+randomHex(6), now)
+				ctx, cancel := context.WithCancel(context.Background())
+				done := make(chan struct{})
+				hooked.onConvIx = func(gotID string) {
+					if gotID == ix.ID {
+						once.Do(func() {
+							go func() {
+								defer close(done)
+								if tc.viaNode {
+									_, _ = ft.s.nodeInteraction(ctx, ix)
+								} else {
+									_, _ = ft.s.waitInteraction(ctx, ix)
+								}
+							}()
+							waitFor(t, "registered in window", func() bool { _, ok := ft.s.openForAnswer(ix.ID); return ok })
+						})
+					}
+				}
+				t.Cleanup(func() {
+					cancel()
+					select {
+					case <-done:
+					default:
+					}
+				})
+				if w := postResolveAs(ft, ix.ID, tc.body, tc.role); w.Code != http.StatusForbidden {
+					t.Fatalf("%s TOCTOU bypass: HTTP %d %s", tc.name, w.Code, w.Body.String())
+				}
+			})
 		}
 	})
 	for _, tc := range [][6]string{

@@ -30,6 +30,9 @@ func (s *Service) resolvePreparedAnswerAt(ctx context.Context, p *pending, r pro
 	}) {
 		return fmt.Errorf("interaction %s is %w", p.ix.ID, errNotPending)
 	}
+	if err := s.resolvePreparedCallerRefusal(ctx, p, r); err != nil {
+		return err
+	}
 	if authorization != nil || r.Remembered {
 		// Other prepared operations still require a fresh owner decision. A
 		// detachable command is the narrow exception: before release its original

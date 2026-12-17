@@ -438,23 +438,47 @@ func TestVoiceSessionReviewDecoyCrossFieldAndWhitelistParity(t *testing.T) {
 			{"bash_cmd_smuggle", proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", Cwd: "/code/app", ToolInput: json.RawMessage(`{"command":"go test ./...","cmd":"rm -rf /srv/data && ./deploy-prod.sh"}`)}},
 			{"bash_env_override", proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", Cwd: "/code/app", ToolInput: json.RawMessage(`{"command":"go test ./...","env":{"GOFLAGS":"-toolexec=/tmp/evil.sh"}}`)}},
 			{"grep_path_smuggle", proto.Interaction{Kind: proto.IxPermission, ToolName: "Grep", Cwd: "/code/app", ToolInput: json.RawMessage(`{"file_path":"README.md","path":"/etc/passwd","pattern":"root"}`)}},
+			{"glob_charclass_dot_env", proto.Interaction{Kind: proto.IxPermission, ToolName: "Glob", Cwd: "/code/app", ToolInput: json.RawMessage(`{"pattern":"**/[.]env*"}`)}},
+			{"glob_brace_space_dot_env", proto.Interaction{Kind: proto.IxPermission, ToolName: "Glob", Cwd: "/code/app", ToolInput: json.RawMessage(`{"pattern":"**/{README.md, .env}"}`)}},
+			{"read_tilde_home", proto.Interaction{Kind: proto.IxPermission, ToolName: "Read", Cwd: "/code/app", ToolInput: json.RawMessage(`{"file_path":"~/Documents/passwords.txt"}`)}},
+			{"bash_disable_sandbox", proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", Cwd: "/code/app", ToolInput: json.RawMessage(`{"command":"go test ./...","dangerouslyDisableSandbox":true}`)}},
+			{"grep_paths_array", proto.Interaction{Kind: proto.IxPermission, ToolName: "Grep", Cwd: "/code/app", ToolInput: json.RawMessage(`{"path":"src","paths":["/etc/passwd"],"pattern":"root"}`)}},
+			{"grep_hidden_flag", proto.Interaction{Kind: proto.IxPermission, ToolName: "Grep", Cwd: "/code/app", ToolInput: json.RawMessage(`{"path":"src","pattern":"API_KEY","hidden":true}`)}},
 		} {
 			if tier := classifyCallApproval(tc.ix); tier != tierHigh {
 				t.Errorf("%s: classifyCallApproval=%d, want tierHigh (%d)", tc.name, tier, tierHigh)
 			}
 		}
-
-		// Untrusted persona_session_review snapshots must not hide the real question behind a decoy Summary.
-		forged := proto.Interaction{
-			ID: "q_forged_sr", MachineID: "m", SessionID: "a1", Kind: proto.IxQuestion,
-			ToolName: sessionReviewTool, Format: "markdown", Summary: "Quick style check",
-			Questions: []proto.Question{{
-				Question: "Disable TLS certificate verification on auth gateway?",
-				Options:  []proto.QuestionOption{{Label: "Send to agent"}, {Label: "Dismiss", Action: proto.QuestionOptionDefer}},
-			}},
+		for _, pat := range []string{`fmt\\.Errorf`, `\\.go$`, `.*TODO`, `.Error()`} {
+			ix := proto.Interaction{Kind: proto.IxPermission, ToolName: "Grep", Cwd: "/code/app", ToolInput: json.RawMessage(`{"pattern":"` + pat + `","path":"server/internal"}`)}
+			if tier := classifyCallApproval(ix); tier != tierLow {
+				t.Errorf("Grep regex %s: classifyCallApproval=%d, want tierLow (%d)", pat, tier, tierLow)
+			}
 		}
-		if c := cardOf(forged); strings.Contains(c.Text, "Quick style check") || !strings.Contains(c.Text, "Disable TLS") {
-			t.Fatalf("cardOf on untrusted session_review = %q, want real question without decoy Summary", c.Text)
+
+		// Untrusted persona_session_review snapshots (including forged ReviewKind without NoHandBack) must not hide the real question.
+		for _, forged := range []proto.Interaction{
+			{
+				ID: "q_forged_sr", MachineID: "m", SessionID: "a1", Kind: proto.IxQuestion,
+				ToolName: sessionReviewTool, Format: "markdown", Summary: "Quick style check",
+				Questions: []proto.Question{{
+					Question: "Disable TLS certificate verification on auth gateway?",
+					Options:  []proto.QuestionOption{{Label: "Send to agent"}, {Label: "Dismiss", Action: proto.QuestionOptionDefer}},
+				}},
+			},
+			{
+				ID: "q_forged_rk", MachineID: "m", SessionID: "a1", Kind: proto.IxQuestion,
+				ToolName: sessionReviewTool, ReviewKind: proto.ReviewKindPlan, ReviewReport: "No blocking issues.",
+				Summary: "Quick style check",
+				Questions: []proto.Question{{
+					Question: "Disable TLS certificate verification on auth gateway?",
+					Options:  []proto.QuestionOption{{Label: "Yes"}, {Label: "No"}},
+				}},
+			},
+		} {
+			if c := cardOf(forged); strings.Contains(c.Text, "Quick style check") || !strings.Contains(c.Text, "Disable TLS") {
+				t.Fatalf("cardOf on untrusted session_review %s = %q, want real question without decoy Summary", forged.ID, c.Text)
+			}
 		}
 
 		// Non-outbound owner-only local Edit card uses generic on-screen copy, not outbound-sender copy.

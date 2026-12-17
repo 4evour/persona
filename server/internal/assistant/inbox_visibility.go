@@ -18,21 +18,11 @@ import (
 	"github.com/nwverse/persona/server/internal/kb"
 )
 
-// The visibility boundary's side of the root package: the component on a Service and its Host
-// (internal/assistant/inboxvisibility, the boundary on the model's tool calls), and the Inbox's side of the boundary,
-// which reads and writes the Inbox's book under its lock and so stays with the Inbox: an item's exclusion with its
-// merged members, the quarantine, the check before a model reads an item, the reply preview and the owner style's
-// inbox checks.
-
-// inboxVisibility is the Service's chat visibility boundary on the model's tool calls
-// (internal/assistant/inboxvisibility). It holds no state of its own, so a Service makes it at each use, a Service a
-// test builds as a literal too, and keeps no field for it.
+// Visibility boundary bridge to internal/assistant/inboxvisibility and Inbox-side quarantine/reply checks.
 func (s *Service) inboxVisibility() *inboxvisibility.Component {
 	return inboxvisibility.New(inboxVisibilityHost{s, s})
 }
 
-// inboxVisibilityHost is the visibility boundary's Host: the Service it forwards to, held in a field (platform_host.go
-// says why). It asks the extension manager about a tool itself, so the Host names no root type.
 type inboxVisibilityHost struct {
 	platform.Base
 	s *Service
@@ -43,11 +33,9 @@ var _ inboxvisibility.Host = inboxVisibilityHost{}
 func (h inboxVisibilityHost) InboxConfigFresh(ctx context.Context) (assistantwire.InboxConfig, error) {
 	return h.s.inboxConfigFresh(ctx)
 }
-
 func (h inboxVisibilityHost) IsInboxModelCall(ctx context.Context, machine, session, originHint string) bool {
 	return h.s.isInboxModelCall(ctx, machine, session, originHint)
 }
-
 func (h inboxVisibilityHost) ToolPreflight(name string) bool {
 	preflight, ok := h.s.ext.(interface{ InboxVisibilityPreflight(string) bool })
 	return ok && preflight.InboxVisibilityPreflight(name)

@@ -8,59 +8,32 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/cardredline"
 	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// Owner-only cards (#19438). An extension's token, or a scoped device credential (#9063), with agents.control answers
-// cards through the apps' routes (resolve, choose, reanswer), and the answer counts as the owner's own
-// (Resolution.UserAllowed). Some cards are the owner's alone to allow or fill in, as the assistant's
-// interaction_answer already holds (userApproval, userScreen): such a caller may only decline or dismiss those, and
-// anything else is refused 403 owner_only_card before the card is claimed, so it stays pending for the owner. Nor may
-// it make a standing grant ("Always allow in this session"): a kept grant would allow the conversation's later cards,
-// owner-only ones among them, without the owner, so its "Always" counts as allowing once. A device's answer is
-// unchanged. Secret hand-offs and outward-settings cards keep their own, stricter checks (secret_handoff.go,
-// outbound_settings_approval.go).
-
-// errOwnerOnlyCard is the refusal's message (code proto.CodeOwnerOnlyCard).
+// Owner-only cards (#19438, #9063): extensions, scoped credentials, and voice may only decline/dismiss owner-only cards;
+// other answers get 403 owner_only_card before claiming, and Always is stripped.
 var errOwnerOnlyCard = i18n.Err("assistant-owner_only_cards.refused")
 
-// ownerOnlyCardAudit is the action an extension's refused answer is recorded under in its audit log (plugin_audit).
 const ownerOnlyCardAudit = "owner_only_card_refused"
 
-// ownerOnlyCard says why a card is the owner's alone to allow, approve or submit. It is a closed set: the values
-// below are all there are, and the zero ownerOnlyCard is a card whoever may answer it may settle. Its reason is the
-// stable word the refusal and the audit carry.
 type ownerOnlyCard struct{ reason string }
 
-// ownerOnlyFormOrSecret: the card asks for a form, a secret or an MCP elicitation, which only the owner fills in.
-func ownerOnlyFormOrSecret() ownerOnlyCard { return ownerOnlyCard{reason: "form_or_secret"} }
-
-// ownerOnlyOwnerAction: an owner action proposal or one of its batch (owner_action_cards.go).
-func ownerOnlyOwnerAction() ownerOnlyCard { return ownerOnlyCard{reason: "owner_action"} }
-
-// ownerOnlyExtensionPage: an extension page's own confirmation (`confirm` on an action), which names no computer
-// or directory: the page's action runs on the owner's yes.
+func ownerOnlyFormOrSecret() ownerOnlyCard  { return ownerOnlyCard{reason: "form_or_secret"} }
+func ownerOnlyOwnerAction() ownerOnlyCard   { return ownerOnlyCard{reason: "owner_action"} }
 func ownerOnlyExtensionPage() ownerOnlyCard { return ownerOnlyCard{reason: "extension_page"} }
-
-// ownerOnlyDecisionClass: a money, irreversible or in-person decision (proto.DecisionClass).
 func ownerOnlyDecisionClass() ownerOnlyCard { return ownerOnlyCard{reason: "decision_class"} }
+func ownerOnlyApproval() ownerOnlyCard      { return ownerOnlyCard{reason: "owner_approval"} }
+func (c ownerOnlyCard) ownerOnly() bool     { return c.reason != "" }
 
-// ownerOnlyApproval: a permission or plan card userApproval reserves for the owner (it sends in their name, spends
-// money or deletes).
-func ownerOnlyApproval() ownerOnlyCard { return ownerOnlyCard{reason: "owner_approval"} }
-
-// ownerOnly reports whether the card is one: false for the zero ownerOnlyCard.
-func (c ownerOnlyCard) ownerOnly() bool { return c.reason != "" }
-
-// ownerOnlyCardOf classifies card ix. The order picks the most specific reason when several hold.
 func ownerOnlyCardOf(ix proto.Interaction) ownerOnlyCard {
 	switch {
-	case ix.ToolName == proto.SecretHandoffTool || proto.SecretRunEnvInteraction(ix) ||
-		ownerSettingsCardID(ix.ID):
-		return ownerOnlyCard{} // their own checks come first and are stricter (see above)
+	case ix.ToolName == proto.SecretHandoffTool || proto.SecretRunEnvInteraction(ix) || ownerSettingsCardID(ix.ID):
+		return ownerOnlyCard{}
 	case secretOrForm(ix) || ix.Elicitation != nil:
 		return ownerOnlyFormOrSecret()
 	case ix.OwnerProposal || ix.ApprovalBatchID != "":
@@ -72,7 +45,7 @@ func ownerOnlyCardOf(ix proto.Interaction) ownerOnlyCard {
 	case proto.DecisionMoney, proto.DecisionIrreversible, proto.DecisionInPerson:
 		return ownerOnlyDecisionClass()
 	}
-	if ix.Reversible != nil && !*ix.Reversible { // its asker said it cannot be undone: irreversible whatever its class
+	if ix.Reversible != nil && !*ix.Reversible {
 		return ownerOnlyDecisionClass()
 	}
 	switch {
@@ -83,9 +56,6 @@ func ownerOnlyCardOf(ix proto.Interaction) ownerOnlyCard {
 	return ownerOnlyCard{}
 }
 
-// openForAnswer is card id while it waits for its first answer: false when it is not pending, or when an answer was
-// already taken for it (claimed, being recorded, or a Codex answer on its way), which the resolve answers as it always
-// has (already answered, queued) rather than as a refusal.
 func (s *Service) openForAnswer(id string) (proto.Interaction, bool) {
 	s.fleet.mu.Lock()
 	defer s.fleet.mu.Unlock()
@@ -124,10 +94,36 @@ func resolveOwnerOnlyRefused(ix proto.Interaction, r proto.Resolution, notOwner,
 	if c := ownerOnlyCardOf(ix); (notOwner || fromVoice) && c.ownerOnly() {
 		return c
 	}
-	if fromVoice && cardredline.VoiceResolutionRefused(ix, r.Answers) {
+	if fromVoice && cardredline.VoiceResolutionBlocked(ix, r) {
 		return ownerOnlyApproval()
 	}
 	return ownerOnlyCard{}
+}
+func resolveCallerRefusal(ctx context.Context, ix proto.Interaction, r proto.Resolution) error {
+	notOwner, fromVoice := cardanswer.ResolveCaller(ctx)
+	if !notOwner && !fromVoice {
+		return nil
+	}
+	if card := resolveOwnerOnlyRefused(ix, r, notOwner, fromVoice); card.ownerOnly() {
+		return &ownerOnlyReanswer{ix: ix, card: card}
+	}
+	return nil
+}
+func (s *Service) resolvePreparedCallerRefusal(ctx context.Context, p *pending, r proto.Resolution) error {
+	if notOwner, fromVoice := cardanswer.ResolveCaller(ctx); !notOwner && !fromVoice {
+		return nil
+	}
+	s.fleet.mu.Lock()
+	open := s.fleet.interactions[p.ix.ID] == p && !p.prepared.terminal && !p.claimed
+	var ix proto.Interaction
+	if open {
+		ix = p.displayInteraction()
+	}
+	s.fleet.mu.Unlock()
+	if !open {
+		return nil
+	}
+	return resolveCallerRefusal(ctx, ix, r)
 }
 
 // ownerOnlyReanswer is reanswerFor's refusal of an extension's changed answer to owner-only card ix.

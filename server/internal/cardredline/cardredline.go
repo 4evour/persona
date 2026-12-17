@@ -954,7 +954,11 @@ func CardOwnerOnly(ix proto.Interaction) bool {
 	default:
 		return true
 	}
-	if voiceTextRisky(ix.ToolName) || voiceTextRisky(ix.ReviewReport) {
+	if voiceTextRisky(ix.ToolName) {
+		return true
+	}
+	rrRisky, rrClean := voiceNormRiskyClean(Normalize(ix.ReviewReport))
+	if rrRisky {
 		return true
 	}
 	sRisky, sClean := voiceNormRiskyClean(Normalize(ix.Summary))
@@ -965,7 +969,7 @@ func CardOwnerOnly(ix proto.Interaction) bool {
 	if rRisky {
 		return true
 	}
-	cardMask := proximityMask(sClean) | proximityMask(rClean)
+	cardMask := proximityMask(sClean) | proximityMask(rClean) | proximityMask(rrClean)
 	if maskSelfRisky(cardMask) || pairBoundaryBidirectional(sClean, rClean) {
 		return true
 	}
@@ -1051,19 +1055,27 @@ func CardOwnerOnly(ix proto.Interaction) bool {
 // or combines risky verbs and targets across the card and all selected or free-text answers. Only exact short hold-off
 // labels (VoiceHoldsOff) are exempt on an otherwise benign question card.
 func VoiceAnswerRisky(ix proto.Interaction, answers map[string]string) bool {
+	return voiceResolutionQuestionRisky(ix, proto.Resolution{Answers: answers})
+}
+
+func voiceResolutionQuestionRisky(ix proto.Interaction, r proto.Resolution) bool {
 	if CardOwnerOnly(ix) {
 		return true
 	}
 	if ix.Kind != proto.IxQuestion {
 		return false
 	}
-	if HasUndeclaredAnswerKey(ix, answers) {
+	if HasUndeclaredAnswerKey(ix, r.Answers) {
+		return true
+	}
+	if len(ix.Questions) > 0 && strings.TrimSpace(r.Text) != "" {
 		return true
 	}
 	trustedReview := IsTrustedSessionReviewShape(ix)
 	sClean := stripIntraWordPunct(Normalize(ix.Summary))
 	rClean := stripIntraWordPunct(Normalize(ix.Reason))
-	ansMask := proximityMask(sClean) | proximityMask(rClean)
+	rrClean := stripIntraWordPunct(Normalize(ix.ReviewReport))
+	ansMask := proximityMask(sClean) | proximityMask(rClean) | proximityMask(rrClean)
 	type qCleanFields struct {
 		q, h, b string
 	}
@@ -1079,7 +1091,7 @@ func VoiceAnswerRisky(ix proto.Interaction, answers map[string]string) bool {
 		return true
 	}
 	for qi, q := range ix.Questions {
-		raw := answers[q.Question]
+		raw := r.Answers[q.Question]
 		labels := []string{raw}
 		if q.MultiSelect {
 			if parsed, ok := splitOptionLabels(q.Options, raw); ok {
@@ -1128,12 +1140,57 @@ func VoiceAnswerRisky(ix proto.Interaction, answers map[string]string) bool {
 				pairBoundaryBidirectional(qf.h, aClean) ||
 				pairBoundaryBidirectional(qf.b, aClean) ||
 				pairBoundaryBidirectional(sClean, aClean) ||
-				pairBoundaryBidirectional(rClean, aClean) {
+				pairBoundaryBidirectional(rClean, aClean) ||
+				pairBoundaryBidirectional(rrClean, aClean) {
+				return true
+			}
+		}
+	}
+	for _, extra := range resolutionExtraTexts(r) {
+		aRisky, aClean := voiceNormRiskyClean(Normalize(extra))
+		if aRisky {
+			return true
+		}
+		ansMask |= proximityMask(aClean)
+		if maskSelfRisky(ansMask) ||
+			pairBoundaryBidirectional(sClean, aClean) ||
+			pairBoundaryBidirectional(rClean, aClean) ||
+			pairBoundaryBidirectional(rrClean, aClean) {
+			return true
+		}
+		for _, qf := range qFields {
+			if pairBoundaryBidirectional(qf.q, aClean) ||
+				pairBoundaryBidirectional(qf.h, aClean) ||
+				pairBoundaryBidirectional(qf.b, aClean) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+func resolutionExtraTexts(r proto.Resolution) []string {
+	var out []string
+	add := func(s string) {
+		if strings.TrimSpace(s) != "" {
+			out = append(out, s)
+		}
+	}
+	add(r.Text)
+	add(r.Message)
+	add(r.Feedback)
+	add(r.EditedText)
+	add(r.Option)
+	for _, s := range r.Options {
+		add(s)
+	}
+	for _, s := range r.Keys {
+		add(s)
+	}
+	for _, s := range r.PreKeys {
+		add(s)
+	}
+	return out
 }
 
 // VoiceResolutionRefused reports whether a non-declining voice resolution for ix must be refused fail-closed:
@@ -1146,6 +1203,27 @@ func VoiceResolutionRefused(ix proto.Interaction, answers map[string]string) boo
 		return VoiceAnswerRisky(ix, answers)
 	case proto.IxPermission:
 		return !VoicePermissionAllowed(ix)
+	default:
+		return true
+	}
+}
+
+// VoiceResolutionBlocked reports whether a non-declining voice resolution r for ix must be refused fail-closed,
+// inspecting all answer and free-text fields (Answers, Text, Message, Feedback, EditedText, Option, Options, Keys).
+func VoiceResolutionBlocked(ix proto.Interaction, r proto.Resolution) bool {
+	switch ix.Kind {
+	case proto.IxQuestion:
+		return voiceResolutionQuestionRisky(ix, r)
+	case proto.IxPermission:
+		if !VoicePermissionAllowed(ix) || strings.TrimSpace(r.EditedText) != "" {
+			return true
+		}
+		for _, extra := range resolutionExtraTexts(r) {
+			if voiceTextRisky(extra) {
+				return true
+			}
+		}
+		return false
 	default:
 		return true
 	}

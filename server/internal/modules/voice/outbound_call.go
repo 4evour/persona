@@ -158,9 +158,11 @@ const (
 //   - tierHigh: any hub DecisionClass, Private, OwnerProposal, ApprovalBatchID, OutwardWrite, MessagePreview,
 //     Secret, form fields, OwnerOnly, Delegate, Reversible=false, requiresScreenConfirm, all plans (IxPlan),
 //     screens/elicitations, all file-write tools, or any permission outside cardredline.ClassifyVoicePermission;
-//   - tierLow: voiceAnswerable questions, manager-verified ReadOnlyCommand, or workspace-scoped Read/Grep/Glob/LS;
-//   - tierMedium: strictly parsed local test commands (`go test` with safe flags + in-workspace package paths,
-//     or zero-argument `npm test` / `make test` / `cargo test`).
+//   - tierLow: voiceAnswerable questions, manager-verified ReadOnlyCommand, or workspace-scoped Read/Grep/Glob/LS whose
+//     every input key is known and checked;
+//   - tierMedium: strictly parsed local test commands (`go test` with safe flags + "./" workspace package paths,
+//     or zero-argument `npm test` / `make test` / `cargo test`), the input's only command, run in the session's
+//     directory without an environment of its own.
 func classifyCallApproval(ix proto.Interaction) int {
 	if requiresScreenConfirm(ix) || ix.OutwardWrite || ix.MessagePreview != nil || ix.Secret || len(ix.Fields) > 0 ||
 		ix.DecisionClass.Valid() || ix.Private || ix.OwnerProposal || ix.ApprovalBatchID != "" ||
@@ -189,6 +191,7 @@ func classifyCallApproval(ix proto.Interaction) int {
 
 func extractToolPath(raw json.RawMessage) string    { return cardredline.ExtractToolPath(raw) }
 func extractToolCommand(raw json.RawMessage) string { return cardredline.ExtractToolCommand(raw) }
+func globNamesHidden(pattern string) bool           { return cardredline.GlobNamesHidden(pattern) }
 func pathWithinWorkspace(cwd, target string) bool {
 	return cardredline.PathWithinWorkspace(cwd, target)
 }

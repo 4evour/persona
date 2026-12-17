@@ -6,7 +6,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
@@ -136,12 +135,7 @@ func (h sessionReviewHost) AnswerRefusal(ctx context.Context, ix proto.Interacti
 	if r.SelectedSender != "" {
 		return errInvalidSenderSelection
 	}
-	if notOwner, fromVoice := cardanswer.ResolveCaller(ctx); notOwner || fromVoice {
-		if card := resolveOwnerOnlyRefused(ix, r, notOwner, fromVoice); card.ownerOnly() {
-			return &ownerOnlyReanswer{ix: ix, card: card}
-		}
-	}
-	return nil
+	return resolveCallerRefusal(ctx, ix, r)
 }
 
 func (h sessionReviewHost) AwaitListed(ctx context.Context, id string) error {

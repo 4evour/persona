@@ -2,6 +2,7 @@ package cardanswer
 
 import (
 	"errors"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/cardredline"
 	"github.com/nwverse/persona/server/internal/db"
@@ -72,7 +73,8 @@ func ValidateDecision(ix proto.Interaction, r proto.Resolution) error {
 		return ErrMissingAllow
 	case ix.Kind == proto.IxPlan && r.Approve == nil:
 		return ErrMissingApprove
-	case ix.Kind == proto.IxQuestion && len(ix.Questions) > 0 && len(r.Answers) > 0 && cardredline.HasUndeclaredAnswerKey(ix, r.Answers):
+	case ix.Kind == proto.IxQuestion && len(ix.Questions) > 0 &&
+		((len(r.Answers) > 0 && cardredline.HasUndeclaredAnswerKey(ix, r.Answers)) || strings.TrimSpace(r.Text) != ""):
 		return ErrUndeclaredAnswerKey
 	}
 	return nil

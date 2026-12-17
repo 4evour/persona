@@ -131,6 +131,9 @@ func TestResolveCallerAndValidateDecisionUndeclaredKeys(t *testing.T) {
 	if err := ValidateDecision(ix, proto.Resolution{Answers: map[string]string{"Which cache?": "Redis", "extra": "drop table"}}); !errors.Is(err, ErrUndeclaredAnswerKey) {
 		t.Fatalf("undeclared answer key err = %v, want ErrUndeclaredAnswerKey", err)
 	}
+	if err := ValidateDecision(ix, proto.Resolution{Text: "Deploy v2 to production"}); !errors.Is(err, ErrUndeclaredAnswerKey) {
+		t.Fatalf("undeclared Resolution.Text on IxQuestion err = %v, want ErrUndeclaredAnswerKey", err)
+	}
 	if err := ValidateDecision(ix, proto.Resolution{Dismiss: true}); err != nil {
 		t.Fatalf("dismiss rejected: %v", err)
 	}

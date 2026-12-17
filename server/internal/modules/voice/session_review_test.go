@@ -118,6 +118,7 @@ func TestSessionReviewEmptySummarySafeFallback(t *testing.T) {
 				ID:                "so_v_" + string(kind),
 				Kind:              proto.IxQuestion,
 				ToolName:          sessionReviewTool,
+				NoHandBack:        true,
 				ReviewKind:        kind,
 				ReviewContentHash: "sha256:" + strings.Repeat("b", 64),
 				Summary:           "No blocking issues found; check uncovered scope.",

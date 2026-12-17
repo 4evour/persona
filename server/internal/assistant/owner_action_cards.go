@@ -528,6 +528,9 @@ func (s *Service) reconcileOwnerProposalClaim(ix proto.Interaction, p *pending, 
 // occurrence. Admission excludes a replacement while the captured card is
 // claimed and the book decides; projection then uses its own occurrence fence.
 func (s *Service) resolveOwnerProposalAt(ctx context.Context, ix proto.Interaction, r proto.Resolution, proof ownerReplyProof, expected *interactionExpectation) error {
+	if err := resolveCallerRefusal(ctx, ix, r); err != nil {
+		return err
+	}
 	if r.SelectedSender != "" {
 		return errInvalidSenderSelection
 	}

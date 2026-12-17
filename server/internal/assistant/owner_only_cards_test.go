@@ -204,21 +204,15 @@ func postResolve(ft *fleetTest, id, body string, ext bool) *httptest.ResponseRec
 	return postResolveAs(ft, id, body, "")
 }
 
-// A scoped device credential (an Agent integration's, #9063) holds agents.control too: the hub lets it answer
-// questions, and the manager holds it to the same rule. Its settling answer to an owner-only question is refused
-// 403 owner_only_card (no extension's audit to keep it in), and its dismiss goes through as a device's.
 func TestScopedResolveOfOwnerOnlyQuestions(t *testing.T) {
-	now := time.Now().UTC()
+	now, no := time.Now().UTC(), false
 	for _, tc := range []struct {
 		name, settle string
 		edit         func(*proto.Interaction)
 	}{
 		{"money question (the /choose shape)", `{"answers":{"Renew the plan?":"Yes"}}`, func(ix *proto.Interaction) { ix.DecisionClass = proto.DecisionMoney }},
 		{"in-person question", `{"answers":{"Renew the plan?":"Yes"}}`, func(ix *proto.Interaction) { ix.DecisionClass = proto.DecisionInPerson }},
-		{"question its asker cannot undo", `{"answers":{"Renew the plan?":"Yes"}}`, func(ix *proto.Interaction) {
-			no := false
-			ix.DecisionClass, ix.Reversible = proto.DecisionDirection, &no
-		}},
+		{"question its asker cannot undo", `{"answers":{"Renew the plan?":"Yes"}}`, func(ix *proto.Interaction) { ix.DecisionClass, ix.Reversible = proto.DecisionDirection, &no }},
 		{"form question", `{"answers":{"Renew the plan?":"Yes"},"values":{"card":"4242"}}`, func(ix *proto.Interaction) { ix.Fields = []proto.Field{{Key: "card", Label: "Card number"}} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -249,8 +243,6 @@ func TestScopedResolveOfOwnerOnlyQuestions(t *testing.T) {
 	}
 }
 
-// An extension's "Always allow in this session" on an ordinary card allows that card once: no grant is kept, so a
-// waiting owner-only card of the same tool in the conversation stays pending for the owner, and a later one asks.
 func TestExtensionAlwaysMakesNoStandingGrant(t *testing.T) {
 	ft := newFleetTest(t)
 	s, ordinary, ownerOnly := ft.s, alwaysIx("ix_ls", "conv", "tool:Bash"), alwaysIx("ix_rm", "conv", "tool:Bash")
@@ -282,8 +274,6 @@ func TestExtensionAlwaysMakesNoStandingGrant(t *testing.T) {
 	}
 }
 
-// An answer already taken for a card (claimed, being recorded, or a Codex answer on its way) is not refused as
-// owner-only: the resolve answers it as it always has.
 func TestOpenForAnswerSkipsTakenCards(t *testing.T) {
 	ft, now := newFleetTest(t), time.Now().UTC()
 	ix := proto.Interaction{ID: "ix_money", MachineID: "mac", SessionID: "s1", Cwd: "/code/app", Kind: proto.IxQuestion,
@@ -325,9 +315,6 @@ func TestOpenForAnswerSkipsTakenCards(t *testing.T) {
 	}
 }
 
-// The resolve route, as an extension's token reaches it (resolve, and /choose, which the hub forwards as a resolve):
-// for each owner-only kind, an answer that would settle the card is refused 403 owner_only_card with its reason, the
-// card stays pending, and the extension's audit records it; a decline still goes through.
 func TestExtensionResolveOfOwnerOnlyCards(t *testing.T) {
 	now := time.Now().UTC()
 	for _, tc := range []struct {
@@ -343,14 +330,11 @@ func TestExtensionResolveOfOwnerOnlyCards(t *testing.T) {
 		{"plan that deletes", `{"approve":true}`, `{"approve":false,"feedback":"keep them"}`, "owner_approval", proto.Interaction{ID: "ix_plan", MachineID: "mac", SessionID: "s1", Cwd: "/code/app", Kind: proto.IxPlan, ToolName: "ExitPlanMode", Plan: "Delete the old records"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ft := newFleetTest(t)
+			ft, ix, answered := newFleetTest(t), tc.ix, make(chan proto.Resolution, 1)
 			audit := withExtensionAudit(ft)
-			ix := tc.ix
 			ix.CreatedAt, ix.ExpiresAt = now, now.Add(time.Hour)
-			answered := make(chan proto.Resolution, 1)
 			go func() { r, _ := ft.s.waitInteraction(context.Background(), ix); answered <- r }()
 			ft.waitPending(1)
-
 			w := postResolve(ft, ix.ID, tc.settle, true)
 			var body struct{ Code, Reason, Error string }
 			_ = json.Unmarshal(w.Body.Bytes(), &body)
@@ -364,7 +348,6 @@ func TestExtensionResolveOfOwnerOnlyCards(t *testing.T) {
 				rows[0].actor != "extension:example-ext" || rows[0].detail.InteractionID != ix.ID || rows[0].detail.Reason != tc.reason || rows[0].detail.Route != "resolve" {
 				t.Fatalf("audit: %+v", rows)
 			}
-
 			if w := postResolve(ft, ix.ID, tc.decline, true); w.Code != http.StatusOK {
 				t.Fatalf("extension decline: %d %s", w.Code, w.Body)
 			}
@@ -380,8 +363,6 @@ func TestExtensionResolveOfOwnerOnlyCards(t *testing.T) {
 	}
 }
 
-// A device's answer to the same owner-only cards is unchanged, and an extension's answer to a card anyone may answer
-// still goes through.
 func TestOwnerOnlyCardsDeviceAndOrdinaryAnswersUnchanged(t *testing.T) {
 	now := time.Now().UTC()
 	for _, tc := range []struct {
@@ -411,8 +392,6 @@ func TestOwnerOnlyCardsDeviceAndOrdinaryAnswersUnchanged(t *testing.T) {
 	}
 }
 
-// "Change answer" has no decline: an extension's changed answer to an owner-only question the assistant answered is
-// refused 403 owner_only_card without reaching the agent, and audited; a device's is unchanged.
 func TestExtensionReanswerOfOwnerOnlyCard(t *testing.T) {
 	df := newDelegateFleet(t, func(DelegateParams) (DelegateResult, error) { return DelegateResult{}, nil })
 	audit, ix := withExtensionAudit(df.fleetTest), delegateQuestion("ix_money_re")
@@ -422,7 +401,6 @@ func TestExtensionReanswerOfOwnerOnlyCard(t *testing.T) {
 	df.st.recs = append(df.st.recs, db.InteractionRecord{Interaction: ix, Status: "resolved", Resolution: res})
 	df.st.status[ix.ID], df.st.res[ix.ID] = "resolved", res
 	df.st.fmu.Unlock()
-
 	post := func(ext bool) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/interactions/"+ix.ID+"/reanswer", strings.NewReader(`{"answers":{"用哪个分支？":"main"}}`))
 		if ext {

@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/cardburst"
 	"github.com/nwverse/persona/server/internal/assistant/codexq"
 	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
+	"github.com/nwverse/persona/server/internal/assistant/fleetstate"
 	"github.com/nwverse/persona/server/internal/assistant/fleetview"
 	"github.com/nwverse/persona/server/internal/assistant/larkfamily"
 	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
@@ -1449,8 +1450,22 @@ func (s *Service) resolveActiveAnswer(ctx context.Context, id string, r proto.Re
 		questionSourceFacts = q.sourceFacts
 	}
 	s.questions.mu.Unlock()
+	var checkedAt time.Time
+	checkedCaller := false
+recheck:
 	s.fleet.mu.Lock()
 	p := s.fleet.interactions[id]
+	if p != nil && !p.claimed && p.persisting == nil && p.answerDelivery.IsOpen() && (!checkedCaller || !checkedAt.Equal(p.ix.CreatedAt)) {
+		if notOwner, fromVoice := cardanswer.ResolveCaller(ctx); (notOwner || fromVoice) && !answerOnlyDeclines(r) {
+			ix, snapAt := p.displayInteraction(), p.ix.CreatedAt
+			s.fleet.mu.Unlock()
+			if err := resolveCallerRefusal(ctx, ix, r); err != nil {
+				return err
+			}
+			checkedCaller, checkedAt = true, snapAt
+			goto recheck
+		}
+	}
 	if p != nil && (p.ix.TerminalOnly || p.nativeTerminalOnly) {
 		s.fleet.mu.Unlock()
 		if p.ix.Kind == proto.IxScreen {
@@ -1941,7 +1956,13 @@ func (s *Service) pendingCards() ([]proto.Interaction, map[string]bool) {
 // visiblePendingCards is the ambient projection, never the authoritative transport inventory.
 func (s *Service) visiblePendingCards() ([]proto.Interaction, map[string]bool) {
 	out, told := s.pendingCards()
+	cutoffs := s.supersededCutoffs()
 	out = slices.DeleteFunc(out, func(ix proto.Interaction) bool {
+		if cutoff, gone := cutoffs[[2]string{s.canonical(ix.MachineID), ix.SessionID}]; gone &&
+			fleetstate.StaleWait(cutoff, ix.CreatedAt) {
+			delete(told, ix.ID)
+			return true
+		}
 		if !s.directoryHiddenSession(ix.MachineID, ix.SessionID) {
 			return false
 		}
