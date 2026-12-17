@@ -436,6 +436,9 @@ var (
 	awaitsReply                = fleetstate.AwaitsReply
 	workState                  = fleetstate.WorkState
 	managerWaits               = fleetstate.ManagerWaits
+	awaitingReply              = fleetstate.AwaitingReplyRows
+	mayAsk                     = fleetstate.MayAsk
+	replyRelatedKey            = fleetstate.ReplyRelatedKey
 )
 
 // supersededCutoffs maps the to-do book to fleetstate's cutoff rule (read-only,

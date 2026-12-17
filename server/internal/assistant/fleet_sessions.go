@@ -602,17 +602,6 @@ func (s *Service) tellArchived(machine string, part archivedPart, hide map[[2]st
 	})
 }
 
-// awaitingReply are the rows of list the reply reminders can pick (replyWaits' first check), copied: only those are read of the list told last, and the whole decorated list is several KB a session. Never nil, even when none qualifies: a machine told once is not decorated again for the reminders (shownList).
-func awaitingReply(list []proto.Session) []proto.Session {
-	out := []proto.Session{}
-	for i := range list {
-		if list[i].AwaitsReply && list[i].State == proto.StateIdle {
-			out = append(out, list[i])
-		}
-	}
-	return out
-}
-
 // decoratedUnarchived returns a machine's sessions with the unified states, the pending interaction counts, what the assistant says of its conversations, the work and todos.
 func (s *Service) decoratedUnarchived(machine string, useLastGood bool, opts ...inventoryOption) ([]proto.Session, bool) {
 	list, known := s.nodeSessions(machine, nil, useLastGood)
@@ -702,9 +691,13 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 			continue
 		}
 		counts[p.ix.SessionID]++
-		if cutoff, superseded := cutoffs[[2]string{cutoffMachine, p.ix.SessionID}]; superseded &&
-			!fleetstate.StaleWait(cutoff, p.ix.CreatedAt) {
+		cutoff, superseded := cutoffs[[2]string{cutoffMachine, p.ix.SessionID}]
+		stale := superseded && fleetstate.StaleWait(cutoff, fleetstate.EffectiveWaitAt(p.ix.CreatedAt, p.receivedAt))
+		if superseded && !stale {
 			freshCounts[p.ix.SessionID]++
+		}
+		if stale {
+			continue // a settled wait must not drive Work wording or awaits_reply
 		}
 		if cur, ok := asking[p.ix.SessionID]; !ok || cur.ToolName == assistantwire.WorkCardTool {
 			asking[p.ix.SessionID] = p.ix
@@ -808,12 +801,16 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 			list[i].Status = proto.StatusDone
 		}
 		state := agentState(list[i], list[i].SeenAt)
+		staleBlockedTerminal := false
 		if supersededWait && freshCards == 0 && state == proto.StateNeedsYou {
 			// A blocked terminal the node reported after the close/release is new
 			// activity on the resumed old session, not the stale confirmation.
 			freshBlocked := list[i].Status == proto.StatusBlocked && fleetstate.FreshActivity(cutoff, list[i].UpdatedAt)
 			if !freshBlocked {
 				state = fleetstate.DowngradeState(list[i], list[i].SeenAt)
+				// The raw blocked status still feeds Work/Awaits below; mask it for
+				// that projection only so the settled terminal stops saying "wait user".
+				staleBlockedTerminal = list[i].Status == proto.StatusBlocked
 			}
 		}
 		list[i].State, list[i].BackgroundWorking = stateWithBackground(state, list[i])
@@ -844,7 +841,13 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 				list[i].TurnErrorKind = proto.TurnErrorUser
 			}
 		}
+		if staleBlockedTerminal {
+			list[i].Status = proto.StatusIdle // mask for workOf/decorateAwaits only; restored below
+		}
 		s.decorateWork(machine, &list[i], asking, finishedSince)
+		if staleBlockedTerminal {
+			list[i].Status = proto.StatusBlocked
+		}
 		if launcherFailure && list[i].Work != nil && list[i].Work.On == proto.WaitUser {
 			list[i].Work = nil
 		}

@@ -190,15 +190,6 @@ func (s *Service) replyTick(now time.Time, after time.Duration) {
 	}
 }
 
-// mayAsk: a node's session that may be awaiting a reply once decorated (stopped, and asking or not read by the node).
-// With the triage on, any stopped one may be waiting on the user by its verdict.
-func mayAsk(sess *proto.Session, triage bool) bool {
-	if sess.Status != proto.StatusDone && sess.Status != proto.StatusIdle {
-		return false
-	}
-	return triage || sess.Asks != "" || !sess.AsksRead && sess.LastText != ""
-}
-
 // replyWaits: sess is an agent the user looked at that still waits on their answer, and one to remind of: not muted,
 // not one whose news goes elsewhere (an inbox draft, a Feishu thread, a quiet task's conversation), not too old.
 func (s *Service) replyWaits(machine string, sess proto.Session, now time.Time) bool {
@@ -250,12 +241,6 @@ func (s *Service) remindReply(machine string, sess proto.Session) error {
 		s.noteCardResult(ctx, cardAgentReply, n, res)
 	}
 	return err
-}
-
-// replyRelatedKey names the question sess waits on for the hub's push grading: the session and the moment its turn
-// stopped on it, so reminders of one question merge while a new question of the same agent rings again.
-func replyRelatedKey(sess proto.Session) string {
-	return "reply:" + sess.SessionID + "@" + sess.UpdatedAt.UTC().Format(time.RFC3339Nano)
 }
 
 // replyAlert is the reminder's title and text, in l: the agent's name, and what it asks.

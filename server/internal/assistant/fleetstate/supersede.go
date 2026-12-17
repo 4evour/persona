@@ -134,6 +134,12 @@ func SupersededCutoffs(tasks []OwnedTask) map[[2]string]time.Time {
 // supersession cutoff. A zero cutoff means the book carried no event time; the
 // safe historical behavior is to treat the wait as stale (callers that always
 // have a real close/release time never hit this).
+//
+// Clock domain: the cutoff is stamped by the hub (DoneAt/ReleasedAt), while
+// waitAt is the node-reported Interaction.CreatedAt from the node clock
+// (internal/node/hooks.go). The hub runs no general node↔hub clock calibration,
+// so callers map a skewed node time into the hub domain with EffectiveWaitAt
+// before calling this; synced clocks pass through unchanged.
 func StaleWait(cutoff, waitAt time.Time) bool {
 	if cutoff.IsZero() {
 		return true
@@ -145,6 +151,37 @@ func StaleWait(cutoff, waitAt time.Time) bool {
 // new activity on the old session after the close/hand-off.
 func FreshActivity(cutoff, at time.Time) bool {
 	return !cutoff.IsZero() && at.After(cutoff)
+}
+
+// ClockSkewGuard is the largest disagreement allowed between the node clock
+// that stamps Interaction.CreatedAt and the hub clock that stamps the
+// close/release cutoff before the node time is treated as untrustworthy.
+// NTP-synced hosts agree within seconds; a disagreement past this is an
+// obviously slow or fast node clock rather than normal transport delay.
+const ClockSkewGuard = 2 * time.Minute
+
+// EffectiveWaitAt maps a node-stamped activity time into the hub clock domain
+// the cutoff is expressed in. nodeAt is Interaction.CreatedAt (the node's
+// clock; see internal/node/hooks.go, which falls back to the node's time.Now);
+// receivedAt is when the hub first received the card (the hub clock, kept in
+// memory only). When the two disagree by more than ClockSkewGuard the node clock
+// is obviously skewed, so the hub receive time is used: a slow node clock must
+// not make a genuinely post-cutoff card look old and get hidden, and a fast
+// one must not keep a pre-cutoff card alive. Small skew passes nodeAt through,
+// and a zero receivedAt (a card restored from storage, which carries no hub
+// receive stamp) keeps nodeAt, so normal cutoff semantics never change.
+func EffectiveWaitAt(nodeAt, receivedAt time.Time) time.Time {
+	if receivedAt.IsZero() {
+		return nodeAt
+	}
+	delta := nodeAt.Sub(receivedAt)
+	if delta < 0 {
+		delta = -delta
+	}
+	if delta > ClockSkewGuard {
+		return receivedAt
+	}
+	return nodeAt
 }
 
 // hasSuccessor reports whether a is replaced by a different active agent on the

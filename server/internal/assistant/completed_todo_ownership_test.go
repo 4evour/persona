@@ -150,3 +150,92 @@ func TestAgentsListNeedsYouSupersessionWiring(t *testing.T) {
 		})
 	}
 }
+
+// S10: a cutoff-settled wait stops driving awaits_reply/Work/reminders; a fresh one stays.
+func TestAgentsListStaleAwaitsReplySurface(t *testing.T) {
+	cutoff := time.Now().Add(-2 * time.Hour).UTC()
+	old, fresh := cutoff.Add(-time.Hour), time.Now().UTC()
+	closed := Todo{ID: "t", DoneAt: &cutoff, Agents: []TodoAgent{{MachineID: "mac", SessionID: "s"}}}
+	setup := func(t *testing.T, status, kind string, at time.Time) (*fleetTest, proto.Session) {
+		t.Helper()
+		ft := newFleetTestNoStore(t)
+		ft.s.fleet.rep.mu.Lock()
+		ft.s.fleet.rep.workOn = true
+		ft.s.fleet.rep.mu.Unlock()
+		ft.d.setSessions("mac", []proto.Session{{SessionID: "s", Cwd: "/home/u/project", Status: status, UpdatedAt: at}})
+		putTodo(ft.s, closed)
+		if kind != "" {
+			putPending(ft.s, &pending{told: true, ix: proto.Interaction{ID: "ix", MachineID: "mac", SessionID: "s", Kind: kind, CreatedAt: at}})
+		}
+		return ft, listed(t, ft.s, "mac", "s")
+	}
+	for _, c := range []struct{ name, status, kind string }{
+		{"question", proto.StatusIdle, proto.IxQuestion},
+		{"permission", proto.StatusIdle, proto.IxPermission},
+		{"blocked terminal", proto.StatusBlocked, ""},
+	} {
+		t.Run("stale/"+c.name, func(t *testing.T) {
+			ft, row := setup(t, c.status, c.kind, old)
+			cand := awaitingReply([]proto.Session{row})
+			if row.AwaitsReply || row.Work != nil || len(cand) != 0 || ft.s.replyWaits("mac", row, time.Now().UTC()) {
+				t.Fatalf("stale wait drives reply surface: awaits=%v work=%+v cand=%d replyWaits=%v", row.AwaitsReply, row.Work, len(cand), ft.s.replyWaits("mac", row, time.Now().UTC()))
+			}
+		})
+		t.Run("fresh/"+c.name, func(t *testing.T) {
+			_, row := setup(t, c.status, c.kind, fresh)
+			if row.State != proto.StateNeedsYou || row.Work == nil || row.Work.On != proto.WaitUser || c.kind != "" && row.PendingInteractions != 1 {
+				t.Fatalf("fresh wait lost: state=%q pending=%d work=%+v", row.State, row.PendingInteractions, row.Work)
+			}
+		})
+	}
+}
+
+// S8 root half of the h reassigned/dismissed subcases: old card hidden, new card kept.
+func TestAgentsListReassignedDismissedCutoff(t *testing.T) {
+	cutoff := time.Now().Add(-2 * time.Hour).UTC()
+	old, fresh := cutoff.Add(-time.Hour), time.Now().UTC()
+	for _, c := range []struct {
+		name string
+		rel  bool
+	}{{"reassigned", true}, {"dismissed", false}} {
+		t.Run(c.name, func(t *testing.T) {
+			ft := newFleetTestNoStore(t)
+			ft.d.setSessions("mac", []proto.Session{{SessionID: "s", Status: proto.StatusWorking, UpdatedAt: fresh}})
+			oldLink := TodoAgent{MachineID: "mac", SessionID: "s"}
+			if c.rel {
+				oldLink.ReleasedAt = &cutoff
+			} else {
+				oldLink.DismissedAt = &cutoff
+			}
+			putTodo(ft.s, Todo{ID: "t", Agents: []TodoAgent{oldLink, {MachineID: "mac", SessionID: "new", LinkedAt: cutoff}}})
+			putPending(ft.s, &pending{told: true, ix: proto.Interaction{ID: "old", MachineID: "mac", SessionID: "s", Kind: proto.IxPermission, CreatedAt: old}})
+			putPending(ft.s, &pending{told: true, ix: proto.Interaction{ID: "fresh", MachineID: "mac", SessionID: "s", Kind: proto.IxQuestion, CreatedAt: fresh}})
+			row := listed(t, ft.s, "mac", "s")
+			if row.PendingInteractions != 1 || row.State != proto.StateNeedsYou {
+				t.Fatalf("row pending=%d state=%q", row.PendingInteractions, row.State)
+			}
+			cards, _ := ft.s.visiblePendingCards()
+			var ids []string
+			for _, ix := range cards {
+				if ix.SessionID == "s" {
+					ids = append(ids, ix.ID)
+				}
+			}
+			if len(ids) != 1 || ids[0] != "fresh" {
+				t.Fatalf("visible cards=%v, want [fresh]", ids)
+			}
+		})
+	}
+}
+
+// S9 wiring: a node clock 5m slow corrects to hub receive time beyond the skew guard.
+func TestAgentsListSkewedNodeClockReceiveFallback(t *testing.T) {
+	closeAt, received := time.Now().Add(-2*time.Minute).UTC(), time.Now().UTC()
+	ft := newFleetTestNoStore(t)
+	ft.d.setSessions("mac", []proto.Session{{SessionID: "s", Status: proto.StatusWorking, UpdatedAt: received}})
+	putTodo(ft.s, Todo{ID: "t", DoneAt: &closeAt, Agents: []TodoAgent{{MachineID: "mac", SessionID: "s"}}})
+	putPending(ft.s, &pending{told: true, receivedAt: received, ix: proto.Interaction{ID: "skew", MachineID: "mac", SessionID: "s", Kind: proto.IxQuestion, CreatedAt: received.Add(-5 * time.Minute)}})
+	if row := listed(t, ft.s, "mac", "s"); row.PendingInteractions != 1 || row.State != proto.StateNeedsYou {
+		t.Fatalf("skew fallback failed: pending=%d state=%q", row.PendingInteractions, row.State)
+	}
+}
