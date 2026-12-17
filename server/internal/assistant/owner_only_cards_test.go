@@ -436,19 +436,13 @@ func TestExtensionReanswerOfOwnerOnlyCard(t *testing.T) {
 	w := post(true)
 	var body struct{ Code, Reason string }
 	_ = json.Unmarshal(w.Body.Bytes(), &body)
-	if w.Code != http.StatusForbidden || body.Code != proto.CodeOwnerOnlyCard || body.Reason != "decision_class" {
-		t.Fatalf("extension reanswer: %d %s", w.Code, w.Body)
-	}
-	if sent := df.f.sentToAgents(); len(sent) != 0 {
-		t.Fatalf("a refused reanswer reached the agent: %q", sent)
+	if w.Code != http.StatusForbidden || body.Code != proto.CodeOwnerOnlyCard || body.Reason != "decision_class" || len(df.f.sentToAgents()) != 0 {
+		t.Fatalf("extension reanswer: %d %s sent=%q", w.Code, w.Body, df.f.sentToAgents())
 	}
 	if rows := audit.audits(); len(rows) != 1 || rows[0].detail.Route != "reanswer" || rows[0].detail.Reason != "decision_class" {
 		t.Fatalf("audit: %+v", rows)
 	}
-	if w := post(false); w.Code != http.StatusOK {
-		t.Fatalf("device reanswer: %d %s", w.Code, w.Body)
-	}
-	if sent := df.f.sentToAgents(); len(sent) != 1 {
-		t.Fatalf("device reanswer sent %q", sent)
+	if w := post(false); w.Code != http.StatusOK || len(df.f.sentToAgents()) != 1 {
+		t.Fatalf("device reanswer: %d %s sent=%q", w.Code, w.Body, df.f.sentToAgents())
 	}
 }
