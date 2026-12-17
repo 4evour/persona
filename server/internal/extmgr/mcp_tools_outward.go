@@ -1,6 +1,7 @@
 package extmgr
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
+	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -20,14 +22,17 @@ import (
 // human_external sends text to people outside the owner's own space. callMCPWrite holds every one of them to one rule,
 // read from the manifest and never from a tool's name:
 //   - the owner answers its card themselves, even under autonomous policy (approval.Operation.OwnerOnly; the legacy
-//     one-shot path refuses an answer that is not the owner's own, waitPrepared);
-//   - the card carries the text it sends (the first of its visible_text_fields that is a top-level string in the
-//     call's arguments) for the owner to edit, and the edited text is what the single do sends;
-//   - the assistant lints that text before the owner sees it when the tool also declares sensitivity outward
-//     (outboundvoice.LintOutwardIngress on the prepared-card bridge);
+//     one-shot path asks the owner, autonomy.ExecuteHubCard, and refuses an answer that is not theirs, waitPrepared);
+//   - the card carries the call's canonical arguments (mcpWriteArgs: no name written twice, even in other capitals)
+//     and the text the owner may edit (the first of its visible_text_fields that is a top-level string), and the
+//     edited arguments are what the single do sends;
+//   - when the tool also declares sensitivity outward, the assistant lints everything it sends (every visible text
+//     field) before the owner sees the card (outboundvoice.LintOutwardIngress, OutwardWrite), and the write refuses a
+//     final text that still carries a hard block the owner did not acknowledge (outboundvoice.OutwardSentLint);
 //   - the card detaches from the conversation after mcpOutwardInitialWait while it stays answerable for its full
 //     lifetime (approval.Operation.InitialWait);
-//   - an approved write leaves a sent-as-user row with the text that went out, its outcome settled after the do.
+//   - an approved write leaves a sent-as-user row with every visible text field it sent and that text's lint hits,
+//     its outcome settled after the do.
 
 // mcpOutwardInitialWait is how long an outward write's card holds the calling turn before it detaches: the turn ends
 // and the owner's later answer is reported as its own message, so a write waiting on the owner never holds a
@@ -59,22 +64,27 @@ func mcpOutwardTextField(item wire.MCPToolItem, args json.RawMessage) (field, te
 	return "", ""
 }
 
-// withMCPOutwardText is args with the top-level field set to text: what the owner's edit sends.
+// withMCPOutwardText is args with the top-level field set to text: what the owner's edit sends. Any other name equal
+// to field under case folding goes (mcpWriteArgs refused such a call already), so no second spelling outlasts the edit.
 func withMCPOutwardText(args json.RawMessage, field, text string) (json.RawMessage, error) {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(args, &fields); err != nil {
+	var fields map[string]any
+	dec := json.NewDecoder(bytes.NewReader(args))
+	dec.UseNumber()
+	if err := dec.Decode(&fields); err != nil {
 		return nil, err
 	}
-	raw, err := json.Marshal(text)
-	if err != nil {
-		return nil, err
+	for name := range fields {
+		if name != field && strings.EqualFold(name, field) {
+			delete(fields, name)
+		}
 	}
-	fields[field] = raw
-	return json.Marshal(fields)
+	fields[field] = text
+	return mcpWriteEncode(fields)
 }
 
-// mcpOutwardSentText is the text an outward write without an editable field sends, for its sent-as-user row: the
-// values of its visible text fields (the visible-write fallback fields when it declares none).
+// mcpOutwardSentText is the text a call of an outward write with args sends to people, for its card's lint and its
+// sent-as-user row: the values of all its visible text fields (the visible-write fallback fields when it declares
+// none).
 func mcpOutwardSentText(item wire.MCPToolItem, args json.RawMessage) string {
 	fields := item.VisibleTextFields
 	if len(fields) == 0 {
@@ -90,31 +100,41 @@ type mcpOutwardAuditStore interface {
 }
 
 // mcpOutwardApply is an approved outward write's step before its single do: it resolves the text the owner approved
-// (their edit of field replaces it in args), records the sent-as-user row and returns the arguments the do sends
-// with settle, which records the do's outcome ("sent", or "failed_or_unknown" when the do did not return its text) on
-// that row. An answer the voice gate refuses (an unacknowledged hard block, a bad edit reason) runs nothing.
+// on the card as they saw it (outboundvoice.OutwardCardOf; their edit of field replaces it in args), checks the whole
+// text the write now sends against the card's lint (outboundvoice.OutwardSentLint), records the sent-as-user row with
+// that text and returns the arguments the do sends with settle, which records the do's outcome ("sent", or
+// "failed_or_unknown" when the do did not return its text) on that row. An answer the voice gate refuses (an
+// unacknowledged hard block, a bad edit reason) runs nothing.
 func (h *Manager) mcpOutwardApply(ctx context.Context, by asker, t offeredTool, ix proto.Interaction, res proto.Resolution, args json.RawMessage, field string) (json.RawMessage, func(bool), error) {
-	sent, editedFrom := mcpOutwardSentText(t.item, args), ""
+	card, mode, linted := outboundvoice.OutwardCardOf(ctx, ix)
+	draft := mcpOutwardSentText(t.item, args)
 	if field != "" {
-		text, from, err := outboundvoice.EffectiveOutwardWriteText(ix, res, "")
+		text, from, err := outboundvoice.EffectiveOutwardWriteText(card, res, "")
 		if err != nil {
 			return nil, nil, err
 		}
 		if from != "" {
-			edited, err := withMCPOutwardText(args, field, text)
-			if err != nil {
+			if args, err = withMCPOutwardText(args, field, text); err != nil {
 				return nil, nil, err
 			}
-			args = edited
 		}
-		sent, editedFrom = text, from
+	}
+	sent := mcpOutwardSentText(t.item, args)
+	hits, err := outboundvoice.OutwardSentLint(card, mode, linted, res, sent)
+	if err != nil {
+		return nil, nil, err
+	}
+	editedFrom := ""
+	if sent != draft {
+		editedFrom = draft
 	}
 	st, _ := h.store.(mcpOutwardAuditStore)
 	if st == nil {
 		return args, func(bool) {}, nil
 	}
+	audit := func(s string) string { return cutRunes(cleanText(s), connector.SentTextMost) }
 	row := outboundvoice.BuildOutwardWriteAuditRow(ix.ID, by.machine, by.session, string(t.ext.Record.ID), string(t.item.ID),
-		cleanText(sent), ix.EditableText, editedFrom, connectorwire.SentOriginAPI, nil, outboundvoice.AttestedEditReason(ix.EditableText, &res),
+		audit(sent), audit(draft), audit(editedFrom), connectorwire.SentOriginAPI, hits, outboundvoice.AttestedEditReason(card.EditableText, &res),
 		proto.ToneCardRef{}, time.Now())
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
@@ -145,4 +165,18 @@ func mcpOutwardCard(ix *proto.Interaction, item wire.MCPToolItem, args json.RawM
 	field, text := mcpOutwardTextField(item, slices.Clone(args))
 	ix.OutwardWrite, ix.EditableText = true, text
 	return field
+}
+
+// OutwardWrite reports whether name is an outward write offered to assistant conversations (mcpOutward) and, when it
+// also declares sensitivity outward, lintText: the text a call of it with args sends to people (mcpOutwardSentText),
+// which the assistant lints on its card (exttools.OutwardWriter).
+func (h *Manager) OutwardWrite(name string, args json.RawMessage) (outward bool, lintText string) {
+	t, ok := h.offered(context.Background(), name, true)
+	if !ok || !mcpOutward(t.item) {
+		return false, ""
+	}
+	if t.item.Sensitivity == "outward" && len(args) > 0 {
+		lintText = mcpOutwardSentText(t.item, args)
+	}
+	return true, lintText
 }

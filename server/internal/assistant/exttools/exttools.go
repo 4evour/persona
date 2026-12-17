@@ -14,6 +14,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -135,18 +136,55 @@ type ExternalDataReader interface {
 }
 
 // TaintsTurn reports whether a call of name taints the calling turn once it returns: name is an offered extension
-// tool whose manifest declares external_data. The caller asks before dispatching, so the offer it reads is the one the
-// call runs; an owner that does not offer the predicate taints nothing.
+// tool whose manifest declares external_data. An owner that does not offer the predicate taints nothing.
 func TaintsTurn(owner any, name string) bool {
 	r, _ := owner.(ExternalDataReader)
 	return r != nil && r.ExternalDataTool(name)
 }
 
-// DeclaredOutward reports whether name is an offered extension tool whose manifest declares sensitivity outward
-// (internal/extmgr.Manager.MCPToolSensitivity): the text of its outward write card is linted before the owner sees it.
-func DeclaredOutward(owner any, name string) bool {
-	d, _ := owner.(interface{ MCPToolSensitivity() map[string]string })
-	return d != nil && d.MCPToolSensitivity()[name] == "outward"
+// ExternalDataMarker marks a turn as holding third-party content (internal/assistant/autonomy.Engine).
+type ExternalDataMarker interface {
+	MarkExternalDataTurn(machine, session, reason string, now time.Time)
+}
+
+// TurnTaint is what a call of name leaves on the turn of machine and session once it returns: when name declares
+// external_data (TaintsTurn), m's mark that the turn holds third-party content, else nothing. The caller asks before
+// dispatching, so the offer it reads is the one the call runs.
+func TurnTaint(owner any, name string, m ExternalDataMarker, machine, session string) func() {
+	if !TaintsTurn(owner, name) {
+		return func() {}
+	}
+	return func() { m.MarkExternalDataTurn(machine, session, ExternalDataReason, time.Now()) }
+}
+
+// OutwardWriter is the manager's live view of the offered outward writes, the write tools whose manifest declares
+// audience human_external (internal/extmgr.Manager.OutwardWrite): whether name is one and, when it also declares
+// sensitivity outward, the text a call of it with args sends to people.
+type OutwardWriter interface {
+	OutwardWrite(name string, args json.RawMessage) (outward bool, lintText string)
+}
+
+// OwnerOnlyWrite reports whether name is an offered outward write: its card is the owner's own to answer, whatever
+// the autonomous policy allows.
+func OwnerOnlyWrite(owner any, name string) bool {
+	w, _ := owner.(OutwardWriter)
+	if w == nil {
+		return false
+	}
+	outward, _ := w.OutwardWrite(name, nil)
+	return outward
+}
+
+// OutwardLintText is the text the assistant lints on the card of a call of name with args before the owner sees it
+// (outboundvoice.LintOutwardIngress): everything an outward write declaring sensitivity outward sends, "" for any
+// other tool.
+func OutwardLintText(owner any, name string, args json.RawMessage) string {
+	w, _ := owner.(OutwardWriter)
+	if w == nil {
+		return ""
+	}
+	_, text := w.OutwardWrite(name, args)
+	return text
 }
 
 // ConnectorOwner is the manager's current connector-ownership predicate

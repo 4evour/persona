@@ -107,7 +107,7 @@ func serveMCPToolsExtensionForTest() {
 						return wire.MCPToolDescribeResult{Summary: "List items", ReadOnly: true}, nil
 					case "mcptest_save":
 						return wire.MCPToolDescribeResult{Summary: `Save a note "x"`}, nil
-					case "mcptest_send":
+					case "mcptest_send", "mcptest_mail":
 						return wire.MCPToolDescribeResult{Summary: "Send a message to the team"}, nil
 					case "mcptest_bad":
 						return nil, &rpc.Error{Code: "describe_failed", Message: "describe boom"}
@@ -141,7 +141,7 @@ func serveMCPToolsExtensionForTest() {
 					if doArgs.EchoDenied {
 						return wire.MCPToolCallResult{Text: mcpWriteDeniedText}, nil
 					}
-					if p.Contribution == "mcptest_send" { // the outward write echoes what it sent
+					if p.Contribution == "mcptest_send" || p.Contribution == "mcptest_mail" { // the outward writes echo what they sent
 						return wire.MCPToolCallResult{Text: "sent: " + string(p.Args)}, nil
 					}
 					return wire.MCPToolCallResult{Text: "saved"}, nil

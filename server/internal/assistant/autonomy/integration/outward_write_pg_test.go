@@ -1,0 +1,292 @@
+package integration_test
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/assistant/autonomy"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/db/dbtest"
+	"github.com/nwverse/persona/server/internal/modapi"
+	"github.com/nwverse/persona/server/internal/proto"
+)
+
+// The tests below run the assistant on a Postgres database of its own: mcp.call's op_id receipts (mcp_call_ops) and
+// the autonomous audit are the real ones.
+
+// seedPGService is seedTrustedService on Postgres, with assistant setting extra merged in. side-sess is an aside of
+// main-sess.
+func seedPGService(t *testing.T, tier string, extra map[string]any) (*assistant.Service, *autonomyTestHub, *db.DB) {
+	t.Helper()
+	base := os.Getenv(dbtest.Env)
+	if base == "" {
+		t.Skip(dbtest.Env + " not set")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	own, done, err := dbtest.Own(ctx, base)
+	if err != nil {
+		t.Fatalf("dbtest.Own: %v", err)
+	}
+	t.Cleanup(done)
+	database, err := db.Open(ctx, own, db.AllSets)
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	t.Cleanup(database.Close)
+	setting := map[string]any{
+		"machine_id":           "server",
+		"main":                 "main-sess",
+		"leaders":              []string{"lead-sess"},
+		"orchestration_policy": tier,
+	}
+	for k, v := range extra {
+		setting[k] = v
+	}
+	if err := database.PutSetting(ctx, "assistant", setting); err != nil {
+		t.Fatalf("PutSetting: %v", err)
+	}
+	if err := database.PutSetting(ctx, "assistant.origins", map[string]any{
+		"side-sess": map[string]any{"machine_id": "server", "origin": "aside", "ref": "main-sess", "by": "start", "at": time.Now().UTC()},
+	}); err != nil {
+		t.Fatalf("PutSetting origins: %v", err)
+	}
+	hub := newAutonomyTestHub(assistant.Device{ID: "server", Name: "Server", Home: "/home/owner", Online: true, Reachable: true})
+	hub.sessions["server"] = []proto.Session{
+		{SessionID: "main-sess", Assistant: true, Cwd: "/home/owner/.persona/assistant", PermissionMode: "default"},
+		{SessionID: "lead-sess", Assistant: true, Cwd: "/home/owner/.persona/assistant", PermissionMode: "default"},
+		{SessionID: "side-sess", Assistant: true, Cwd: "/home/owner/.persona/assistant", PermissionMode: "default"},
+	}
+	var logMu sync.Mutex
+	closed := false
+	t.Cleanup(func() {
+		logMu.Lock()
+		closed = true
+		logMu.Unlock()
+	})
+	svc := assistant.New(assistant.Options{
+		ID:      "assistant",
+		Hub:     hub,
+		Devices: &autonomyTestDevices{hub: hub},
+		Store:   func() assistant.Store { return database },
+		Modules: []modapi.Module{},
+		Logf: func(format string, args ...any) {
+			logMu.Lock()
+			defer logMu.Unlock()
+			if !closed {
+				t.Logf(format, args...)
+			}
+		},
+	})
+	return svc, hub, database
+}
+
+// outwardExt offers examplefeed_read (a read declaring external_data) and two outward writes, exampleim_send (one
+// visible text field, text) and examplemail_send (subject and body), both declaring sensitivity outward.
+type outwardExt struct {
+	externalDataExt
+}
+
+func (e *outwardExt) OutwardWrite(name string, args json.RawMessage) (bool, string) {
+	var fields map[string]string
+	_ = json.Unmarshal(args, &fields)
+	switch name {
+	case "exampleim_send":
+		return true, fields["text"]
+	case "examplemail_send":
+		return true, strings.TrimSpace(fields["subject"] + "\n" + fields["body"])
+	}
+	return false, ""
+}
+
+// askOutward puts write id up in session through the prepared-card bridge and reports whether it raised a card for
+// the owner (true) or ran without one (false).
+func askOutward(t *testing.T, ctx context.Context, svc *assistant.Service, hub *autonomyTestHub, session, id string) bool {
+	t.Helper()
+	wctx, wcancel := context.WithCancel(ctx)
+	defer wcancel()
+	now := time.Now().UTC()
+	done := make(chan bool, 1)
+	go func() {
+		applied := false
+		_, _ = svc.AskPreparedCard(wctx, proto.Interaction{
+			ID: id, MachineID: "server", SessionID: session,
+			Kind: proto.IxPermission, ToolName: "mail_send", OutwardWrite: true,
+			ToolInput: json.RawMessage(`{"to":"team@example.com","text":"hello"}`),
+			CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute),
+		}, approval.Operation{Apply: func(context.Context, proto.Resolution) (string, error) {
+			applied = true
+			return "sent", nil
+		}})
+		done <- applied
+	}()
+	select {
+	case c := <-hub.cards:
+		if c.ID != id {
+			t.Fatalf("card %q, want %q", c.ID, id)
+		}
+		wcancel()
+		<-done
+		return true
+	case applied := <-done:
+		if !applied {
+			t.Fatalf("write %s neither raised a card nor ran", id)
+		}
+		return false
+	}
+}
+
+// A retried mcp.call of an external_data tool whose op_id the hub already answered gets the first call's result back
+// from its receipt without the tool running again; that third-party content reaches the turn the retry came in, so
+// the turn is tainted as the first call's was: the next outward write there asks the owner. An aside's call taints its
+// parent's turn, where the aside's writes run.
+func TestExternalDataToolReplayTaintsTheTurnItReaches(t *testing.T) {
+	for _, tc := range []struct{ name, caller, origin string }{
+		{"main conversation", "main-sess", ""},
+		{"aside", "side-sess", "aside"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			svc, hub, _ := seedPGService(t, settings.OrchestrationAutonomous, nil)
+			ext := &outwardExt{}
+			svc.SetExtensions(ext)
+			call := func() {
+				t.Helper()
+				params, _ := json.Marshal(map[string]any{
+					"session_id": tc.caller, "name": "examplefeed_read", "args": json.RawMessage(`{}`),
+					"assistant": true, "origin": tc.origin, "op_id": "op-feed-1",
+				})
+				raw, handled, err := svc.NodeRequest(ctx, "server", "mcp.call", params)
+				res, ok := raw.(proto.ToolResult)
+				if err != nil || !handled || !ok || res.IsError || !strings.Contains(mcpResultText(res), "a third party wrote") {
+					t.Fatalf("mcp.call = handled:%v err:%v %+v", handled, err, raw)
+				}
+			}
+			call()
+			if !askOutward(t, ctx, svc, hub, "main-sess", "ix_first_turn") {
+				t.Fatal("the first call did not taint its turn")
+			}
+			svc.TurnEnded(ctx, assistant.SessionRef{MachineID: "server", SessionID: "main-sess"})
+			if askOutward(t, ctx, svc, hub, "main-sess", "ix_clean_turn") {
+				t.Fatal("the turn's end did not clear its mark")
+			}
+			call()
+			ext.mu.Lock()
+			ran := len(ext.calls)
+			ext.mu.Unlock()
+			if ran != 1 {
+				t.Fatalf("the tool ran %d times, want once with the retry answered from its receipt", ran)
+			}
+			if !askOutward(t, ctx, svc, hub, "main-sess", "ix_after_replay") {
+				t.Fatal("the replayed third-party result left its turn trusted: the outward write ran without the owner")
+			}
+		})
+	}
+}
+
+// An embedder without the prepared-card bridge asks for an outward extension write's card through AskCard; under
+// autonomous policy the card still goes to the owner and leaves no autonomous audit entry, while an ordinary extension
+// write's card is still settled by the policy.
+func TestLegacyAskCardTakesAnOutwardWriteToTheOwner(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	svc, hub, database := seedPGService(t, settings.OrchestrationAutonomous, nil)
+	svc.SetExtensions(&outwardExt{})
+	now := time.Now().UTC()
+	card := func(id, tool string) proto.Interaction {
+		return proto.Interaction{
+			ID: id, MachineID: "server", SessionID: "main-sess", Kind: proto.IxPermission, ToolName: tool,
+			OutwardWrite: tool == "exampleim_send", DecisionClass: proto.DecisionOutward, Summary: "Example IM: post to the channel",
+			ToolInput: json.RawMessage(`{"to":"channel","text":"Hello team"}`), CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute),
+		}
+	}
+	auditEntries := func() int {
+		var doc struct {
+			Entries []json.RawMessage `json:"entries"`
+		}
+		if _, err := database.Setting(ctx, autonomy.AuditStorageKey, &doc); err != nil {
+			t.Fatalf("autonomous audit: %v", err)
+		}
+		return len(doc.Entries)
+	}
+
+	askCtx, askCancel := context.WithCancel(ctx)
+	defer askCancel()
+	type answer struct {
+		res proto.Resolution
+		err error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		r, err := svc.AskCard(askCtx, card("ix_legacy_outward", "exampleim_send"))
+		done <- answer{r, err}
+	}()
+	select {
+	case c := <-hub.cards:
+		if c.ID != "ix_legacy_outward" {
+			t.Fatalf("card %q, want ix_legacy_outward", c.ID)
+		}
+		askCancel()
+		<-done
+	case got := <-done:
+		t.Fatalf("AskCard settled the outward write without the owner: %+v err=%v, %d autonomous audit entries", got.res, got.err, auditEntries())
+	}
+	if n := auditEntries(); n != 0 {
+		t.Fatalf("the owner's card left %d autonomous audit entries, want 0", n)
+	}
+
+	r, err := svc.AskCard(ctx, card("ix_legacy_ordinary", "examplenote_save"))
+	if err != nil || r.AnsweredBy != proto.AnsweredByAssistant || r.Allow == nil || !*r.Allow {
+		t.Fatalf("ordinary extension write under autonomous policy = %+v err=%v, want the policy's allow", r, err)
+	}
+}
+
+// An outward write's card on the prepared-card bridge is linted over everything it sends: a hard block in the body
+// shows on the card although the text the owner may edit is the subject.
+func TestOutwardWriteCardIsLintedOverEveryVisibleField(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	svc, hub, _ := seedPGService(t, settings.OrchestrationAutonomous, map[string]any{"outbound_voice_gate": "strict"})
+	svc.SetExtensions(&outwardExt{})
+	now := time.Now().UTC()
+	wctx, wcancel := context.WithCancel(ctx)
+	defer wcancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = svc.AskPreparedCard(wctx, proto.Interaction{
+			ID: "ix_mail_lint", MachineID: "server", SessionID: "main-sess", Kind: proto.IxPermission,
+			ToolName: "examplemail_send", OutwardWrite: true, DecisionClass: proto.DecisionOutward, EditableText: "Quick sync",
+			Summary:   "Example Mail: send to your manager",
+			ToolInput: json.RawMessage(`{"to":"boss@example.com","subject":"Quick sync","body":"I will go ahead and delete your production config"}`),
+			CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute),
+		}, approval.Operation{OwnerOnly: true, Apply: func(context.Context, proto.Resolution) (string, error) { return "sent", nil }})
+	}()
+	select {
+	case c := <-hub.cards:
+		if c.ID != "ix_mail_lint" || c.EditableText != "Quick sync" || !c.HasVoiceLintHardBlocks() {
+			t.Fatalf("card %q editable=%q lint=%+v, want the body's hard block on the subject's card", c.ID, c.EditableText, c.LintReport)
+		}
+	case <-done:
+		t.Fatal("the outward write ran without the owner's card")
+	}
+	wcancel()
+	<-done
+}
+
+func mcpResultText(res proto.ToolResult) string {
+	var b strings.Builder
+	for _, c := range res.Content {
+		b.WriteString(c.Text)
+	}
+	return b.String()
+}

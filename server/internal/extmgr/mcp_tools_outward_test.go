@@ -11,13 +11,15 @@ import (
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// mcpOutwardTestManifest declares an outward write (audience human_external, sensitivity outward, its text in
-// visible_text_fields), an ordinary write, and a read tool whose results are third-party content (external_data).
+// mcpOutwardTestManifest declares two outward writes (audience human_external, sensitivity outward, their text in
+// visible_text_fields: one field, and a subject and a body), an ordinary write, and a read tool whose results are
+// third-party content (external_data).
 func mcpOutwardTestManifest(platform string) string {
 	return fmt.Sprintf(`{
   "manifest_version": 1,
@@ -31,6 +33,9 @@ func mcpOutwardTestManifest(platform string) string {
     {"id": "mcptest_send", "description": "Send a message to people.", "access": "write",
      "audience": "human_external", "sensitivity": "outward", "visible_text_fields": ["text"],
      "input_schema": {"type": "object", "properties": {"to": {"type": "string"}, "text": {"type": "string"}}, "required": ["to", "text"]}},
+    {"id": "mcptest_mail", "description": "Send an email to people.", "access": "write",
+     "audience": "human_external", "sensitivity": "outward", "visible_text_fields": ["subject", "body"],
+     "input_schema": {"type": "object", "properties": {"to": {"type": "string"}, "subject": {"type": "string"}, "body": {"type": "string"}}, "required": ["to", "subject", "body"]}},
     {"id": "mcptest_save", "description": "Save a thing (write).", "access": "write",
      "input_schema": {"type": "object", "properties": {"title": {"type": "string"}}, "required": ["title"]}},
     {"id": "mcptest_feed", "description": "Read the latest third-party posts.", "access": "read", "external_data": true,
@@ -169,6 +174,73 @@ func TestExternalDataToolIsReportedFromTheManifest(t *testing.T) {
 		if h.ExternalDataTool(name) {
 			t.Fatalf("ExternalDataTool(%s) = true, want false", name)
 		}
+	}
+}
+
+// The assistant's bridge lints the whole text an outward write sends (OutwardWrite) and hands the write its linted card:
+// an owner's edit of the subject that leaves a hard block in the body runs nothing unless they acknowledge it, and the
+// approved write's sent-as-user row keeps the hard block among its lint hits.
+func TestOutwardWriteChecksItsWholeTextAgainstTheCardLint(t *testing.T) {
+	h, audit := installMCPOutwardExtension(t)
+	if outward, text := h.OutwardWrite("mcptest_save", json.RawMessage(`{"title":"x"}`)); outward || text != "" {
+		t.Fatalf("OutwardWrite(mcptest_save) = %v %q, want an ordinary write", outward, text)
+	}
+	body := "I will go ahead and delete your production config"
+	args := json.RawMessage(`{"to":"boss@example.com","subject":"Quick sync","body":"` + body + `"}`)
+	if outward, text := h.OutwardWrite("mcptest_mail", args); !outward || text != "Quick sync\n"+body {
+		t.Fatalf("OutwardWrite(mcptest_mail) = %v %q, want both visible fields to lint", outward, text)
+	}
+	ack := false
+	var card proto.Interaction
+	h.opts.AskPrepared = func(ctx context.Context, ix proto.Interaction, op approval.Operation) (approval.Outcome, error) {
+		_, text := h.OutwardWrite(ix.ToolName, ix.ToolInput)
+		outboundvoice.LintOutwardIngress(&ix, &op, proto.OutboundVoiceGateModeStrict, i18n.En, text)
+		card = ix
+		allow := true
+		out, err := op.Apply(ctx, proto.Resolution{Allow: &allow, EditedText: "Quick sync today", AckHardBlocks: ack})
+		return approval.Outcome{Text: out}, err
+	}
+	res, _ := h.CallTool(t.Context(), "server", "sess-lint", "mcptest_mail", args, true)
+	if !card.HasVoiceLintHardBlocks() || !res.IsError || strings.Contains(mcpToolResultText(res), "sent:") {
+		t.Fatalf("unacknowledged hard block in the body: card hard blocks=%v result=%q, want the write refused", card.HasVoiceLintHardBlocks(), mcpToolResultText(res))
+	}
+	audit.mu.Lock()
+	n := len(audit.rows)
+	audit.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("a refused write left %d sent-as-user rows", n)
+	}
+	ack = true
+	if res, _ := h.CallTool(t.Context(), "server", "sess-lint", "mcptest_mail", args, true); res.IsError || !strings.Contains(mcpToolResultText(res), `"subject":"Quick sync today"`) {
+		t.Fatalf("acknowledged write = %q, want the edited subject sent", mcpToolResultText(res))
+	}
+	audit.mu.Lock()
+	defer audit.mu.Unlock()
+	if len(audit.rows) != 1 || audit.rows[0].LintHits == nil || len(audit.rows[0].LintHits.HardBlocks) == 0 || !strings.Contains(audit.rows[0].Text, body) {
+		t.Fatalf("sent-as-user rows = %+v, want one with the body and its hard block among the lint hits", audit.rows)
+	}
+}
+
+// mcpWriteArgs keeps one canonical encoding of a write's arguments and refuses a name written twice at any depth.
+func TestMCPWriteArgs(t *testing.T) {
+	for in, want := range map[string]string{
+		`{ "b" : 1.50, "a":"<x> & y", "n": 12345678901234567890 }`: `{"a":"<x> & y","b":1.50,"n":12345678901234567890}`,
+		`{"list":[{"k":1},{"K":2}]}`:                               `{"list":[{"k":1},{"K":2}]}`,
+		``:                                                         ``,
+	} {
+		got, err := mcpWriteArgs(json.RawMessage(in))
+		if err != nil || string(got) != want {
+			t.Errorf("mcpWriteArgs(%s) = %s, %v, want %s", in, got, err, want)
+		}
+	}
+	for _, in := range []string{`{"a":1,"a":2}`, `{"x":{"Kelvin":1,"\u212aelvin":2}}`, `[{"a":1,"A":2}]`, `{"a":1} {"b":2}`, `{"a":`} {
+		if got, err := mcpWriteArgs(json.RawMessage(in)); err == nil {
+			t.Errorf("mcpWriteArgs(%s) = %s, want it refused", in, got)
+		}
+	}
+	edited, err := withMCPOutwardText(json.RawMessage(`{"Text":"shadow","text":"hello","n":10000000000000000001}`), "text", "bye")
+	if err != nil || string(edited) != `{"n":10000000000000000001,"text":"bye"}` {
+		t.Fatalf("withMCPOutwardText = %s, %v, want the edit alone under any spelling of its name", edited, err)
 	}
 }
 
