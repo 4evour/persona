@@ -1308,12 +1308,13 @@ push-to-talk meeting call that dropped every frame the bot sent, so the bot neve
 - **Current rule for the package.** Today, `nwverse/persona-extensions`'s `tools/portcheck` keeps `extensions/voice` an
   auditable port of the module at `port.json`'s `source` revision: every Go file is either ported as-is (imports
   rewritten) in `files`, part of a minimal copy in `decls` whose declarations match the source (or are listed in
-  `changed_decls`, with `trim` verified to only omit struct fields), or explicitly listed in `changed` or `new` with a
-  reason; unlisted Go files fail the check, omitted module files are listed in `dropped` with a reason, templates and
-  catalogs in `data` match byte for byte, and `persona-extension.json`'s `version` equals **exactly** the version
-  `official_package.json` names at that revision (nwverse/persona-extensions#1809). Separately, the package's own Go
-  test `TestConfigWithinBuiltinSchema` (`extensions/voice/main_test.go`, run by that repository's CI) holds the package's
-  settings schema to the built-in's `voiceConfigSchema` (adding `"format": "uri"` on the network URL fields). Under the
+  `changed_decls`, with `trim` verified to only omit struct fields), or listed in `changed` or `new` (`portcheck` checks
+  that each listed entry exists; recording a reason in `why` is a convention it does not enforce); unlisted Go files fail
+  the check, every `dropped` entry must exist in the source, templates and catalogs in `data` match byte for byte, and
+  `persona-extension.json`'s `version` equals **exactly** the version `official_package.json` names at that revision
+  (nwverse/persona-extensions#1809). Separately, the package's own Go test `TestConfigWithinBuiltinSchema`
+  (`extensions/voice/main_test.go`, run by that repository's CI on `main`) holds the package's settings schema to the
+  frozen snapshot of the built-in's `voiceConfigSchema` (adding `"format": "uri"` on the network URL fields). Under the
   exact-version rule, publishing a higher version than the record would let a later persona change recorded under a
   lower patch version pass for code the package carries, so a packaging-only republish re-ports from a newer revision.
 - **The built-in stands in.** On a build with the module, an installed official voice package (the built-in's verified
