@@ -666,7 +666,28 @@ func TestDistBudget(t *testing.T) {
 	// (`integrations/antigravity/src/{summary-db,work-progress,queued-inputs,turn-lifecycle}.ts`,
 	// `integrations/antigravity/lib/{runtime,summary-db,work-progress,queued-inputs,turn-lifecycle}.js`) adds
 	// 8,088 B packed over origin/main (508,580 B -> 516,668 B, exact measured size).
-	const budget = 516_668
+	// Normalizing default_api: tool names, CORTEX_STEP_* enums, failed PLANNER_RESPONSE, and errored DONE
+	// GENERIC steps in `integrations/antigravity/src/background.js` (`lib/background.js`, #33869) adds
+	// 115 B packed (516,668 B -> 516,783 B, exact measured size).
+	// Aligning `integrations/antigravity/lib/runtime.js` `foldBgSteps`/`slimBgToolCall` with `background.js`
+	// (`default_api:` tool names, `CORTEX_STEP_TYPE_SYSTEM_MESSAGE`, failed `PLANNER_RESPONSE`, #33878) adds
+	// 61 B packed (516,783 B -> 516,844 B, exact measured size).
+	// Handling `CORTEX_STEP_STATUS_*` and `CORTEX_STEP_TYPE_SYSTEM_MESSAGE` in
+	// `integrations/antigravity/lib/{map,desktop}.js` (#33890) adds 49 B packed
+	// (516,844 B -> 516,893 B, exact measured size).
+	// Recognizing `default_api:swarm_wait`, `CORTEX_STEP_STATUS_*`, and `CORTEX_STEP_TYPE_SYSTEM_MESSAGE`
+	// in `integrations/antigravity/src/{work-progress,turn-lifecycle}.ts` (#33898) adds 77 B packed
+	// (516,893 B -> 516,970 B, exact measured size).
+	// Publishing silent AGY background completion during an open native prompt
+	// (#33980) adds 149 B packed (516,970 B -> 517,119 B, exact measured size).
+	// Persisting Antigravity automatic-retry markers to a bounded atomic receipt and reloading them in the runtime
+	// (`integrations/antigravity/src/{prompt-notice,prompt-session}.ts`, `lib/{prompt-notice,prompt-session,runtime}.js`)
+	// adds 753 B packed (517,119 B -> 517,872 B, exact measured size with Go 1.27.4).
+	// Recovering terminal errors missing from AGY Desktop exports (#33960)
+	// adds 784 B packed (517,872 B -> 518,656 B, exact measured size).
+	// Reading a changed AGY export at the native error wait boundary (#33999)
+	// adds 12 B packed (518,656 B -> 518,668 B, exact measured size).
+	const budget = 518_668
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

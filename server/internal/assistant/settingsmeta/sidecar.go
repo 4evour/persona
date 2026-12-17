@@ -75,7 +75,7 @@ var catalog = sync.OnceValue(func() assistantwire.SettingsMetadataCatalog {
 	assistant(advanced, high, off, "agent_communication", "agent_cards_to_owner", "inbox_signals")
 	add(account, advanced, high, off,
 		settings.AgentNotesDispatchKey, settings.AgentBackgroundSearchKey, settings.CrossSpaceBorrowKey,
-		settings.DoneNeedsDeliveryKey, settings.ParkWatchAutoApproveKey,
+		settings.DoneNeedsDeliveryKey, settings.ParkWatchAutoApproveKey, settings.VisualEvidenceAnyPathKey,
 	)
 	assistant(advanced, medium, on, "watch_stall_guard")
 	assistant(advanced, medium, "int:240", "watch_max_wait_minutes")
@@ -95,6 +95,7 @@ var catalog = sync.OnceValue(func() assistantwire.SettingsMetadataCatalog {
 	assistant(advanced, high, "choice:bot", "outbound_identity")
 	assistant(advanced, high, "choice:off", "outbound_voice_gate")
 	assistant(advanced, high, "choice:off", "outbound_compose_mode")
+	assistant(advanced, high, "choice:off", "outbound_doc_brief_mode")
 	add(account, advanced, medium, "policy:compiled_non_opt_in_modules", "modules")
 	assistant(advanced, high, "empty:list", "standing_authorizations", "factbooks", "machine_fallbacks")
 	assistant(basic, medium, "empty:text", "notes", "todos_v2_quiet_hours")

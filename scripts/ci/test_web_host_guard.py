@@ -99,6 +99,141 @@ class WebHostTests(unittest.TestCase):
         new, kept = guard.page_entries(after, self.parse, owners, catalog)
         return guard.violations(old, new) or filters - kept
 
+    def test_module_descriptors_cannot_grant_themselves_a_shell_slot(self):
+        voice = "web/src/modules/voice/module.ts"
+        entry = 'const d = {chatSlots: ["chat.tail"], shellSlots: ["shell.live"]}'
+        self.assertFalse(self.page_diff({}, {voice: entry}))
+        for path, code in (
+            (voice, entry.replace("chat.tail", "chat.unlisted")),
+            (voice, entry.replace('"chat.tail"', '...extras')),
+            (voice, entry.replace('"chat.tail"', '"chat.tail", "chat.tail"')),
+            ("web/src/modules/mail/module.ts", entry),
+            (voice, 'import { chatSlotFillers as read } from "../../core/module-host"; read("chat.tail")'),
+            (voice, "registerModule(other)"),
+            (voice, "createPortal(widget, document.body)"),
+        ):
+            with self.subTest(code=code):
+                self.assertTrue(self.page_diff({}, {path: code}))
+
+    def test_live_slot_ownership_survives_descriptor_syntax_changes(self):
+        voice = "web/src/modules/voice/module.ts"
+        mail = "web/src/modules/mail/module.ts"
+        declared = {voice: 'const d = {shellSlots: ["shell.live"]}'}
+        for source in (
+            'const shellSlots = ["shell.live"] as const; const d = {shellSlots}',
+            'const d = {["shellSlots"]: ["shell.live"] as const}',
+        ):
+            with self.subTest(source=source):
+                self.assertFalse(self.page_diff(declared, {voice: source}))
+                self.assertTrue(self.page_diff({}, {mail: source}))
+                self.assertTrue(self.page_diff(declared, {voice: source.replace("shell.live", "shell.extra")}))
+
+    def test_module_hosts_keep_the_placement_and_loaded_live_paths(self):
+        for file, old, new in (
+            ("SettingsRows.tsx", "useModuleSlot(place, moduleSlots[place], settingsRowFillers)", "settingsRowFillers(place)"),
+            ("TasksSlots.tsx", "useModuleSlot(slot, moduleSlots[slot], tasksSlotFillers)", "tasksSlotFillers(slot)"),
+            ("ChatSlots.tsx", "<Part {...props} />", "<><Part {...props} /><BareWidget /></>"),
+            ("NewAgentSlots.tsx", "moduleSlots[slot]", "other"),
+            ("module-contributions.ts", "!entry ||", "true ||"),
+            ("module-host.ts", "return [...registry.values()]\n    .filter((d) => d.shellSlots", "return enabledModules()\n    .filter((d) => d.shellSlots"),
+            ("ShellSlots.tsx", "shellSlotFillers(", "enabled && shellSlotFillers("),
+        ):
+            path = "web/src/core/" + file
+            source = (ROOT / path).read_text(encoding="utf-8")
+            with self.subTest(file=file):
+                self.assertIn(old, source)
+                self.assertTrue(self.page_diff({path: source}, {path: source.replace(old, new)}))
+        path = "web/src/core/ShellSlots.tsx"
+        control = 'function ShellLive() {return <Part place={place} title="End" />}'
+        self.assertFalse(self.page_diff({path: control}, {path: control.replace('title="End"', 'className="wide" title="Stop"')}))
+
+    def test_root_overlays_count_passive_siblings_and_keep_open_conditions(self):
+        path = "web/src/App.tsx"
+        shell = "function Shell() { return <div>%s</div> }"
+        panel = "<SidePanelHost />"
+        registered = {path: shell % panel}
+        self.assertFalse(self.page_diff({path: shell % ""}, registered))
+        for sibling in ("<Unlisted />", "{open && <Unlisted />}", panel, '<aside role="dialog" />',
+                        "{createPortal(<Extra />, document.body)}", "{React.createElement(Extra)}"):
+            with self.subTest(sibling=sibling):
+                self.assertIn("root-overlays", str(self.page_diff(registered, {path: shell % (panel + sibling)})))
+        gated = {path: shell % "{open && <Palette />}"}
+        self.assertTrue(self.page_diff(gated, {path: shell % "<Palette />"}))
+        self.assertFalse(self.page_diff(gated, {path: shell % '{open && <Palette title="Search" className="wide" />}'}))
+
+    def test_root_loaders_and_live_strip_cannot_be_lost(self):
+        for path, old, new in (
+            ("App.tsx", 'narrow && <ShellLive place="top" />', "false"),
+            ("App.tsx", "{ idle: true }", "{ idle: false }"),
+            ("views/side-panel-chunks.ts", 'import("./SidePanel")', 'import("./OtherPanel")'),
+            ("views/UsageBars.tsx", "lazyDialog<", "eagerDialog<"),
+            ("views/assistant/Tasks.tsx", "activeTray && (", "true && ("),
+        ):
+            path = "web/src/" + path
+            source = (ROOT / path).read_text(encoding="utf-8")
+            with self.subTest(path=path, old=old):
+                self.assertTrue(self.page_diff({path: source}, {path: source.replace(old, new)}))
+
+    def test_page_cannot_register_or_borrow_a_global_mount(self):
+        page = "web/src/pages/mail/Report.tsx"
+        for code in (
+            'import type { RootOverlay } from "../../views/shell/root-overlays";',
+            'export * from "/src/views/./shell/root-overlays.ts";',
+            'const load = () => import("../../views/shell/root-overlays");',
+            'import { registerContextCommands as add } from "../../lib/palette"; add(commands);',
+            'import { IncomingCallHost as Call } from "../../views/assistant/IncomingCallHost"; const view = <Call />;',
+            'const entry = { role: "root-overlay", region: "core/shell.side-panel" };',
+            'ReactDOM.createPortal(<Reminder />, document.body)',
+            'createRoot(document.body).render(<Reminder />)',
+        ):
+            with self.subTest(code=code):
+                self.assertIn("root-overlays", str(self.page_diff({}, {page: code})))
+        self.assertFalse(self.page_diff({}, {page: 'const local = <Dialog title="Mail" />; openPalette("jump");'}))
+
+    def test_composer_requires_the_live_projection_and_preserves_control_paths(self):
+        for file, old, new in (
+            ("composer-layout/resolve.ts", "shellPlacements(snapshot, factor)", "[]"),
+            ("Composer.tsx", "composerPlacements.trailingActions.has(offeredAction.placementId)", "true"),
+            ("Composer.tsx", "const toolbar = composerPlacements.inComposer", "const toolbar = allTools"),
+            ("Composer.tsx", "const showStop = working", "const showStop = optional && working"),
+            ("Composer.tsx", "disabled={!canSend}", "disabled={!canSend || hidden}"),
+            ("Composer.tsx", "onClick={() => void submit()}", "onClick={() => {}}"),
+            ("Composer.tsx", "showStop && <StopButton", "optional && showStop && <StopButton"),
+            ("ChatView.tsx", "!chromePlacements.showRunningStatusBar || Boolean(wait)", "Boolean(wait)"),
+            ("ChatView.tsx", "{running && <div", "{showTools && running && <div"),
+            ("ChatView.tsx", "onSend={send}", "onSend={hidden ? undefined : send}"),
+            ("ChatView.tsx", "!showDecision && pendingCards", "showTools && !showDecision && pendingCards"),
+            ("ChatView.tsx", "stoppedLine && !stoppedTakeover", "showTools && stoppedLine && !stoppedTakeover"),
+            ("ChatView.tsx", "chromePlacements.showQueueStrip && session", "session"),
+            ("AgentStatusLine.tsx", "wants(COMPOSER_STATUS_WORKSPACE)", "true"),
+            ("RefinedAgentStatusLine.tsx", "wants(COMPOSER_STATUS_SOURCE)", "true"),
+            ("RunningStatusBar.tsx", "working && onStop && (", "working && showTools && onStop && ("),
+            ("StoppedAgentLine.tsx", "onClick={onTerminal}", "hidden={hidden} onClick={onTerminal}"),
+            ("ReadOnlyAgentLine.tsx", "canResume && <Button", "optional && canResume && <Button"),
+            ("ContextRestartNotice.tsx", "disabled={starting}", "disabled={hidden || starting}"),
+        ):
+            with self.subTest(file=file, old=old):
+                path = CHAT + file
+                source = (ROOT / path).read_text(encoding="utf-8")
+                self.assertIn(old, source)
+                self.assertTrue(self.page_diff({path: source}, {path: source.replace(old, new, 1)}))
+
+    def test_display_projection_cannot_be_replaced_with_an_unconditional_mode(self):
+        for path, old, new in (
+            (CHAT + "message-display-mode.ts", "chrome.showLeaderTimeline", "true"),
+            (CHAT + "message-display-mode.ts", 'placements.visibility[id] === "pinned"', "true"),
+            (CHAT + "ChatView.tsx", "main: isMain, leaderTimelineMode,", 'main: isMain, leaderTimelineMode: "full",'),
+            (CHAT + "SegmentView.tsx", "useMessageProcessBlocks()", "DEFAULT_MESSAGE_PROCESS_BLOCKS"),
+            (CHAT + "MessageActions.tsx", "showsTurnUsage(footerPlacements)", "true"),
+            (CHAT + "ReplyBar.tsx", "showsTurnUsage(placements)", "override || showsTurnUsage(placements)"),
+            (CHAT + "LeaderTimelineBar.tsx", "</Button>", "</Button><Button onClick={expand}>Extra</Button>"),
+            ("web/src/lib/turns.ts", "mainFullFold || leaderFold", "true"),
+        ):
+            with self.subTest(path=path, old=old):
+                source = (ROOT / path).read_text(encoding="utf-8")
+                self.assertIn(old, source)
+                self.assertTrue(self.page_diff({path: source}, {path: source.replace(old, new, 1)}))
+
     def test_message_hosts_reject_extra_buttons_even_with_a_borrowed_id(self):
         button = '<button data-ui-placement="core/message.share-image" onClick={share} />'
         for file, component in (("MessageActions", "MessageActions"), ("SelectionMenu", "SelectionMenu"),
@@ -228,9 +363,26 @@ class WebHostTests(unittest.TestCase):
                 # Message renderers can compose content without owning an action. Require a real JSX mount.
                 mounts = {e["owner"] for e in self.parse(path, source)["entries"] if e["kind"] == "mount"}
                 for name in set.union(*roles.values()):
-                    if name in catalog.message_hosts.get(path, ()):
+                    root = catalog.root_hosts.get(path, {})
+                    module = catalog.module_hosts.get(path, {})
+                    if name in module.get("bindings", ()):
+                        self.assertTrue(any(e.identity == name and e.registered for e in entries) or
+                                        any(value.startswith(name + ":module binding ") for _, value in filters), name)
+                    elif name in module.get("builders", ()) or name in module.get("containers", ()):
+                        self.assertIn((path, name + ":module host"), filters)
+                    elif name in root.get("builders", ()):
+                        self.assertTrue(any(value.startswith(name + ":root ") for _, value in filters), name)
+                    elif name in root.get("bindings", ()):
+                        self.assertTrue(any(e.identity == name and e.registered and "root-overlays" in e.surface
+                                            for e in entries), name)
+                    elif name in catalog.essential_controls.get(path, {}):
+                        self.assertTrue(any(value.startswith(name + ":essential ") for _, value in filters), name)
+                    elif name in catalog.composer_hosts.get(path, ()) and len(catalog.locations[path, name]) == 1:
+                        self.assertTrue(catalog.location(path, name) in surfaces or name in mounts or
+                                        any(value.startswith(name + ":") for _, value in filters), name)
+                    elif name in catalog.message_hosts.get(path, ()):
                         self.assertIn(name, mounts)
-                    elif path == CHAT + "message-action-model.ts":
+                    elif path in (CHAT + "message-action-model.ts", CHAT + "message-display-mode.ts", "web/src/lib/turns.ts"):
                         # A projection can own an authorization check without rendering a control.
                         self.assertTrue(any(value.startswith(name + ":") for _, value in filters), name)
                     else:

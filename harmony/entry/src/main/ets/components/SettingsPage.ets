@@ -20,6 +20,8 @@ import { nativeNotifications, NativeNotifications } from '../platform/NativeNoti
 import { listScheduleTemplates } from '../core/ScheduleTemplates';
 import type { ScheduleTemplate } from '../core/ScheduleTemplates';
 import { DeviceLook, deviceLook } from '../models/DeviceLook';
+import { evaluateDefaultLauncherHealth } from '../core/LauncherFleetHealth';
+import type { DefaultLauncherHealthReport } from '../core/LauncherFleetHealth';
 import { SpeedOption, speedOptionsForSession } from '../core/ModelSpeed';
 import {
   applyTriageSwitch,
@@ -51,6 +53,16 @@ import type { HarmonySettingsConflict } from '../core/IntegrationsV2';
 import { INTEGRATIONS_MANAGER_HEADER, parseSettingsMovedConflict } from '../core/IntegrationsV2';
 import { extractCodeIntelContributionsFromExtension } from '../core/CodeIntelligence';
 import { ScheduleTagBadges, ScheduleTagEditor, ScheduleTagFilter } from './ScheduleTags';
+import {
+  decodeScheduledRunPhase,
+  parseScheduledRunRecord,
+  resolveScheduleExecutionSummary,
+  resolveScheduledRunChatTarget,
+  resolveTaskLastOutcome,
+  scheduledRunPhaseLabelKey,
+  scheduledRunPhaseTone
+} from '../core/ScheduledRunOutcomes';
+import type { ScheduledRunPhase } from '../core/ScheduledRunOutcomes';
 import { CronScheduleEditor } from './CronScheduleEditor';
 import { PostPairingNetworkSheet } from './PostPairingNetworkSheet';
 import { MeetingTapesPage } from './MeetingTapesPage';
@@ -870,6 +882,14 @@ export struct SettingsPage {
     return this.management.modelCatalogRows().find((row: Record<string, Object>): boolean => Wire.text(row, 'id') === 'agent.new');
   }
 
+  private defaultLauncherHealth(): DefaultLauncherHealthReport {
+    return evaluateDefaultLauncherHealth(
+      this.management.catalogPurposes,
+      this.management.providers,
+      this.management.data
+    );
+  }
+
   @Builder modelCatalogPage() {
     List({space:8}) {
       if (this.management.loading) ListItem() { LoadingProgress().height(30).width(30) }
@@ -886,6 +906,57 @@ export struct SettingsPage {
           .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
           .onClick(()=>{this.loadSettingsPage();})
       } }
+      if (this.defaultLauncherHealth().state !== 'healthy') {
+        ListItem() {
+          Column({ space: Tokens.spaceXs }) {
+            Row({ space: Tokens.spaceS }) {
+              SymbolGlyph($r('sys.symbol.exclamationmark_triangle'))
+                .fontSize('18vp')
+                .fontColor([this.defaultLauncherHealth().state === 'all_blocked' ? Colors.danger : Colors.needs])
+                .accessibilityLevel('no')
+              Text(tr(this.defaultLauncherHealth().state === 'all_blocked'
+                ? 'launcher_health_all_blocked_title'
+                : 'launcher_health_partial_blocked_title').replace('{launcher}', this.defaultLauncherHealth().launcher))
+                .fontSize(Tokens.typeSize('cardTitle', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('cardTitle'))
+                .maxFontScale(Tokens.typeMaxScale('cardTitle'))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.defaultLauncherHealth().state === 'all_blocked' ? Colors.danger : Colors.needs)
+                .layoutWeight(1)
+            }.width('100%')
+            if (this.defaultLauncherHealth().affectedPurposes.length > 0) {
+              Text(tr('launcher_health_affected_purposes').replace('{purposes}', this.defaultLauncherHealth().affectedPurposes.join(', ')))
+                .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .fontColor(Colors.secondary)
+                .width('100%')
+            }
+            if (this.defaultLauncherHealth().blockedSummary?.error) {
+              Text(this.defaultLauncherHealth().blockedSummary?.error || '')
+                .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .fontColor(Colors.secondary)
+                .maxLines(2)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .width('100%')
+            }
+            if (this.defaultLauncherHealth().recommendedFallback) {
+              Text(tr('launcher_health_recommended_fallback').replace('{fallback}', this.defaultLauncherHealth().recommendedFallback))
+                .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .fontColor(Colors.ink)
+                .width('100%')
+            }
+          }
+          .width('100%')
+          .padding(Tokens.spaceM)
+          .backgroundColor(this.defaultLauncherHealth().state === 'all_blocked' ? Colors.dangerWash : Colors.needsWash)
+          .borderRadius(PhoneStyle.cardRadius)
+        }.id('models.launcher_health_banner')
+      }
       if (this.dailyModelRows.length) {
         ListItem() { PhoneSectionTitle({text:tr('collaboration_daily_models')}) }
         ForEach(this.dailyModelRows,(row:Record<string,Object>)=>{
@@ -1444,6 +1515,21 @@ export struct SettingsPage {
               .fontColor(Colors.secondary).width('100%')
           }.width('100%').alignItems(HorizontalAlign.Start)
         }
+        if (this.management.selectedScheduleRaw() && resolveScheduleExecutionSummary(this.management.selectedScheduleRaw(), tr).continuing) {
+          Column({ space: Tokens.spaceXs }) {
+            Text(resolveScheduleExecutionSummary(this.management.selectedScheduleRaw(), tr).summaryLine)
+              .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontColor(Colors.secondary)
+              .width('100%')
+          }
+          .width('100%')
+          .padding(Tokens.spaceM)
+          .backgroundColor(Colors.sheetCard)
+          .borderRadius(Tokens.radiusCard)
+          .id('schedule.form.execution_summary')
+        }
         Row() {
           ComposeListItemV2({ contentItemV2: new ContentItemV2({ primaryText: tr('enabled') }) }).layoutWeight(1)
           Toggle({ type: ToggleType.Switch, isOn: this.management.scheduleDraft.enabled })
@@ -1473,6 +1559,48 @@ export struct SettingsPage {
         })
       }, (template: ScheduleTemplate) => template.id)
     }
+  }
+
+  private scheduleOutcomeColor(phase: ScheduledRunPhase): ResourceColor {
+    const tone = scheduledRunPhaseTone(phase);
+    if (tone === 'positive') return Colors.positive;
+    if (tone === 'danger') return Colors.danger;
+    if (tone === 'warning') return Colors.needs;
+    if (tone === 'progress') return Colors.link;
+    return Colors.secondary;
+  }
+
+  private scheduleTaskOutcomeLabel(raw: Record<string, Object>): string {
+    const outcome = resolveTaskLastOutcome(raw);
+    return outcome ? tr(outcome.labelKey) : '';
+  }
+
+  private scheduleRunPhaseOf(raw: Record<string, Object>): ScheduledRunPhase {
+    const parsed = parseScheduledRunRecord(raw);
+    if (parsed) return parsed.phase;
+    return decodeScheduledRunPhase(Wire.text(raw, 'phase'), Wire.text(raw, 'status') || Wire.text(raw, 'run_status'), {
+      deliveryUnknown: Wire.bool(raw, 'delivery_unknown'),
+      quiet: Wire.bool(raw, 'quiet'),
+      ownerSkipped: Wire.bool(raw, 'owner_skipped'),
+      conditionSkipped: Wire.bool(raw, 'condition_skipped'),
+      ended: Wire.bool(raw, 'ended')
+    });
+  }
+
+  private scheduleRunMetaText(raw: Record<string, Object>): string {
+    const parsed = parseScheduledRunRecord(raw);
+    const phase = parsed ? parsed.phase : this.scheduleRunPhaseOf(raw);
+    const at = parsed?.at || Wire.text(raw, 'last_phase_at') || Wire.text(raw, 'at') || Wire.text(raw, 'due');
+    const target = resolveScheduledRunChatTarget({
+      machineId: Wire.text(raw, 'machine_id'),
+      sessionId: Wire.text(raw, 'session_id'),
+      originMachineId: Wire.text(raw, 'origin_machine_id'),
+      originSessionId: Wire.text(raw, 'origin_session_id')
+    });
+    const parts: string[] = [tr(scheduledRunPhaseLabelKey(phase))];
+    if (at) parts.push(this.scheduleTime(at));
+    if (target?.kind === 'source') parts.push(tr(target.labelKey));
+    return parts.filter((v: string) => !!v).join(' · ');
   }
 
   private scheduleTime(value:string): string {
@@ -1531,11 +1659,11 @@ export struct SettingsPage {
                   .minFontScale(Tokens.typeMinScale('cardTitle'))
                   .maxFontScale(Tokens.typeMaxScale('cardTitle'))
                   .fontWeight(FontWeight.Medium).fontColor(Colors.ink).maxLines(2)
-                if (Wire.text(binding.value.raw, 'cron_text') || Wire.text(binding.value.raw, 'cron') || binding.value.detail || Wire.text(binding.value.raw,'last_status'))
+                if (Wire.text(binding.value.raw, 'cron_text') || Wire.text(binding.value.raw, 'cron') || binding.value.detail || this.scheduleTaskOutcomeLabel(binding.value.raw))
                   Text(
                     [
                       Wire.text(binding.value.raw, 'cron_text') || Wire.text(binding.value.raw, 'cron'),
-                      this.scheduleTime(binding.value.detail) || Wire.text(binding.value.raw,'last_status')
+                      this.scheduleTime(binding.value.detail) || this.scheduleTaskOutcomeLabel(binding.value.raw)
                     ].filter((v: string) => !!v).join(' · ')
                   )
                     .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
@@ -1543,6 +1671,16 @@ export struct SettingsPage {
                     .maxFontScale(Tokens.typeMaxScale('caption'))
                     .fontFeature(Tokens.tabularNumerals)
                     .fontColor(Colors.secondary).maxLines(2)
+                if (resolveScheduleExecutionSummary(binding.value.raw, tr).continuing) {
+                  Text(resolveScheduleExecutionSummary(binding.value.raw, tr).summaryLine)
+                    .fontSize(Tokens.typeSize('label', this.env.isCompactSlab))
+                    .minFontScale(Tokens.typeMinScale('label'))
+                    .maxFontScale(Tokens.typeMaxScale('label'))
+                    .fontColor(Colors.secondary)
+                    .maxLines(2)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .id('schedule.execution.' + binding.value.id)
+                }
               }.layoutWeight(1).alignItems(HorizontalAlign.Start)
               Toggle({type:ToggleType.Switch,isOn:Wire.bool(binding.value.raw,'enabled')}).selectedColor(Colors.positive)
                 .onChange((enabled:boolean) => { Haptics.tap(); this.management.setScheduleEnabled(this.model,binding.value,enabled); }).accessibilityText(binding.value.title)
@@ -1664,12 +1802,12 @@ export struct SettingsPage {
                 .minFontScale(Tokens.typeMinScale('bodyUi'))
                 .maxFontScale(Tokens.typeMaxScale('bodyUi'))
                 .fontColor(Colors.ink).maxLines(2)
-              Text([Wire.text(binding.value.raw,'status'),this.scheduleTime(Wire.text(binding.value.raw,'at') || Wire.text(binding.value.raw,'due'))].filter((v:string) => !!v).join(' · '))
+              Text(this.scheduleRunMetaText(binding.value.raw))
                 .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
                 .minFontScale(Tokens.typeMinScale('caption'))
                 .maxFontScale(Tokens.typeMaxScale('caption'))
                 .fontFeature(Tokens.tabularNumerals)
-                .fontColor(Colors.secondary)
+                .fontColor(this.scheduleOutcomeColor(this.scheduleRunPhaseOf(binding.value.raw)))
             }.alignItems(HorizontalAlign.Start).layoutWeight(1)
             SymbolGlyph(Symbols.expand).fontSize('13vp').fontColor([Colors.secondary])
           }.padding(13).width('100%').backgroundColor(Colors.surface).borderRadius(Tokens.radiusCard)

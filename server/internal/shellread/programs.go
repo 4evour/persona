@@ -132,8 +132,10 @@ var (
 		"--passthrough": true, "--passthru": true, "--glob-case-insensitive": true, "--include-zero": true,
 		"--byte-offset": true, "--pretty": true, "--max-columns-preview": true,
 		"--no-context-separator": true, "--line-buffered": true, "--block-buffered": true,
-		"--files": true, "--follow": true, "--search-zip": true, "--unrestricted": true,
-		"--no-unicode": true, "--crlf": true, "--mmap": true, "--no-mmap": true,
+		"--files": true, "--follow": true, "--no-follow": true, "--search-zip": true, "--unrestricted": true,
+		"--unicode": true, "--no-unicode": true, "--crlf": true, "--no-crlf": true, "--mmap": true, "--no-mmap": true,
+		"--no-column": true, "--stop-on-nonmatch": true, "--no-stats": true, "--type-list": true,
+		"--no-ignore-messages": true, "--no-ignore-files": true, "--no-ignore-exclude": true,
 	}
 )
 
@@ -256,9 +258,9 @@ var (
 		"--hidden": true, "--no-hidden": true, "--no-ignore": true, "--no-ignore-vcs": true,
 		"--no-ignore-parent": true, "--no-ignore-dot": true, "--no-ignore-global": true,
 		"--no-require-git": true, "--unrestricted": true, "--case-sensitive": true,
-		"--ignore-case": true, "--glob": true, "--fixed-strings": true, "--absolute-path": true,
+		"--ignore-case": true, "--glob": true, "--regex": true, "--fixed-strings": true, "--absolute-path": true,
 		"--list-details": true, "--follow": true, "--no-follow": true, "--full-path": true,
-		"--print0": true, "--quiet": true, "--prune": true, "--strip-cwd-prefix": true,
+		"--print0": true, "--quiet": true, "--prune": true,
 		"--one-file-system": true, "--show-errors": true,
 	}
 	fdLongValued = map[string]bool{
@@ -266,6 +268,7 @@ var (
 		"--extension": true, "--exclude": true, "--size": true, "--changed-within": true,
 		"--changed-after": true, "--changed-before": true, "--color": true, "--threads": true,
 		"--max-results": true, "--format": true, "--path-separator": true, "--ignore-file": true,
+		"--ignore-contain": true, "--max-buffer-time": true,
 		"--search-path": true, "--base-directory": true, "--and": true,
 	}
 )
@@ -281,6 +284,12 @@ func FdReads(args []string) bool {
 		}
 		if strings.HasPrefix(a, "--") {
 			flag, val, inline := strings.Cut(a, "=")
+			if flag == "--strip-cwd-prefix" {
+				if inline && val != "auto" && val != "always" && val != "never" {
+					return false
+				}
+				continue
+			}
 			if fdLongBool[flag] {
 				if inline {
 					return false
@@ -426,6 +435,29 @@ func dateReads(args []string) bool {
 			i++
 			if args[i] != "date" && args[i] != "seconds" && args[i] != "ns" {
 				return false
+			}
+		case strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && len(a) > 1:
+			for j := 1; j < len(a); j++ {
+				switch a[j] {
+				case 'u', 'R', 'j':
+				case 'v':
+					var val string
+					if j+1 < len(a) {
+						val = a[j+1:]
+					} else {
+						if i+1 >= len(args) {
+							return false
+						}
+						i++
+						val = args[i]
+					}
+					if val == "" {
+						return false
+					}
+					j = len(a)
+				default:
+					return false
+				}
 			}
 		default:
 			return false
