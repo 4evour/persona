@@ -168,6 +168,8 @@ func (policy scope) safeReadonlySegment(words []string, cwd string) bool {
 		return policy.safeReadonlyExpand(words[1:], cwd)
 	case "unexpand":
 		return policy.safeReadonlyUnexpand(words[1:], cwd)
+	case "column":
+		return policy.safeReadonlyColumn(words[1:], cwd)
 	case "stat":
 		return policy.safeReadonlyStat(words[1:], cwd)
 	case "file":
@@ -1538,6 +1540,16 @@ func (policy scope) safeReadonlyUnexpand(args []string, cwd string) bool {
 	}, nil, -1)
 }
 
+func (policy scope) safeReadonlyColumn(args []string, cwd string) bool {
+	// Omit -n fail-closed: BSD column -n is boolean while util-linux column -n takes a table name.
+	return policy.safeReadonlyStrictFileTool(args, cwd, "txeLJd", "socNORTWH", map[string]bool{
+		"--table": false, "--separator": true, "--output-separator": true, "--output-width": true,
+		"--fillrows": false, "--json": false, "--table-columns": true, "--table-noheadings": false,
+		"--table-order": true, "--table-right": true, "--table-truncate": true, "--table-hide": true,
+		"--table-wrap": true, "--table-empty-lines": false, "--table-header-repeat": false,
+	}, nil, -1)
+}
+
 func (policy scope) safeReadonlyStat(args []string, cwd string) bool {
 	// Rejects -L/--dereference (symlink following) as well as -f and -t (whose arity differs between GNU and BSD/macOS stat).
 	return policy.safeReadonlyStrictFileTool(args, cwd, "xsrln", "c", map[string]bool{
@@ -1738,6 +1750,9 @@ func safeReadonlySysInfo(cmd string, args []string) bool {
 
 func safeReadonlyDate(args []string) bool {
 	seenFormat := false
+	noSet := false
+	hasInputFormat := false
+	nonFormatPos := 0
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if strings.ContainsRune(a, '\x00') {
@@ -1791,8 +1806,17 @@ func safeReadonlyDate(args []string) bool {
 		case strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && len(a) > 1:
 			for j := 1; j < len(a); j++ {
 				switch a[j] {
-				case 'u', 'R', 'j':
-				case 'v':
+				case 'u', 'R':
+				case 'j':
+					noSet = true
+				case 'I':
+					switch a[j+1:] {
+					case "", "date", "hours", "minutes", "seconds", "ns":
+					default:
+						return false
+					}
+					j = len(a)
+				case 'v', 'z', 'f':
 					var val string
 					if j+1 < len(a) {
 						val = a[j+1:]
@@ -1806,14 +1830,22 @@ func safeReadonlyDate(args []string) bool {
 					if val == "" || strings.ContainsRune(val, '\x00') {
 						return false
 					}
+					if a[j] == 'f' {
+						hasInputFormat = true
+					}
 					j = len(a)
 				default:
 					return false
 				}
 			}
+		case !strings.HasPrefix(a, "-") && a != "":
+			nonFormatPos++
 		default:
 			return false
 		}
+	}
+	if hasInputFormat || nonFormatPos > 0 {
+		return noSet && nonFormatPos == 1
 	}
 	return true
 }
@@ -2135,7 +2167,7 @@ func stdinStage(w []string) bool {
 		return w[0] == "tr" || len(a) == 0
 	case "yq":
 		return shellread.YqQuery(w)
-	case "paste", "expand", "unexpand", "sort", "uniq", "cut", "nl", "tac", "fold", "fmt",
+	case "paste", "expand", "unexpand", "column", "sort", "uniq", "cut", "nl", "tac", "fold", "fmt",
 		"sha1sum", "sha256sum", "sha512sum", "md5sum", "shasum":
 		return scope{stdinOnly: true}.safeReadonlySegment(w, "")
 	}

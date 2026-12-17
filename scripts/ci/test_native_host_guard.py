@@ -1,5 +1,6 @@
 """Incremental checks for native conversation, task and navigation hosts (#28869)."""
 from pathlib import Path
+import re
 import sys
 import time
 import unittest
@@ -126,6 +127,55 @@ class NativeHosts(unittest.TestCase):
                 source = guard.Source(read(path), Path(path).suffix[1:])
                 found = {scope for _, _, scope in guard.regions(path, source, scopes)}
                 self.assertLessEqual(scopes, found)
+
+    def test_go_linktray_host_is_recognized_only_as_the_managed_ui_surface(self):
+        # The Windows Link tray is a Go host: its catalog and embedded web sources are valid slot sources.
+        for path in (
+            "server/internal/linktray/action_catalog.go",
+            "server/internal/linktray/tray_panel_windows.go",
+            "server/internal/linktray/tray_pair_windows.go",
+            "server/internal/linktray/model.go",
+            "server/internal/linktray/web/panel.js",
+            "server/internal/linktray/web/pair.html",
+            "server/internal/linktray/web/tokens.css",
+        ):
+            self.assertTrue(slots.valid_source(path), path)
+        # Tests, artwork, the command assembly and ordinary server Go stay out of the UI host recognition.
+        for path in (
+            "server/internal/linktray/action_catalog_test.go",
+            "server/internal/linktray/icons_test.go",
+            "server/internal/linktray/art/helper-48.png",
+            "server/cmd/persona-link/tray_windows.go",
+            "server/internal/linktray/model.go.bak",
+            "server/internal/link.go",
+        ):
+            self.assertFalse(slots.valid_source(path), path)
+        # The registered Windows row is additive and every declared source exists in the tree.
+        windows = [row for row in CATALOG.entries if row[0] == "persona-link" and row[1] == "windows-tray-menu"]
+        self.assertTrue(windows)
+        for path in CATALOG.source_paths:
+            if path.startswith(discovery.GO_UI_HOST_PREFIX):
+                self.assertTrue((ROOT / path).is_file(), path)
+
+    def test_go_linktray_slot_declarations_are_live(self):
+        # The lexical native guard parses only swift/kt/ets, so enforce Go liveness explicitly: every builder or
+        # binding registered for the Windows Link row must still be declared in its source, or a rename/delete leaves
+        # a stale slot (#34050 review P2).
+        go_func = re.compile(r"func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)\b")
+        js_func = re.compile(r"\bfunction\s+([A-Za-z_]\w*)\b")
+        for entry in CATALOG.entries:
+            if len(entry) < 6:
+                continue
+            client, surface, _adapter, path, role, name = entry[:6]
+            if client != "persona-link" or surface != "windows-tray-menu":
+                continue
+            source = read(path)
+            if path.endswith(".go"):
+                self.assertIn(name, set(go_func.findall(source)),
+                              f"{path}: registered {role} {name!r} has no Go function/method declaration")
+            elif path.endswith(".js"):
+                self.assertIn(name, set(js_func.findall(source)),
+                              f"{path}: registered {role} {name!r} has no JS function declaration")
 
     def test_declared_native_hosts_supply_actions_without_page_discovery(self):
         sources = {path: read(path) for path in CATALOG.builders}

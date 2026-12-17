@@ -913,6 +913,17 @@ func TestReadonlyCmdEchoPrintfBoolChecksumsTabsDateHostnameID(t *testing.T) {
 		{"date iso-8601 inline", `date --iso-8601=minutes`},
 		{"date rfc-3339 inline", `date --rfc-3339=seconds`},
 		{"date rfc-3339 space", `date --rfc-3339 date`},
+		{"date bsd -j -f parse", `date -j -f "%Y-%m-%d" "2026-12-17" +%s`},
+		{"date bsd -jf combined parse", `date -jf "%Y-%m-%d" "2026-12-17" +%s`},
+		{"date bsd -ujf iso parse", `date -ujf "%Y-%m-%dT%H:%M:%SZ" "2026-12-17T00:00:00Z" +%s`},
+		{"date bsd -j -v -f parse", `date -j -v-1d -f "%Y-%m-%d" "2026-12-17" +%Y-%m-%d`},
+		{"date bsd -j canonical parse", `date -j 202612170000 +%s`},
+		{"date bsd -z output zone", `date -z UTC +%Y-%m-%d`},
+		{"date bsd -z attached zone", `date -zUTC +%Y-%m-%d`},
+		{"date utc clustered -uI", `date -uI`},
+		{"date utc clustered -uIseconds", `date -uIseconds`},
+		{"date bsd clustered -jIseconds", `date -jIseconds`},
+		{"date bsd clustered -juIdate with timestamp", `date -juIdate 202612170000`},
 		{"hostname bare", `hostname`},
 		{"hostname short", `hostname -s`},
 		{"hostname fqdn long", `hostname --fqdn`},
@@ -982,10 +993,17 @@ func TestReadonlyCmdEchoPrintfBoolChecksumsTabsDateHostnameID(t *testing.T) {
 		{"date set clock -s", `date -s 2020-01-01`},
 		{"date set clock positional", `date 0101000020`},
 		{"date file read -f", `date -f /etc/passwd`},
+		{"date -f without -j", `date -f "%Y-%m-%d" "2026-12-17" +%s`},
+		{"date -j -f missing input", `date -j -f "%Y-%m-%d" +%s`},
+		{"date -j -f extra positional", `date -j -f "%Y-%m-%d" "2026-12-17" extra +%s`},
+		{"date -j --file refused", `date -j --file /etc/passwd`},
+		{"date -z missing value", `date -z`},
 		{"date file stat -r", `date -r /etc/passwd`},
 		{"date -d BSD/GNU mismatch", `date -d yesterday`},
 		{"date space-separated -I", `date -I date`},
 		{"date invalid -I spec", `date -Ibogus`},
+		{"date clustered invalid -I spec", `date -uIbogus`},
+		{"date clustered -uIseconds positional timestamp", `date -uIseconds 202612170000`},
 		{"date invalid --rfc-3339 spec", `date --rfc-3339=bogus`},
 		{"date --rfc-3339 missing arg", `date --rfc-3339`},
 		{"date duplicate format", `date +%s +%Y`},
@@ -1619,6 +1637,50 @@ func TestReadonlyCmdJqPsDockerKubeFalsePositives(t *testing.T) {
 		`kubectl rollout restart deployment/web`,
 		`kubectl get secrets -o custom-columns=NAME:.metadata.name`,
 		`kubectl get pods -o custom-columns-file=cols.txt`,
+	} {
+		raw, _ := json.Marshal(map[string]string{"command": cmd})
+		if Safe(raw, cwd) {
+			t.Errorf("expected unsafe command to be blocked: %q", cmd)
+		}
+	}
+}
+
+func TestReadonlyCmdTreeFlagsAndColumnFalsePositives(t *testing.T) {
+	cwd := "/code/app"
+	for _, cmd := range []string{
+		`tree -F src`,
+		`tree -aF -L 2 src`,
+		`tree -J -L 2 src`,
+		`tree -t src`,
+		`tree -U -i src`,
+		`tree -A -S src`,
+		`tree -FL 2 src`,
+		`column -t data.tsv`,
+		`column -t -s ',' data.csv`,
+		`column -tx -c 100 data.tsv`,
+		`column --table --separator=: data.txt`,
+		`cat data.tsv | column -t`,
+		`ps -e -o pid,comm | column -t`,
+	} {
+		raw, _ := json.Marshal(map[string]string{"command": cmd})
+		if !Safe(raw, cwd) {
+			t.Errorf("expected safe command to be allowed: %q", cmd)
+		}
+		if res := EvaluateForDispatch(raw, cwd, nil); !res.Allowed {
+			t.Errorf("expected EvaluateForDispatch to allow %q, got %+v", cmd, res)
+		}
+	}
+
+	for _, cmd := range []string{
+		`tree -F ../.env`,
+		`tree -Fo out.txt src`,
+		`tree -Fl src`,
+		`column -t .env`,
+		`column -t ../.env`,
+		`column -n data.tsv`,
+		`column -t -s`,
+		`column --table=1 data.tsv`,
+		`cat data.tsv | column -t .env`,
 	} {
 		raw, _ := json.Marshal(map[string]string{"command": cmd})
 		if Safe(raw, cwd) {
