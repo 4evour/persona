@@ -449,7 +449,7 @@ func (c *conversation) begin() error {
 		c.voice = resolvedVoice
 	} else if output == VoiceOutputConvert {
 		c.vcWant = true
-		c.voice = resolvedVoice // the converter's: the upstream speaks in its own default voice
+		c.voice = resolvedVoice // the converter's: the upstream speaks in vc_source_voice (connect)
 	} else if voicePattern.MatchString(start.Voice) && !gone { // a voice of the other upstream's may not exist here
 		c.voice = start.Voice
 	}

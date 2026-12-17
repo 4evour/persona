@@ -44,6 +44,7 @@ const (
 	vcBreakAfter     = 3                      // replies in a row that fell back before conversion pauses
 	vcBreakFor       = 5 * time.Minute        // how long it pauses
 	vcIdleEnd        = 500 * time.Millisecond // a reply the service does not mark ends after this long without audio
+	vcLatencyMargin  = 300 * time.Millisecond // on top of the delay the converter declares (ready.latency_ms)
 	vcBlockMS        = 250                    // the block size asked of the converter
 	vcDialMost       = 5 * time.Second        // the converter's WebSocket and its ready
 	vcWriteMost      = 5 * time.Second        // one write to the converter
@@ -51,14 +52,16 @@ const (
 )
 
 // vcTimings are the bridge's durations and its breaker's count (tests make them their own).
+// firstAudio and behind are floors: a converter that declares a longer delay (ready.latency_ms, one serving several
+// calls on one GPU with longer blocks) gets that delay plus margin.
 type vcTimings struct {
-	firstAudio, behind, crossfade, idleEnd, breakFor time.Duration
-	breakAfter                                       int
+	firstAudio, behind, margin, crossfade, idleEnd, breakFor time.Duration
+	breakAfter                                               int
 }
 
 func defaultVCTimings() vcTimings {
-	return vcTimings{firstAudio: vcFirstAudioMost, behind: vcBehindMost, crossfade: vcCrossfade, idleEnd: vcIdleEnd,
-		breakFor: vcBreakFor, breakAfter: vcBreakAfter}
+	return vcTimings{firstAudio: vcFirstAudioMost, behind: vcBehindMost, margin: vcLatencyMargin, crossfade: vcCrossfade,
+		idleEnd: vcIdleEnd, breakFor: vcBreakFor, breakAfter: vcBreakAfter}
 }
 
 // vcClock is the bridge's time: the wall clock, or a test's fake one.
@@ -238,14 +241,15 @@ type vcBridge struct {
 
 // vcLink is one WebSocket to the converter, with its writes in order on their own goroutine.
 type vcLink struct {
-	conn   *websocket.Conn
-	ready  bool
-	rate   int
-	ctx    context.Context
-	cancel context.CancelFunc
-	mu     sync.Mutex
-	queue  []vcMsg
-	wake   chan struct{}
+	conn    *websocket.Conn
+	ready   bool
+	rate    int
+	latency time.Duration // what its ready said (latency_ms)
+	ctx     context.Context
+	cancel  context.CancelFunc
+	mu      sync.Mutex
+	queue   []vcMsg
+	wake    chan struct{}
 }
 
 type vcMsg struct {
@@ -687,6 +691,9 @@ func (b *vcBridge) dueLocked() (time.Time, bool) {
 	if !r.converted {
 		limit = b.tm.firstAudio
 	}
+	if b.link != nil && b.link.latency > 0 {
+		limit = max(limit, b.link.latency+b.tm.margin) // the delay the converter said it has is not lateness
+	}
 	return b.schedAt(b.played).Add(limit), true
 }
 
@@ -931,6 +938,9 @@ func (b *vcBridge) controlLocked(l *vcLink, data []byte) {
 	switch m.Type {
 	case "ready":
 		l.ready, l.rate = true, b.rate
+		if m.Latency > 0 && m.Latency <= 60_000 {
+			l.latency = time.Duration(m.Latency) * time.Millisecond
+		}
 		if m.Rate >= TTSSampleRateMin && m.Rate <= TTSSampleRateMax {
 			l.rate = m.Rate
 		}

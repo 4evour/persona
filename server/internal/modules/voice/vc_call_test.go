@@ -78,13 +78,13 @@ func upSay(up *fakeUpstream, conn *websocket.Conn, id, text string, from, n int6
 	up.send(conn, replyLifecycleEvent(id, "response.completed"))
 }
 
-// A convert call: the upstream keeps speaking (no text-only output) in its own voice, the app's voice goes to the
+// A convert call: the upstream keeps speaking (no text-only output) in vc_source_voice, the app's voice goes to the
 // converter with the key, and the app plays the converted audio inside the reply's frames while the caption is the
 // upstream's transcript, word for word.
 func TestVCCallPlaysConvertedAudio(t *testing.T) {
 	fc := newFakeConverter(t, true)
 	up, conns := vcUpstream(t)
-	pl := vcCallPlugin(t, up, fc, nil)
+	pl := vcCallPlugin(t, up, fc, func(c *Config) { c.VCSourceVoice = "ja_reader" })
 	a := dialApp(t, pl, boundStart("a1", map[string]any{"voice": "maid"}))
 	ready := a.until(ofType("ready"))
 	if ready["voice"] != "maid" || ready["streaming_tts"] != false || ready["output_rate"] != float64(24000) {
@@ -95,9 +95,11 @@ func TestVCCallPlaysConvertedAudio(t *testing.T) {
 		t.Fatalf("asked for text-only output: %s", mods)
 	}
 	if audio, _ := session["audio"].(map[string]any); audio != nil {
-		if out, _ := audio["output"].(map[string]any); out != nil && out["voice"] != nil {
-			t.Fatalf("the upstream was given a voice: %v", out["voice"])
+		if out, _ := audio["output"].(map[string]any); out != nil && out["voice"] != "ja_reader" {
+			t.Fatalf("the upstream was given voice %v, not vc_source_voice", out["voice"])
 		}
+	} else {
+		t.Fatalf("the upstream was given no voice: %v", session)
 	}
 	conn := within(t, "upstream session", conns)
 	cv := fc.conn(t)

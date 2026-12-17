@@ -128,6 +128,7 @@ type fakeConverter struct {
 	mu        sync.Mutex
 	auto      bool
 	failStart bool
+	latencyMS int // what its ready says
 	conns     []*fcConn
 	headers   []http.Header
 	voiceAuth []string
@@ -154,7 +155,7 @@ type fcMsg struct {
 }
 
 func newFakeConverter(t *testing.T, auto bool) *fakeConverter {
-	fc := &fakeConverter{t: t, auto: auto, connCh: make(chan *fcConn, 16)}
+	fc := &fakeConverter{t: t, auto: auto, latencyMS: 300, connCh: make(chan *fcConn, 16)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/audio/convert/voices", func(w http.ResponseWriter, r *http.Request) {
 		fc.mu.Lock()
@@ -217,7 +218,7 @@ func (fc *fakeConverter) serve(conn *fcConn) {
 			return
 		}
 		fc.mu.Lock()
-		auto, failStart := fc.auto, fc.failStart
+		auto, failStart, latency := fc.auto, fc.failStart, fc.latencyMS
 		fc.mu.Unlock()
 		if typ == websocket.MessageBinary {
 			conn.mu.Lock()
@@ -242,7 +243,7 @@ func (fc *fakeConverter) serve(conn *fcConn) {
 				conn.text(map[string]any{"type": "error", "code": "no_model", "message": "the model is not loaded"})
 				continue
 			}
-			conn.text(map[string]any{"type": "ready", "rate": m["rate"], "latency_ms": 300})
+			conn.text(map[string]any{"type": "ready", "rate": m["rate"], "latency_ms": latency})
 		case "end":
 			if auto {
 				conn.text(map[string]any{"type": "ended", "reply": m["reply"]})

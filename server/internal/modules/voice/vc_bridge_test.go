@@ -294,3 +294,24 @@ func TestVCBridgeRedialsALostLink(t *testing.T) {
 		t.Fatalf("failed %d: %q", h.failed(), h.logs)
 	}
 }
+
+// A converter that declares a longer delay (several calls on one GPU, longer blocks) gets that delay plus the margin
+// before its first audio is late, not the fixed 600 ms.
+func TestVCBridgeWaitsForTheDelayTheConverterDeclares(t *testing.T) {
+	fc := newFakeConverter(t, false)
+	fc.latencyMS = 1000
+	h := newVCHarness(t, fc.url(), "", nil)
+	h.b.Reply()
+	h.b.Audio(vcSrc(0, 4800))
+	h.b.End()
+	fc.conn(t).samples(t, 4800) // its ready came before the source was sent
+	h.clock.Advance(time.Second + vcLatencyMargin - time.Millisecond)
+	if h.headOriginal() {
+		t.Fatal("it fell back within the delay the converter declared")
+	}
+	h.clock.Advance(time.Millisecond)
+	sameAudio(t, "the reply", h.reply(), vcSrc(0, 4800))
+	if !h.logged("voice_convert_fallback: reason " + vcWhyFirstAudio) {
+		t.Fatalf("logs %q", h.logs)
+	}
+}

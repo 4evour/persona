@@ -13,7 +13,7 @@ import (
 // Call-side voice conversion (#34065, docs/assistant/voice.md "Voice conversion").
 //
 // With voice_output convert every speaking call (not dictation, not POST /speak) keeps the upstream's audio output
-// (never text-only, its own default voice), hands that audio and the replies' boundaries to a per-call vcBridge
+// (never text-only; in vc_source_voice, else its default voice), hands that audio and the replies' boundaries to a per-call vcBridge
 // (evAudio, evReply, evTurnEnd), and takes back 20 ms frames of converted audio into the path the upstream's audio
 // takes (upAudioOutLocked): the app's playback, the avatar's PCM, the pacing the insertion gate, echo tail and barge-in
 // go by. The captions stay the upstream's transcript. Every cut that clears the app (clearApp) or pauses the call

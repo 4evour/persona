@@ -80,6 +80,8 @@ type Config struct {
 	VoiceOutput string `json:"voice_output,omitempty"`
 	VCURL       string `json:"vc_url,omitempty"`
 	VCKey       string `json:"-"`
+	// VCSourceVoice is the realtime service's voice a convert call speaks in before conversion ("" its default).
+	VCSourceVoice string `json:"vc_source_voice,omitempty"`
 	// The avatar stage's settings (#29340, avatar_config.go): empty AvatarURL leaves calls without an avatar. The
 	// service's key and the room's API key and secret come only from extension secrets (never JSON).
 	AvatarURL           string `json:"avatar_url,omitempty"`
@@ -105,8 +107,8 @@ type Config struct {
 	Setup string `json:"-"`
 	// Warnings are settings that were not taken (WarnFormIDTaken, WarnFormNoKey, WarnDefaultUnknown, WarnArchiveDir,
 	// WarnSTTURL, WarnSTTModel, WarnPipelineNoSTT, WarnPipelineNoTTS, WarnTTSURL, WarnTTSModel, WarnTTSDefaultVoice,
-	// WarnTTSSampleRate, WarnVCURL, WarnVoiceOutput, WarnVoiceOutputNoTTS, WarnVoiceOutputNoVC, and the avatar's
-	// WarnAvatar…).
+	// WarnTTSSampleRate, WarnVCURL, WarnVCSourceVoice, WarnVoiceOutput, WarnVoiceOutputNoTTS, WarnVoiceOutputNoVC,
+	// and the avatar's WarnAvatar…).
 	Warnings []string `json:"-"`
 
 	stt    STTEndpoint
@@ -167,8 +169,9 @@ type Form struct {
 	TTSSampleRate   int    `json:"tts_sample_rate"`
 	TTSSendLanguage *bool  `json:"tts_send_language,omitempty"`
 	// The call's voice output and voice converter (#34065, vc_config.go).
-	VoiceOutput string `json:"voice_output"`
-	VCURL       string `json:"vc_url"`
+	VoiceOutput   string `json:"voice_output"`
+	VCURL         string `json:"vc_url"`
+	VCSourceVoice string `json:"vc_source_voice"`
 	// The avatar stage's settings (#29340, avatar_config.go).
 	AvatarURL     string `json:"avatar_url"`
 	AvatarDialect string `json:"avatar_dialect"`
@@ -280,6 +283,7 @@ func Merge(s Sources) (Config, error) {
 		c.VCKey = strings.TrimSpace(s.VCKey)
 	}
 	c.VoiceOutput = firstNonEmpty(strings.TrimSpace(f.VoiceOutput), strings.TrimSpace(c.VoiceOutput))
+	c.VCSourceVoice = firstNonEmpty(strings.TrimSpace(f.VCSourceVoice), strings.TrimSpace(c.VCSourceVoice))
 	c.validateVC()
 	// The avatar is the form's only: its secrets are the extension's, and nothing of it comes from hub.json.
 	c.AvatarURL, c.AvatarDialect, c.AvatarID, c.AvatarRoomURL, c.AvatarVideo = f.AvatarURL, f.AvatarDialect, f.AvatarID, f.AvatarRoomURL, f.AvatarVideo

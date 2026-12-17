@@ -150,6 +150,12 @@ func voiceConfigSchema() json.RawMessage {
 		"description": t("vc_url_description"),
 		"pattern":     `^https?://[^/?#@\s]+(/[^?#\s]*)?$`,
 	})
+	vcSourceVoice, _ := json.Marshal(field{
+		"type":        "string",
+		"title":       t("vc_source_voice_title"),
+		"description": t("vc_source_voice_description"),
+		"pattern":     `^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`,
+	})
 	return json.RawMessage(`{"type":"object","properties":{` + voiceBasePropertiesSchema() +
 		`,"stt_url":` + string(sttURL) +
 		`,"stt_model":` + string(sttModel) +
@@ -160,6 +166,7 @@ func voiceConfigSchema() json.RawMessage {
 		`,"tts_send_language":` + string(ttsSendLanguage) +
 		`,"voice_output":` + string(voiceOutput) +
 		`,"vc_url":` + string(vcURL) +
+		`,"vc_source_voice":` + string(vcSourceVoice) +
 		voiceAvatarPropertiesSchema() + `}}`)
 }
 
@@ -227,6 +234,7 @@ func voiceTranslations() extension.Translations {
 				"tts_send_language":    {Title: t("tts_send_language_title"), Description: t("tts_send_language_description")},
 				"voice_output":         {Title: t("voice_output_title"), Description: t("voice_output_description"), Choices: map[string]string{"original": t("voice_output_choice_original"), "tts": t("voice_output_choice_tts"), "convert": t("voice_output_choice_convert")}},
 				"vc_url":               {Title: t("vc_url_title"), Description: t("vc_url_description")},
+				"vc_source_voice":      {Title: t("vc_source_voice_title"), Description: t("vc_source_voice_description")},
 				"avatar_url":           {Title: t("avatar_url_title"), Description: t("avatar_url_description")},
 				"avatar_dialect":       {Title: t("avatar_dialect_title"), Description: t("avatar_dialect_description"), Choices: map[string]string{"generic": t("avatar_dialect_choice_generic")}},
 				"avatar_id":            {Title: t("avatar_id_title"), Description: t("avatar_id_description")},

@@ -17,6 +17,7 @@ const (
 	VoiceOutputConvert = "convert"
 
 	WarnVCURL            = "vc_url"              // vc_url is not a valid http(s) URL: voice conversion is off
+	WarnVCSourceVoice    = "vc_source_voice"     // vc_source_voice is not a valid voice id: the service's default voice
 	WarnVoiceOutput      = "voice_output"        // voice_output is none of original, tts, convert: the automatic choice
 	WarnVoiceOutputNoTTS = "voice_output_no_tts" // voice_output tts without a valid tts_url: the original voice
 	WarnVoiceOutputNoVC  = "voice_output_no_vc"  // voice_output convert without a valid vc_url: the original voice
@@ -125,6 +126,10 @@ func (c *Config) validateVC() {
 	c.VCURL = strings.TrimSpace(c.VCURL)
 	c.VCKey = strings.TrimSpace(c.VCKey)
 	c.VoiceOutput = strings.TrimSpace(c.VoiceOutput)
+	if c.VCSourceVoice = strings.TrimSpace(c.VCSourceVoice); c.VCSourceVoice != "" && !voicePattern.MatchString(c.VCSourceVoice) {
+		c.Warnings = append(c.Warnings, WarnVCSourceVoice)
+		c.VCSourceVoice = ""
+	}
 	c.vc = VCEndpoint{}
 	if conv, voices, ok := DeriveVCURLs(c.VCURL); ok {
 		c.vc = VCEndpoint{convertURL: conv, voicesURL: voices, key: c.VCKey}

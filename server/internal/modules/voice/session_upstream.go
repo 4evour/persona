@@ -41,7 +41,8 @@ func (c *conversation) connect(woken bool) error {
 	p, w, model, voice, wantTextOnly := c.p, c.w, c.model, c.voice, c.wantTextOnly
 	upVoice := voice
 	if c.vcWant {
-		upVoice = "" // the converter's voice (vc_call.go): the upstream speaks in its own
+		// voice is the converter's (vc_call.go): the upstream speaks in vc_source_voice, else its default.
+		upVoice = c.pl.cfg.VCSourceVoice
 	}
 	c.mu.Unlock()
 	history, err := c.historyForConnect()

@@ -27,6 +27,7 @@ func TestVoiceOutputSettings(t *testing.T) {
 		{"convert with a bad vc_url", `{"voice_output":"convert","vc_url":"wss://vc.example.com"}`, VoiceOutputOriginal, []string{WarnVCURL, WarnVoiceOutputNoVC}},
 		{"vc_url alone: unchanged", `{"vc_url":"https://vc.example.com","tts_url":"https://tts.example.com"}`, VoiceOutputTTS, nil},
 		{"an unknown mode: automatic", `{"voice_output":"loud","tts_url":"https://tts.example.com"}`, VoiceOutputTTS, []string{WarnVoiceOutput}},
+		{"a bad realtime voice for conversion", `{"voice_output":"convert","vc_url":"https://vc.example.com","vc_source_voice":"a b"}`, VoiceOutputConvert, []string{WarnVCSourceVoice}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var form map[string]any
@@ -44,7 +45,7 @@ func TestVoiceOutputSettings(t *testing.T) {
 			}
 			var warned []string
 			for _, w := range c.Warnings {
-				if slices.Contains([]string{WarnVCURL, WarnVoiceOutput, WarnVoiceOutputNoTTS, WarnVoiceOutputNoVC}, w) {
+				if slices.Contains([]string{WarnVCURL, WarnVCSourceVoice, WarnVoiceOutput, WarnVoiceOutputNoTTS, WarnVoiceOutputNoVC}, w) {
 					warned = append(warned, w)
 				}
 			}
