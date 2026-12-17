@@ -22,7 +22,7 @@ func TestPermissionLanguagePreservesConsentAndAuthoredData(t *testing.T) {
 		LauncherKeys: true, GhLogin: true, UsageGateways: true, AgentRuntimes: true}
 	m.Secrets[0].Title = "草稿" // Authored data can equal a hub-owned label.
 	m.Contributes["ui"] = json.RawMessage(`[{"id":"nav","title":"草稿","placement":"nav_page"},{"id":"card","title":"草稿","placement":"capsule_card"}]`)
-	m.Contributes["events"] = json.RawMessage(`[{"id":"events","subscribe":["kb.changed","kb.forgotten","inbox.changed","agent.needs_you","agent.finished","todo.changed","todo.decision","lark.messages"]}]`)
+	m.Contributes["events"] = json.RawMessage(`[{"id":"events","subscribe":["kb.changed","kb.forgotten","inbox.changed","agent.needs_you","agent.finished","todo.changed","todo.decision","lark.messages","meeting.live"]}]`)
 	m.Tools = []ToolSpec{{Name: "example-cli", Title: "草稿", Version: "1.0.0", NPM: &ToolNPM{Package: "example-cli"}}}
 	before, _ := json.Marshal(m)
 	digest, canonical := Digest(m), Explain(m)

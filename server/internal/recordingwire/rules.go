@@ -504,8 +504,16 @@ func CleanLive(sg LiveSegment) LiveSegment {
 		sg.End = sg.Start
 	}
 	sg.Text = cutBytes(strings.Join(strings.Fields(strings.ToValidUTF8(sg.Text, "�")), " "), MaxLiveText)
+	if sg.Speaker != nil {
+		cp := *sg.Speaker
+		cp.Label = cutBytes(strings.Join(strings.Fields(strings.ToValidUTF8(cp.Label, "�")), " "), MaxSpeakerLabelBytes)
+		sg.Speaker = &cp
+	}
 	return sg
 }
+
+// MaxSpeakerLabelBytes bounds one live speaker label's UTF-8 byte length.
+const MaxSpeakerLabelBytes = 128
 
 // MaxLiveText is the bytes of one sentence of the live log: longer ones are cut at a character boundary.
 const MaxLiveText = 4000

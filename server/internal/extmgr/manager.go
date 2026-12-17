@@ -272,6 +272,10 @@ type Manager struct {
 	extTokens        extTokens
 	legacyCalls      legacyCalls
 	lastLeaseRenewAt atomic.Int64 // unix nanos of last extensionLeaseLoop round (#18578)
+	liveCaptureMu    sync.Mutex
+	liveCaptureHub   *recordinghost.LiveHub
+	liveCaptureBound map[*recordinghost.LiveHub]func()
+	meetingRelayGate relayApprovalGate
 	uiPages          pageSessions
 	uploads          uploads // files on their way to an extension's page (extension_uploads.go)
 	uiDelivery       pageDelivery
@@ -710,7 +714,116 @@ func (h *Manager) RecordingCapture() recordinghost.Capture {
 	if h == nil || h.opts.RecordingCapture == nil {
 		return nil
 	}
-	return h.opts.RecordingCapture()
+	raw := h.opts.RecordingCapture()
+	if raw == nil {
+		return nil
+	}
+	return h.wrapRecordingCapture(raw)
+}
+
+func (h *Manager) wrapRecordingCapture(raw recordinghost.Capture) recordinghost.Capture {
+	hub := recordinghost.LiveHubOf(raw)
+	if hub == nil {
+		h.liveCaptureMu.Lock()
+		if h.liveCaptureHub == nil {
+			h.liveCaptureHub = recordinghost.NewLiveHub()
+		}
+		hub = h.liveCaptureHub
+		h.liveCaptureMu.Unlock()
+		raw = recordinghost.WrapCapture(raw, hub)
+	}
+	h.bindMeetingLiveSink(hub)
+	return raw
+}
+
+func (h *Manager) bindMeetingLiveSink(hub *recordinghost.LiveHub) {
+	if h == nil || hub == nil {
+		return
+	}
+	h.liveCaptureMu.Lock()
+	defer h.liveCaptureMu.Unlock()
+	if h.liveCaptureBound == nil {
+		h.liveCaptureBound = map[*recordinghost.LiveHub]func(){}
+	}
+	if _, ok := h.liveCaptureBound[hub]; ok {
+		return
+	}
+	h.liveCaptureBound[hub] = hub.AddEventSink(h.emitMeetingLive)
+}
+
+func (h *Manager) detachMeetingLiveSinks() {
+	if h == nil {
+		return
+	}
+	h.liveCaptureMu.Lock()
+	bound := h.liveCaptureBound
+	h.liveCaptureBound = nil
+	h.liveCaptureMu.Unlock()
+	for _, unreg := range bound {
+		if unreg != nil {
+			unreg()
+		}
+	}
+}
+
+func (h *Manager) emitMeetingLive(ev recordinghost.MeetingLiveEvent) {
+	if h == nil || h.extensions == nil || !h.extensions.meetingLiveWanted() {
+		return
+	}
+	payload := fieldsOf(ev)
+	if len(payload) == 0 {
+		return
+	}
+	h.extensions.queueOn(&h.extensions.meetingEvents, extensionNotice{
+		topic:   recordinghost.EventMeetingLive,
+		payload: payload,
+	})
+}
+
+func (h *Manager) liveMeetingsList(ctx context.Context) (any, error) {
+	cap := h.RecordingCapture()
+	if cap == nil {
+		return map[string]any{"meetings": []any{}}, nil
+	}
+	hub := recordinghost.LiveHubOf(cap)
+	return hub.LiveMeetings(ctx, cap)
+}
+
+func (h *Manager) liveMeetingContext(ctx context.Context, id string, since int64, max int) (any, bool, error) {
+	cap := h.RecordingCapture()
+	if cap == nil {
+		return nil, false, nil
+	}
+	hub := recordinghost.LiveHubOf(cap)
+	return hub.LiveMeetingContext(ctx, cap, id, since, max)
+}
+
+func (h *Manager) liveMeetingRelay(ctx context.Context, recID, delivery, text, requestID string) (liveRelayOutcome, error) {
+	cap := h.RecordingCapture()
+	if cap == nil {
+		return liveRelayOutcome{}, errLiveMeetingsUnavailable
+	}
+	hub := recordinghost.LiveHubOf(cap)
+	res, err := hub.Relay(ctx, cap, recID, recordinghost.RelayMode(delivery), text, requestID)
+	if err != nil {
+		if errors.Is(err, recordinghost.ErrInvalidRelayDelivery) ||
+			errors.Is(err, recordinghost.ErrEmptyRelayText) ||
+			errors.Is(err, recordinghost.ErrRelayTextTooLong) {
+			return liveRelayOutcome{}, fmt.Errorf("%w: %v", errLiveRelayBadInput, err)
+		}
+		return liveRelayOutcome{
+			raw:      res,
+			relayID:  string(res.RelayID),
+			delivery: string(res.Delivery),
+			reason:   string(res.Reason),
+		}, err
+	}
+	return liveRelayOutcome{
+		raw:      res,
+		relayID:  string(res.RelayID),
+		delivery: string(res.Delivery),
+		reason:   string(res.Reason),
+	}, nil
 }
 
 // modules gives provider seams the effective switch of this manager.

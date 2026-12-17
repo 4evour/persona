@@ -21,6 +21,9 @@ type LiveSegment struct {
 	// Source is whose sentence it is in hub mode (SourceHub, SourceDevice: filled from the phone's uploads); absent in
 	// device mode. Only the hub sets it.
 	Source string `json:"source,omitempty"`
+	// Speaker identifies who spoke this line when the capture provider supplies it.
+	// Owner is set only by the provider from its verified account identity.
+	Speaker *Speaker `json:"speaker,omitempty"`
 }
 
 // AskSource is an earlier meeting (kind recordings) or a project (kind projects) an answer drew on; When, Start and End

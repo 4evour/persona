@@ -101,6 +101,7 @@ type CaptureLiveSnapshot struct {
 	Highlights        []LiveHighlight
 	HighlightsRev     int64
 	LiveLinesCount    int
+	LiveSegments      []LiveSegment
 	Artifacts         []Artifact
 	ArtifactsRev      int64
 	CardMessageID     CaptureCardID
@@ -170,10 +171,11 @@ type CaptureReady struct {
 
 // CaptureLine is the payload of the audio feed's "line" event.
 type CaptureLine struct {
-	N     int
-	Start float64
-	End   float64
-	Text  string
+	N       int
+	Start   float64
+	End     float64
+	Text    string
+	Speaker *Speaker
 }
 
 // CaptureCallbacks receives the server-to-recorder events of an in-process audio feed (the same events

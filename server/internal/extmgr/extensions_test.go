@@ -216,6 +216,10 @@ func TestMain(m *testing.M) {
 		serveIMessageAIPluginForTest()
 		return
 	}
+	if os.Getenv("PERSONA_TEST_PLUGIN") == "meetinglive" { // meetings_live_test.go: meeting.live events + relay write fixture
+		serveMeetingLiveExtensionForTest()
+		return
+	}
 	// The official market (#2351) is added only by the tests about it: the others' markets are their own.
 	extension.Official = extension.OfficialMarket{}
 	// A program that has not exited host.StopGrace after its stdin closed gets SIGTERM, and SIGKILL as long again

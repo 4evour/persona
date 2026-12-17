@@ -328,6 +328,7 @@ var (
 		"leader.report":             true,
 		"placement.pending":         true,
 		"lark.messages":             true,
+		"meeting.live":              true,
 	}
 
 	// EventScopes are the hub scopes an event needs besides the subscription, any one of them: only an extension
@@ -346,6 +347,7 @@ var (
 		"leader.report":             {ScopeLeadersRead},
 		"placement.pending":         {ScopeTasksSchedule},
 		"lark.messages":             {ScopeLarkMessagesRead},
+		"meeting.live":              {ScopeKBRead},
 	}
 
 	// EventsScopedLater are the topics that reached every subscriber without a scope until #19435. An extension

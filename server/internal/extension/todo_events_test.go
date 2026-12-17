@@ -106,6 +106,7 @@ func TestEveryEventTopicHasItsScopeSettled(t *testing.T) {
 		"leader.report":             {ScopeLeadersRead},
 		"placement.pending":         {ScopeTasksSchedule},
 		"lark.messages":             {ScopeLarkMessagesRead},
+		"meeting.live":              {ScopeKBRead},
 		"inbox.changed":             {ScopeInboxRead},
 		"agent.needs_you":           {ScopeAgentsAttention, ScopeAgentsRead},
 		"agent.finished":            {ScopeAgentsAttention, ScopeAgentsRead},

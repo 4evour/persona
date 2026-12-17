@@ -39,7 +39,7 @@
           "type": "array",
           "minItems": 1,
           "uniqueItems": true,
-          "maxItems": 13,
+          "maxItems": 14,
           "description": "The host topics to deliver durably. Omitted, the contribution's whole subscribe list is used. A topic the contribution does not subscribe to is refused.",
           "items": {"$ref": "#/$defs/Topic"}
         },
@@ -72,6 +72,7 @@
         "lark.messages",
         "leader.changed",
         "leader.report",
+        "meeting.live",
         "placement.pending",
         "todo.changed",
         "todo.decision"

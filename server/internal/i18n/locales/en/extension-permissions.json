@@ -165,6 +165,7 @@
   "event_leader_report": "A leader's task reached its goal, needs your decision or is stuck (requires leader read access)",
   "event_placement_pending": "A task is waiting for automatic computer placement (plan ID, to-do ID, batch size; requires task scheduling access)",
   "event_lark_messages": "New Lark messages were synced (binding, chat ID, message ID, sender open ID, time and type; no message bodies; requires Lark message event access)",
+  "event_meeting_live": "Live meeting transcript lines and session state (recording ID, provider, lines, speaker flag, state; requires knowledge base read access)",
   "routine_facts_title": "Contribute to scheduled briefings",
   "routine_facts_detail": "Receives the briefing date and language, and can add facts and report sections.",
   "meeting_audio_title": "Stream live online meeting audio",

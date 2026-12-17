@@ -298,9 +298,10 @@ type extensions struct {
 	badges sync.Map
 	// events, todoEvents and larkEvents keep slow extension programs out of the assistant bus read loop and sync runs:
 	// separate queues so a flood of one does not push out another's.
-	events     extensionEvents
-	todoEvents extensionEvents
-	larkEvents extensionEvents
+	events        extensionEvents
+	todoEvents    extensionEvents
+	larkEvents    extensionEvents
+	meetingEvents extensionEvents
 	// filtersSent are the agent filters last handed to the nodes, as JSON (agent_filters.go); nil before the first.
 	filtersSent []byte
 	// widgets are the views drawn for widgets and the widgets each device has (extension_system.go).

@@ -103,6 +103,24 @@ type CaptureFeedError = recordingwire.CaptureFeedError
 // RoomWorkTool describes one extra non-meeting work tool permitted for a live meeting room.
 type RoomWorkTool = recordingwire.RoomWorkTool
 
+// EventMeetingLive is the extension events topic for live meeting transcripts and session state.
+const EventMeetingLive = recordingwire.EventMeetingLive
+
+// MeetingLiveEvent is the provider-neutral meeting.live event and context line payload.
+type MeetingLiveEvent = recordingwire.MeetingLiveEvent
+
+// LiveMeetingsResponse is the GET /api/v1/meetings/live response payload.
+type LiveMeetingsResponse = recordingwire.LiveMeetingsResponse
+
+// LiveMeetingContext is the GET /api/v1/meetings/live/{id}/context response payload.
+type LiveMeetingContext = recordingwire.LiveMeetingContext
+
+// RelayMode selects how an approved relay message is delivered ("speak" or "post").
+type RelayMode = recordingwire.RelayMode
+
+// CaptureRelayResult is the outcome of delivering an approved relay request.
+type CaptureRelayResult = recordingwire.CaptureRelayResult
+
 // Host is what the recording module asks of the core: the same methods as the module's own Host.
 type Host interface {
 	Logf(format string, args ...any)
@@ -216,10 +234,15 @@ func New(s moduleswitch.Set, h Host) (Layer, bool) {
 	return newLayer(h), true
 }
 
-// CaptureOf returns l's server-internal capture port, or nil when l is nil.
+// CaptureOf returns l's server-internal capture port wrapped with the live meeting tee and relay registrar,
+// or nil when l is nil or has no capture port.
 func CaptureOf(l Layer) Capture {
 	if l == nil {
 		return nil
 	}
-	return l.Capture()
+	raw := l.Capture()
+	if raw == nil {
+		return nil
+	}
+	return WrapCapture(raw, hubForLayer(l))
 }

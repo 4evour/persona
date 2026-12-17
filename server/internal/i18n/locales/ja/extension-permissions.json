@@ -165,6 +165,7 @@
   "event_leader_report": "リーダーのタスクが達成・判断待ち・停滞になった（リーダーの表示権限が必要）",
   "event_placement_pending": "自動配置待ちのタスクが発生した（計画 ID・To-do ID・バッチ件数。タスク配置権限が必要）",
   "event_lark_messages": "Lark 同期で新着メッセージを取得した（バインディング、チャット ID、メッセージ ID、送信者 open_id、時刻、種類。本文は含まず、Lark メッセージ通知の権限が必要）",
+  "event_meeting_live": "進行中の会議のリアルタイム文字起こしと状態（録音 ID、プロバイダー、発話行、話者フラグ、状態。知識ベースの読み取り権限が必要）",
   "routine_facts_title": "定期ブリーフィングに情報を提供",
   "routine_facts_detail": "ブリーフィングの日付と言語を受け取り、情報やレポートのセクションを追加できます。",
   "meeting_audio_title": "オンライン会議のリアルタイム音声を配信",

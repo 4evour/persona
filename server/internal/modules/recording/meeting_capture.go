@@ -1,6 +1,7 @@
 package recording
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -225,16 +226,11 @@ func (c capturePort) LiveSnapshot(ctx context.Context, id string) (recordingwire
 		return recordingwire.CaptureLiveSnapshot{}, err
 	}
 	arts, artsRev, _ := w.Artifacts(id)
-	title := strings.TrimSpace(rec.Renamed)
-	if title == "" {
-		title = strings.TrimSpace(rec.Title)
+	var calTitle string
+	if rec.Calendar != nil {
+		calTitle = rec.Calendar.Title
 	}
-	if title == "" && rec.Calendar != nil {
-		title = strings.TrimSpace(rec.Calendar.Title)
-	}
-	if title == "" {
-		title = strings.TrimSpace(rec.AITitle)
-	}
+	title := cmp.Or(strings.TrimSpace(rec.Renamed), strings.TrimSpace(rec.Title), strings.TrimSpace(calTitle), strings.TrimSpace(rec.AITitle))
 	var attendees []string
 	if rec.Calendar != nil && len(rec.Calendar.Attendees) > 0 {
 		attendees = slices.Clone(rec.Calendar.Attendees)
@@ -259,6 +255,7 @@ func (c capturePort) LiveSnapshot(ctx context.Context, id string) (recordingwire
 		Highlights:        slices.Clone(l.Highlights),
 		HighlightsRev:     l.HighlightsRev,
 		LiveLinesCount:    len(l.Segments),
+		LiveSegments:      slices.Clone(l.Segments),
 		Artifacts:         arts,
 		ArtifactsRev:      artsRev,
 	}

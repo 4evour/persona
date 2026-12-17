@@ -515,7 +515,7 @@ func TestCaptureCardPersistenceLiveSnapshotAndMinutesPushSuppression(t *testing.
 
 	// AppendLive adds device-mode captions into live.json, and LiveSnapshot returns topics/highlights/artifacts/card ID.
 	nextPos, err := cap.AppendLive(ctx, meetingRec, 0, []recordingwire.LiveSegment{
-		{Start: 1, End: 4, Text: "Alice: We ship the beta on Friday."},
+		{Start: 1, End: 4, Text: "Alice: We ship the beta on Friday.", Speaker: &recordingwire.Speaker{Label: "Alice", Owner: true}},
 	})
 	if err != nil || nextPos != 1 {
 		t.Fatalf("AppendLive = (%d, %v), want (1, nil)", nextPos, err)
@@ -540,7 +540,9 @@ func TestCaptureCardPersistenceLiveSnapshotAndMinutesPushSuppression(t *testing.
 	if err != nil {
 		t.Fatalf("LiveSnapshot: %v", err)
 	}
-	if snap.CardMessageID != "om_card_1" || snap.LiveLinesCount != 1 || len(snap.Topics) != 1 || len(snap.Artifacts) != 1 {
+	if snap.CardMessageID != "om_card_1" || snap.LiveLinesCount != 1 || len(snap.LiveSegments) != 1 ||
+		snap.LiveSegments[0].Speaker == nil || !snap.LiveSegments[0].Speaker.Owner || snap.LiveSegments[0].Speaker.Label != "Alice" ||
+		len(snap.Topics) != 1 || len(snap.Artifacts) != 1 {
 		t.Fatalf("unexpected LiveSnapshot: %+v", snap)
 	}
 
