@@ -436,8 +436,10 @@ a summary up to 40 characters, and a short reason:
     NFKC-normalized and case-folded, as whole words); a reply to, or a message in the topic of, a message the owner wrote
     or a reply in a chain under one (the reply and topic notes the Lark plugin ends each context message with: a message
     runs to its note, whatever its lines start with, so a pasted log line, a forwarded message or the plugin's older form
-    with no time in front stays one message) or a message whose sender carries the @-me note, before the plugin's
-    full-width colon or lark-cli's `: ` (a bare `:` may be part of the name; see the tier criteria's markers above); and a
+    with no time in front stays one message) or a message whose sender carries the @-me note or the Lark plugin's
+    `（回复了我）` (it quotes one of the owner's own messages, which the plugin writes with no id, so it starts a chain of <!-- i18n-ignore -->
+    replies as the owner's message does), before the plugin's full-width colon or lark-cli's `: ` (a bare `:` may be part
+    of the name; see the tier criteria's markers above); and a
     message a policy of the owner's puts in Needs you, or holds there (its newest sender, chat or repository, "Policies" below). Names and
     notes are looked for in every line that came since the last sort: the item remembers the hashes of the conversation's
     lines its last sort covered (its newest 1024), in order, and reads them both as edited in place and as a window that
@@ -516,6 +518,7 @@ protocol in `docs/protocol/connector-protocol.md`, "Event grouping").
   A reply or acknowledgement assigned to another event cannot resolve it; an earlier reply cannot close a later request in the same event.
   The output budget is `256 + 48 × new messages + 160 × min(new messages, candidate events + 3)`, clamped to 1024–4096 tokens on every model call.
   The batch `context` may interleave the user's own messages by position: their sender is `我（自己说的，不归类）`, they have no message id of their own (a trailing `(回复 <id>)` or `(话题 <id>)` names another message), they are context only, they are not in `new`, and the model must not assign them.
+  Since those lines have no id, a message from someone else that quotes one of them says so with `（回复了我）` after its sender (connector protocol, "Event grouping"). <!-- i18n-ignore -->
   At most 4 tool calls per batch; at most 2 minutes total, 45 seconds per call.
 - **Tools**: `events` (hub-owned: up to 10 open events in the same chat plus up to 6 handled within 3 days, open first and each group newest-first, `{id, title, summary, tier, version, done, meta}`; `query` filters text in titles, summaries, meta before the independent caps);
   `messages_before`, `messages_around`, `search` (plugin-owned through `group.tool`, avatars / media stripped, at most 8 KB).

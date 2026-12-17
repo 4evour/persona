@@ -218,6 +218,9 @@ const (
 	atOwnerNote = "@了我" // i18n-ignore: the connector's own words, matched, never shown
 	senderColon = "："   // i18n-ignore: the connector's own punctuation, matched, never shown
 	senderParen = "（"   // i18n-ignore: the connector's own punctuation, matched, never shown
+	// replyOwnerNote is the Lark plugin's note after a sender whose message quotes one of the owner's own messages
+	// (which the plugin writes with no id of its own, so no "回复 <id>" note can point at it).
+	replyOwnerNote = "（回复了我）" // i18n-ignore: the connector's own words, matched, never shown
 )
 
 // SettleToolUnsupported says an error shows a connector has no group.tool / messages_around to read a conversation.
@@ -246,9 +249,11 @@ func KnownReadError(code string) string {
 // is aimed at the owner by the conversation's own notes: it replies to, or sits in the topic of, a message the owner
 // wrote in contextText or one in a chain of replies under such a message (the Lark plugin's "(id=…, 回复 …, 话题 …)" at
 // the end of a message, which may span lines; the owner's messages are the ones whose sender is 我), or its sender's
-// note says it @s the owner (我 in "（@了我）", before the plugin's "：" or lark-cli's ": "). Inside a message, a line
-// that starts with a time of its own (a pasted log, a forwarded message) is read for a sender too: a wrong guess there
-// asks the model once more, never less.
+// note says it @s the owner (我 in "（@了我）") or quotes one of the owner's messages ("（回复了我）": the plugin writes
+// the owner's messages with no id, so it says so itself), before the plugin's "：" or lark-cli's ": ". A message that
+// quotes the owner's starts a chain of replies as the owner's own does. Inside a message, a line that starts with a
+// time of its own (a pasted log, a forwarded message) is read for a sender too: a wrong guess there asks the model once
+// more, never less.
 func AddressesOwner(contextText, fresh string) bool {
 	if strings.TrimSpace(fresh) == "" {
 		return false
@@ -261,13 +266,15 @@ func AddressesOwner(contextText, fresh string) bool {
 	for _, msg := range contextMessages(contextText) {
 		id, targets := contextNote(msg[len(msg)-1])
 		isNew := slices.ContainsFunc(msg, func(line string) bool { return isFresh[line] })
-		targeted := slices.ContainsFunc(targets, func(t string) bool { return ours[t] })
-		atOwner, own := false, false
+		atOwner, own, quotesOwner := false, false, false
 		for i, line := range msg {
 			if i == 0 || contextTimeRe.MatchString(line) {
-				atOwner, own = atOwner || strings.Contains(contextSender(line), atOwnerNote), own || ownLine(line)
+				sender := contextSender(line)
+				atOwner, own = atOwner || strings.Contains(sender, atOwnerNote), own || ownLine(line)
+				quotesOwner = quotesOwner || strings.Contains(sender, replyOwnerNote)
 			}
 		}
+		targeted := quotesOwner || slices.ContainsFunc(targets, func(t string) bool { return ours[t] })
 		if isNew && (targeted || atOwner) {
 			return true
 		}
