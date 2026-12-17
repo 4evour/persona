@@ -180,10 +180,7 @@ func TestVCCallInterruptDropsTheOldTail(t *testing.T) {
 	up.send(conn, replyLifecycleEvent("r2", "response.completed"))
 	cv.samples(t, 960)
 	cv.emit(960)
-	if m := cv.next(t, "end").m; m["reply"] != float64(2) {
-		t.Fatalf("end: %v", m)
-	}
-	cv.text(map[string]any{"type": "ended", "reply": 2})
+	cv.text(map[string]any{"type": "ended", "reply": cv.next(t, "end").m["reply"]})
 	sameAudio(t, "after the interrupt", appAudio(t, a, 960*2), vcConv(9600, 960))
 }
 

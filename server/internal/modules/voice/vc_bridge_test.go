@@ -89,10 +89,7 @@ func TestVCBridgeClearDropsTheOldReply(t *testing.T) {
 	conn.samples(t, 2400)
 	conn.emit(2400)
 	h.b.End()
-	if m := conn.next(t, "end").m; m["reply"] != float64(2) {
-		t.Fatalf("end: %v", m)
-	}
-	conn.text(map[string]any{"type": "ended", "reply": 2})
+	conn.text(map[string]any{"type": "ended", "reply": conn.next(t, "end").m["reply"]})
 	sameAudio(t, "after the barge-in", h.reply(), vcConv(9600, 2400))
 	select {
 	case e := <-h.events:
@@ -207,6 +204,9 @@ func TestVCBreakerOpensAfterThreeAndClosesAfterItsWindow(t *testing.T) {
 	if !h.logged("conversion pauses for 5m0s after 3 replies in a row") {
 		t.Fatalf("logs %q", h.logs)
 	}
+	for range vcBreakAfter {
+		fc.conn(t) // the failed replies' connections
+	}
 	for _, step := range []time.Duration{0, vcBreakFor - time.Second} {
 		h.clock.Advance(step)
 		from := at
@@ -215,11 +215,82 @@ func TestVCBreakerOpensAfterThreeAndClosesAfterItsWindow(t *testing.T) {
 			t.Fatalf("the converter was dialed while paused: %d connections", fc.connCount())
 		}
 	}
-	h.clock.Advance(time.Second)
 	fc.set(true, false)
+	h.clock.Advance(time.Second) // the pause ends: the converter is dialed before the next reply needs it
+	fc.conn(t)
 	from := at
 	sameAudio(t, "the reply after the window", say(), vcConv(from, vcFrame*2))
 	if fc.connCount() != vcBreakAfter+1 || h.failed() != 0 {
 		t.Fatalf("%d connections, %d failed", fc.connCount(), h.failed())
+	}
+}
+
+// A service that marks only the ends of its replies (codex): the end still comes back after the reply's converted
+// audio, and a turn with no audio gets its end in order all the same.
+func TestVCBridgeEndsAnUnmarkedReplyTheCallEnded(t *testing.T) {
+	fc := newFakeConverter(t, true)
+	h := newVCHarness(t, fc.url(), "", nil)
+	h.b.Audio(vcSrc(0, 1000))
+	h.b.End()
+	var got []byte
+	for e := h.next(); !e.end; e = h.next() {
+		if e.start {
+			t.Fatal("a start for a reply the call did not mark")
+		}
+		got = append(got, e.frame...)
+	}
+	sameAudio(t, "the reply", got, vcPad(vcConv(0, 1000), vcFrame*2))
+	h.b.End()
+	if e := h.next(); !e.end {
+		t.Fatalf("a turn without audio: %+v", e)
+	}
+}
+
+// A marked reply whose end is late (the service streams a function call after its words): after a quiet idleEnd the
+// converter flushes what it holds, all of the reply plays converted, and waiting for the end is not falling behind.
+func TestVCBridgeFlushesAMarkedReplyThatPauses(t *testing.T) {
+	fc := newFakeConverter(t, false)
+	h := newVCHarness(t, fc.url(), "", nil)
+	h.b.Reply()
+	h.b.Audio(vcSrc(0, 4800))
+	conn := fc.conn(t)
+	conn.samples(t, 4800)
+	conn.emit(4320) // the converter keeps its partial block until it is told to flush
+	if e := h.next(); !e.start {
+		t.Fatalf("first: %+v", e)
+	}
+	got := h.frames(8)
+	h.clock.Advance(vcIdleEnd)
+	conn.emit(480)
+	conn.text(map[string]any{"type": "ended", "reply": conn.next(t, "end").m["reply"]})
+	got = append(got, h.frames(2)...)
+	h.clock.Advance(3 * time.Second)
+	if h.headOriginal() || h.failed() != 0 {
+		t.Fatalf("it fell back while it waited for the reply's end: %q", h.logs)
+	}
+	h.b.End()
+	if e := h.next(); !e.end {
+		t.Fatalf("after the reply: %+v", e)
+	}
+	sameAudio(t, "the reply", got, vcConv(0, 4800))
+}
+
+// A link that drops between replies is dialed again at once, so the next reply does not spend its first-audio time on
+// a dial.
+func TestVCBridgeRedialsALostLink(t *testing.T) {
+	fc := newFakeConverter(t, true)
+	h := newVCHarness(t, fc.url(), "", nil)
+	h.b.Reply()
+	h.b.Audio(vcSrc(0, 960))
+	h.b.End()
+	sameAudio(t, "the first reply", h.reply(), vcConv(0, 960))
+	_ = fc.conn(t).c.CloseNow()
+	fc.conn(t) // dialed again with no reply under way
+	h.b.Reply()
+	h.b.Audio(vcSrc(960, 960))
+	h.b.End()
+	sameAudio(t, "the next reply", h.reply(), vcConv(960, 960))
+	if h.failed() != 0 {
+		t.Fatalf("failed %d: %q", h.failed(), h.logs)
 	}
 }

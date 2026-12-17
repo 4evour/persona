@@ -278,7 +278,11 @@ func (c *catalog) voices(ctx context.Context, id string) (voiceList, error) {
 	case VoiceOutputTTS:
 		return c.ttsVoices(ctx, c.cfg.TTS()), nil
 	case VoiceOutputConvert:
-		return c.vcVoices(ctx, c.cfg.VC()), nil // the character voices a call's speech is converted to (#34065)
+		// The character voices a call's speech is converted to (#34065); a pipeline upstream's calls speak through TTS.
+		if p, _, err := c.resolve(ctx, id); err != nil || p.Dialect != DialectPipeline || !c.cfg.HasTTS() {
+			return c.vcVoices(ctx, c.cfg.VC()), nil
+		}
+		return c.ttsVoices(ctx, c.cfg.TTS()), nil
 	}
 	p, model, err := c.resolve(ctx, id)
 	if err != nil {

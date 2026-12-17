@@ -92,6 +92,13 @@ func (k *vcBreaker) open(now time.Time) bool {
 	return now.Before(k.until)
 }
 
+// openUntil says whether conversion is paused at now, and until when.
+func (k *vcBreaker) openUntil(now time.Time) (time.Time, bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.until, now.Before(k.until)
+}
+
 // fail counts one reply that fell back at now; true when that paused conversion.
 func (k *vcBreaker) fail(now time.Time, tm vcTimings) bool {
 	k.mu.Lock()
@@ -140,14 +147,14 @@ type vcBridgeConfig struct {
 type vcReply struct {
 	n          uint64
 	explicit   bool  // the call marked it (Reply): its boundaries go back through onReply
+	closes     bool  // the call ended it (End): its end goes back through onReply
 	start, end int64 // source positions (samples since the bridge began); end once ended
 	ended      bool
 	lastAt     time.Time // its last source came
 	// original: it plays its original audio (it fell back, or direct: conversion was paused as it began).
 	original, direct bool
 	sent             int64 // its source sent to the converter up to here
-	endSent          bool  // end{n} went
-	endedSeen        bool  // ended{n} came: all of its converted audio is in
+	endSent          bool  // its end was flushed
 	opened           bool  // its start went back through onReply
 	converted        bool  // converted audio of it went out
 }
@@ -158,6 +165,12 @@ type vcOut struct {
 	frame []byte
 	start bool // a boundary (frame nil): its start, else its end
 	cut   <-chan struct{}
+}
+
+// vcFlush is an end the converter was sent: n, and the source position it covers up to.
+type vcFlush struct {
+	n    uint64
+	upTo int64
 }
 
 // vcSched is when the source from abs on would play were it the original audio (the measure of real time).
@@ -206,12 +219,20 @@ type vcBridge struct {
 	// out, from convEnd-len(conv)/2 to convEnd (-1: none of this generation yet).
 	link      *vcLink
 	dialing   bool
+	redialed  bool    // a link lost mid-call was dialed again (once per reply)
+	warm      vcTimer // dials as conversion's pause ends
 	streamGen uint32
 	genBase   int64
 	sentAbs   int64
 	conv      []byte
 	convEnd   int64
 	rs        *ttsResampler
+	// The ends the converter was sent (ends numbers them) and not answered yet, where the last one went (flushedTo),
+	// and up to where its converted audio is all in (doneTo, from its ended): -1 none in this generation.
+	ends      uint64
+	flushes   []vcFlush
+	flushedTo int64
+	doneTo    int64
 	wg        sync.WaitGroup
 }
 
@@ -255,7 +276,8 @@ func newVCBridge(cfg vcBridgeConfig) *vcBridge {
 	ctx, cancel := context.WithCancel(context.Background())
 	b := &vcBridge{ep: cfg.ep, voice: cfg.voice, rate: rate, frame: rate / 50 * 2, clock: cfg.clock, tm: cfg.timings,
 		brk: cfg.breaker, dial: cfg.dial, onFrame: cfg.onFrame, onReply: cfg.onReply, logf: cfg.logf, ctx: ctx,
-		cancel: cancel, cut: make(chan struct{}), wake: make(chan struct{}, 1), sentAbs: -1, convEnd: -1}
+		cancel: cancel, cut: make(chan struct{}), wake: make(chan struct{}, 1), sentAbs: -1, convEnd: -1, flushedTo: -1,
+		doneTo: -1}
 	b.wg.Add(1)
 	go b.deliver()
 	return b
@@ -287,17 +309,25 @@ func (b *vcBridge) Reply() {
 	b.pumpLocked()
 }
 
-// End marks the end of the reply under way (evTurnEnd). Never blocks.
+// End marks the end of the reply under way (evTurnEnd): its end goes back through onReply once its audio is out,
+// marked or not (a service that marks only ends, such as codex). A turn with no audio still open gets an end of its
+// own, in order. Never blocks.
 func (b *vcBridge) End() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {
 		return
 	}
-	if t := b.tailLocked(); t != nil && !t.ended {
+	t := b.tailLocked()
+	if t == nil || t.ended {
+		b.next++
+		t = &vcReply{n: b.next, start: b.abs, end: b.abs, ended: true, original: true, sent: b.abs}
+		b.replies = append(b.replies, t)
+	} else {
 		b.endLocked(t)
-		b.pumpLocked()
 	}
+	t.closes = true
+	b.pumpLocked()
 }
 
 // Audio takes a piece of the upstream's audio (PCM16 LE at the call's rate). Never blocks.
@@ -356,7 +386,7 @@ func (b *vcBridge) Clear() {
 	if b.link != nil {
 		b.newGenLocked()
 	} else {
-		b.sentAbs, b.conv, b.convEnd = -1, nil, -1
+		b.sentAbs, b.conv, b.convEnd, b.flushes, b.flushedTo, b.doneTo = -1, nil, -1, nil, -1, -1
 	}
 }
 
@@ -378,6 +408,9 @@ func (b *vcBridge) Close() {
 	close(b.cut)
 	b.out, b.replies = nil, nil
 	b.stopTimerLocked()
+	if b.warm != nil {
+		b.warm.Stop()
+	}
 	if b.link != nil {
 		b.link.close()
 		b.link = nil
@@ -399,8 +432,10 @@ func (b *vcBridge) tailLocked() *vcReply {
 func (b *vcBridge) openLocked(explicit bool) *vcReply {
 	b.next++
 	r := &vcReply{n: b.next, explicit: explicit, start: b.abs, sent: b.abs}
-	if b.brk.open(b.clock.Now()) {
+	b.redialed = false
+	if until, open := b.brk.openUntil(b.clock.Now()); open {
 		r.original, r.direct = true, true
+		b.warmAtLocked(until)
 	} else {
 		b.ensureLinkLocked()
 	}
@@ -458,7 +493,7 @@ func (b *vcBridge) pumpLocked() {
 		if !r.ended || b.played < r.end {
 			break
 		}
-		if r.explicit {
+		if r.explicit || r.closes {
 			b.emitLocked(vcOut{start: false})
 		}
 		if !r.original && r.end > r.start {
@@ -499,10 +534,10 @@ func (b *vcBridge) convertedOutLocked(r *vcReply) {
 	if r.ended {
 		limit = min(limit, r.end)
 	}
-	complete := r.ended && (b.convEnd >= r.end || r.endedSeen)
+	complete := r.ended && (b.convEnd >= r.end || b.doneTo >= r.end)
 	hold := int64(b.frame / 2)
-	if complete {
-		hold = 0
+	if complete || b.doneTo >= b.convEnd {
+		hold = 0 // nothing more comes before more source does
 	}
 	step := int64(b.frame / 2)
 	for b.played+step <= limit-hold {
@@ -610,7 +645,7 @@ func (b *vcBridge) armLocked() {
 	if at, ok := b.dueLocked(); ok {
 		due = at
 	}
-	if t := b.tailLocked(); t != nil && !t.explicit && !t.ended && !t.lastAt.IsZero() {
+	if t := b.tailLocked(); t != nil && b.idleLocked(t) {
 		if idle := t.lastAt.Add(b.tm.idleEnd); due.IsZero() || idle.Before(due) {
 			due = idle
 		}
@@ -620,6 +655,19 @@ func (b *vcBridge) armLocked() {
 	}
 	n := b.timerN
 	b.timer = b.clock.AfterFunc(max(due.Sub(b.clock.Now()), 0), func() { b.fire(n) })
+}
+
+// idleLocked says whether the open reply t has something its quiet acts on: an unmarked reply ends then; a marked
+// one has the converter flush what it was sent (an end), so its audio is not held back while the service, say,
+// streams a function call before the reply's end.
+func (b *vcBridge) idleLocked(t *vcReply) bool {
+	switch {
+	case t.ended || t.lastAt.IsZero():
+		return false
+	case !t.explicit:
+		return true
+	}
+	return !t.original && b.link != nil && b.link.ready && b.sentAbs > b.flushedTo
 }
 
 // dueLocked is when the head reply's converted audio is late (and why), when it is converted and its source is in.
@@ -632,8 +680,8 @@ func (b *vcBridge) dueLocked() (time.Time, bool) {
 	if r.ended {
 		avail = r.end
 	}
-	if b.played >= avail {
-		return time.Time{}, false // waiting for the upstream, not the converter
+	if b.played >= avail || b.convEnd >= avail {
+		return time.Time{}, false // waiting for the upstream (or the reply's end), not the converter
 	}
 	limit := b.tm.behind
 	if !r.converted {
@@ -650,8 +698,12 @@ func (b *vcBridge) fire(n int) {
 		return
 	}
 	now := b.clock.Now()
-	if t := b.tailLocked(); t != nil && !t.explicit && !t.ended && !now.Before(t.lastAt.Add(b.tm.idleEnd)) {
-		b.endLocked(t)
+	if t := b.tailLocked(); t != nil && b.idleLocked(t) && !now.Before(t.lastAt.Add(b.tm.idleEnd)) {
+		if t.explicit {
+			b.sendEndLocked(b.sentAbs)
+		} else {
+			b.endLocked(t)
+		}
 	}
 	if due, ok := b.dueLocked(); ok && !now.Before(due) {
 		why := vcWhyBehind
@@ -700,6 +752,7 @@ func (b *vcBridge) newGenLocked() {
 	b.streamGen++
 	b.sentAbs, b.genBase = -1, 0
 	b.conv, b.convEnd = nil, -1
+	b.flushes, b.flushedTo, b.doneTo = nil, -1, -1
 	if b.rs != nil {
 		b.rs = newTTSResampler(b.link.rate, b.rate)
 	}
@@ -734,9 +787,34 @@ func (b *vcBridge) sendPendingLocked() {
 		}
 		if r.ended && !r.endSent && r.end > r.start {
 			r.endSent = true
-			l.sendJSON(map[string]any{"type": "end", "reply": r.n})
+			if b.flushedTo < r.end {
+				b.sendEndLocked(r.end)
+			}
 		}
 	}
+}
+
+// sendEndLocked has the converter convert and send all it was sent, up to upTo (end; its ended says it did).
+func (b *vcBridge) sendEndLocked(upTo int64) {
+	b.ends++
+	b.flushes = append(b.flushes, vcFlush{n: b.ends, upTo: upTo})
+	b.flushedTo = upTo
+	b.link.sendJSON(map[string]any{"type": "end", "reply": b.ends})
+}
+
+// warmAtLocked dials the converter as conversion's pause ends at until, so the first reply after it does not wait
+// for a dial.
+func (b *vcBridge) warmAtLocked(until time.Time) {
+	if b.warm != nil {
+		b.warm.Stop()
+	}
+	b.warm = b.clock.AfterFunc(max(until.Sub(b.clock.Now()), 0), func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if !b.closed && !b.brk.open(b.clock.Now()) {
+			b.ensureLinkLocked()
+		}
+	})
 }
 
 // ensureLinkLocked dials the converter unless a link is up or being dialed.
@@ -771,6 +849,7 @@ func (b *vcBridge) connect() {
 	lctx, lcancel := context.WithCancel(b.ctx)
 	l := &vcLink{conn: conn, ctx: lctx, cancel: lcancel, wake: make(chan struct{}, 1)}
 	b.link, b.streamGen, b.sentAbs, b.genBase, b.conv, b.convEnd, b.rs = l, 0, -1, 0, nil, -1, nil
+	b.flushes, b.flushedTo, b.doneTo = nil, -1, -1
 	l.sendJSON(map[string]any{"type": "start", "voice": b.voice, "rate": b.rate, "block_ms": vcBlockMS})
 	go l.writes(func() { b.lost(l, vcWhyDropped) })
 	go b.read(l)
@@ -825,6 +904,16 @@ func (b *vcBridge) lost(l *vcLink, why string) {
 	l.close()
 	b.logf("voice conversion: the converter's connection ended")
 	b.fallBackLocked(why)
+	b.redialLocked(l)
+}
+
+// redialLocked dials again at once after a link that had started was lost, once per reply, so the next reply does
+// not spend its first-audio time on a dial (a converter that refuses start is dialed again only by the next reply).
+func (b *vcBridge) redialLocked(l *vcLink) {
+	if l.ready && !b.redialed && !b.brk.open(b.clock.Now()) {
+		b.redialed = true
+		b.ensureLinkLocked()
+	}
 }
 
 // controlLocked takes one of the converter's text frames.
@@ -852,17 +941,22 @@ func (b *vcBridge) controlLocked(l *vcLink, data []byte) {
 		b.logf("voice conversion: ready, %d Hz, latency %d ms", l.rate, m.Latency)
 		b.sendPendingLocked()
 	case "ended":
-		for _, r := range b.replies {
-			if r.n == m.Reply && !r.original {
-				r.endedSeen = true
+		kept := b.flushes[:0]
+		for _, f := range b.flushes {
+			if f.n <= m.Reply {
+				b.doneTo = max(b.doneTo, f.upTo)
+			} else {
+				kept = append(kept, f)
 			}
 		}
+		b.flushes = kept
 		b.pumpLocked()
 	case "error":
 		b.link = nil
 		l.close()
 		b.logf("voice conversion: the converter said error %s", firstNonEmpty(clipRunes(m.Code, 64), "(no code)"))
 		b.fallBackLocked(vcWhyError)
+		b.redialLocked(l)
 	}
 }
 
