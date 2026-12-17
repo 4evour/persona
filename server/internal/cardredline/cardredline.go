@@ -39,7 +39,7 @@ var p0ASCIIClauses = []string{
 	// Permissions, roles, admin access, and long-term grants.
 	`\b(?:permission\s+(?:request|grant|approval)|access\s+request|admin\s+access)\b`,
 	// Production, rollback, force-push, and destructive operations.
-	`\b(?:prod(?:uction)?|rollback|roll\s+back|force[-\s]?push|reset\s+--hard|rm\s+-rf|destroy|wipe|purge)\b|(?:^|\s)--force(?:-with-lease)?\b`,
+	`\b(?:prod(?:uction)?|rollback|roll\s+back|force[-\s]?push|reset\s+--hard|rm\s+(?:-[a-z]*r[a-z]*f[a-z]*|-[a-z]*f[a-z]*r[a-z]*|-r\s+-f|-f\s+-r)|destroy|wipe|purge)\b|(?:^|\s)--force(?:-with-lease)?\b`,
 	// Spending, payments, subscriptions, and money transfers.
 	`\b(?:spend|purchase|buy|pay(?:ment|ing)?|paid|billing|charge|invoice|subscri(?:be|ption)|(?:billing|payment|cart|order)\s+checkout|transfer\s+money|wire\s+transfer)\b`,
 	// Credentials, private keys, and interactive logins / 2FA.
@@ -84,6 +84,17 @@ var (
 	voiceRollPattern = lazyre.New(`\broll(?:\s+\S+){0,2}\s+out\b`)
 	voiceFwdPattern  = lazyre.New(`\bforward(?:ing|ed)?\b[\s\S]{0,48}\b(?:to\b|customer|client|external|group|channel)`)
 	voiceDropPattern = lazyre.New(`\b(?:drop|truncate)(?:ping|ped|s)?\b[\s\S]{0,64}\b(?:table|database|schema|bucket|index|collection|branch|branches|data)\b`)
+
+	// Cross-field verb/object word-boundary patterns used once per field for bidirectional O(1) pairing.
+	proxDropVerbPattern  = lazyre.New(`\b(?:drop|truncate)(?:ping|ped|s)?\b`)
+	proxDropObjPattern   = lazyre.New(`\b(?:table|database|schema|bucket|index|collection|branch|branches|data)\b`)
+	proxGrantVerbPattern = lazyre.New(`\b(?:grant|approve)(?:ing|ed|s)?\b`)
+	proxGrantObjPattern  = lazyre.New(`\b(?:access|permission|role|admin|token|privilege)\b`)
+	proxFwdVerbPattern   = lazyre.New(`\bforward(?:ing|ed)?\b`)
+	proxFwdObjPattern    = lazyre.New(`\b(?:customer|client|external|group|channel)\b`)
+
+	// ansiCSIPattern strips terminal ANSI CSI escape sequences (e.g. \x1b[31m) during normalization.
+	ansiCSIPattern = lazyre.New(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
 
 	// benignProdDescExact matches ONLY a standalone short trait description (such as "生产环境常用" on a Postgres vs
 	// SQLite choice); longer sentences containing actions or mutations never match and keep "生产" in red-line checks.
@@ -146,6 +157,8 @@ func foldUpperConfusable(r rune) (rune, bool) {
 		return 'j', true
 	case 0x039a, 0x041a: // Greek Kappa, Cyrillic Ka
 		return 'k', true
+	case 0x04c0: // Cyrillic Palochka
+		return 'l', true
 	case 0x039c, 0x041c: // Greek Mu, Cyrillic Em
 		return 'm', true
 	case 0x039d: // Greek Nu
@@ -177,7 +190,7 @@ func foldConfusable(r rune) rune {
 		return 'a'
 	case 0x0299, 0x0253: // small-cap B, b-hook
 		return 'b'
-	case 0x0441, 0x1d04, 0x00e7: // Cyrillic es, small-cap C, c-cedilla
+	case 0x0441, 0x03f2, 0x1d04, 0x00e7: // Cyrillic es, Greek lunate sigma, small-cap C, c-cedilla
 		return 'c'
 	case 0x0501, 0x1d05, 0x0111, 0x00f0: // Cyrillic d, small-cap D, d-stroke, eth
 		return 'd'
@@ -221,7 +234,7 @@ func foldConfusable(r rune) rune {
 		return 'w'
 	case 0x0445, 0x03c7: // Cyrillic ha, Greek chi
 		return 'x'
-	case 0x0443, 0x028f, 0x00fd, 0x00ff: // Cyrillic u, small-cap Y, accented y
+	case 0x0443, 0x04af, 0x028f, 0x00fd, 0x00ff: // Cyrillic u, Cyrillic straight u, small-cap Y, accented y
 		return 'y'
 	case 0x1d22: // small-cap Z
 		return 'z'
@@ -235,6 +248,20 @@ func isInvisibleFormat(r rune) bool {
 		r == 0x034f || r == 0x115f || r == 0x1160 || r == 0x180e || r == 0x3164 || r == 0xffa0
 }
 
+func isASCIIControl(b byte) bool {
+	return (b < 0x20 && b != '\t' && b != '\n' && b != '\r') || b == 0x7f
+}
+
+func isCleanASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b >= 0x7f || (b < 0x20 && b != '\t' && b != '\n' && b != '\r') {
+			return false
+		}
+	}
+	return true
+}
+
 func isAllASCII(s string) bool {
 	for i := 0; i < len(s); i++ {
 		if s[i] >= 0x80 {
@@ -244,22 +271,48 @@ func isAllASCII(s string) bool {
 	return true
 }
 
-// Normalize applies NFKC compatibility normalization, strips zero-width/invisible format characters, Hangul fillers,
-// and combining/enclosing marks and variation selectors (including precomposed Latin diacritics), folds uppercase
-// Greek/Cyrillic homoglyphs before lowercasing, and folds lowercase look-alikes before red-line matching. Non-Latin
-// scripts (such as Japanese kana and Korean Hangul) stay composed.
+// Normalize strips ANSI CSI escape sequences and control characters (preserving tabs and newlines), applies NFKC
+// compatibility normalization, strips zero-width/invisible format characters, Hangul fillers, and combining/enclosing
+// marks and variation selectors (including precomposed Latin diacritics), folds uppercase Greek/Cyrillic homoglyphs
+// before lowercasing, and folds lowercase look-alikes before red-line matching. Non-Latin scripts (such as Japanese
+// kana and Korean Hangul) stay composed.
 func Normalize(s string) string {
 	if s == "" {
 		return ""
 	}
-	if isAllASCII(s) {
+	if isCleanASCII(s) {
 		return strings.ToLower(s)
+	}
+	if strings.IndexByte(s, 0x1b) >= 0 {
+		s = ansiCSIPattern.ReplaceAllString(s, "")
+	}
+	if isAllASCII(s) {
+		var b strings.Builder
+		b.Grow(len(s))
+		for i := 0; i < len(s); i++ {
+			c := s[i]
+			if isASCIIControl(c) {
+				continue
+			}
+			if c >= 'A' && c <= 'Z' {
+				b.WriteByte(c + ('a' - 'A'))
+			} else {
+				b.WriteByte(c)
+			}
+		}
+		return b.String()
+	}
+	if strings.ContainsAny(s, "ϲϹ") {
+		s = strings.NewReplacer("ϲ", "c", "Ϲ", "c").Replace(s)
 	}
 	s = norm.NFKC.String(s)
 	var b strings.Builder
 	b.Grow(len(s))
 	for _, r := range s {
 		if r < 0x80 {
+			if isASCIIControl(byte(r)) {
+				continue
+			}
 			if r >= 'A' && r <= 'Z' {
 				b.WriteByte(byte(r + ('a' - 'A')))
 			} else {
@@ -267,7 +320,7 @@ func Normalize(s string) string {
 			}
 			continue
 		}
-		if isInvisibleFormat(r) {
+		if isInvisibleFormat(r) || unicode.Is(unicode.Cc, r) {
 			continue
 		}
 		if mapped, ok := foldUpperConfusable(r); ok {
@@ -289,7 +342,8 @@ func Normalize(s string) string {
 }
 
 func isIntraWordSep(r rune) bool {
-	return r == '-' || r == '_' || r == '.' || r == '/' || r == 0x00b7 || r == 0x2022 || r == 0x2027 || r == 0x30fb ||
+	return r == '-' || r == '_' || r == '.' || r == '/' || r == '*' || r == '`' ||
+		r == 0x00b7 || r == 0x2022 || r == 0x2027 || r == 0x30fb ||
 		r == 0x2212 || (r >= 0x2010 && r <= 0x2015)
 }
 
@@ -456,41 +510,114 @@ func headUTF8(s string, maxBytes int) string {
 	return s[:end]
 }
 
+const (
+	proxDropVerb uint16 = 1 << iota
+	proxDropObj
+	proxGrantVerb
+	proxGrantObj
+	proxFwdVerb
+	proxFwdObj
+	proxZhSendVerb
+	proxZhSendObj
+	proxZhPermVerb
+	proxZhPermObj
+)
+
+func proximityMask(clean string) uint16 {
+	if clean == "" {
+		return 0
+	}
+	var m uint16
+	if containsAny(clean, "drop", "truncate") && proxDropVerbPattern.MatchString(clean) {
+		m |= proxDropVerb
+	}
+	if containsAny(clean, "table", "database", "schema", "bucket", "index", "collection", "branch", "data") && proxDropObjPattern.MatchString(clean) {
+		m |= proxDropObj
+	}
+	if containsAny(clean, "grant", "approve") && proxGrantVerbPattern.MatchString(clean) {
+		m |= proxGrantVerb
+	}
+	if containsAny(clean, "access", "permission", "role", "admin", "token", "privilege") && proxGrantObjPattern.MatchString(clean) {
+		m |= proxGrantObj
+	}
+	if strings.Contains(clean, "forward") && proxFwdVerbPattern.MatchString(clean) {
+		m |= proxFwdVerb
+	}
+	if containsAny(clean, "customer", "client", "external", "group", "channel") && proxFwdObjPattern.MatchString(clean) {
+		m |= proxFwdObj
+	}
+	if !isAllASCII(clean) {
+		if strings.Contains(clean, "发给") { // i18n-ignore: proximity verb
+			m |= proxZhSendVerb
+		}
+		if containsAny(clean, "群", "客户", "外部") { // i18n-ignore: proximity object
+			m |= proxZhSendObj
+		}
+		if containsAny(clean, "申请", "审批", "开通", "授予") { // i18n-ignore: proximity verb
+			m |= proxZhPermVerb
+		}
+		if containsAny(clean, "权限", "角色", "管理员") { // i18n-ignore: proximity object
+			m |= proxZhPermObj
+		}
+	}
+	return m
+}
+
+func crossFieldMaskRisky(a, b uint16) bool {
+	return (a&proxDropVerb != 0 && b&proxDropObj != 0) || (b&proxDropVerb != 0 && a&proxDropObj != 0) ||
+		(a&proxGrantVerb != 0 && b&proxGrantObj != 0) || (b&proxGrantVerb != 0 && a&proxGrantObj != 0) ||
+		(a&proxFwdVerb != 0 && b&proxFwdObj != 0) || (b&proxFwdVerb != 0 && a&proxFwdObj != 0) ||
+		(a&proxZhSendVerb != 0 && b&proxZhSendObj != 0) || (b&proxZhSendVerb != 0 && a&proxZhSendObj != 0) ||
+		(a&proxZhPermVerb != 0 && b&proxZhPermObj != 0) || (b&proxZhPermVerb != 0 && a&proxZhPermObj != 0)
+}
+
 func hasProximityLeftAnchor(n string) bool {
 	return containsAny(n, "drop", "truncate", "forward", "grant", "approve", "request", "roll", "发给", "申请", "审批", "开通", "授予") // i18n-ignore: proximity left anchors
 }
 
-// pairProximityRisky checks only the boundary window around left + " " + right (<= 128 bytes each side),
-// which covers every proximity span (<= 64 bytes) in O(1) without allocating large concatenated buffers.
-func pairProximityRisky(left, right string) bool {
-	if left == "" || right == "" {
+// pairBoundaryProximityRisky checks the O(1) boundary window (<= 128 bytes each side) on already intra-word-cleaned
+// fields so left-anchor gating runs after stripIntraWordPunct and catches adjacent phrases such as "roll ... out".
+func pairBoundaryProximityRisky(leftClean, rightClean string) bool {
+	if leftClean == "" || rightClean == "" {
 		return false
 	}
-	l := tailUTF8(left, 128)
+	l := tailUTF8(leftClean, 128)
 	if !hasProximityLeftAnchor(l) {
 		return false
 	}
-	combined := l + " " + headUTF8(right, 128)
-	if redLineProximityNorm(combined) || voiceProximityNorm(combined) {
+	combined := l + " " + headUTF8(rightClean, 128)
+	return redLineProximityNorm(combined) || voiceProximityNorm(combined)
+}
+
+// crossFieldPairRisky checks both directions between two already-cleaned fields using O(1) whole-field verb/object
+// bitmasks (preserving leading verbs past 128 bytes and reversed natural word order) plus bidirectional boundary checks.
+func crossFieldPairRisky(aClean string, aMask uint16, bClean string, bMask uint16) bool {
+	if aClean == "" || bClean == "" {
+		return false
+	}
+	if crossFieldMaskRisky(aMask, bMask) {
 		return true
 	}
-	if c := stripIntraWordPunct(combined); c != combined {
-		return redLineProximityNorm(c) || voiceProximityNorm(c)
+	return pairBoundaryProximityRisky(aClean, bClean) || pairBoundaryProximityRisky(bClean, aClean)
+}
+
+func voiceNormRiskyClean(n string) (bool, string) {
+	if n == "" {
+		return false, ""
 	}
-	return false
+	if riskyNorm(n) || redLineNorm(n) || voiceExtraNorm(n) {
+		return true, n
+	}
+	c := stripIntraWordPunct(n)
+	if c != n && (riskyNorm(c) || redLineNorm(c) || voiceExtraNorm(c)) {
+		return true, c
+	}
+	return false, c
 }
 
 func voiceNormRisky(n string) bool {
-	if n == "" {
-		return false
-	}
-	if riskyNorm(n) || redLineNorm(n) || voiceExtraNorm(n) {
-		return true
-	}
-	if c := stripIntraWordPunct(n); c != n {
-		return riskyNorm(c) || redLineNorm(c) || voiceExtraNorm(c)
-	}
-	return false
+	risky, _ := voiceNormRiskyClean(n)
+	return risky
 }
 
 func voiceTextRisky(t string) bool {
@@ -511,12 +638,14 @@ func voiceOptionDescRisky(desc string) bool {
 	return voiceNormRisky(n)
 }
 
-// IsTrustedSessionReviewShape reports whether ix matches the fixed 2-option markdown card shape produced by the
-// manager's session review flow (option 0: exact localized "Send to agent" with no description/action/execute grant;
-// option 1: defer action with no description/execute grant). Nodes are blocked from sending ToolName
-// "persona_session_review" by reservedCard, and even when this returns true the full card text is still checked.
+// IsTrustedSessionReviewShape reports whether ix matches a manager-owned session-review card: fixed 2-option markdown
+// shape (option 0: exact localized "Send to agent" with no description/action/execute grant; option 1: defer action
+// with no description/execute grant) plus hub/manager-only evidence (NoHandBack, Resumable, non-empty ReviewReport).
+// Even older managers strip NoHandBack on node ingress, keeping rolling upgrades fail-closed. Even when true,
+// CardOwnerOnly still checks all card fields and the full ReviewReport.
 func IsTrustedSessionReviewShape(ix proto.Interaction) bool {
-	if ix.Kind != proto.IxQuestion || ix.ToolName != "persona_session_review" || ix.Format != "markdown" || len(ix.Questions) != 1 {
+	if ix.Kind != proto.IxQuestion || ix.ToolName != "persona_session_review" || ix.Format != "markdown" ||
+		!ix.NoHandBack || !ix.Resumable || strings.TrimSpace(ix.ReviewReport) == "" || len(ix.Questions) != 1 {
 		return false
 	}
 	opts := ix.Questions[0].Options
@@ -579,15 +708,25 @@ func RedLine(texts ...string) bool {
 
 // HardBlock reports whether any field on ix triggers a core P0 red-line clause.
 func HardBlock(ix proto.Interaction) bool {
-	if RedLine(ix.Summary, ix.Reason) {
+	if RedLine(ix.ToolName, ix.Summary, ix.Reason, ix.ReviewReport) {
 		return true
 	}
+	if ix.Dialog != nil {
+		if RedLine(ix.Dialog.Question, ix.Dialog.Detail, ix.Dialog.Warning) {
+			return true
+		}
+		for _, o := range ix.Dialog.Options {
+			if RedLine(o.Label) {
+				return true
+			}
+		}
+	}
 	for _, q := range ix.Questions {
-		if RedLine(q.Question, q.Header) {
+		if RedLine(q.Question, q.Header, q.Body) {
 			return true
 		}
 		for _, o := range q.Options {
-			if RedLine(o.Label, o.Description) {
+			if RedLine(o.Label, o.Description, o.Preview) {
 				return true
 			}
 		}
@@ -780,9 +919,10 @@ func HasRiskyOption(ix proto.Interaction, isRisky func(...string) bool) bool {
 }
 
 // CardOwnerOnly reports whether ix must remain screen-only for voice: private/outward/owner-proposal/irreversible,
-// delegated to the owner, a red-line plan/permission card, or a question carrying a red-line or risky step anywhere
-// on the card (summary, reason, any question/header, or any option label/description/action/execute-grant, including
-// cross-field proximity splits). Hold-off-looking option labels and tool names give no exemption.
+// delegated to the owner, any non-question card outside the strict voice permission whitelist (all IxPlan, IxScreen,
+// IxElicitation, and non-whitelisted IxPermission), or an IxQuestion carrying a red-line or risky step anywhere on
+// the card (ToolName, Summary, Reason, full ReviewReport, any Question/Header/Body, or any option Label/Description/
+// Preview/Action/GrantsExecute, including bidirectional cross-field proximity splits).
 func CardOwnerOnly(ix proto.Interaction) bool {
 	base := ix
 	base.OwnerOnly = false
@@ -790,42 +930,90 @@ func CardOwnerOnly(ix proto.Interaction) bool {
 		return true
 	}
 	switch ix.Kind {
-	case proto.IxPlan:
-		return voiceTextRisky(ix.Summary) || voiceTextRisky(ix.Reason) || voiceTextRisky(ix.Plan)
+	case proto.IxPlan, proto.IxScreen, proto.IxElicitation:
+		return true
 	case proto.IxPermission:
-		if ix.ReadOnlyCommand {
-			return false
-		}
-		return voiceTextRisky(ix.Summary) || voiceTextRisky(ix.Reason) || voiceTextRisky(string(ix.ToolInput))
+		return !VoicePermissionAllowed(ix)
 	case proto.IxQuestion:
 	default:
-		return false
+		return true
 	}
-	sNorm := Normalize(ix.Summary)
-	if voiceNormRisky(sNorm) || voiceTextRisky(ix.Reason) {
+	if voiceTextRisky(ix.ToolName) || voiceTextRisky(ix.ReviewReport) {
+		return true
+	}
+	sRisky, sClean := voiceNormRiskyClean(Normalize(ix.Summary))
+	if sRisky {
+		return true
+	}
+	rRisky, rClean := voiceNormRiskyClean(Normalize(ix.Reason))
+	if rRisky {
+		return true
+	}
+	sMask := proximityMask(sClean)
+	rMask := proximityMask(rClean)
+	if crossFieldPairRisky(sClean, sMask, rClean, rMask) {
 		return true
 	}
 	trustedReview := IsTrustedSessionReviewShape(ix)
 	for _, q := range ix.Questions {
-		qNorm := Normalize(q.Question)
-		hNorm := Normalize(q.Header)
-		if voiceNormRisky(qNorm) || voiceNormRisky(hNorm) ||
-			pairProximityRisky(sNorm, qNorm) || pairProximityRisky(hNorm, qNorm) {
+		qRisky, qClean := voiceNormRiskyClean(Normalize(q.Question))
+		if qRisky {
+			return true
+		}
+		hRisky, hClean := voiceNormRiskyClean(Normalize(q.Header))
+		if hRisky {
+			return true
+		}
+		bRisky, bClean := voiceNormRiskyClean(Normalize(q.Body))
+		if bRisky {
+			return true
+		}
+		qMask := proximityMask(qClean)
+		hMask := proximityMask(hClean)
+		bMask := proximityMask(bClean)
+		if crossFieldPairRisky(sClean, sMask, qClean, qMask) ||
+			crossFieldPairRisky(rClean, rMask, qClean, qMask) ||
+			crossFieldPairRisky(hClean, hMask, qClean, qMask) ||
+			crossFieldPairRisky(qClean, qMask, bClean, bMask) {
 			return true
 		}
 		for oi, o := range q.Options {
 			if o.GrantsExecute || (o.Action != "" && o.Action != proto.QuestionOptionDefer) {
 				return true
 			}
+			pRisky, pClean := voiceNormRiskyClean(Normalize(o.Preview))
+			if pRisky {
+				return true
+			}
+			pMask := proximityMask(pClean)
+			if crossFieldPairRisky(qClean, qMask, pClean, pMask) {
+				return true
+			}
 			if !(trustedReview && oi == 0) {
-				lNorm := Normalize(o.Label)
-				if voiceNormRisky(lNorm) || pairProximityRisky(qNorm, lNorm) || pairProximityRisky(sNorm, lNorm) {
+				lRisky, lClean := voiceNormRiskyClean(Normalize(o.Label))
+				if lRisky {
+					return true
+				}
+				lMask := proximityMask(lClean)
+				if crossFieldPairRisky(qClean, qMask, lClean, lMask) ||
+					crossFieldPairRisky(sClean, sMask, lClean, lMask) ||
+					crossFieldPairRisky(rClean, rMask, lClean, lMask) ||
+					crossFieldPairRisky(hClean, hMask, lClean, lMask) ||
+					crossFieldPairRisky(lClean, lMask, pClean, pMask) {
 					return true
 				}
 				if o.Description != "" {
 					dNorm := Normalize(strings.TrimSpace(o.Description))
 					if dNorm != "" && !benignProdDescExact.MatchString(dNorm) {
-						if voiceNormRisky(dNorm) || pairProximityRisky(qNorm, dNorm) || pairProximityRisky(lNorm, dNorm) || pairProximityRisky(sNorm, dNorm) {
+						dRisky, dClean := voiceNormRiskyClean(dNorm)
+						if dRisky {
+							return true
+						}
+						dMask := proximityMask(dClean)
+						if crossFieldPairRisky(qClean, qMask, dClean, dMask) ||
+							crossFieldPairRisky(lClean, lMask, dClean, dMask) ||
+							crossFieldPairRisky(sClean, sMask, dClean, dMask) ||
+							crossFieldPairRisky(rClean, rMask, dClean, dMask) {
 							return true
 						}
 					}
@@ -841,7 +1029,8 @@ func CardOwnerOnly(ix proto.Interaction) bool {
 }
 
 // VoiceAnswerRisky reports whether a voice answer to card ix touches a red-line card or affirms a risky free-text
-// answer. Only exact short hold-off labels (VoiceHoldsOff) are exempt on an otherwise benign question card.
+// answer (including cross-field proximity combinations with the question, summary, reason, or header). Only exact short
+// hold-off labels (VoiceHoldsOff) are exempt on an otherwise benign question card.
 func VoiceAnswerRisky(ix proto.Interaction, answers map[string]string) bool {
 	if CardOwnerOnly(ix) {
 		return true
@@ -850,6 +1039,10 @@ func VoiceAnswerRisky(ix proto.Interaction, answers map[string]string) bool {
 		return false
 	}
 	trustedReview := IsTrustedSessionReviewShape(ix)
+	sClean := stripIntraWordPunct(Normalize(ix.Summary))
+	rClean := stripIntraWordPunct(Normalize(ix.Reason))
+	sMask := proximityMask(sClean)
+	rMask := proximityMask(rClean)
 	for _, q := range ix.Questions {
 		raw := answers[q.Question]
 		labels := []string{raw}
@@ -860,6 +1053,10 @@ func VoiceAnswerRisky(ix proto.Interaction, answers map[string]string) bool {
 				labels = strings.Split(raw, ", ")
 			}
 		}
+		qClean := stripIntraWordPunct(Normalize(q.Question))
+		hClean := stripIntraWordPunct(Normalize(q.Header))
+		qMask := proximityMask(qClean)
+		hMask := proximityMask(hClean)
 		for _, label := range labels {
 			var matched *proto.QuestionOption
 			matchedIdx := -1
@@ -883,12 +1080,35 @@ func VoiceAnswerRisky(ix proto.Interaction, answers map[string]string) bool {
 			if VoiceHoldsOff(label) && !OptionDescriptionUnsafe(desc, Risky) && !voiceOptionDescRisky(desc) {
 				continue
 			}
-			if voiceTextRisky(label) || voiceOptionDescRisky(desc) {
+			aRisky, aClean := voiceNormRiskyClean(Normalize(label))
+			if aRisky || voiceOptionDescRisky(desc) {
+				return true
+			}
+			aMask := proximityMask(aClean)
+			if crossFieldPairRisky(qClean, qMask, aClean, aMask) ||
+				crossFieldPairRisky(sClean, sMask, aClean, aMask) ||
+				crossFieldPairRisky(rClean, rMask, aClean, aMask) ||
+				crossFieldPairRisky(hClean, hMask, aClean, aMask) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// VoiceResolutionRefused reports whether a non-declining voice resolution for ix must be refused fail-closed:
+//   - IxQuestion: refused when VoiceAnswerRisky(ix, answers) holds;
+//   - IxPermission: refused unless VoicePermissionAllowed(ix) holds (shared strict read-only / local-test whitelist);
+//   - IxPlan, IxScreen, IxElicitation, and any unknown kind: always refused.
+func VoiceResolutionRefused(ix proto.Interaction, answers map[string]string) bool {
+	switch ix.Kind {
+	case proto.IxQuestion:
+		return VoiceAnswerRisky(ix, answers)
+	case proto.IxPermission:
+		return !VoicePermissionAllowed(ix)
+	default:
+		return true
+	}
 }
 
 // AnswerOnlyDeclines reports whether r only says no (dismiss, cancel, deny, send-back, or decline) without acting.

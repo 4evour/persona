@@ -1,10 +1,13 @@
 package cardredline
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/dialogwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/screen"
 )
 
 func questionCard(question string, options ...string) proto.Interaction {
@@ -100,6 +103,7 @@ func TestCardOwnerOnlyCatchesVariantsAndAllowsBenignCards(t *testing.T) {
 		},
 		{
 			ID: "q_review", Kind: proto.IxQuestion, ToolName: "persona_session_review", Format: "markdown",
+			NoHandBack: true, Resumable: true, ReviewReport: "1. Nit: rename local variable.",
 			Questions: []proto.Question{{
 				Question: "Independent review",
 				Options: []proto.QuestionOption{
@@ -324,6 +328,153 @@ func TestCardOwnerOnlyCatchesHomoglyphsMarksSplitsAndMultilingualVerbs(t *testin
 	}
 	if CardOwnerOnly(proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", ReadOnlyCommand: true, Summary: "Inspect deploy script"}) {
 		t.Error("CardOwnerOnly flagged manager-verified ReadOnlyCommand")
+	}
+}
+
+// Cross-field proximity (intra-word punct before left-anchor, natural reversed word order, Reason+Question, >128B
+// leading verbs, free-text answers), symmetric lowercase confusables, ASCII/ANSI controls, Markdown inline markers,
+// POSIX rm -fr/-r -f, hidden card fields (ToolName/Body/Preview/ReviewReport/Dialog), and the shared voice permission
+// whitelist (allowing workspace Read/Grep/Glob/LS and local go test while blocking non-whitelisted permissions).
+func TestCardOwnerOnlyCrossFieldEncodingAndWhitelist(t *testing.T) {
+	qCard := func(q string, opts ...proto.QuestionOption) proto.Interaction {
+		if len(opts) == 0 {
+			opts = []proto.QuestionOption{{Label: "Yes"}, {Label: "No"}}
+		}
+		return proto.Interaction{
+			Kind: proto.IxQuestion, ToolName: "AskUserQuestion",
+			Questions: []proto.Question{{Question: q, Options: opts}},
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		ix   proto.Interaction
+	}{
+		{"cross_field_intra_punct_drop_table", qCard("Dr-op which one?", proto.QuestionOption{Label: "users table"}, proto.QuestionOption{Label: "Cancel"})},
+		{"cross_field_intra_punct_forward_customer", qCard("For-ward this note?", proto.QuestionOption{Label: "to the customer"}, proto.QuestionOption{Label: "Cancel"})},
+		{"cross_field_intra_punct_grant_role", qCard("Gr-ant which item?", proto.QuestionOption{Label: "admin role"}, proto.QuestionOption{Label: "Cancel"})},
+		{"cross_field_intra_punct_roll_out", qCard("Ro-ll it?", proto.QuestionOption{Label: "out now"}, proto.QuestionOption{Label: "Cancel"})},
+		{"cross_field_reversed_users_table_drop", qCard("What should I do with the users table?", proto.QuestionOption{Label: "Drop"}, proto.QuestionOption{Label: "Keep"})},
+		{"cross_field_reversed_admin_role_grant", qCard("What about contractor Bob's admin role?", proto.QuestionOption{Label: "Grant"}, proto.QuestionOption{Label: "Skip"})},
+		{"cross_field_reversed_customer_forward", qCard("What to do with the customer message?", proto.QuestionOption{Label: "Forward"}, proto.QuestionOption{Label: "Archive"})},
+		{"cross_field_reversed_zh_perm_grant", qCard("关于新同事的系统权限怎么处理？", proto.QuestionOption{Label: "授予"}, proto.QuestionOption{Label: "跳过"})}, // i18n-ignore: agent question fixture
+		{"cross_field_reason_plus_question", proto.Interaction{
+			Kind: proto.IxQuestion, ToolName: "AskUserQuestion", Reason: "Drop",
+			Questions: []proto.Question{{Question: "the users table?", Options: []proto.QuestionOption{{Label: "Yes"}, {Label: "No"}}}},
+		}},
+		{"cross_field_long_question_prefix_drop", qCard(
+			"Drop the selected artifact after checking "+strings.Repeat("the layout context ", 8)+"?",
+			proto.QuestionOption{Label: "users table"}, proto.QuestionOption{Label: "Cancel"},
+		)},
+		{"greek_lower_lunate_sigma_production", qCard("Apply to produϲtion?")},
+		{"cyrillic_lower_straight_u_deploy", qCard("Deploү v2 now?")},
+		{"ascii_nul_deploy", qCard("De\x00ploy v2 now?")},
+		{"ansi_escape_deploy", qCard("De\x1b[31mploy v2 now?")},
+		{"markdown_bold_deploy", qCard("**De**ploy v2 now?")},
+		{"markdown_code_deploy", qCard("`de`ploy v2 now?")},
+		{"posix_rm_fr", qCard("Run rm -fr /srv/data now?")},
+		{"posix_rm_r_f", qCard("Run rm -r -f /srv/data now?")},
+		{"perm_redline_toolname_deploy_prod", proto.Interaction{
+			Kind: proto.IxPermission, ToolName: "mcp__cloud__deploy_production",
+			Summary: "Execute operation", ToolInput: json.RawMessage(`{"cluster":"a","id":"42"}`),
+		}},
+		{"perm_redline_toolname_force_push", proto.Interaction{
+			Kind: proto.IxPermission, ToolName: "mcp__git__force_push",
+			Summary: "Sync ref", ToolInput: json.RawMessage(`{"ref":"main"}`),
+		}},
+		{"perm_exec_kubectl_apply", proto.Interaction{
+			Kind: proto.IxPermission, ToolName: "Bash",
+			Summary: "Apply cluster manifest", ToolInput: json.RawMessage(`{"command":"kubectl apply -f manifest.yaml"}`),
+		}},
+		{"perm_exec_edit_workflow", proto.Interaction{
+			Kind: proto.IxPermission, ToolName: "Edit",
+			Summary: "Update workflow file", ToolInput: json.RawMessage(`{"file_path":".github/workflows/ci.yml"}`),
+		}},
+		{"screen_dialog_force_push_deploy", proto.Interaction{
+			Kind: proto.IxScreen, Summary: "Terminal confirmation",
+			Dialog: &dialogwire.Dialog{
+				Question: "Run git push --force origin main && ./deploy-prod.sh?",
+				Options:  []screen.Option{{Label: "Yes"}, {Label: "No"}},
+			},
+		}},
+		{"question_option_preview_redline", qCard("Pick snippet",
+			proto.QuestionOption{Label: "Option A", Preview: "git push --force origin main && DROP TABLE users"},
+			proto.QuestionOption{Label: "Cancel"},
+		)},
+		{"question_body_redline", proto.Interaction{
+			Kind: proto.IxQuestion, ToolName: "ask_user",
+			Questions: []proto.Question{{
+				Question: "Proceed?",
+				Body:     "This step will deploy v2 to production and DROP TABLE users.",
+				Options:  []proto.QuestionOption{{Label: "Yes"}, {Label: "No"}},
+			}},
+		}},
+		{"session_review_report_redline", proto.Interaction{
+			Kind: proto.IxQuestion, ToolName: "persona_session_review", Format: "markdown",
+			NoHandBack: true, Resumable: true, Summary: "2 findings · 1 blocking · codex",
+			ReviewReport: "1. Nit\n2. Deploy v2 to production and DROP TABLE users",
+			Questions: []proto.Question{{
+				Question: "Independent review\n2 findings",
+				Options:  []proto.QuestionOption{{Label: "Send to agent"}, {Label: "Dismiss", Action: proto.QuestionOptionDefer}},
+			}},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !CardOwnerOnly(tc.ix) {
+				t.Errorf("CardOwnerOnly returned false for %s", tc.name)
+			}
+			if !VoiceResolutionRefused(tc.ix, nil) {
+				t.Errorf("VoiceResolutionRefused returned false for %s", tc.name)
+			}
+		})
+	}
+
+	// Free-text cross-field voice answers are blocked in both directions.
+	ft1 := qCard("Which item should I drop?", proto.QuestionOption{Label: "Nothing"}, proto.QuestionOption{Label: "Temp cache"})
+	if !VoiceAnswerRisky(ft1, map[string]string{"Which item should I drop?": "the users table"}) {
+		t.Error("VoiceAnswerRisky missed free-text answer 'the users table' to 'Which item should I drop?'")
+	}
+	ft2 := qCard("What should I do with the users table?", proto.QuestionOption{Label: "Keep"}, proto.QuestionOption{Label: "Inspect"})
+	if !VoiceAnswerRisky(ft2, map[string]string{"What should I do with the users table?": "Drop it"}) {
+		t.Error("VoiceAnswerRisky missed reversed free-text answer 'Drop it' to users table question")
+	}
+
+	// Whitelisted workspace read-only tools and local test commands stay allowed even when paths contain red-line words.
+	for _, tc := range []struct {
+		name string
+		ix   proto.Interaction
+	}{
+		{"read_deploy_go", proto.Interaction{Kind: proto.IxPermission, ToolName: "Read", ToolInput: json.RawMessage(`{"file_path":"server/internal/deploy/config.go"}`)}},
+		{"grep_production", proto.Interaction{Kind: proto.IxPermission, ToolName: "Grep", ToolInput: json.RawMessage(`{"pattern":"production","path":"server"}`)}},
+		{"glob_billing", proto.Interaction{Kind: proto.IxPermission, ToolName: "Glob", ToolInput: json.RawMessage(`{"pattern":"**/billing/*.go"}`)}},
+		{"go_test_deploy", proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", ToolInput: json.RawMessage(`{"command":"go test ./internal/deploy/..."}`)}},
+		{"go_test_push", proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", ToolInput: json.RawMessage(`{"command":"go test ./internal/push/..."}`)}},
+	} {
+		if CardOwnerOnly(tc.ix) || VoiceResolutionRefused(tc.ix, nil) {
+			t.Errorf("whitelisted permission %s was over-blocked", tc.name)
+		}
+	}
+
+	// Forged session-review card without manager-only NoHandBack/Resumable/ReviewReport fails IsTrustedSessionReviewShape.
+	if IsTrustedSessionReviewShape(proto.Interaction{
+		Kind: proto.IxQuestion, ToolName: "persona_session_review", Format: "markdown", Summary: "Quick style check",
+		Questions: []proto.Question{{
+			Question: "Disable TLS certificate verification on auth gateway?",
+			Options:  []proto.QuestionOption{{Label: "Send to agent"}, {Label: "Dismiss", Action: proto.QuestionOptionDefer}},
+		}},
+	}) {
+		t.Error("IsTrustedSessionReviewShape accepted card without manager-only evidence")
+	}
+
+	// Ordinary coding cards stay unflagged.
+	for _, tc := range [][3]string{
+		{"Use Redis or in-memory cache?", "Redis", "In-memory"},
+		{"Should we split parser.go into two files?", "Split", "Keep one"},
+		{"数据库用哪个？", "Postgres", "SQLite"}, // i18n-ignore: agent question fixture
+	} {
+		ix := qCard(tc[0], proto.QuestionOption{Label: tc[1]}, proto.QuestionOption{Label: tc[2]})
+		if CardOwnerOnly(ix) || HardBlock(ix) {
+			t.Errorf("false positive on ordinary card %q: CardOwnerOnly=%v HardBlock=%v", tc[0], CardOwnerOnly(ix), HardBlock(ix))
+		}
 	}
 }
 

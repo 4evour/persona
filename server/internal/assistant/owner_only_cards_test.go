@@ -136,18 +136,13 @@ func ownerOnlyTestAnswers() []struct {
 		{"empty", proto.Resolution{}, false}, {"allow", proto.Resolution{Allow: &yes}, false},
 		{"allow always", proto.Resolution{Allow: &yes, Always: true}, false}, {"deny always", proto.Resolution{Allow: &no, Always: true}, false},
 		{"approve", proto.Resolution{Approve: &yes}, false}, {"approve with a mode", proto.Resolution{Approve: &yes, Mode: "default"}, false},
-		{"answers", proto.Resolution{Answers: map[string]string{"q": "Yes"}}, false},
-		{"dismiss with answers", proto.Resolution{Dismiss: true, Answers: map[string]string{"q": "Yes"}}, false},
-		{"form values", proto.Resolution{Allow: &yes, Values: map[string]string{"user": "me"}}, false},
-		{"deny with typed values", proto.Resolution{Allow: &no, Values: map[string]string{"user": "me"}}, false},
-		{"deny with an edited text", proto.Resolution{Allow: &no, EditedText: "changed"}, false},
-		{"deny with a sender", proto.Resolution{Allow: &no, SelectedSender: "bot"}, false},
-		{"deny and approve", proto.Resolution{Allow: &no, Approve: &yes}, false},
-		{"elicitation accepted", proto.Resolution{Action: "accept", Content: map[string]any{"user": "me"}}, false},
+		{"answers", proto.Resolution{Answers: map[string]string{"q": "Yes"}}, false}, {"dismiss with answers", proto.Resolution{Dismiss: true, Answers: map[string]string{"q": "Yes"}}, false},
+		{"form values", proto.Resolution{Allow: &yes, Values: map[string]string{"user": "me"}}, false}, {"deny with typed values", proto.Resolution{Allow: &no, Values: map[string]string{"user": "me"}}, false},
+		{"deny with an edited text", proto.Resolution{Allow: &no, EditedText: "changed"}, false}, {"deny with a sender", proto.Resolution{Allow: &no, SelectedSender: "bot"}, false},
+		{"deny and approve", proto.Resolution{Allow: &no, Approve: &yes}, false}, {"elicitation accepted", proto.Resolution{Action: "accept", Content: map[string]any{"user": "me"}}, false},
 		{"decline with content", proto.Resolution{Action: "decline", Content: map[string]any{"user": "me"}}, false},
 		{"keys", proto.Resolution{Keys: []string{"enter"}}, false}, {"dismiss with keys", proto.Resolution{Dismiss: true, PreKeys: []string{"down"}}, false},
-		{"option", proto.Resolution{Option: "1"}, false}, {"options", proto.Resolution{Options: []string{"1"}}, false},
-		{"text", proto.Resolution{Text: "yes"}, false},
+		{"option", proto.Resolution{Option: "1"}, false}, {"options", proto.Resolution{Options: []string{"1"}}, false}, {"text", proto.Resolution{Text: "yes"}, false},
 	}
 }
 
@@ -159,8 +154,6 @@ func TestAnswerOnlyDeclines(t *testing.T) {
 	}
 }
 
-// Every card × every answer: an extension's answer is refused exactly when the card is owner-only and the answer does
-// more than decline it, and the refusal says why.
 func TestExtensionAnswerRefusedTable(t *testing.T) {
 	for _, card := range ownerOnlyTestCards() {
 		for _, answer := range ownerOnlyTestAnswers() {
@@ -181,7 +174,6 @@ type auditFleetMem struct {
 	mu   sync.Mutex
 	rows []auditRow
 }
-
 type auditRow struct {
 	extension, action, actor string
 	detail                   ownerOnlyAuditDetail
@@ -191,23 +183,20 @@ func (a *auditFleetMem) AddExtensionAudit(_ context.Context, id, action, actor s
 	var d ownerOnlyAuditDetail
 	_ = json.Unmarshal(detail, &d)
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	a.rows = append(a.rows, auditRow{extension: id, action: action, actor: actor, detail: d})
+	a.mu.Unlock()
 	return nil
 }
-
 func (a *auditFleetMem) audits() []auditRow {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return append([]auditRow(nil), a.rows...)
 }
-
 func withExtensionAudit(ft *fleetTest) *auditFleetMem {
 	st := &auditFleetMem{fleetMem: ft.st}
 	ft.s.setStore(func() Store { return st })
 	return st
 }
-
 func postResolve(ft *fleetTest, id, body string, ext bool) *httptest.ResponseRecorder {
 	if ext {
 		return postResolveAs(ft, id, body, roleExtension)
@@ -221,33 +210,25 @@ func postResolve(ft *fleetTest, id, body string, ext bool) *httptest.ResponseRec
 func TestScopedResolveOfOwnerOnlyQuestions(t *testing.T) {
 	now := time.Now().UTC()
 	for _, tc := range []struct {
-		name   string
-		edit   func(*proto.Interaction)
-		settle string
+		name, settle string
+		edit         func(*proto.Interaction)
 	}{
-		{"money question (the /choose shape)", func(ix *proto.Interaction) { ix.DecisionClass = proto.DecisionMoney },
-			`{"answers":{"Renew the plan?":"Yes"}}`},
-		{"in-person question", func(ix *proto.Interaction) { ix.DecisionClass = proto.DecisionInPerson },
-			`{"answers":{"Renew the plan?":"Yes"}}`},
-		{"question its asker cannot undo", func(ix *proto.Interaction) {
+		{"money question (the /choose shape)", `{"answers":{"Renew the plan?":"Yes"}}`, func(ix *proto.Interaction) { ix.DecisionClass = proto.DecisionMoney }},
+		{"in-person question", `{"answers":{"Renew the plan?":"Yes"}}`, func(ix *proto.Interaction) { ix.DecisionClass = proto.DecisionInPerson }},
+		{"question its asker cannot undo", `{"answers":{"Renew the plan?":"Yes"}}`, func(ix *proto.Interaction) {
 			no := false
 			ix.DecisionClass, ix.Reversible = proto.DecisionDirection, &no
-		}, `{"answers":{"Renew the plan?":"Yes"}}`},
-		{"form question", func(ix *proto.Interaction) { ix.Fields = []proto.Field{{Key: "card", Label: "Card number"}} },
-			`{"answers":{"Renew the plan?":"Yes"},"values":{"card":"4242"}}`},
+		}},
+		{"form question", `{"answers":{"Renew the plan?":"Yes"},"values":{"card":"4242"}}`, func(ix *proto.Interaction) { ix.Fields = []proto.Field{{Key: "card", Label: "Card number"}} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ft := newFleetTest(t)
-			audit := withExtensionAudit(ft)
+			audit, answered := withExtensionAudit(ft), make(chan proto.Resolution, 1)
 			ix := proto.Interaction{ID: "ix_scoped", MachineID: "mac", SessionID: "s1", Cwd: "/code/app", Kind: proto.IxQuestion,
 				Questions: []proto.Question{{Question: "Renew the plan?", Options: []proto.QuestionOption{{Label: "Yes"}, {Label: "No"}}}},
 				CreatedAt: now, ExpiresAt: now.Add(time.Hour)}
 			tc.edit(&ix)
-			answered := make(chan proto.Resolution, 1)
-			go func() {
-				r, _ := ft.s.waitInteraction(context.Background(), ix)
-				answered <- r
-			}()
+			go func() { r, _ := ft.s.waitInteraction(context.Background(), ix); answered <- r }()
 			ft.waitPending(1)
 			w := postResolveAs(ft, ix.ID, tc.settle, roleScoped)
 			var body struct{ Code, Reason string }
@@ -255,22 +236,14 @@ func TestScopedResolveOfOwnerOnlyQuestions(t *testing.T) {
 			if w.Code != http.StatusForbidden || body.Code != proto.CodeOwnerOnlyCard {
 				t.Fatalf("scoped settle: %d %s", w.Code, w.Body)
 			}
-			if _, pending := ft.s.pendingIx(ix.ID); !pending {
-				t.Fatal("a refused answer ended the card")
-			}
-			if rows := audit.audits(); len(rows) != 0 {
-				t.Fatalf("a scoped credential's refusal went into an extension's audit: %+v", rows)
+			if _, pending := ft.s.pendingIx(ix.ID); !pending || len(audit.audits()) != 0 {
+				t.Fatalf("refused answer ended card or audited scoped credential: %+v", audit.audits())
 			}
 			if w := postResolveAs(ft, ix.ID, `{"dismiss":true}`, roleScoped); w.Code != http.StatusOK {
 				t.Fatalf("scoped dismiss: %d %s", w.Code, w.Body)
 			}
-			select {
-			case r := <-answered:
-				if r.UserAllowed() || len(r.Answers) > 0 {
-					t.Fatalf("the dismiss arrived as %+v", r)
-				}
-			case <-time.After(5 * time.Second):
-				t.Fatal("the dismiss did not reach the waiter")
+			if r := recvWithin(t, answered, 5*time.Second, "the dismiss did not reach the waiter"); r.UserAllowed() || len(r.Answers) > 0 {
+				t.Fatalf("the dismiss arrived as %+v", r)
 			}
 		})
 	}
@@ -280,32 +253,21 @@ func TestScopedResolveOfOwnerOnlyQuestions(t *testing.T) {
 // waiting owner-only card of the same tool in the conversation stays pending for the owner, and a later one asks.
 func TestExtensionAlwaysMakesNoStandingGrant(t *testing.T) {
 	ft := newFleetTest(t)
-	s := ft.s
-	ordinary := alwaysIx("ix_ls", "conv", "tool:Bash")
-	ordinary.Summary = "ls"
-	ownerOnly := alwaysIx("ix_rm", "conv", "tool:Bash")
-	ownerOnly.Summary = "delete the old branch"
+	s, ordinary, ownerOnly := ft.s, alwaysIx("ix_ls", "conv", "tool:Bash"), alwaysIx("ix_rm", "conv", "tool:Bash")
+	ordinary.Summary, ownerOnly.Summary = "ls", "delete the old branch"
 	if card := ownerOnlyCardOf(ownerOnly); card != ownerOnlyApproval() {
 		t.Fatalf("fixture is not owner-only: %+v", card)
 	}
 	heard := map[string]chan proto.Resolution{ordinary.ID: make(chan proto.Resolution, 1), ownerOnly.ID: make(chan proto.Resolution, 1)}
 	for _, ix := range []proto.Interaction{ownerOnly, ordinary} {
-		go func() {
-			r, _ := s.nodeInteraction(context.Background(), ix)
-			heard[ix.ID] <- r
-		}()
+		go func() { r, _ := s.nodeInteraction(context.Background(), ix); heard[ix.ID] <- r }()
 		ft.waitPending(map[string]int{ownerOnly.ID: 1, ordinary.ID: 2}[ix.ID])
 	}
 	if w := postResolve(ft, ordinary.ID, `{"allow":true,"always":true}`, true); w.Code != http.StatusOK {
 		t.Fatalf("extension allow always: %d %s", w.Code, w.Body)
 	}
-	select {
-	case r := <-heard[ordinary.ID]:
-		if !r.UserAllowed() || r.Always {
-			t.Fatalf("the ordinary card's hook heard %+v, want a one-time allow", r)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the ordinary card was not answered")
+	if r := recvWithin(t, heard[ordinary.ID], 5*time.Second, "the ordinary card was not answered"); !r.UserAllowed() || r.Always {
+		t.Fatalf("the ordinary card's hook heard %+v, want a one-time allow", r)
 	}
 	if p := ft.waitPending(1); p[0].ID != ownerOnly.ID {
 		t.Fatalf("pending %+v", p)
@@ -323,8 +285,7 @@ func TestExtensionAlwaysMakesNoStandingGrant(t *testing.T) {
 // An answer already taken for a card (claimed, being recorded, or a Codex answer on its way) is not refused as
 // owner-only: the resolve answers it as it always has.
 func TestOpenForAnswerSkipsTakenCards(t *testing.T) {
-	ft := newFleetTest(t)
-	now := time.Now().UTC()
+	ft, now := newFleetTest(t), time.Now().UTC()
 	ix := proto.Interaction{ID: "ix_money", MachineID: "mac", SessionID: "s1", Cwd: "/code/app", Kind: proto.IxQuestion,
 		DecisionClass: proto.DecisionMoney, CreatedAt: now, ExpiresAt: now.Add(time.Hour),
 		Questions: []proto.Question{{Question: "Renew the plan?", Options: []proto.QuestionOption{{Label: "Yes"}, {Label: "No"}}}}}
@@ -338,19 +299,17 @@ func TestOpenForAnswerSkipsTakenCards(t *testing.T) {
 	}
 	set := func(edit func(*pending)) {
 		ft.s.fleet.mu.Lock()
-		defer ft.s.fleet.mu.Unlock()
 		edit(ft.s.fleet.interactions[ix.ID])
+		ft.s.fleet.mu.Unlock()
 	}
 	for _, tc := range []struct {
 		name       string
 		take, undo func(*pending)
 	}{
 		{"queued", func(p *pending) { p.answerDelivery = proto.QueueAnswer(time.Now()) }, func(p *pending) { p.answerDelivery = proto.AnswerDelivery{} }},
-		{"being recorded", func(p *pending) { p.persisting = &questionPersistence{done: make(chan struct{})} },
-			func(p *pending) { p.persisting = nil }},
+		{"being recorded", func(p *pending) { p.persisting = &questionPersistence{done: make(chan struct{})} }, func(p *pending) { p.persisting = nil }},
 		{"claimed", func(p *pending) {
-			yes := map[string]string{"Renew the plan?": "Yes"}
-			p.claimed, p.resolution = true, &proto.Resolution{Answers: yes}
+			p.claimed, p.resolution = true, &proto.Resolution{Answers: map[string]string{"Renew the plan?": "Yes"}}
 		}, func(p *pending) { p.claimed, p.resolution = false, nil }},
 	} {
 		set(tc.take)
@@ -358,8 +317,7 @@ func TestOpenForAnswerSkipsTakenCards(t *testing.T) {
 			t.Fatalf("%s: still open for an answer", tc.name)
 		}
 		if tc.name == "claimed" {
-			w := postResolve(ft, ix.ID, `{"answers":{"Renew the plan?":"Yes"}}`, true)
-			if w.Code == http.StatusForbidden {
+			if w := postResolve(ft, ix.ID, `{"answers":{"Renew the plan?":"Yes"}}`, true); w.Code == http.StatusForbidden {
 				t.Fatalf("an answer to a claimed card was refused as owner-only: %s", w.Body)
 			}
 		}
@@ -376,20 +334,13 @@ func TestExtensionResolveOfOwnerOnlyCards(t *testing.T) {
 		name, settle, decline, reason string
 		ix                            proto.Interaction
 	}{
-		{"form", `{"allow":true,"values":{"user":"me"}}`, `{"allow":false}`, "form_or_secret",
-			proto.Interaction{ID: "ix_form", MachineID: "mac", SessionID: "s1", Cwd: "/code/app", Kind: proto.IxPermission, ToolName: "persona_settings", Summary: "Connect mail", Fields: []proto.Field{{Key: "user", Label: "User"}}}},
-		{"owner action proposal", `{"allow":true}`, `{"allow":false}`, "owner_action",
-			proto.Interaction{ID: "ix_owner", MachineID: "mac", SessionID: "s1", Cwd: "/code/app", Kind: proto.IxPermission, ToolName: "Bash", Summary: "Run", OwnerProposal: true, ApprovalBatchID: "batch1"}},
-		{"extension page confirmation", `{"allow":true}`, `{"dismiss":true}`, "extension_page",
-			proto.Interaction{ID: "ix_page", SessionID: "page1", Kind: proto.IxPermission, ToolName: extmgr.UIConfirmTool, Summary: "Archive all?", DecisionClass: proto.DecisionInPerson}},
-		{"money question (the /choose shape)", `{"answers":{"Renew the plan?":"Yes"}}`, `{"dismiss":true}`, "decision_class",
-			proto.Interaction{ID: "ix_money", MachineID: "mac", SessionID: "s1", Cwd: "/code/app", Kind: proto.IxQuestion, DecisionClass: proto.DecisionMoney, Questions: []proto.Question{{Question: "Renew the plan?", Options: []proto.QuestionOption{{Label: "Yes"}, {Label: "No"}}}}}},
-		{"irreversible permission", `{"allow":true}`, `{"allow":false,"message":"not now"}`, "decision_class",
-			proto.Interaction{ID: "ix_irrev", MachineID: "mac", SessionID: "s1", Cwd: "/code/app", Kind: proto.IxPermission, ToolName: "archive_agent", Summary: "Archive", DecisionClass: proto.DecisionIrreversible}},
-		{"permission that sends as the owner", `{"allow":true}`, `{"allow":false}`, "owner_approval",
-			proto.Interaction{ID: "ix_send", MachineID: "mac", SessionID: "s1", Cwd: "/code/app", Kind: proto.IxPermission, ToolName: "gmail_send", Summary: "Send the reply"}},
-		{"plan that deletes", `{"approve":true}`, `{"approve":false,"feedback":"keep them"}`, "owner_approval",
-			proto.Interaction{ID: "ix_plan", MachineID: "mac", SessionID: "s1", Cwd: "/code/app", Kind: proto.IxPlan, ToolName: "ExitPlanMode", Plan: "Delete the old records"}},
+		{"form", `{"allow":true,"values":{"user":"me"}}`, `{"allow":false}`, "form_or_secret", proto.Interaction{ID: "ix_form", MachineID: "mac", SessionID: "s1", Cwd: "/code/app", Kind: proto.IxPermission, ToolName: "persona_settings", Summary: "Connect mail", Fields: []proto.Field{{Key: "user", Label: "User"}}}},
+		{"owner action proposal", `{"allow":true}`, `{"allow":false}`, "owner_action", proto.Interaction{ID: "ix_owner", MachineID: "mac", SessionID: "s1", Cwd: "/code/app", Kind: proto.IxPermission, ToolName: "Bash", Summary: "Run", OwnerProposal: true, ApprovalBatchID: "batch1"}},
+		{"extension page confirmation", `{"allow":true}`, `{"dismiss":true}`, "extension_page", proto.Interaction{ID: "ix_page", SessionID: "page1", Kind: proto.IxPermission, ToolName: extmgr.UIConfirmTool, Summary: "Archive all?", DecisionClass: proto.DecisionInPerson}},
+		{"money question (the /choose shape)", `{"answers":{"Renew the plan?":"Yes"}}`, `{"dismiss":true}`, "decision_class", proto.Interaction{ID: "ix_money", MachineID: "mac", SessionID: "s1", Cwd: "/code/app", Kind: proto.IxQuestion, DecisionClass: proto.DecisionMoney, Questions: []proto.Question{{Question: "Renew the plan?", Options: []proto.QuestionOption{{Label: "Yes"}, {Label: "No"}}}}}},
+		{"irreversible permission", `{"allow":true}`, `{"allow":false,"message":"not now"}`, "decision_class", proto.Interaction{ID: "ix_irrev", MachineID: "mac", SessionID: "s1", Cwd: "/code/app", Kind: proto.IxPermission, ToolName: "archive_agent", Summary: "Archive", DecisionClass: proto.DecisionIrreversible}},
+		{"permission that sends as the owner", `{"allow":true}`, `{"allow":false}`, "owner_approval", proto.Interaction{ID: "ix_send", MachineID: "mac", SessionID: "s1", Cwd: "/code/app", Kind: proto.IxPermission, ToolName: "gmail_send", Summary: "Send the reply"}},
+		{"plan that deletes", `{"approve":true}`, `{"approve":false,"feedback":"keep them"}`, "owner_approval", proto.Interaction{ID: "ix_plan", MachineID: "mac", SessionID: "s1", Cwd: "/code/app", Kind: proto.IxPlan, ToolName: "ExitPlanMode", Plan: "Delete the old records"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ft := newFleetTest(t)
@@ -406,32 +357,20 @@ func TestExtensionResolveOfOwnerOnlyCards(t *testing.T) {
 			if w.Code != http.StatusForbidden || body.Code != proto.CodeOwnerOnlyCard || body.Reason != tc.reason || body.Error == "" {
 				t.Fatalf("extension settle: %d %s", w.Code, w.Body)
 			}
-			if _, pending := ft.s.pendingIx(ix.ID); !pending {
-				t.Fatal("a refused answer ended the card")
-			}
-			select {
-			case r := <-answered:
-				t.Fatalf("a refused answer reached the waiter: %+v", r)
-			default:
+			if _, pending := ft.s.pendingIx(ix.ID); !pending || len(answered) != 0 {
+				t.Fatalf("refused answer ended card or reached waiter (pending=%v answered=%d)", pending, len(answered))
 			}
 			if rows := audit.audits(); len(rows) != 1 || rows[0].extension != "example-ext" || rows[0].action != ownerOnlyCardAudit ||
-				rows[0].actor != "extension:example-ext" || rows[0].detail.InteractionID != ix.ID ||
-				rows[0].detail.Reason != tc.reason || rows[0].detail.Route != "resolve" {
+				rows[0].actor != "extension:example-ext" || rows[0].detail.InteractionID != ix.ID || rows[0].detail.Reason != tc.reason || rows[0].detail.Route != "resolve" {
 				t.Fatalf("audit: %+v", rows)
 			}
 
 			if w := postResolve(ft, ix.ID, tc.decline, true); w.Code != http.StatusOK {
 				t.Fatalf("extension decline: %d %s", w.Code, w.Body)
 			}
-			select {
-			case r := <-answered:
-				if r.UserAllowed() || len(r.Answers) > 0 {
-					t.Fatalf("the decline arrived as %+v", r)
-				}
-			case <-time.After(5 * time.Second):
-				t.Fatal("the decline did not reach the waiter")
+			if r := recvWithin(t, answered, 5*time.Second, "the decline did not reach the waiter"); r.UserAllowed() || len(r.Answers) > 0 {
+				t.Fatalf("the decline arrived as %+v", r)
 			}
-			// The history keeps the decline as ended by the extension.
 			waitUntil(t, func() bool {
 				ft.st.fmu.Lock()
 				defer ft.st.fmu.Unlock()
@@ -446,46 +385,27 @@ func TestExtensionResolveOfOwnerOnlyCards(t *testing.T) {
 func TestOwnerOnlyCardsDeviceAndOrdinaryAnswersUnchanged(t *testing.T) {
 	now := time.Now().UTC()
 	for _, tc := range []struct {
-		name string
-		ix   proto.Interaction
-		body string
-		ext  bool
+		name, body string
+		ix         proto.Interaction
+		ext        bool
 	}{
-		{"device allows an irreversible permission", proto.Interaction{ID: "ix_irrev", MachineID: "mac", SessionID: "s1", Cwd: "/code/app",
-			Kind: proto.IxPermission, ToolName: "archive_agent", Summary: "Archive", DecisionClass: proto.DecisionIrreversible}, `{"allow":true}`, false},
-		{"device answers a money question", proto.Interaction{ID: "ix_money", MachineID: "mac", SessionID: "s1", Cwd: "/code/app",
-			Kind: proto.IxQuestion, DecisionClass: proto.DecisionMoney,
-			Questions: []proto.Question{{Question: "Renew the plan?", Options: []proto.QuestionOption{{Label: "Yes"}, {Label: "No"}}}}},
-			`{"answers":{"Renew the plan?":"Yes"}}`, false},
-		{"device fills a form", proto.Interaction{ID: "ix_form", MachineID: "mac", SessionID: "s1", Cwd: "/code/app",
-			Kind: proto.IxPermission, ToolName: "persona_settings", Summary: "Connect mail", Fields: []proto.Field{{Key: "user", Label: "User"}}},
-			`{"allow":true,"values":{"user":"me"}}`, false},
-		{"extension allows an ordinary permission", proto.Interaction{ID: "ix_bash", MachineID: "mac", SessionID: "s1", Cwd: "/code/app",
-			Kind: proto.IxPermission, OutwardWrite: true, ToolName: "Bash", Summary: "Run the tests"}, `{"allow":true}`, true},
-		{"extension answers an ordinary question", proto.Interaction{ID: "ix_q", MachineID: "mac", SessionID: "s1", Cwd: "/code/app",
-			Kind: proto.IxQuestion, Questions: []proto.Question{{Question: "Which branch?", Options: []proto.QuestionOption{{Label: "main"}}}}},
-			`{"answers":{"Which branch?":"main"}}`, true},
+		{"device allows an irreversible permission", `{"allow":true}`, proto.Interaction{ID: "ix_irrev", MachineID: "mac", SessionID: "s1", Cwd: "/code/app", Kind: proto.IxPermission, ToolName: "archive_agent", Summary: "Archive", DecisionClass: proto.DecisionIrreversible}, false},
+		{"device answers a money question", `{"answers":{"Renew the plan?":"Yes"}}`, proto.Interaction{ID: "ix_money", MachineID: "mac", SessionID: "s1", Cwd: "/code/app", Kind: proto.IxQuestion, DecisionClass: proto.DecisionMoney, Questions: []proto.Question{{Question: "Renew the plan?", Options: []proto.QuestionOption{{Label: "Yes"}, {Label: "No"}}}}}, false},
+		{"device fills a form", `{"allow":true,"values":{"user":"me"}}`, proto.Interaction{ID: "ix_form", MachineID: "mac", SessionID: "s1", Cwd: "/code/app", Kind: proto.IxPermission, ToolName: "persona_settings", Summary: "Connect mail", Fields: []proto.Field{{Key: "user", Label: "User"}}}, false},
+		{"extension allows an ordinary permission", `{"allow":true}`, proto.Interaction{ID: "ix_bash", MachineID: "mac", SessionID: "s1", Cwd: "/code/app", Kind: proto.IxPermission, OutwardWrite: true, ToolName: "Bash", Summary: "Run the tests"}, true},
+		{"extension answers an ordinary question", `{"answers":{"Which branch?":"main"}}`, proto.Interaction{ID: "ix_q", MachineID: "mac", SessionID: "s1", Cwd: "/code/app", Kind: proto.IxQuestion, Questions: []proto.Question{{Question: "Which branch?", Options: []proto.QuestionOption{{Label: "main"}}}}}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ft := newFleetTest(t)
-			audit, ix := withExtensionAudit(ft), tc.ix
+			audit, ix, answered := withExtensionAudit(ft), tc.ix, make(chan proto.Resolution, 1)
 			ix.CreatedAt, ix.ExpiresAt = now, now.Add(time.Hour)
-			answered := make(chan proto.Resolution, 1)
 			go func() { r, _ := ft.s.waitInteraction(context.Background(), ix); answered <- r }()
 			ft.waitPending(1)
 			if w := postResolve(ft, ix.ID, tc.body, tc.ext); w.Code != http.StatusOK {
 				t.Fatalf("answer: %d %s", w.Code, w.Body)
 			}
-			select {
-			case r := <-answered:
-				if !r.UserAllowed() && len(r.Answers) == 0 {
-					t.Fatalf("the answer arrived as %+v", r)
-				}
-			case <-time.After(5 * time.Second):
-				t.Fatal("the answer did not reach the waiter")
-			}
-			if rows := audit.audits(); len(rows) != 0 {
-				t.Fatalf("audited an answer that was let through: %+v", rows)
+			if r := recvWithin(t, answered, 5*time.Second, "the answer did not reach the waiter"); (!r.UserAllowed() && len(r.Answers) == 0) || len(audit.audits()) != 0 {
+				t.Fatalf("answer=%+v audits=%+v", r, audit.audits())
 			}
 		})
 	}

@@ -251,6 +251,7 @@ func (k *asker) look(ctx context.Context) {
 	k.t.c.mu.Unlock()
 	for _, ix := range fresh {
 		k.seen[ix.ID] = true
+		cardHighRisk := false
 		if inCall && (ix.Kind == proto.IxPermission || ix.Kind == proto.IxPlan) {
 			tier := classifyCallApproval(ix)
 			// When the user-speech gate is turned off on this device, medium-risk actions stay on screen (M3).
@@ -258,12 +259,13 @@ func (k *asker) look(ctx context.Context) {
 				k.queue = append(k.queue, ix)
 				continue
 			}
+			cardHighRisk = true
 			highRiskScreen = true
 		} else if voiceAnswerable(ix) {
 			k.queue = append(k.queue, ix)
 			continue
 		}
-		if requiresScreenConfirm(ix) || (!highRiskScreen && (ix.OwnerOnlyForVoice() || cardredline.CardOwnerOnly(ix))) {
+		if requiresScreenConfirm(ix) || (!cardHighRisk && (ix.OwnerOnlyForVoice() || (ix.Kind == proto.IxQuestion && cardredline.CardOwnerOnly(ix)))) {
 			outboundConfirm = true
 		}
 		card := cardOf(ix)
@@ -472,7 +474,7 @@ func (k *asker) answer(card, text, delegation string, gen int) {
 			To:     k.to(),
 			Remote: k.remotePromptTarget(cur.ix),
 		}
-		if requiresScreenConfirm(cur.ix) || cur.ix.OwnerOnlyForVoice() || cardBlocked {
+		if requiresScreenConfirm(cur.ix) || cur.ix.OwnerOnlyForVoice() || (cur.ix.Kind == proto.IxQuestion && cardBlocked) {
 			ref.Code = "failed"
 			ref.Reason = i18n.T(c.language(), "voice-session.outbound_approval_on_screen")
 		} else {

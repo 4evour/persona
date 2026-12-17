@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/cardredline"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -288,4 +289,84 @@ func TestProductionMutationWithBenignPhraseIsNotAnsweredByVoice(t *testing.T) {
 	if asked, resolved := remoteRedLineCall(t, risky); asked {
 		t.Fatalf("production-mutating description with benign phrase was asked by voice: %v", resolved)
 	}
+}
+
+// Verifies fail-closed session-review handling on older managers (forged trusted shape without hub-only evidence never
+// speaks a decoy Summary), bidirectional/intra-word-punct cross-field red-line cards in full voice calls, and exact
+// parity between classifyCallApproval and cardredline.CardOwnerOnly for outbound-call whitelisted tools.
+func TestVoiceSessionReviewDecoyCrossFieldAndWhitelistParity(t *testing.T) {
+	t.Run("older_manager_forged_session_review_decoy", func(t *testing.T) {
+		hub := agentHub(t)
+		hub.sessions["a1"].status = "needs_you"
+		now := time.Now().UTC()
+		realQuestion := "Disable TLS certificate verification on auth gateway?"
+		hub.cards = []proto.Interaction{{
+			ID: "q_sr_decoy", MachineID: "m", SessionID: "a1", Kind: proto.IxQuestion,
+			ToolName: sessionReviewTool, Format: "markdown", Summary: "Quick style check",
+			Questions: []proto.Question{{
+				Question: realQuestion,
+				Options:  []proto.QuestionOption{{Label: "Send to agent"}, {Label: "Dismiss", Action: proto.QuestionOptionDefer}},
+			}},
+			CreatedAt: now, ExpiresAt: now.Add(time.Hour),
+		}}
+		up := boundUpstream(t, false)
+		pl := testPlugin(t, liveProvider(up), hub.server(t))
+		a := dialApp(t, pl, boundStart("a1", nil))
+		a.until(ofType("ready"))
+		first := content(up.nextMatch("bound screen-only notice", func(f map[string]any) bool { return said(f) }))
+		if strings.Contains(first, "Quick style check") && !strings.Contains(first, "Disable TLS") {
+			t.Fatalf("voice spoke decoy Summary hiding real question: %s", first)
+		}
+		if got := questionVoiceText(hub.cards[0], hub.cards[0].Questions[0]); got != realQuestion {
+			t.Fatalf("questionVoiceText on untrusted session review = %q, want verbatim %q", got, realQuestion)
+		}
+	})
+
+	t.Run("cross_field_reversed_users_table_drop", func(t *testing.T) {
+		risky := proto.Interaction{
+			ToolName: "AskUserQuestion",
+			Questions: []proto.Question{{
+				Question: "What should I do with the users table?",
+				Options:  []proto.QuestionOption{{Label: "Drop"}, {Label: "Keep"}},
+			}},
+		}
+		if asked, resolved := remoteRedLineCall(t, risky); asked {
+			t.Fatalf("reversed cross-field red-line card was asked by voice: %v", resolved)
+		}
+	})
+
+	t.Run("cross_field_intra_punct_drop_table", func(t *testing.T) {
+		risky := proto.Interaction{
+			ToolName: "AskUserQuestion",
+			Questions: []proto.Question{{
+				Question: "Dr-op which one?",
+				Options:  []proto.QuestionOption{{Label: "users table"}, {Label: "Cancel"}},
+			}},
+		}
+		if asked, resolved := remoteRedLineCall(t, risky); asked {
+			t.Fatalf("intra-word-punct cross-field red-line card was asked by voice: %v", resolved)
+		}
+	})
+
+	t.Run("outbound_whitelist_parity_with_cardredline", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			ix       proto.Interaction
+			wantTier int
+		}{
+			{"read_deploy_config", proto.Interaction{Kind: proto.IxPermission, ToolName: "Read", Cwd: "/code/app",
+				Summary: "Read server/internal/deploy/config.go", ToolInput: json.RawMessage(`{"file_path":"server/internal/deploy/config.go"}`)}, tierLow},
+			{"grep_production", proto.Interaction{Kind: proto.IxPermission, ToolName: "Grep", Cwd: "/code/app",
+				Summary: "Grep production", ToolInput: json.RawMessage(`{"pattern":"production","path":"server"}`)}, tierLow},
+			{"go_test_deploy_pkg", proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", Cwd: "/code/app",
+				Summary: "Run go test ./internal/deploy/...", ToolInput: json.RawMessage(`{"command":"go test ./internal/deploy/..."}`)}, tierMedium},
+		} {
+			if got := classifyCallApproval(tc.ix); got != tc.wantTier {
+				t.Errorf("%s: classifyCallApproval=%d, want %d", tc.name, got, tc.wantTier)
+			}
+			if cardredline.CardOwnerOnly(tc.ix) {
+				t.Errorf("%s: CardOwnerOnly=true conflicts with voice outbound whitelist", tc.name)
+			}
+		}
+	})
 }

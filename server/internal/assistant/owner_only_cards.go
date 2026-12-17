@@ -117,7 +117,7 @@ func (s *Service) stampCardOwnerOnly(ix proto.Interaction) proto.Interaction {
 	}
 	s.fleet.mu.Lock()
 	if p := s.fleet.interactions[ix.ID]; p != nil && p.ownerOnlyCached && p.ix.CreatedAt.Equal(ix.CreatedAt) {
-		ix.OwnerOnly = p.ownerOnly || ix.OwnerOnlyForVoice() || ix.Delegate != nil
+		ix.OwnerOnly = p.ownerOnly || ix.OwnerOnlyForVoice() || p.ix.OwnerOnlyForVoice() || ix.Delegate != nil || p.ix.Delegate != nil
 		s.fleet.mu.Unlock()
 		return ix
 	}
@@ -132,7 +132,7 @@ func resolveOwnerOnlyRefused(ix proto.Interaction, r proto.Resolution, notOwner,
 	if c := ownerOnlyCardOf(ix); (notOwner || fromVoice) && c.ownerOnly() {
 		return c
 	}
-	if fromVoice && (ix.Kind == proto.IxPlan || cardredline.VoiceAnswerRisky(ix, r.Answers)) {
+	if fromVoice && cardredline.VoiceResolutionRefused(ix, r.Answers) {
 		return ownerOnlyApproval()
 	}
 	return ownerOnlyCard{}

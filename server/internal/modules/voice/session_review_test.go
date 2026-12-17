@@ -10,13 +10,16 @@ import (
 func TestSessionReviewCardSpeaksConciseSummaryAndResolvesFullKey(t *testing.T) {
 	fullQuestion := "Independent review\n2 findings · 1 blocking · codex (gpt-5)\n\n1. P0 `login.go:11` Long markdown diff body that should not be read aloud"
 	reviewIx := proto.Interaction{
-		ID:        "review_v1",
-		MachineID: "m",
-		SessionID: "a1",
-		Kind:      proto.IxQuestion,
-		ToolName:  sessionReviewTool,
-		Format:    "markdown",
-		Summary:   "2 findings · 1 blocking · codex (gpt-5)",
+		ID:           "review_v1",
+		MachineID:    "m",
+		SessionID:    "a1",
+		Kind:         proto.IxQuestion,
+		ToolName:     sessionReviewTool,
+		Format:       "markdown",
+		Summary:      "2 findings · 1 blocking · codex (gpt-5)",
+		NoHandBack:   true,
+		Resumable:    true,
+		ReviewReport: "1. P0 `login.go:11` Long markdown diff body that should not be read aloud",
 		Questions: []proto.Question{{
 			Question: fullQuestion,
 			Header:   "Review complete",

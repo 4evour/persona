@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/cardredline"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -641,20 +642,24 @@ func requiresScreenConfirm(ix proto.Interaction) bool {
 
 const sessionReviewTool = "persona_session_review"
 
-func questionVoiceText(ix proto.Interaction, q proto.Question) string {
-	if ix.ToolName == sessionReviewTool {
-		if s := strings.TrimSpace(ix.Summary); s != "" {
+func sessionReviewSummaryText(ix proto.Interaction, q proto.Question) string {
+	if s := strings.TrimSpace(ix.Summary); s != "" {
+		return s
+	}
+	if h := strings.TrimSpace(q.Header); h != "" {
+		return h
+	}
+	for _, line := range strings.Split(q.Question, "\n") {
+		if s := strings.TrimSpace(line); s != "" {
 			return s
 		}
-		if h := strings.TrimSpace(q.Header); h != "" {
-			return h
-		}
-		for _, line := range strings.Split(q.Question, "\n") {
-			if s := strings.TrimSpace(line); s != "" {
-				return s
-			}
-		}
-		return ""
+	}
+	return ""
+}
+
+func questionVoiceText(ix proto.Interaction, q proto.Question) string {
+	if cardredline.IsTrustedSessionReviewShape(ix) {
+		return sessionReviewSummaryText(ix, q)
 	}
 	return q.Question
 }
@@ -667,7 +672,11 @@ func cardOf(ix proto.Interaction) prompts.VoiceCard {
 	switch ix.Kind {
 	case proto.IxQuestion:
 		if len(ix.Questions) > 0 {
-			c.Text = clipRunes(oneLine(questionVoiceText(ix, ix.Questions[0])), 120)
+			text := ix.Questions[0].Question
+			if ix.ToolName == sessionReviewTool {
+				text = sessionReviewSummaryText(ix, ix.Questions[0])
+			}
+			c.Text = clipRunes(oneLine(text), 120)
 		}
 	case proto.IxPermission:
 		c.Tool = permissionKind(ix.ToolName)
