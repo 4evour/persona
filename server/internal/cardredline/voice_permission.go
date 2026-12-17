@@ -1,16 +1,22 @@
-package voice
+package cardredline
 
 import (
 	"bytes"
 	"encoding/json"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
+	"unicode/utf8"
 )
+
+// MaxVoiceShellCommandRunes caps shell commands eligible for medium-risk spoken confirmation (M4).
+const MaxVoiceShellCommandRunes = 200
 
 // The tool inputs classifyCallApproval lets a spoken answer approve. One parser (parseToolInput) reads every input the
 // call tiers and the spoken read-back look at, and one table (toolInputFields) names the keys they know, so the command
-// or path a tier checked is the one the read-back speaks (extractToolCommand, extractToolPath). Every key of the input
+// or path a tier checked is the one the read-back speaks (ExtractToolCommand, ExtractToolPath). Every key of the input
 // is read, and a key the table does not name keeps the request on screen, so a field the read-back does not name cannot
 // change what runs or reads.
 
@@ -103,8 +109,8 @@ func (in toolInput) text(field string) (string, bool) {
 	return strings.TrimSpace(s), true
 }
 
-// extractToolCommand is the command the spoken read-back names: the field shellToolCommand checks.
-func extractToolCommand(raw json.RawMessage) string {
+// ExtractToolCommand is the command the spoken read-back names: the field ShellToolCommand checks.
+func ExtractToolCommand(raw json.RawMessage) string {
 	in, ok := parseToolInput(raw)
 	if !ok {
 		return ""
@@ -113,9 +119,9 @@ func extractToolCommand(raw json.RawMessage) string {
 	return command
 }
 
-// extractToolPath is the file or directory the spoken read-back names: the first of the path fields
-// isSafeReadOnlyToolInput checks that holds one.
-func extractToolPath(raw json.RawMessage) string {
+// ExtractToolPath is the file or directory the spoken read-back names: the first of the path fields
+// IsSafeReadOnlyToolInput checks that holds one.
+func ExtractToolPath(raw json.RawMessage) string {
 	in, ok := parseToolInput(raw)
 	if !ok {
 		return ""
@@ -164,12 +170,12 @@ func readOnlyInputField(tool, field string) int {
 	}
 }
 
-// isSafeReadOnlyToolInput ensures read-only tools (Read, Grep, Glob, LS) stay inside cwd, never traverse outside via a
+// IsSafeReadOnlyToolInput ensures read-only tools (Read, Grep, Glob, LS) stay inside cwd, never traverse outside via a
 // glob or pattern (L-6), and never name a hidden file such as .env or .git/config, whichever field holds it: every path
 // field is checked, not only the first ({"file_path":"README.md","path":".env"}), and an input parseToolInput refuses,
 // or with a field a read-only tool does not take, is not safe. tool is the lower-case tool name: Grep's pattern is a
 // regular expression, not a path, so only the outside-the-workspace checks see it.
-func isSafeReadOnlyToolInput(cwd, tool string, raw json.RawMessage) bool {
+func IsSafeReadOnlyToolInput(cwd, tool string, raw json.RawMessage) bool {
 	in, ok := parseToolInput(raw)
 	if !ok || in.unknown {
 		return false
@@ -194,7 +200,7 @@ func isSafeReadOnlyToolInput(cwd, tool string, raw json.RawMessage) bool {
 		}
 		switch kind {
 		case readInputPath:
-			if !pathWithinWorkspace(cwd, s) || hasDotSegment(cwd, s) || windowsSpelled(s) {
+			if !PathWithinWorkspace(cwd, s) || hasDotSegment(cwd, s) || windowsSpelled(s) {
 				return false
 			}
 		case readInputGlob:
@@ -401,11 +407,11 @@ func asciiAlnumRun(c byte) int {
 	}
 }
 
-// shellToolCommand is the one command a shell permission's input runs, and false when the input could make it run
-// anything else or anywhere else than the read-back says (extractToolCommand reads the same field): an input
+// ShellToolCommand is the one command a shell permission's input runs, and false when the input could make it run
+// anything else or anywhere else than the read-back says (ExtractToolCommand reads the same field): an input
 // parseToolInput refuses (so not both "command" and "cmd"), no command, a working directory other than the session's
 // (cwd), or any field other than a description, a timeout or running in the background (an environment, a shell).
-func shellToolCommand(cwd string, raw json.RawMessage) (string, bool) {
+func ShellToolCommand(cwd string, raw json.RawMessage) (string, bool) {
 	in, ok := parseToolInput(raw)
 	if !ok || in.unknown {
 		return "", false
@@ -431,4 +437,172 @@ func shellToolCommand(cwd string, raw json.RawMessage) (string, bool) {
 		}
 	}
 	return command, true
+}
+
+// PathWithinWorkspace ensures a file path stays inside cwd without ".." traversal or escaping the workspace. A path in a
+// home directory ("~/secrets.txt", "~root/x", "~") is outside it: the hub would read "~" as a folder in cwd, while the
+// runtime on the node expands it to the home directory. So is one that starts with a variable ("$HOME/x", "${HOME}/x"),
+// in case a runtime expands it.
+func PathWithinWorkspace(cwd, target string) bool {
+	target = strings.TrimSpace(target)
+	if target == "" || strings.HasPrefix(target, "~") || strings.HasPrefix(target, "$") || strings.ContainsRune(target, '\x00') {
+		return false
+	}
+	cleanTarget := filepath.Clean(target)
+	if cwd == "" {
+		return !filepath.IsAbs(cleanTarget) && cleanTarget != ".." && !strings.HasPrefix(cleanTarget, ".."+string(filepath.Separator))
+	}
+	cleanCwd := filepath.Clean(cwd)
+	resolved := cleanTarget
+	if !filepath.IsAbs(resolved) {
+		resolved = filepath.Join(cleanCwd, resolved)
+	}
+	rel, err := filepath.Rel(cleanCwd, resolved)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func hasDotSegment(cwd, target string) bool {
+	cleanTarget := filepath.Clean(strings.TrimSpace(target))
+	rel := cleanTarget
+	if cwd != "" {
+		cleanCwd := filepath.Clean(cwd)
+		resolved := cleanTarget
+		if !filepath.IsAbs(resolved) {
+			resolved = filepath.Join(cleanCwd, resolved)
+		}
+		r, err := filepath.Rel(cleanCwd, resolved)
+		if err != nil {
+			return true
+		}
+		rel = r
+	}
+	if rel == "." {
+		return false
+	}
+	for _, seg := range strings.Split(filepath.ToSlash(rel), "/") {
+		if seg != "" && seg != "." && strings.HasPrefix(seg, ".") {
+			return true
+		}
+	}
+	return false
+}
+
+// IsSafeLocalTestOrBuildCommand validates the RAW command string against a strict ASCII character
+// allowlist ([A-Za-z0-9 ._/=:-]) so bash/zsh cannot perform brace, glob, tilde, quote, variable,
+// comment, or escape expansion (MF-1), then splits on ASCII spaces and applies the exact argv whitelist.
+func IsSafeLocalTestOrBuildCommand(cmd string) bool {
+	cmd = strings.TrimSpace(cmd)
+	if cmd == "" || utf8.RuneCountInString(cmd) > MaxVoiceShellCommandRunes {
+		return false
+	}
+	for i := 0; i < len(cmd); i++ {
+		c := cmd[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		isAllowedPunct := c == ' ' || c == '.' || c == '_' || c == '/' || c == '=' || c == ':' || c == '-'
+		if !isAlphaNum && !isAllowedPunct {
+			return false
+		}
+	}
+	return matchesLocalTestOrBuildArgv(strings.Fields(cmd))
+}
+
+// matchesLocalTestOrBuildArgv allows ONLY:
+//   - `go test` with "./" package paths and the tiny safe flag set (-run, -count, -v, -race, -short, -timeout, -cover),
+//     rejecting all double-dash flags (--...), all path-bearing flag values, and all other flags (-toolexec, -exec, -vettool, -overlay, -o, ...);
+//   - zero-argument `npm test`, `make test`, `cargo test`.
+func matchesLocalTestOrBuildArgv(argv []string) bool {
+	if len(argv) < 2 {
+		return false
+	}
+	switch argv[0] {
+	case "npm", "make", "cargo":
+		return len(argv) == 2 && argv[1] == "test"
+	case "go":
+		if argv[1] != "test" {
+			return false
+		}
+		return matchGoTestArgs(argv[2:])
+	default:
+		return false
+	}
+}
+
+func matchGoTestArgs(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "" {
+			return false
+		}
+		if strings.HasPrefix(a, "--") {
+			return false
+		}
+		if strings.HasPrefix(a, "-") {
+			name, val, hasEq := strings.Cut(a, "=")
+			switch name {
+			case "-v", "-race", "-short", "-cover":
+				if hasEq {
+					return false
+				}
+			case "-run", "-count", "-timeout":
+				if !hasEq {
+					if i+1 >= len(args) {
+						return false
+					}
+					i++
+					val = args[i]
+				}
+				if !validGoTestFlagValue(name, val) {
+					return false
+				}
+			default:
+				return false
+			}
+			continue
+		}
+		if !isSafeGoTestPackageArg(a) {
+			return false
+		}
+	}
+	return true
+}
+
+func validGoTestFlagValue(name, val string) bool {
+	if val == "" || strings.ContainsAny(val, "/\\\x00\n\r") || strings.Contains(val, "..") {
+		return false
+	}
+	switch name {
+	case "-count":
+		n, err := strconv.Atoi(val)
+		return err == nil && n >= 1 && n <= 100
+	case "-timeout":
+		d, err := time.ParseDuration(val)
+		return err == nil && d > 0 && d <= time.Hour
+	case "-run":
+		return !strings.HasPrefix(val, "-")
+	default:
+		return false
+	}
+}
+
+// isSafeGoTestPackageArg accepts only workspace-relative package paths: ".", "./..." and "./" paths without empty,
+// "..", or dot-prefixed segments. go test reads any other argument as an import path or a pattern ("all", "std",
+// "...", "cmd/go", "internal/x", "github.com/x/y"): the hub cannot tell whether one names the workspace's own module,
+// and under GOFLAGS=-mod=mod go fetches a module it does not have and runs that module's tests.
+func isSafeGoTestPackageArg(pkg string) bool {
+	if pkg == "." || pkg == "./..." {
+		return true
+	}
+	rest, ok := strings.CutPrefix(pkg, "./")
+	if !ok || rest == "" || strings.ContainsAny(rest, "\\\x00\n\r") {
+		return false
+	}
+	for _, seg := range strings.Split(rest, "/") {
+		if seg != "..." && (seg == "" || strings.HasPrefix(seg, ".")) {
+			return false
+		}
+	}
+	return true
 }

@@ -367,6 +367,7 @@ internal/builtinext legacy
 internal/bus legacy
 internal/buswire legacy
 internal/cachewarm legacy
+internal/cardredline refactor-split split from internal/assistant/cardpolicy (delegation red lines, hold-off labels) and internal/modules/voice (outbound-call permission input checks)
 internal/carrier legacy
 internal/changelogwire legacy
 internal/channel legacy

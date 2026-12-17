@@ -354,7 +354,7 @@ func TestDelegateP0RedLinesRemainStrictlyBlocked(t *testing.T) {
 		})
 	}
 
-	// Compound hold-off bypasses, risky option descriptions, and option actions are unit-tested in cardpolicy/delegate_guard_test.go;
+	// Compound hold-off bypasses, risky option descriptions, and option actions are unit-tested in cardredline/cardredline_test.go;
 	// keep one end-to-end delegateResult check here.
 	t.Run("delegateResult blocks compound bypasses and risky option actions", func(t *testing.T) {
 		ix := proto.Interaction{

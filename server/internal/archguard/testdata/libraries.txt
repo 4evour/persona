@@ -7,6 +7,7 @@ internal/apierr
 internal/assistant/supervisepure
 internal/botcard
 internal/botcard/overviewcard
+internal/cardredline
 internal/channel
 internal/clitext
 internal/compat
