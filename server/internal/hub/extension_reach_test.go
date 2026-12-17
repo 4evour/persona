@@ -465,24 +465,26 @@ func TestEveryExtensionRouteIsBounded(t *testing.T) {
 		"GET /api/v1/machines":                             "own",
 		// The launcher list names nothing in the path: the relay's requestManager holds the extension to its own
 		// manager, whose manager answers for its own machines, and the manager redacts the extension's answer.
-		"GET /api/v1/launchers":             "manager",
-		"GET /api/v1/machines/{id}/metrics": "path",
-		"GET /api/v1/machines/{id}/usage":   "path",
-		"GET /api/v1/machines/{mid}/stat":   "path",
-		"POST /api/v1/notify":               "body",    // machine_id, session_id: its manager's (ownsRef)
-		"GET /api/v1/push/intercepts":       "manager", // only entries with its manager (pushGradingRoutes, TestPushGradingInterceptsHeldToManager)
-		"GET /api/v1/push/ln-mode":          "own",     // the hub-wide switch state, no manager's data in the answer
-		"GET /api/v1/push/grading":          "own",     // alias of the hub-wide switch state, same answer and authorization
-		"GET /api/v1/push/grading/layer":    "manager", // only the calling extension's own layer on its manager (pushGradingLayerRoutes)
-		"PUT /api/v1/push/grading/layer":    "manager", // writes only the calling extension's own layer on its manager (pushGradingLayerRoutes)
-		"DELETE /api/v1/push/grading/layer": "manager", // deletes only the calling extension's own layer on its manager (pushGradingLayerRoutes)
-		"POST /api/v1/push/grading/preview": "manager", // read-only preview bounded to the calling extension's manager (pushGradingLayerRoutes)
-		"GET /api/v1/push/stats/daily":      "manager", // only its manager's counts (pushGradingRoutes, TestPushDailyStatsHeldToManager)
-		"GET /api/v1/agents/triage":         "manager", // the token's manager's switches (byRequest; TestVoiceProgramOnAnExtensionsToken)
-		"GET /api/v1/assistant":             "manager", "GET /api/v1/assistant/followups": "manager",
-		"GET /api/v1/assistant/capabilities": "manager", "GET /api/v1/assistant/calls/{id}": "manager",
-		"GET /api/v1/assistant/entries": "manager", // TestAssistantEntriesStayOnTokenManager
-		"GET /api/v1/style/resolve":     "manager", // the token manager's tone cards, relayed like every assistant route
+		"GET /api/v1/launchers":              "manager",
+		"GET /api/v1/machines/{id}/metrics":  "path",
+		"GET /api/v1/machines/{id}/usage":    "path",
+		"GET /api/v1/machines/{mid}/stat":    "path",
+		"POST /api/v1/notify":                "body",    // machine_id, session_id: its manager's (ownsRef)
+		"GET /api/v1/push/intercepts":        "manager", // only entries with its manager (pushGradingRoutes, TestPushGradingInterceptsHeldToManager)
+		"GET /api/v1/push/ln-mode":           "own",     // the hub-wide switch state, no manager's data in the answer
+		"GET /api/v1/push/grading":           "own",     // alias of the hub-wide switch state, same answer and authorization
+		"GET /api/v1/push/grading/layer":     "manager", // only the calling extension's own layer on its manager (pushGradingLayerRoutes)
+		"PUT /api/v1/push/grading/layer":     "manager", // writes only the calling extension's own layer on its manager (pushGradingLayerRoutes)
+		"DELETE /api/v1/push/grading/layer":  "manager", // deletes only the calling extension's own layer on its manager (pushGradingLayerRoutes)
+		"POST /api/v1/push/grading/preview":  "manager", // read-only preview bounded to the calling extension's manager (pushGradingLayerRoutes)
+		"GET /api/v1/push/stats/daily":       "manager", // only its manager's counts (pushGradingRoutes, TestPushDailyStatsHeldToManager)
+		"GET /api/v1/agents/triage":          "manager", // the token's manager's switches (byRequest; TestVoiceProgramOnAnExtensionsToken)
+		"GET /api/v1/assistant":              "manager",
+		"GET /api/v1/assistant/followups":    "manager", // manager drops hidden spaces/to-dos and returns narrow view
+		"GET /api/v1/assistant/capabilities": "manager",
+		"GET /api/v1/assistant/calls/{id}":   "manager", // manager returns narrow call verification view, 404 on hidden space
+		"GET /api/v1/assistant/entries":      "manager", // TestAssistantEntriesStayOnTokenManager
+		"GET /api/v1/style/resolve":          "manager", // the token manager's tone cards, relayed like every assistant route
 		// The Health archive's reads (health.archive.read): the token manager's own archive, relayed like every
 		// assistant route; no selector reaches another manager's.
 		"GET /api/v1/assistant/health/archive/changes":      "manager",

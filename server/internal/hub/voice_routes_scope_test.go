@@ -17,7 +17,9 @@ import (
 )
 
 // The voice program as a marketplace package, on an extension's token (#17851, #16264): voiceScopes, voiceRoutes, and
-// the routes closed to extensions (/ws, .../live, /channels, and file-write archive routes).
+// the four kinds of built-in route that stay closed to extensions on purpose — /ws (replaced by agent.changed events),
+// /recordings/{id}/live (room is on the session row), /channels (package names built-in channels), and machine
+// file-write archive routes (first package writes no archive; archive_machine keeps built-in).
 
 // voiceScopes are the scopes the voice package runs on (all covered by extension.InEveryScope).
 var voiceScopes = []string{extwire.ScopeKBRead, extwire.ScopeAgentsRead, extwire.ScopeAgentsControl,

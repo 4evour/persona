@@ -271,6 +271,26 @@ type Component struct {
 	// fleetAutonomyAllowed and fleetAutonomyAudit are wired by schedule_wire.go without widening Host.
 	fleetAutonomyAllowed func(ctx context.Context, callerMachine, callerSession, targetMachine string) bool
 	fleetAutonomyAudit   func(ctx context.Context, machine, session, toolName, op, setting, summary string, before, after json.RawMessage, restoreTool string, restoreArgs json.RawMessage, save func(context.Context) error) error
+
+	// extVis is wired by schedule_wire.go without widening Host.
+	extVis extensionFollowupVisibility
+}
+
+// SetExtensionVisibility wires space, conversation and to-do visibility checks for extension callers.
+func (c *Component) SetExtensionVisibility(
+	spaceHidden func(ctx context.Context, space string) bool,
+	todosHidden func(ctx context.Context, ids []string) (map[string]bool, error),
+	notedSpaces func(ctx context.Context, ids []string) map[string]string,
+	conversationSpace func(ctx context.Context, id string) (string, bool),
+	hideConversation func(ctx context.Context, c proto.Session) bool,
+) {
+	c.extVis = extensionFollowupVisibility{
+		spaceHidden:       spaceHidden,
+		todosHidden:       todosHidden,
+		notedSpaces:       notedSpaces,
+		conversationSpace: conversationSpace,
+		hideConversation:  hideConversation,
+	}
 }
 
 // SetFleetAutonomy wires the fail-closed confirmed-fleet caller check and write-ahead audit recorder.

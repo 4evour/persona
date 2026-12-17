@@ -4756,6 +4756,10 @@ func (c *Component) ScheduleRoutes() {
 			list[i].At = list[i].NextRun
 		}
 		sort.Slice(list, func(i, j int) bool { return list[i].At.Before(list[j].At) })
+		if requestrole.Extension(r) || r.Header.Get(assistantwire.RoleHeader) == "scoped" {
+			apierr.WriteJSON(w, map[string]any{"followups": c.extensionFollowups(r.Context(), list)})
+			return
+		}
 		apierr.WriteJSON(w, map[string]any{"followups": list})
 	})
 	c.host.Handle("POST /api/v1/assistant/followups/{id}/run", c.runTaskRoute)

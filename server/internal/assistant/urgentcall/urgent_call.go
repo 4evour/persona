@@ -685,7 +685,8 @@ func (s *Component) listUrgentCalls(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Component) getUrgentCall(w http.ResponseWriter, r *http.Request) {
-	if !requestrole.Full(r) {
+	ext := requestrole.Extension(r)
+	if !requestrole.Full(r) && !ext {
 		urgentErr(w, 403, "read_only")
 		return
 	}
@@ -700,6 +701,13 @@ func (s *Component) getUrgentCall(w http.ResponseWriter, r *http.Request) {
 		urgentErr(w, 503, "store")
 	case !ok:
 		urgentErr(w, 404, "not_found")
+	case ext:
+		if s.extensionHidesCall(r.Context(), c) {
+			urgentErr(w, 404, "not_found")
+			return
+		}
+		rt, _ := s.loadRuntime(r.Context())
+		apierr.WriteJSON(w, s.buildExtensionCallView(r.Context(), c, rt))
 	default:
 		rt, _ := s.loadRuntime(r.Context())
 		apierr.WriteJSON(w, s.enrichCallView(r.Context(), urgentCallView(c), c, rt))

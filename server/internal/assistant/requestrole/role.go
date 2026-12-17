@@ -19,10 +19,18 @@ import (
 // roleFull is a device that may do everything (an answer-only watch may not), as the root's handler.go names it.
 const roleFull = "full"
 
+// roleExtension is an extension's token (assistantwire.RoleHeader), as the root's handler.go names it.
+const roleExtension = "extension"
+
 // Full: the request came from a device that may do everything (assistantwire.RoleHeader; none: a test's own request).
 func Full(r *http.Request) bool {
 	role := r.Header.Get(assistantwire.RoleHeader)
 	return role == "" || role == roleFull
+}
+
+// Extension: the request came from an extension token relayed by the hub (assistantwire.RoleHeader).
+func Extension(r *http.Request) bool {
+	return r.Header.Get(assistantwire.RoleHeader) == roleExtension
 }
 
 // ErrAnswerOnly is what a route that only the user's own full device may use answers anyone else (403), an answer-only

@@ -84,6 +84,23 @@ type Component struct {
 	// observeInFlight holds the keys of the claimed observation retries while they run (claimDueObserveRetries); a key
 	// maps to true once another observation of its card got through meanwhile (clearObserveRetries).
 	observeInFlight map[string]bool
+	// extVis is wired by urgentcall_wire.go without widening Host.
+	extVis extensionCallVisibility
+}
+
+// SetExtensionVisibility wires space and conversation visibility checks for extension reads of calls/{id}.
+func (c *Component) SetExtensionVisibility(
+	spaceHidden func(ctx context.Context, space string) bool,
+	notedSpaces func(ctx context.Context, ids []string) map[string]string,
+	conversationSpace func(ctx context.Context, id string) (string, bool),
+	hideConversation func(ctx context.Context, sess proto.Session) bool,
+) {
+	c.extVis = extensionCallVisibility{
+		spaceHidden:       spaceHidden,
+		notedSpaces:       notedSpaces,
+		conversationSpace: conversationSpace,
+		hideConversation:  hideConversation,
+	}
 }
 
 // New is urgent calls on h, with the loop's wake-up the Service made in its New.

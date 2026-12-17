@@ -43,6 +43,18 @@ func (s *Service) schedule() *schedule.Component {
 			return s.auditFleetAutonomy(ctx, machine, session, toolName, op, setting, summary, before, after, restoreTool, restoreArgs, proto.DecisionDirection, save)
 		},
 	)
+	c.SetExtensionVisibility(
+		func(ctx context.Context, sp string) bool {
+			return sp != "" && (sp == SpaceHealth || s.trackPolicy(ctx, sp).HideFromExtensions || s.extensionHides(ctx, sp))
+		},
+		func(ctx context.Context, ids []string) (map[string]bool, error) {
+			if err := s.ensureTodosLoaded(ctx); err != nil {
+				return nil, err
+			}
+			return s.todosHidden(ctx, ids, nil), nil
+		},
+		s.notedSpaces, s.conversationSpace, s.extensionHidesConversation,
+	)
 	s.backgroundComponents.schedule.CompareAndSwap(nil, c)
 	return s.backgroundComponents.schedule.Load()
 }
@@ -106,57 +118,41 @@ func (h scheduleHost) DirectionTaskPrompt(ctx context.Context, t schedule.Task, 
 }
 
 func (h scheduleHost) EnsureFanoutLoaded(ctx context.Context) { h.s.ensureFanoutLoaded(ctx) }
-
 func (h scheduleHost) ExitRedact(ctx context.Context, text string, sid string, space string) bool {
 	return h.s.exitRedact(ctx, text, sid, space)
 }
-
 func (h scheduleHost) FanoutSenderWindow(sender string, now time.Time) map[string]time.Time {
 	return h.s.fanoutSenderWindow(sender, now)
 }
-
 func (h scheduleHost) GateRun(ctx context.Context, t schedule.Task) error { return h.s.gateRun(ctx, t) }
-
-func (h scheduleHost) HandedOver(id string) bool { return h.s.handedOver(id) }
-
+func (h scheduleHost) HandedOver(id string) bool                          { return h.s.handedOver(id) }
 func (h scheduleHost) HumanSentFirst(session string, text string, line string) bool {
 	return h.s.humanSentFirst(session, text, line)
 }
-
 func (h scheduleHost) HumanSentHas(session string, id string, text string, picture bool, line string) bool {
 	return h.s.humanSentHas(session, id, text, picture, line)
 }
-
 func (h scheduleHost) IsGuest(ctx context.Context, machine string, session string) bool {
 	return h.s.isGuest(ctx, machine, session)
 }
-
 func (h scheduleHost) IsInboxAgent(sessionID string) bool { return h.s.isInboxAgent(sessionID) }
-
 func (h scheduleHost) IsInboxModelCall(ctx context.Context, machine string, session string, originHint string) bool {
 	return h.s.isInboxModelCall(ctx, machine, session, originHint)
 }
-
 func (h scheduleHost) IsInternalScheduleCaller(ctx context.Context, machine string, session string) bool {
 	return h.s.notifyGate().IsInternalScheduleCaller(ctx, machine, session)
 }
-
 func (h scheduleHost) IsStopping() bool { return h.s.isStopping() }
-
 func (h scheduleHost) KeepNoticeLater(to string, src string, title string, text string) (int, bool) {
 	return h.s.keepNoticeLater(to, src, title, text)
 }
-
 func (h scheduleHost) KeepWorkoutReceipt(ctx context.Context, t schedule.Task) error {
 	return h.s.workouts().KeepReceipt(ctx, t)
 }
-
 func (h scheduleHost) KnownMain(ctx context.Context) (string, bool) { return h.s.knownMain(ctx) }
-
 func (h scheduleHost) LastTurnItems(ctx context.Context, machine string, sid string) ([]proto.Item, bool) {
 	return h.s.lastTurnItems(ctx, machine, sid)
 }
-
 func (h scheduleHost) LoadWork(ctx context.Context) bool { return h.s.loadWork(ctx) }
 
 func (h scheduleHost) MachineFallbackScheduleMachine(ctx context.Context, defMachine string, now time.Time) string {

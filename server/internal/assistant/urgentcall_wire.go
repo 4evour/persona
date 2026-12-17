@@ -24,7 +24,14 @@ func (s *Service) urgentcall() *urgentcall.Component {
 	if c := s.urgentcallComponent.Load(); c != nil {
 		return c
 	}
-	s.urgentcallComponent.CompareAndSwap(nil, urgentcall.New(urgentcallHost{s, s, s}))
+	c := urgentcall.New(urgentcallHost{s, s, s})
+	c.SetExtensionVisibility(
+		func(ctx context.Context, sp string) bool {
+			return sp != "" && (sp == SpaceHealth || s.trackPolicy(ctx, sp).HideFromExtensions || s.extensionHides(ctx, sp))
+		},
+		s.notedSpaces, s.conversationSpace, s.extensionHidesConversation,
+	)
+	s.urgentcallComponent.CompareAndSwap(nil, c)
 	return s.urgentcallComponent.Load()
 }
 
@@ -70,37 +77,28 @@ func (h urgentcallHost) ExitRedacts(ctx context.Context, text string, sid string
 }
 
 func (h urgentcallHost) JustMeNow(machine, sid string) bool { return h.s.justMeNow(machine, sid) }
-
 func (h urgentcallHost) MainConversation(ctx context.Context) (machine, conversation string) {
 	set := h.s.settings(ctx)
 	return set.MachineID, set.Main
 }
-
-func (h urgentcallHost) NorthStarNoted() { h.s.northStar().RecordingNoted() }
-
+func (h urgentcallHost) NorthStarNoted()                               { h.s.northStar().RecordingNoted() }
 func (h urgentcallHost) PendingIx(id string) (proto.Interaction, bool) { return h.s.pendingIx(id) }
-
 func (h urgentcallHost) PushResult(ctx context.Context, n Notification) (NotifyResult, error) {
 	return h.s.pushResult(withCard(ctx, cardUrgentCall), n) // every push of a call carries its card source
 }
-
 func (h urgentcallHost) RecordNotify(ctx context.Context, machine string, session string, missed string) {
 	h.s.northStar().RecordNotify(ctx, machine, session, missed)
 }
-
 func (h urgentcallHost) RedactedNotice(ctx context.Context, l i18n.Lang, space string) (string, string) {
 	return h.s.redactedNotice(ctx, l, space)
 }
-
 func (h urgentcallHost) ReviewCallLive(ctx context.Context, c db.UrgentCall, state string, device wireids.DeviceID, now time.Time) {
 	h.s.reviewCallLive(ctx, c, state, device, now)
 }
-
 func (h urgentcallHost) Ringer() urgentcall.CallRinger {
 	r, _ := h.s.hub.(urgentcall.CallRinger)
 	return r
 }
-
 func (h urgentcallHost) SelfSpace(ctx context.Context, self string) (string, bool) {
 	return h.s.selfSpace(ctx, self)
 }
