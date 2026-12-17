@@ -205,20 +205,32 @@ func Observe(items []proto.Item, inputID string, c proto.Session) (state, reply,
 	if inputID == "" {
 		return "", "", "", false
 	}
-	seen, active, ended := false, false, false
+	seen, active, ended, hasEvidence := false, false, false, false
 	var replyItem proto.Item
+	var activityTS time.Time
+	noteAssistant := func(it proto.Item) {
+		if it.ID != "" && !it.TS.IsZero() {
+			hasEvidence = true
+			if it.TS.After(activityTS) {
+				activityTS = it.TS
+			}
+		}
+	}
 	for _, it := range items {
 		switch {
 		case it.Role == "user" && it.ClientMsgID == inputID:
-			seen, replyItem, active, ended = true, proto.Item{}, false, false
+			seen, replyItem, hasEvidence, activityTS, active, ended = true, proto.Item{}, false, it.TS, false, false
 		case !seen:
 			continue
 		case it.Role == "user" && it.Kind == proto.KindText:
 			return "", "", "", false
-		case it.Role == "assistant" && it.Kind == proto.KindText && !it.Narration &&
-			!it.IsError && it.ModelRefusal == nil && !it.CodexHeartbeatQuiet &&
-			strings.TrimSpace(it.Text) != "" && !assistantwire.CutOff(it.Text) &&
-			(it.FullSize > 0 || !transcript.ReplyPlaceholder(it.Text)):
+		case it.Role == "assistant" && it.Kind == proto.KindText && !it.Narration && strings.TrimSpace(it.Text) != "":
+			noteAssistant(it)
+			if it.IsError || it.ModelRefusal != nil || it.CodexHeartbeatQuiet ||
+				assistantwire.CutOff(it.Text) || (it.FullSize == 0 && transcript.ReplyPlaceholder(it.Text)) {
+				active = true
+				continue
+			}
 			replyItem, active, ended = it, false, false
 		case it.Kind == proto.KindVisualization, it.Kind == proto.KindRecap, it.Role == "system" && it.Kind == "model_change":
 			continue
@@ -229,18 +241,20 @@ func Observe(items []proto.Item, inputID string, c proto.Session) (state, reply,
 			!it.Wake && it.Task == nil && it.Injected == nil:
 			continue
 		default:
+			if it.Kind == proto.KindNotice && (it.IsError || it.ModelRefusal != nil || strings.HasPrefix(it.Text, transcript.APIErrorPrefix) || assistantwire.CutOff(it.Text)) {
+				// System notices do not advance Meta.LastActivity (observeActivity skips Role=="system"),
+				// so record turn failure evidence without advancing activityTS beyond non-system items.
+				hasEvidence = true
+			}
 			active = true
 		}
 	}
-	if replyItem.ID == "" || replyItem.TS.IsZero() {
-		return "", "", "", false
-	}
-	fresh := !c.UpdatedAt.Before(replyItem.TS)
 	switch c.Status {
 	case proto.StatusDone, proto.StatusIdle:
-		if active {
+		if replyItem.ID == "" || replyItem.TS.IsZero() || active {
 			return "", "", "", false
 		}
+		fresh := !c.UpdatedAt.Before(replyItem.TS)
 		// Only an actual end marker can supersede a stale snapshot. Some runtimes
 		// otherwise infer an end from the very reply we are trying to confirm.
 		if !fresh && ended {
@@ -251,7 +265,7 @@ func Observe(items []proto.Item, inputID string, c proto.Session) (state, reply,
 			return "completed", textfmt.Clip(replyItem.Text, 40000), "", true
 		}
 	case proto.StatusInterrupted, proto.StatusOffline:
-		if fresh {
+		if hasEvidence && !activityTS.IsZero() && !c.UpdatedAt.Before(activityTS) {
 			return "interrupted", "", "The agent stopped; its latest text is not confirmed as a completed reply.", true
 		}
 	}

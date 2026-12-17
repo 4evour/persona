@@ -1661,3 +1661,87 @@ func TestStreamFilterGrepAndRGPipelineFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestDockerImageRefsAndCatUnbufferedFalsePositives(t *testing.T) {
+	const digest64 = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	allowedDocker := [][]string{
+		{"docker", "images", "alpine:3.19"},
+		{"docker", "image", "ls", "ghcr.io/org/app:v1.2.3"},
+		{"docker", "images", "localhost:5000/org/app:dev"},
+		{"docker", "images", "registry.example.com:5000/team/svc"},
+		{"docker", "images", "alpine@" + digest64},
+		{"docker", "images", "ghcr.io/org/app:v1.2.3@" + digest64},
+		{"docker", "inspect", "--format", "{{.Id}}", "alpine:3.19"},
+		{"docker", "inspect", "--format", "{{.Created}}", "ghcr.io/org/app:v1.2.3"},
+		{"docker", "inspect", "--format", "{{.Id}}", digest64},
+	}
+	for _, w := range allowedDocker {
+		if !ContainerQuery(w) {
+			t.Errorf("ContainerQuery(%q) = false, want true", w)
+		}
+	}
+	refusedDocker := [][]string{
+		{"docker", "images", "/etc/passwd"},
+		{"docker", "images", "../secret"},
+		{"docker", "images", "alpine:"},
+		{"docker", "images", "alpine:3.19:extra"},
+		{"docker", "images", "alpine@sha256:short"},
+		{"docker", "images", "ghcr.io//app:v1"},
+		{"docker", "images", "org/..:v1"},
+		{"docker", "inspect", "--format", "{{.Id}}", "/etc/passwd"},
+		{"docker", "logs", "alpine:3.19"},
+		{"docker", "stats", "--no-stream", "alpine:3.19"},
+	}
+	for _, w := range refusedDocker {
+		if ContainerQuery(w) {
+			t.Errorf("ContainerQuery(%q) = true, want false", w)
+		}
+	}
+	for _, w := range [][]string{{"cat", "-u"}, {"cat", "-nu"}} {
+		if !StreamFilter(w) {
+			t.Errorf("StreamFilter(%q) = false, want true", w)
+		}
+	}
+	if StreamFilter([]string{"cat", "-u", "file.txt"}) {
+		t.Error("StreamFilter(cat -u file.txt) = true, want false")
+	}
+}
+
+func TestStreamHeadTailClusteredShortFlags(t *testing.T) {
+	allowed := [][]string{
+		{"tail", "-rn", "10"},
+		{"tail", "-rn10"},
+		{"tail", "-qn", "+2"},
+		{"tail", "-qn2"},
+		{"tail", "-zn", "10"},
+		{"tail", "-qrc", "4KiB"},
+		{"tail", "-qc+4KiB"},
+		{"head", "-qn", "20"},
+		{"head", "-qn20"},
+		{"head", "-vn", "5"},
+		{"head", "-qc", "4KiB"},
+		{"head", "-qc4KiB"},
+	}
+	for _, w := range allowed {
+		if !StreamFilter(w) {
+			t.Errorf("StreamFilter(%q) = false, want true", w)
+		}
+	}
+	refused := [][]string{
+		{"head", "-rn", "5"},
+		{"head", "-qn", "+2"},
+		{"head", "-qc", "+4KiB"},
+		{"tail", "-rf"},
+		{"tail", "-rF"},
+		{"tail", "-qn", "-2"},
+		{"tail", "-rn"},
+		{"head", "-qn", "20", "file.txt"},
+		{"tail", "-rn", "10", "file.txt"},
+		{"head", "-"},
+	}
+	for _, w := range refused {
+		if StreamFilter(w) {
+			t.Errorf("StreamFilter(%q) = true, want false", w)
+		}
+	}
+}
