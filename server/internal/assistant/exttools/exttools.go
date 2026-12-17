@@ -124,6 +124,31 @@ func BeforeCall(owner any, assistant bool, name, callerSpace string) (extTool bo
 	return extTool, proto.ToolResult{}, false
 }
 
+// ExternalDataReason is the external-data-turn reason a call of an extension tool declaring external_data leaves on
+// its turn (internal/assistant/autonomy): what it returned is third-party content.
+const ExternalDataReason = "extension_external_data"
+
+// ExternalDataReader is the manager's live view of which offered extension tools declare external_data
+// (internal/extmgr.Manager.ExternalDataTool).
+type ExternalDataReader interface {
+	ExternalDataTool(name string) bool
+}
+
+// TaintsTurn reports whether a call of name taints the calling turn once it returns: name is an offered extension
+// tool whose manifest declares external_data. The caller asks before dispatching, so the offer it reads is the one the
+// call runs; an owner that does not offer the predicate taints nothing.
+func TaintsTurn(owner any, name string) bool {
+	r, _ := owner.(ExternalDataReader)
+	return r != nil && r.ExternalDataTool(name)
+}
+
+// DeclaredOutward reports whether name is an offered extension tool whose manifest declares sensitivity outward
+// (internal/extmgr.Manager.MCPToolSensitivity): the text of its outward write card is linted before the owner sees it.
+func DeclaredOutward(owner any, name string) bool {
+	d, _ := owner.(interface{ MCPToolSensitivity() map[string]string })
+	return d != nil && d.MCPToolSensitivity()[name] == "outward"
+}
+
 // ConnectorOwner is the manager's current connector-ownership predicate
 // (internal/extmgr.Manager.ConnectorTool and the root ExtensionTools seam). It
 // lets guest authorization check the live registry rather than a persisted name.

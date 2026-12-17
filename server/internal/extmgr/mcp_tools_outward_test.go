@@ -1,0 +1,192 @@
+package extmgr
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
+)
+
+// mcpOutwardTestManifest declares an outward write (audience human_external, sensitivity outward, its text in
+// visible_text_fields), an ordinary write, and a read tool whose results are third-party content (external_data).
+func mcpOutwardTestManifest(platform string) string {
+	return fmt.Sprintf(`{
+  "manifest_version": 1,
+  "id": "mcptest",
+  "name": "MCP Tools Test",
+  "version": "1.0.0",
+  "engines": {"plugin_protocol": 1},
+  "activation_events": ["on_call"],
+  "runtime": {"command": {%q: "mcptest"}},
+  "contributes": {"mcp_tools": [
+    {"id": "mcptest_send", "description": "Send a message to people.", "access": "write",
+     "audience": "human_external", "sensitivity": "outward", "visible_text_fields": ["text"],
+     "input_schema": {"type": "object", "properties": {"to": {"type": "string"}, "text": {"type": "string"}}, "required": ["to", "text"]}},
+    {"id": "mcptest_save", "description": "Save a thing (write).", "access": "write",
+     "input_schema": {"type": "object", "properties": {"title": {"type": "string"}}, "required": ["title"]}},
+    {"id": "mcptest_feed", "description": "Read the latest third-party posts.", "access": "read", "external_data": true,
+     "input_schema": {"type": "object", "properties": {}}},
+    {"id": "mcptest_find", "description": "Find a thing.", "access": "read",
+     "input_schema": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}
+  ]}
+}`, platform)
+}
+
+// outwardAuditStore records the sent-as-user rows and outcomes an outward write leaves.
+type outwardAuditStore struct {
+	*extensionStore
+	mu       sync.Mutex
+	rows     []db.SentAsUser
+	outcomes map[int64]string
+}
+
+func (s *outwardAuditStore) RecordSentAsUser(_ context.Context, row db.SentAsUser) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rows = append(s.rows, row)
+	return int64(len(s.rows)), nil
+}
+
+func (s *outwardAuditStore) SetSentAsUserOutcome(_ context.Context, id int64, outcome string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.outcomes == nil {
+		s.outcomes = map[int64]string{}
+	}
+	s.outcomes[id] = outcome
+	return nil
+}
+
+func installMCPOutwardExtension(t *testing.T) (*Manager, *outwardAuditStore) {
+	t.Helper()
+	h, store := extensionTestHub(t)
+	audit := &outwardAuditStore{extensionStore: store}
+	h.store = audit
+	h.opts.Lang = func() i18n.Lang { return i18n.En }
+	installMCPManifest(t, h, mcpOutwardTestManifest(runtime.GOOS+"-"+runtime.GOARCH))
+	waitLong(t, "mcptest_send offered", func() bool {
+		_, assistantOnly := h.AgentTools(t.Context(), true)
+		return mcpTestHasTool(assistantOnly, "mcptest_send")
+	})
+	return h, audit
+}
+
+// An extension write declaring audience human_external is held to the outward rule read from its manifest: the card is
+// an outward write carrying the text for the owner to edit, the operation takes only the owner's own answer and detaches
+// after the initial wait while the card keeps its full lifetime, the owner's edit is what the single do sends, and the
+// approved write leaves a sent-as-user row whose outcome settles after the do. An ordinary write is untouched.
+func TestOutwardWriteTakesOwnerAnswerWithEditableTextAndAudit(t *testing.T) {
+	h, audit := installMCPOutwardExtension(t)
+	var got proto.Interaction
+	var gotOp approval.Operation
+	h.opts.AskPrepared = func(ctx context.Context, ix proto.Interaction, op approval.Operation) (approval.Outcome, error) {
+		got, gotOp = ix, op
+		allow := true
+		text, err := op.Apply(ctx, proto.Resolution{Allow: &allow, EditedText: "Plan B, ETA Friday."})
+		return approval.Outcome{Text: text}, err
+	}
+	res, handled := h.CallTool(t.Context(), "server", "sess-outward", "mcptest_send", json.RawMessage(`{"to":"design","text":"Plan B."}`), true)
+	if !handled || res.IsError {
+		t.Fatalf("outward write = handled:%v %+v", handled, res)
+	}
+	if !got.OutwardWrite || got.EditableText != "Plan B." || got.DecisionClass != proto.DecisionOutward {
+		t.Fatalf("outward card = outward:%v editable:%q class:%q, want an outward card with its text", got.OutwardWrite, got.EditableText, got.DecisionClass)
+	}
+	if !gotOp.OwnerOnly || gotOp.InitialWait != mcpOutwardInitialWait {
+		t.Fatalf("outward operation OwnerOnly=%v InitialWait=%v, want owner-only with %v", gotOp.OwnerOnly, gotOp.InitialWait, mcpOutwardInitialWait)
+	}
+	if ttl := got.ExpiresAt.Sub(got.CreatedAt); ttl != mcpWriteCardTTL {
+		t.Fatalf("outward card TTL = %v, want the full %v while only the initial wait is short", ttl, mcpWriteCardTTL)
+	}
+	if text := mcpToolResultText(res); !strings.Contains(text, `"text":"Plan B, ETA Friday."`) || !strings.Contains(text, `"to":"design"`) {
+		t.Fatalf("do sent %q, want the owner's edited text with the other arguments kept", text)
+	}
+	audit.mu.Lock()
+	rows, outcomes := append([]db.SentAsUser(nil), audit.rows...), audit.outcomes
+	audit.mu.Unlock()
+	if len(rows) != 1 || rows[0].Connector != "mcptest" || rows[0].Action != "mcptest_send" || rows[0].Text != "Plan B, ETA Friday." {
+		t.Fatalf("sent-as-user rows = %+v, want one row with the edited text", rows)
+	}
+	if rows[0].Authored != proto.SentAuthoredModelEdited || outcomes[1] != "sent" {
+		t.Fatalf("audit row authored=%q outcome=%q, want model_edited and sent", rows[0].Authored, outcomes[1])
+	}
+
+	// An ordinary write keeps the existing path: no outward card, no owner-only operation, no audit row.
+	got, gotOp = proto.Interaction{}, approval.Operation{}
+	if res, _ := h.CallTool(t.Context(), "server", "sess-outward", "mcptest_save", json.RawMessage(`{"title":"note"}`), true); res.IsError {
+		t.Fatalf("ordinary write failed: %+v", res)
+	}
+	if got.OutwardWrite || got.EditableText != "" || gotOp.OwnerOnly || gotOp.InitialWait != 0 {
+		t.Fatalf("ordinary write got the outward rule: card=%+v op OwnerOnly=%v InitialWait=%v", got, gotOp.OwnerOnly, gotOp.InitialWait)
+	}
+	audit.mu.Lock()
+	n := len(audit.rows)
+	audit.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("ordinary write added a sent-as-user row: %d rows", n)
+	}
+}
+
+// On the legacy one-shot path (no AskPrepared), an outward write runs only on the owner's own answer: an autonomous
+// allow is treated as unanswered and the do never runs.
+func TestOutwardWriteLegacyAskRefusesAutonomousAllow(t *testing.T) {
+	h, audit := installMCPOutwardExtension(t)
+	h.opts.AskPrepared = nil
+	asked := 0
+	h.opts.Ask = func(_ context.Context, ix proto.Interaction) (proto.Resolution, error) {
+		asked++
+		allow := true
+		return proto.Resolution{Allow: &allow, AnsweredBy: proto.AnsweredByAssistant, Reason: "autonomous"}, nil
+	}
+	res, handled := h.CallTool(t.Context(), "server", "sess-legacy", "mcptest_send", json.RawMessage(`{"to":"design","text":"Plan B."}`), true)
+	if !handled || !res.IsError || asked != 1 {
+		t.Fatalf("legacy outward write with an autonomous allow = handled:%v asked:%d %+v, want one card and no write", handled, asked, res)
+	}
+	audit.mu.Lock()
+	defer audit.mu.Unlock()
+	if len(audit.rows) != 0 {
+		t.Fatalf("an unapproved outward write left sent-as-user rows: %+v", audit.rows)
+	}
+}
+
+// The manager tells the assistant which offered tools return third-party content (external_data), so the turn that
+// called one is tainted once it returns.
+func TestExternalDataToolIsReportedFromTheManifest(t *testing.T) {
+	h, _ := installMCPOutwardExtension(t)
+	if !h.ExternalDataTool("mcptest_feed") {
+		t.Fatal("mcptest_feed declares external_data but ExternalDataTool says no")
+	}
+	for _, name := range []string{"mcptest_find", "mcptest_send", "mcptest_missing"} {
+		if h.ExternalDataTool(name) {
+			t.Fatalf("ExternalDataTool(%s) = true, want false", name)
+		}
+	}
+}
+
+func TestMCPOutwardTextField(t *testing.T) {
+	item := mcpOutwardItemForTest([]string{"blocks[].text", "subject", "text"})
+	field, text := mcpOutwardTextField(item, json.RawMessage(`{"subject":"  ","text":"hello","blocks":[{"text":"x"}]}`))
+	if field != "text" || text != "hello" {
+		t.Fatalf("mcpOutwardTextField = %q %q, want the first top-level non-blank string field", field, text)
+	}
+	if field, _ := mcpOutwardTextField(item, json.RawMessage(`{"blocks":[{"text":"x"}]}`)); field != "" {
+		t.Fatalf("nested-only text gave an editable field %q", field)
+	}
+	edited, err := withMCPOutwardText(json.RawMessage(`{"to":"a","text":"hello"}`), "text", "bye")
+	if err != nil || !strings.Contains(string(edited), `"text":"bye"`) || !strings.Contains(string(edited), `"to":"a"`) {
+		t.Fatalf("withMCPOutwardText = %s, %v", edited, err)
+	}
+}
+
+func mcpOutwardItemForTest(fields []string) wire.MCPToolItem {
+	return wire.MCPToolItem{ID: "mcptest_send", Access: wire.MCPToolAccessWrite, Audience: wire.VisibleWriteAudienceHumanExternal, VisibleTextFields: fields}
+}

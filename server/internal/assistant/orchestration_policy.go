@@ -291,27 +291,6 @@ func (s *Service) tryAutonomousPhoneWrite(ctx context.Context, machine, session,
 	})
 }
 
-func (s *Service) trackAutonomyTurnSource(device string, p map[string]any, source *proto.MessageSource) {
-	id, _ := p["session_id"].(string)
-	if id == "" {
-		return
-	}
-	text, _ := p["text"].(string)
-	if reason := autonomy.DetectExternalDataTurn(text, source, meetingSource(p)); reason != "" {
-		s.autonomyEngine().MarkExternalDataTurn(s.canonical(device), id, reason, time.Now())
-	}
-}
-
-func (s *Service) noteAutonomySendTurn(machine, session, text string, viaMarked bool) {
-	if reason := autonomy.DetectExternalDataSend(text, viaMarked); reason != "" {
-		s.autonomyEngine().MarkExternalDataTurn(s.canonical(machine), session, reason, time.Now())
-	}
-}
-
-func (s *Service) clearAutonomyExternalTurn(machine, session string) {
-	s.autonomyEngine().ClearExternalDataTurn(s.canonical(machine), session)
-}
-
 func (s *Service) tryAutonomousTaskPlan(ctx context.Context, machine, session string, outbound bool, step string, p *TaskPlan, eligible bool) bool {
 	return s.autonomyEngine().RecordPlan(ctx, s.store(), s.autonomousCaller(ctx, machine, session), outbound, step, eligible, p.ID, len(p.Tasks), slices.ContainsFunc(p.Tasks, func(t PlanTask) bool { return t.RequestGate != "" }))
 }

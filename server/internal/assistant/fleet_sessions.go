@@ -102,6 +102,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 			approvalStart := prev != proto.StatusBlocked && !wasWorking
 			if approvalStart {
 				s.onAutopullTurnWorking(machine, sess.SessionID, sess.WokeByTask)
+				s.autonomyEngine().NoteExternalDataTurnStarted(s.canonical(ref.MachineID), ref.SessionID)
 			}
 			s.inOrder(func() {
 				if approvalStart {
@@ -234,6 +235,7 @@ func (s *Service) turnEndSeen(machine string, sess proto.Session, now time.Time)
 	ctx := context.Background()
 	background := backgroundRunning(sess)
 	s.onAutopullTurnEndSeen(machine, sess.SessionID, background)
+	s.autonomyEngine().ClearExternalDataTurnOnTurnEnded(s.canonical(ref.MachineID), ref.SessionID)
 	end := s.endSupervisionTurn(ctx, sess.SessionID, now, background || limitTakenUp(sess, now))
 	s.notifyFinished(machine, sess.SessionID, s.turnsBook().ended(machine+"/"+sess.SessionID, now, background), end)
 	s.suggestTurnEnded(machine, sess) // the next message, when nothing else suggests it (suggest_next.go)
