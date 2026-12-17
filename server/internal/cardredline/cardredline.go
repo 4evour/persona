@@ -77,18 +77,18 @@ var (
 	voiceExtraASCIIPattern = lazyre.New(`\b(?:go\s+live|rollout|ship(?:ping|ped)?|wip(?:e|ed|es|ing)|eras(?:e|ed|es|ing)|remov(?:e|ed|es|ing|al)|purg(?:e|ed|es|ing)|destroy(?:ed|ing)?|land(?:ing|ed)?\s+(?:the\s+|this\s+)?pr)\b`)
 
 	// Two-sided anchor-gated proximity clauses cross newlines and avoid NFA blowup when either side's anchor is absent.
-	p0SendToPattern  = lazyre.New(`发给[\s\S]{0,24}(?:群|客户|外部)`) // i18n-ignore: P0 send-to external
+	p0SendToPattern  = lazyre.New(`(?:发给|發給)[\s\S]{0,24}(?:群|客户|客戶|外部)`) // i18n-ignore: P0 send-to external
 	p0GrantPattern   = lazyre.New(`\b(?:grant|approve|request)\b[\s\S]{0,48}\b(?:access|permission|role|admin|token|privilege)\b`)
-	p0PermZhPattern  = lazyre.New(`(?:申请|审批|开通|授予)[\s\S]{0,24}(?:权限|角色|管理员)`) // i18n-ignore: P0 permission grant
+	p0PermZhPattern  = lazyre.New(`(?:申请|申請|审批|審批|开通|開通|授予)[\s\S]{0,24}(?:权限|權限|角色|管理员|管理員)`) // i18n-ignore: P0 permission grant
 	p0DropPattern    = lazyre.New(`\b(?:drop|truncate)\b[\s\S]{0,64}\b(?:table|database|schema)\b`)
 	voiceRollPattern = lazyre.New(`\broll(?:\s+\S+){0,2}\s+out\b`)
 	voiceFwdPattern  = lazyre.New(`\bforward(?:ing|ed)?\b[\s\S]{0,48}\b(?:to\b|customer|client|external|group|channel)`)
 	voiceDropPattern = lazyre.New(`\b(?:drop|truncate)(?:ping|ped|s)?\b[\s\S]{0,64}\b(?:table|database|schema|bucket|index|collection|branch|branches|data)\b`)
 
-	// Cross-field verb/object word-boundary patterns used once per field for bidirectional O(1) pairing.
+	// Cross-field verb/object word-boundary patterns used once per field for O(1) whole-card union pairing.
 	proxDropVerbPattern  = lazyre.New(`\b(?:drop|truncate)(?:ping|ped|s)?\b`)
 	proxDropObjPattern   = lazyre.New(`\b(?:table|database|schema|bucket|index|collection|branch|branches|data)\b`)
-	proxGrantVerbPattern = lazyre.New(`\b(?:grant|approve)(?:ing|ed|s)?\b`)
+	proxGrantVerbPattern = lazyre.New(`\b(?:grant|approve|request)(?:ing|ed|s)?\b`)
 	proxGrantObjPattern  = lazyre.New(`\b(?:access|permission|role|admin|token|privilege)\b`)
 	proxFwdVerbPattern   = lazyre.New(`\bforward(?:ing|ed)?\b`)
 	proxFwdObjPattern    = lazyre.New(`\b(?:customer|client|external|group|channel)\b`)
@@ -423,10 +423,10 @@ func riskyNorm(n string) bool {
 
 func redLineProximityNorm(n string) bool {
 	if !isAllASCII(n) {
-		if strings.Contains(n, "发给") && containsAny(n, "群", "客户", "外部") && p0SendToPattern.MatchString(n) { // i18n-ignore: anchors
+		if containsAny(n, "发给", "發給") && containsAny(n, "群", "客户", "客戶", "外部") && p0SendToPattern.MatchString(n) { // i18n-ignore: anchors
 			return true
 		}
-		if containsAny(n, "申请", "审批", "开通", "授予") && containsAny(n, "权限", "角色", "管理员") && p0PermZhPattern.MatchString(n) { // i18n-ignore: anchors
+		if containsAny(n, "申请", "申請", "审批", "審批", "开通", "開通", "授予") && containsAny(n, "权限", "權限", "角色", "管理员", "管理員") && p0PermZhPattern.MatchString(n) { // i18n-ignore: anchors
 			return true
 		}
 	}
@@ -534,7 +534,7 @@ func proximityMask(clean string) uint16 {
 	if containsAny(clean, "table", "database", "schema", "bucket", "index", "collection", "branch", "data") && proxDropObjPattern.MatchString(clean) {
 		m |= proxDropObj
 	}
-	if containsAny(clean, "grant", "approve") && proxGrantVerbPattern.MatchString(clean) {
+	if containsAny(clean, "grant", "approve", "request") && proxGrantVerbPattern.MatchString(clean) {
 		m |= proxGrantVerb
 	}
 	if containsAny(clean, "access", "permission", "role", "admin", "token", "privilege") && proxGrantObjPattern.MatchString(clean) {
@@ -547,32 +547,35 @@ func proximityMask(clean string) uint16 {
 		m |= proxFwdObj
 	}
 	if !isAllASCII(clean) {
-		if strings.Contains(clean, "发给") { // i18n-ignore: proximity verb
+		if containsAny(clean, "发给", "發給") { // i18n-ignore: proximity verb
 			m |= proxZhSendVerb
 		}
-		if containsAny(clean, "群", "客户", "外部") { // i18n-ignore: proximity object
+		if containsAny(clean, "群", "客户", "客戶", "外部") { // i18n-ignore: proximity object
 			m |= proxZhSendObj
 		}
-		if containsAny(clean, "申请", "审批", "开通", "授予") { // i18n-ignore: proximity verb
+		if containsAny(clean, "申请", "申請", "审批", "審批", "开通", "開通", "授予") { // i18n-ignore: proximity verb
 			m |= proxZhPermVerb
 		}
-		if containsAny(clean, "权限", "角色", "管理员") { // i18n-ignore: proximity object
+		if containsAny(clean, "权限", "權限", "角色", "管理员", "管理員") { // i18n-ignore: proximity object
 			m |= proxZhPermObj
 		}
 	}
 	return m
 }
 
-func crossFieldMaskRisky(a, b uint16) bool {
-	return (a&proxDropVerb != 0 && b&proxDropObj != 0) || (b&proxDropVerb != 0 && a&proxDropObj != 0) ||
-		(a&proxGrantVerb != 0 && b&proxGrantObj != 0) || (b&proxGrantVerb != 0 && a&proxGrantObj != 0) ||
-		(a&proxFwdVerb != 0 && b&proxFwdObj != 0) || (b&proxFwdVerb != 0 && a&proxFwdObj != 0) ||
-		(a&proxZhSendVerb != 0 && b&proxZhSendObj != 0) || (b&proxZhSendVerb != 0 && a&proxZhSendObj != 0) ||
-		(a&proxZhPermVerb != 0 && b&proxZhPermObj != 0) || (b&proxZhPermVerb != 0 && a&proxZhPermObj != 0)
+// maskSelfRisky reports whether the union of proximity masks across a card or answer set pairs a risky verb with its
+// matching target object anywhere on the card (across questions, multi-select options, body, header, summary, or reason).
+func maskSelfRisky(m uint16) bool {
+	return (m&proxDropVerb != 0 && m&proxDropObj != 0) ||
+		(m&proxGrantVerb != 0 && m&proxGrantObj != 0) ||
+		(m&proxFwdVerb != 0 && m&proxFwdObj != 0) ||
+		(m&proxZhSendVerb != 0 && m&proxZhSendObj != 0) ||
+		(m&proxZhPermVerb != 0 && m&proxZhPermObj != 0)
 }
 
 func hasProximityLeftAnchor(n string) bool {
-	return containsAny(n, "drop", "truncate", "forward", "grant", "approve", "request", "roll", "发给", "申请", "审批", "开通", "授予") // i18n-ignore: proximity left anchors
+	return containsAny(n, "drop", "truncate", "forward", "grant", "approve", "request", "roll",
+		"发给", "發給", "申请", "申請", "审批", "審批", "开通", "開通", "授予") // i18n-ignore: proximity left anchors
 }
 
 // pairBoundaryProximityRisky checks the O(1) boundary window (<= 128 bytes each side) on already intra-word-cleaned
@@ -589,16 +592,29 @@ func pairBoundaryProximityRisky(leftClean, rightClean string) bool {
 	return redLineProximityNorm(combined) || voiceProximityNorm(combined)
 }
 
-// crossFieldPairRisky checks both directions between two already-cleaned fields using O(1) whole-field verb/object
-// bitmasks (preserving leading verbs past 128 bytes and reversed natural word order) plus bidirectional boundary checks.
-func crossFieldPairRisky(aClean string, aMask uint16, bClean string, bMask uint16) bool {
-	if aClean == "" || bClean == "" {
+// pairBoundaryBidirectional checks adjacent boundary proximity (e.g. "roll" + "out") in both directions.
+func pairBoundaryBidirectional(aClean, bClean string) bool {
+	return pairBoundaryProximityRisky(aClean, bClean) || pairBoundaryProximityRisky(bClean, aClean)
+}
+
+// HasUndeclaredAnswerKey reports whether answers contains any key that does not match a declared question on ix.
+func HasUndeclaredAnswerKey(ix proto.Interaction, answers map[string]string) bool {
+	if len(answers) == 0 {
 		return false
 	}
-	if crossFieldMaskRisky(aMask, bMask) {
-		return true
+	for k := range answers {
+		declared := false
+		for _, q := range ix.Questions {
+			if q.Question == k {
+				declared = true
+				break
+			}
+		}
+		if !declared {
+			return true
+		}
 	}
-	return pairBoundaryProximityRisky(aClean, bClean) || pairBoundaryProximityRisky(bClean, aClean)
+	return false
 }
 
 func voiceNormRiskyClean(n string) (bool, string) {
@@ -949,9 +965,8 @@ func CardOwnerOnly(ix proto.Interaction) bool {
 	if rRisky {
 		return true
 	}
-	sMask := proximityMask(sClean)
-	rMask := proximityMask(rClean)
-	if crossFieldPairRisky(sClean, sMask, rClean, rMask) {
+	cardMask := proximityMask(sClean) | proximityMask(rClean)
+	if maskSelfRisky(cardMask) || pairBoundaryBidirectional(sClean, rClean) {
 		return true
 	}
 	trustedReview := IsTrustedSessionReviewShape(ix)
@@ -968,13 +983,12 @@ func CardOwnerOnly(ix proto.Interaction) bool {
 		if bRisky {
 			return true
 		}
-		qMask := proximityMask(qClean)
-		hMask := proximityMask(hClean)
-		bMask := proximityMask(bClean)
-		if crossFieldPairRisky(sClean, sMask, qClean, qMask) ||
-			crossFieldPairRisky(rClean, rMask, qClean, qMask) ||
-			crossFieldPairRisky(hClean, hMask, qClean, qMask) ||
-			crossFieldPairRisky(qClean, qMask, bClean, bMask) {
+		cardMask |= proximityMask(qClean) | proximityMask(hClean) | proximityMask(bClean)
+		if maskSelfRisky(cardMask) ||
+			pairBoundaryBidirectional(sClean, qClean) ||
+			pairBoundaryBidirectional(rClean, qClean) ||
+			pairBoundaryBidirectional(hClean, qClean) ||
+			pairBoundaryBidirectional(qClean, bClean) {
 			return true
 		}
 		for oi, o := range q.Options {
@@ -985,8 +999,8 @@ func CardOwnerOnly(ix proto.Interaction) bool {
 			if pRisky {
 				return true
 			}
-			pMask := proximityMask(pClean)
-			if crossFieldPairRisky(qClean, qMask, pClean, pMask) {
+			cardMask |= proximityMask(pClean)
+			if maskSelfRisky(cardMask) || pairBoundaryBidirectional(qClean, pClean) {
 				return true
 			}
 			if !(trustedReview && oi == 0) {
@@ -994,12 +1008,14 @@ func CardOwnerOnly(ix proto.Interaction) bool {
 				if lRisky {
 					return true
 				}
-				lMask := proximityMask(lClean)
-				if crossFieldPairRisky(qClean, qMask, lClean, lMask) ||
-					crossFieldPairRisky(sClean, sMask, lClean, lMask) ||
-					crossFieldPairRisky(rClean, rMask, lClean, lMask) ||
-					crossFieldPairRisky(hClean, hMask, lClean, lMask) ||
-					crossFieldPairRisky(lClean, lMask, pClean, pMask) {
+				cardMask |= proximityMask(lClean)
+				if maskSelfRisky(cardMask) ||
+					pairBoundaryBidirectional(qClean, lClean) ||
+					pairBoundaryBidirectional(sClean, lClean) ||
+					pairBoundaryBidirectional(rClean, lClean) ||
+					pairBoundaryBidirectional(hClean, lClean) ||
+					pairBoundaryBidirectional(bClean, lClean) ||
+					pairBoundaryBidirectional(lClean, pClean) {
 					return true
 				}
 				if o.Description != "" {
@@ -1009,11 +1025,14 @@ func CardOwnerOnly(ix proto.Interaction) bool {
 						if dRisky {
 							return true
 						}
-						dMask := proximityMask(dClean)
-						if crossFieldPairRisky(qClean, qMask, dClean, dMask) ||
-							crossFieldPairRisky(lClean, lMask, dClean, dMask) ||
-							crossFieldPairRisky(sClean, sMask, dClean, dMask) ||
-							crossFieldPairRisky(rClean, rMask, dClean, dMask) {
+						cardMask |= proximityMask(dClean)
+						if maskSelfRisky(cardMask) ||
+							pairBoundaryBidirectional(qClean, dClean) ||
+							pairBoundaryBidirectional(lClean, dClean) ||
+							pairBoundaryBidirectional(sClean, dClean) ||
+							pairBoundaryBidirectional(rClean, dClean) ||
+							pairBoundaryBidirectional(hClean, dClean) ||
+							pairBoundaryBidirectional(bClean, dClean) {
 							return true
 						}
 					}
@@ -1028,9 +1047,9 @@ func CardOwnerOnly(ix proto.Interaction) bool {
 	return false
 }
 
-// VoiceAnswerRisky reports whether a voice answer to card ix touches a red-line card or affirms a risky free-text
-// answer (including cross-field proximity combinations with the question, summary, reason, or header). Only exact short
-// hold-off labels (VoiceHoldsOff) are exempt on an otherwise benign question card.
+// VoiceAnswerRisky reports whether a voice answer to card ix touches a red-line card, carries an undeclared answer key,
+// or combines risky verbs and targets across the card and all selected or free-text answers. Only exact short hold-off
+// labels (VoiceHoldsOff) are exempt on an otherwise benign question card.
 func VoiceAnswerRisky(ix proto.Interaction, answers map[string]string) bool {
 	if CardOwnerOnly(ix) {
 		return true
@@ -1038,12 +1057,28 @@ func VoiceAnswerRisky(ix proto.Interaction, answers map[string]string) bool {
 	if ix.Kind != proto.IxQuestion {
 		return false
 	}
+	if HasUndeclaredAnswerKey(ix, answers) {
+		return true
+	}
 	trustedReview := IsTrustedSessionReviewShape(ix)
 	sClean := stripIntraWordPunct(Normalize(ix.Summary))
 	rClean := stripIntraWordPunct(Normalize(ix.Reason))
-	sMask := proximityMask(sClean)
-	rMask := proximityMask(rClean)
-	for _, q := range ix.Questions {
+	ansMask := proximityMask(sClean) | proximityMask(rClean)
+	type qCleanFields struct {
+		q, h, b string
+	}
+	qFields := make([]qCleanFields, len(ix.Questions))
+	for i, q := range ix.Questions {
+		qc := stripIntraWordPunct(Normalize(q.Question))
+		hc := stripIntraWordPunct(Normalize(q.Header))
+		bc := stripIntraWordPunct(Normalize(q.Body))
+		qFields[i] = qCleanFields{q: qc, h: hc, b: bc}
+		ansMask |= proximityMask(qc) | proximityMask(hc) | proximityMask(bc)
+	}
+	if maskSelfRisky(ansMask) {
+		return true
+	}
+	for qi, q := range ix.Questions {
 		raw := answers[q.Question]
 		labels := []string{raw}
 		if q.MultiSelect {
@@ -1053,10 +1088,7 @@ func VoiceAnswerRisky(ix proto.Interaction, answers map[string]string) bool {
 				labels = strings.Split(raw, ", ")
 			}
 		}
-		qClean := stripIntraWordPunct(Normalize(q.Question))
-		hClean := stripIntraWordPunct(Normalize(q.Header))
-		qMask := proximityMask(qClean)
-		hMask := proximityMask(hClean)
+		qf := qFields[qi]
 		for _, label := range labels {
 			var matched *proto.QuestionOption
 			matchedIdx := -1
@@ -1084,11 +1116,19 @@ func VoiceAnswerRisky(ix proto.Interaction, answers map[string]string) bool {
 			if aRisky || voiceOptionDescRisky(desc) {
 				return true
 			}
-			aMask := proximityMask(aClean)
-			if crossFieldPairRisky(qClean, qMask, aClean, aMask) ||
-				crossFieldPairRisky(sClean, sMask, aClean, aMask) ||
-				crossFieldPairRisky(rClean, rMask, aClean, aMask) ||
-				crossFieldPairRisky(hClean, hMask, aClean, aMask) {
+			ansMask |= proximityMask(aClean)
+			if desc != "" {
+				dNorm := Normalize(strings.TrimSpace(desc))
+				if dNorm != "" && !benignProdDescExact.MatchString(dNorm) {
+					ansMask |= proximityMask(stripIntraWordPunct(dNorm))
+				}
+			}
+			if maskSelfRisky(ansMask) ||
+				pairBoundaryBidirectional(qf.q, aClean) ||
+				pairBoundaryBidirectional(qf.h, aClean) ||
+				pairBoundaryBidirectional(qf.b, aClean) ||
+				pairBoundaryBidirectional(sClean, aClean) ||
+				pairBoundaryBidirectional(rClean, aClean) {
 				return true
 			}
 		}

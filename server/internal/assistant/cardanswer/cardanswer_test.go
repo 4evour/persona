@@ -9,6 +9,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func header(kv ...string) http.Header {
@@ -106,4 +107,31 @@ func TestRecord(t *testing.T) {
 	Record(&store{err: errors.New("database down")}, "ix_2", nil, a, logf) // a failed write
 	Record(struct{}{}, "ix_4", nil, a, logf)                               // not a Store
 	Record(nil, "ix_5", nil, a, nil)                                       // no store at all
+}
+
+func TestResolveCallerAndValidateDecisionUndeclaredKeys(t *testing.T) {
+	notOwner, fromVoice := ResolveCaller(context.Background())
+	if notOwner || fromVoice {
+		t.Fatalf("empty context ResolveCaller = (%v, %v), want (false, false)", notOwner, fromVoice)
+	}
+	ctx := WithResolveCaller(context.Background(), false, true)
+	if no, fv := ResolveCaller(ctx); no || !fv {
+		t.Fatalf("ResolveCaller(voice) = (%v, %v), want (false, true)", no, fv)
+	}
+	ix := proto.Interaction{
+		Kind: proto.IxQuestion,
+		Questions: []proto.Question{{
+			Question: "Which cache?",
+			Options:  []proto.QuestionOption{{Label: "Redis"}, {Label: "In-memory"}},
+		}},
+	}
+	if err := ValidateDecision(ix, proto.Resolution{Answers: map[string]string{"Which cache?": "Redis"}}); err != nil {
+		t.Fatalf("declared answer key rejected: %v", err)
+	}
+	if err := ValidateDecision(ix, proto.Resolution{Answers: map[string]string{"Which cache?": "Redis", "extra": "drop table"}}); !errors.Is(err, ErrUndeclaredAnswerKey) {
+		t.Fatalf("undeclared answer key err = %v, want ErrUndeclaredAnswerKey", err)
+	}
+	if err := ValidateDecision(ix, proto.Resolution{Dismiss: true}); err != nil {
+		t.Fatalf("dismiss rejected: %v", err)
+	}
 }

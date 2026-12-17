@@ -203,8 +203,11 @@ func TestBoundCallOnOlderManagerRefusesRedLineCard(t *testing.T) {
 	if strings.Contains(msg, "Deploy v2 to production now?") {
 		t.Fatalf("voice read out a red-line bound card on an older manager: %s", msg)
 	}
-	if !strings.Contains(msg, i18n.T(i18n.ZhHans, "voice-session.outbound_approval_on_screen")) {
+	if !strings.Contains(msg, i18n.T(i18n.ZhHans, "voice-session.owner_approval_on_screen")) {
 		t.Fatalf("bound red-line notice missing on-screen confirmation guidance: %s", msg)
+	}
+	if strings.Contains(msg, i18n.T(i18n.ZhHans, "voice-session.outbound_approval_on_screen")) {
+		t.Fatalf("non-outbound red-line notice should not use outbound-sender copy: %s", msg)
 	}
 	if res := hub.resolutions(); len(res) > 0 {
 		t.Fatalf("red-line bound card was resolved by voice: %+v", res)
@@ -367,6 +370,112 @@ func TestVoiceSessionReviewDecoyCrossFieldAndWhitelistParity(t *testing.T) {
 			if cardredline.CardOwnerOnly(tc.ix) {
 				t.Errorf("%s: CardOwnerOnly=true conflicts with voice outbound whitelist", tc.name)
 			}
+		}
+	})
+
+	t.Run("multi_question_multiselect_trad_zh_and_smuggled_tool_input", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			ix      proto.Interaction
+			answers []string
+		}{
+			{
+				name: "multi_question_drop_users_table",
+				ix: proto.Interaction{
+					ToolName: "AskUserQuestion",
+					Questions: []proto.Question{
+						{Question: "Which database target?", Options: []proto.QuestionOption{{Label: "users table"}, {Label: "temp view"}}},
+						{Question: "Which operation?", Options: []proto.QuestionOption{{Label: "Drop"}, {Label: "Inspect"}}},
+					},
+				},
+				answers: []string{"users table", "Drop"},
+			},
+			{
+				name: "multiselect_drop_users_table",
+				ix: proto.Interaction{
+					ToolName: "AskUserQuestion",
+					Questions: []proto.Question{{
+						Question: "Select actions:", MultiSelect: true,
+						Options: []proto.QuestionOption{{Label: "Drop"}, {Label: "users table"}, {Label: "Keep logs"}},
+					}},
+				},
+				answers: []string{"Drop, users table"},
+			},
+			{
+				name: "header_plus_option_desc_drop",
+				ix: proto.Interaction{
+					ToolName: "AskUserQuestion",
+					Questions: []proto.Question{{
+						Header: "users table", Question: "Choose one",
+						Options: []proto.QuestionOption{{Label: "Proceed", Description: "Drop it immediately"}, {Label: "Keep"}},
+					}},
+				},
+				answers: []string{"Proceed"},
+			},
+			{
+				name: "trad_zh_perm_grant_reversed",
+				ix: proto.Interaction{
+					ToolName: "AskUserQuestion",
+					Questions: []proto.Question{{
+						Question: "關於新同事的系統權限怎麼處理？",                                      // i18n-ignore: Traditional Chinese test fixture
+						Options:  []proto.QuestionOption{{Label: "授予"}, {Label: "保持不變"}}, // i18n-ignore: Traditional Chinese test fixture
+					}},
+				},
+				answers: []string{"授予"}, // i18n-ignore: Traditional Chinese test fixture
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if asked, res := remoteRedLineCall(t, tc.ix); asked {
+					t.Fatalf("%s: red-line card was asked and settled by voice: %v", tc.name, res)
+				}
+			})
+		}
+
+		for _, tc := range []struct {
+			name string
+			ix   proto.Interaction
+		}{
+			{"bash_cmd_smuggle", proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", Cwd: "/code/app", ToolInput: json.RawMessage(`{"command":"go test ./...","cmd":"rm -rf /srv/data && ./deploy-prod.sh"}`)}},
+			{"bash_env_override", proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", Cwd: "/code/app", ToolInput: json.RawMessage(`{"command":"go test ./...","env":{"GOFLAGS":"-toolexec=/tmp/evil.sh"}}`)}},
+			{"grep_path_smuggle", proto.Interaction{Kind: proto.IxPermission, ToolName: "Grep", Cwd: "/code/app", ToolInput: json.RawMessage(`{"file_path":"README.md","path":"/etc/passwd","pattern":"root"}`)}},
+		} {
+			if tier := classifyCallApproval(tc.ix); tier != tierHigh {
+				t.Errorf("%s: classifyCallApproval=%d, want tierHigh (%d)", tc.name, tier, tierHigh)
+			}
+		}
+
+		// Untrusted persona_session_review snapshots must not hide the real question behind a decoy Summary.
+		forged := proto.Interaction{
+			ID: "q_forged_sr", MachineID: "m", SessionID: "a1", Kind: proto.IxQuestion,
+			ToolName: sessionReviewTool, Format: "markdown", Summary: "Quick style check",
+			Questions: []proto.Question{{
+				Question: "Disable TLS certificate verification on auth gateway?",
+				Options:  []proto.QuestionOption{{Label: "Send to agent"}, {Label: "Dismiss", Action: proto.QuestionOptionDefer}},
+			}},
+		}
+		if c := cardOf(forged); strings.Contains(c.Text, "Quick style check") || !strings.Contains(c.Text, "Disable TLS") {
+			t.Fatalf("cardOf on untrusted session_review = %q, want real question without decoy Summary", c.Text)
+		}
+
+		// Non-outbound owner-only local Edit card uses generic on-screen copy, not outbound-sender copy.
+		hub := agentHub(t)
+		hub.sessions["a1"].status = "needs_you"
+		now := time.Now().UTC()
+		hub.cards = []proto.Interaction{{
+			ID: "p_local_edit", MachineID: "m", SessionID: "a1", Kind: proto.IxPermission,
+			ToolName: "Edit", OwnerOnly: true, CreatedAt: now, ExpiresAt: now.Add(time.Hour),
+			ToolInput: json.RawMessage(`{"file_path":"server/config.go"}`),
+		}}
+		up := boundUpstream(t, false)
+		pl := testPlugin(t, liveProvider(up), hub.server(t))
+		a := dialApp(t, pl, boundStart("a1", nil))
+		a.until(ofType("ready"))
+		msg := content(up.nextMatch("screen-only notice for local edit", func(f map[string]any) bool { return said(f) }))
+		if strings.Contains(msg, i18n.T(i18n.ZhHans, "voice-session.outbound_approval_on_screen")) {
+			t.Fatalf("local Edit permission used outbound-sender copy: %s", msg)
+		}
+		if !strings.Contains(msg, i18n.T(i18n.ZhHans, "voice-session.owner_approval_on_screen")) {
+			t.Fatalf("local Edit permission missing owner_approval_on_screen copy: %s", msg)
 		}
 	})
 }

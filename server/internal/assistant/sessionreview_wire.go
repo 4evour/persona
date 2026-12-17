@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
@@ -128,13 +129,17 @@ type sessionReviewHost struct {
 
 var _ sessionreview.Host = sessionReviewHost{}
 
-// AnswerRefusal: fleet_ix.go's own errors, which the card routes answer with 400 (fleet_routes.go).
-func (h sessionReviewHost) AnswerRefusal(r proto.Resolution) error {
+func (h sessionReviewHost) AnswerRefusal(ctx context.Context, ix proto.Interaction, r proto.Resolution) error {
 	if r.EditedText != "" {
 		return errInvalidEditedAnswer
 	}
 	if r.SelectedSender != "" {
 		return errInvalidSenderSelection
+	}
+	if notOwner, fromVoice := cardanswer.ResolveCaller(ctx); notOwner || fromVoice {
+		if card := resolveOwnerOnlyRefused(ix, r, notOwner, fromVoice); card.ownerOnly() {
+			return &ownerOnlyReanswer{ix: ix, card: card}
+		}
 	}
 	return nil
 }

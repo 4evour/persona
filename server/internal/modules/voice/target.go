@@ -673,7 +673,7 @@ func cardOf(ix proto.Interaction) prompts.VoiceCard {
 	case proto.IxQuestion:
 		if len(ix.Questions) > 0 {
 			text := ix.Questions[0].Question
-			if ix.ToolName == sessionReviewTool {
+			if cardredline.IsTrustedSessionReviewShape(ix) || (ix.ToolName == sessionReviewTool && ix.ReviewKind != "" && strings.TrimSpace(ix.ReviewReport) != "") {
 				text = sessionReviewSummaryText(ix, ix.Questions[0])
 			}
 			c.Text = clipRunes(oneLine(text), 120)

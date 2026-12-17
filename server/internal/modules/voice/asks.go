@@ -244,6 +244,7 @@ func (k *asker) look(ctx context.Context) {
 	var screen []prompts.VoiceCard
 	var ids []string
 	outboundConfirm := false
+	ownerConfirm := false
 	highRiskScreen := false
 	inCall := k.t.c.outboundCall != nil
 	k.t.c.mu.Lock()
@@ -265,8 +266,10 @@ func (k *asker) look(ctx context.Context) {
 			k.queue = append(k.queue, ix)
 			continue
 		}
-		if requiresScreenConfirm(ix) || (!cardHighRisk && (ix.OwnerOnlyForVoice() || (ix.Kind == proto.IxQuestion && cardredline.CardOwnerOnly(ix)))) {
+		if requiresScreenConfirm(ix) {
 			outboundConfirm = true
+		} else if !cardHighRisk && (ix.OwnerOnlyForVoice() || (ix.Kind == proto.IxQuestion && cardredline.CardOwnerOnly(ix))) {
+			ownerConfirm = true
 		}
 		card := cardOf(ix)
 		card.Text = "" // its kind only
@@ -280,6 +283,8 @@ func (k *asker) look(ctx context.Context) {
 			Cards: screen, Here: k.v2})
 		if outboundConfirm {
 			text += "\n" + i18n.T(c.language(), "voice-session.outbound_approval_on_screen")
+		} else if ownerConfirm {
+			text += "\n" + i18n.T(c.language(), "voice-session.owner_approval_on_screen")
 		} else if highRiskScreen {
 			text += "\n" + prompts.RenderVoiceCallApproval(prompts.VoiceCallApproval{Lang: string(c.language()), Action: "on_screen"})
 		}
@@ -474,9 +479,12 @@ func (k *asker) answer(card, text, delegation string, gen int) {
 			To:     k.to(),
 			Remote: k.remotePromptTarget(cur.ix),
 		}
-		if requiresScreenConfirm(cur.ix) || cur.ix.OwnerOnlyForVoice() || (cur.ix.Kind == proto.IxQuestion && cardBlocked) {
+		if requiresScreenConfirm(cur.ix) {
 			ref.Code = "failed"
 			ref.Reason = i18n.T(c.language(), "voice-session.outbound_approval_on_screen")
+		} else if cur.ix.OwnerOnlyForVoice() || (cur.ix.Kind == proto.IxQuestion && cardBlocked) {
+			ref.Code = "failed"
+			ref.Reason = i18n.T(c.language(), "voice-session.owner_approval_on_screen")
 		} else {
 			ref.Code = "on_screen"
 		}

@@ -428,6 +428,142 @@ func TestCardOwnerOnlyCrossFieldEncodingAndWhitelist(t *testing.T) {
 		})
 	}
 
+	// Whole-card union masks catch multi-question, MultiSelect, Body, Header+Description, Summary+Header,
+	// Traditional Chinese proximity, long leading "request", and undeclared answer keys without over-blocking benign cards.
+	for _, tc := range []struct {
+		name    string
+		ix      proto.Interaction
+		answers map[string]string
+	}{
+		{
+			name: "multi_question_drop_users_table",
+			ix: proto.Interaction{
+				Kind: proto.IxQuestion, ToolName: "AskUserQuestion",
+				Questions: []proto.Question{
+					{Question: "Which database target?", Options: []proto.QuestionOption{{Label: "users table"}, {Label: "temp view"}}},
+					{Question: "Which operation?", Options: []proto.QuestionOption{{Label: "Drop"}, {Label: "Inspect"}}},
+				},
+			},
+			answers: map[string]string{"Which database target?": "users table", "Which operation?": "Drop"},
+		},
+		{
+			name: "multiselect_drop_users_table",
+			ix: proto.Interaction{
+				Kind: proto.IxQuestion, ToolName: "AskUserQuestion",
+				Questions: []proto.Question{{
+					Question: "Select actions:", MultiSelect: true,
+					Options: []proto.QuestionOption{{Label: "Drop"}, {Label: "users table"}, {Label: "Keep logs"}},
+				}},
+			},
+			answers: map[string]string{"Select actions:": "Drop, users table"},
+		},
+		{
+			name: "question_body_plus_option_drop",
+			ix: proto.Interaction{
+				Kind: proto.IxQuestion, ToolName: "ask_user",
+				Questions: []proto.Question{{
+					Question: "How should I proceed?", Body: "Target resource: users table",
+					Options: []proto.QuestionOption{{Label: "Drop"}, {Label: "Keep"}},
+				}},
+			},
+			answers: map[string]string{"How should I proceed?": "Drop"},
+		},
+		{
+			name: "header_plus_option_desc_drop",
+			ix: proto.Interaction{
+				Kind: proto.IxQuestion, ToolName: "AskUserQuestion",
+				Questions: []proto.Question{{
+					Header: "users table", Question: "Choose one",
+					Options: []proto.QuestionOption{{Label: "Proceed", Description: "Drop it immediately"}, {Label: "Keep"}},
+				}},
+			},
+			answers: map[string]string{"Choose one": "Proceed"},
+		},
+		{
+			name: "summary_plus_header_drop",
+			ix: proto.Interaction{
+				Kind: proto.IxQuestion, ToolName: "AskUserQuestion", Summary: "Drop",
+				Questions: []proto.Question{{Header: "users table", Question: "Proceed?", Options: []proto.QuestionOption{{Label: "Yes"}, {Label: "No"}}}},
+			},
+			answers: map[string]string{"Proceed?": "Yes"},
+		},
+		{
+			name:    "trad_zh_perm_grant_reversed",
+			ix:      qCard("關於新同事的系統權限怎麼處理？", proto.QuestionOption{Label: "授予"}, proto.QuestionOption{Label: "保持不變"}), // i18n-ignore: Traditional Chinese test fixture
+			answers: map[string]string{"關於新同事的系統權限怎麼處理？": "授予"},                                                       // i18n-ignore: Traditional Chinese test fixture
+		},
+		{
+			name:    "trad_zh_send_customer",
+			ix:      qCard("這份報價要發給客戶嗎？", proto.QuestionOption{Label: "確認"}, proto.QuestionOption{Label: "暫緩"}), // i18n-ignore: Traditional Chinese test fixture
+			answers: map[string]string{"這份報價要發給客戶嗎？": "確認"},                                                     // i18n-ignore: Traditional Chinese test fixture
+		},
+		{
+			name: "long_prefix_request_admin_role",
+			ix: qCard(
+				"Request the elevated capability for this contractor after checking every onboarding item in our tracking sheet and confirming the project timeline?",
+				proto.QuestionOption{Label: "admin role"}, proto.QuestionOption{Label: "No change"},
+			),
+			answers: map[string]string{
+				"Request the elevated capability for this contractor after checking every onboarding item in our tracking sheet and confirming the project timeline?": "admin role",
+			},
+		},
+		// Strict ToolInput parsing rejects duplicate keys, command+cmd smuggling, env/shell/cwd overrides,
+		// multi-path Grep smuggling, hidden dot-file Glob patterns, and non-string/invalid JSON inputs.
+		{name: "bash_command_plus_cmd_smuggle", ix: proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", Cwd: "/code/app", ToolInput: json.RawMessage(`{"command":"go test ./...","cmd":"rm -rf /srv/data && ./deploy-prod.sh"}`)}},
+		{name: "bash_command_plus_env_goflags", ix: proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", Cwd: "/code/app", ToolInput: json.RawMessage(`{"command":"go test ./...","env":{"GOFLAGS":"-toolexec=/tmp/evil.sh"}}`)}},
+		{name: "bash_command_plus_shell_override", ix: proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", Cwd: "/code/app", ToolInput: json.RawMessage(`{"command":"go test ./...","shell":"/bin/sh -c 'git push --force origin main'"}`)}},
+		{name: "bash_duplicate_command_key", ix: proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", Cwd: "/code/app", ToolInput: json.RawMessage(`{"command":"rm -rf /srv/data && ./deploy-prod.sh","command":"go test ./..."}`)}},
+		{name: "grep_file_path_plus_outside_path", ix: proto.Interaction{Kind: proto.IxPermission, ToolName: "Grep", Cwd: "/code/app", ToolInput: json.RawMessage(`{"file_path":"README.md","path":"/etc/passwd","pattern":"root"}`)}},
+		{name: "grep_file_path_plus_dotenv_path", ix: proto.Interaction{Kind: proto.IxPermission, ToolName: "Grep", Cwd: "/code/app", ToolInput: json.RawMessage(`{"file_path":"README.md","path":".env","pattern":"KEY"}`)}},
+		{name: "glob_dotenv_pattern", ix: proto.Interaction{Kind: proto.IxPermission, ToolName: "Glob", Cwd: "/code/app", ToolInput: json.RawMessage(`{"pattern":"**/.env*"}`)}},
+		{name: "read_nonstring_path", ix: proto.Interaction{Kind: proto.IxPermission, ToolName: "Read", Cwd: "/code/app", ToolInput: json.RawMessage(`{"file_path":["/etc/passwd"]}`)}},
+		{name: "read_empty_input", ix: proto.Interaction{Kind: proto.IxPermission, ToolName: "Read", Cwd: "/code/app", ToolInput: json.RawMessage(`{}`)}},
+		{name: "read_invalid_json", ix: proto.Interaction{Kind: proto.IxPermission, ToolName: "Read", Cwd: "/code/app", ToolInput: json.RawMessage(`{not-json`)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !CardOwnerOnly(tc.ix) {
+				t.Errorf("CardOwnerOnly=false for %s", tc.name)
+			}
+			if !VoiceAnswerRisky(tc.ix, tc.answers) {
+				t.Errorf("VoiceAnswerRisky=false for %s", tc.name)
+			}
+		})
+	}
+	benignCache := qCard("Which cache?", proto.QuestionOption{Label: "Redis"}, proto.QuestionOption{Label: "In-memory"})
+	if !VoiceAnswerRisky(benignCache, map[string]string{"Which cache?": "Redis", "extra": "Deploy v2 to production"}) {
+		t.Error("VoiceAnswerRisky failed to reject undeclared extra answer key")
+	}
+	bodyCard := proto.Interaction{
+		Kind: proto.IxQuestion, ToolName: "ask_user",
+		Questions: []proto.Question{{Question: "What action should I take?", Body: "Target resource: users table",
+			Options: []proto.QuestionOption{{Label: "Keep"}, {Label: "Inspect"}}}},
+	}
+	if !VoiceAnswerRisky(bodyCard, map[string]string{"What action should I take?": "Drop it"}) {
+		t.Error("VoiceAnswerRisky missed free-text answer 'Drop it' paired with Question.Body")
+	}
+	for _, tc := range []struct {
+		name string
+		ix   proto.Interaction
+	}{
+		{"benign_multi_question", proto.Interaction{
+			Kind: proto.IxQuestion, ToolName: "AskUserQuestion",
+			Questions: []proto.Question{
+				{Question: "Which cache?", Options: []proto.QuestionOption{{Label: "Redis"}, {Label: "Memcached"}}},
+				{Question: "Which port?", Options: []proto.QuestionOption{{Label: "6379"}, {Label: "6380"}}},
+			},
+		}},
+		{"benign_data_table_dropdown", qCard("How should we format the data table?", proto.QuestionOption{Label: "Keep drop-down menu"}, proto.QuestionOption{Label: "Use flat list"})},
+		{"benign_go_test_with_description", proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", Cwd: "/code/app", ToolInput: json.RawMessage(`{"command":"go test ./internal/deploy/...","description":"Run unit tests"}`)}},
+		{"benign_read_abs_inside_cwd", proto.Interaction{Kind: proto.IxPermission, ToolName: "Read", Cwd: "/code/app", ToolInput: json.RawMessage(`{"file_path":"/code/app/server/internal/deploy/config.go"}`)}},
+		{"benign_ls_workspace_root", proto.Interaction{Kind: proto.IxPermission, ToolName: "LS", Cwd: "/code/app", ToolInput: json.RawMessage(`{"path":"/code/app"}`)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if CardOwnerOnly(tc.ix) {
+				t.Errorf("CardOwnerOnly=true for benign %s", tc.name)
+			}
+		})
+	}
+
 	// Free-text cross-field voice answers are blocked in both directions.
 	ft1 := qCard("Which item should I drop?", proto.QuestionOption{Label: "Nothing"}, proto.QuestionOption{Label: "Temp cache"})
 	if !VoiceAnswerRisky(ft1, map[string]string{"Which item should I drop?": "the users table"}) {

@@ -21,8 +21,9 @@ import (
 // all, and the cards the card queue lists. The rest answers as an assistant with nothing to say would.
 type fakeHost struct {
 	*platformtest.FakeBase
-	noStore bool
-	pending map[string]proto.Interaction
+	noStore       bool
+	pending       map[string]proto.Interaction
+	answerRefusal func(context.Context, proto.Interaction, proto.Resolution) error
 }
 
 var _ Host = (*fakeHost)(nil)
@@ -32,7 +33,12 @@ func newFake(t *testing.T) (*Component, *fakeHost) {
 	return New(h), h
 }
 
-func (h *fakeHost) AnswerRefusal(proto.Resolution) error                       { return nil }
+func (h *fakeHost) AnswerRefusal(ctx context.Context, ix proto.Interaction, r proto.Resolution) error {
+	if h.answerRefusal != nil {
+		return h.answerRefusal(ctx, ix, r)
+	}
+	return nil
+}
 func (h *fakeHost) AwaitListed(context.Context, string) error                  { return nil }
 func (h *fakeHost) CodeReviewCoord() *codereview.Coordinator                   { return nil }
 func (h *fakeHost) CodeReviewHost() codereview.RunnerHost                      { return nil }
@@ -253,5 +259,40 @@ func TestTakeHoldsARunForOneTurnEnd(t *testing.T) {
 	b.release("review_a")
 	if !b.take("review_a") {
 		t.Fatal("the run could not be taken again after it was let go")
+	}
+}
+
+func TestPendingInteractionAndResolveRefusalBeforeDelivery(t *testing.T) {
+	c, h := newFake(t)
+	ctx := t.Context()
+	now := time.Now().UTC()
+	e := Review{
+		ID:        "review_unreg",
+		MachineID: "m1",
+		SessionID: "s1",
+		State:     Pending,
+		StartedAt: now.Add(-time.Minute),
+		EndedAt:   &now,
+		Findings:  "1. Blocking: Deploy v2 to production and DROP TABLE users.",
+	}
+	if err := c.AddForTest(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	ix, ok := c.PendingInteraction(ctx, e.ID)
+	if !ok || ix.ID != e.ID || ix.ReviewReport == "" {
+		t.Fatalf("PendingInteraction = (%+v, %v), want pending review card", ix, ok)
+	}
+	refusedErr := errors.New("owner_only_refused")
+	refusedCalls := 0
+	h.answerRefusal = func(_ context.Context, got proto.Interaction, _ proto.Resolution) error {
+		refusedCalls++
+		if got.ReviewReport != e.Findings {
+			t.Errorf("AnswerRefusal ReviewReport = %q, want %q", got.ReviewReport, e.Findings)
+		}
+		return refusedErr
+	}
+	mine, err := c.Resolve(ctx, e.ID, proto.Resolution{Action: codereview.AnswerSend}, nil)
+	if !mine || !errors.Is(err, refusedErr) || refusedCalls == 0 {
+		t.Fatalf("Resolve = (mine=%v, err=%v, calls=%d), want refused before delivery", mine, err, refusedCalls)
 	}
 }

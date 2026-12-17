@@ -293,6 +293,19 @@ func (s *Component) ForAnswer(ctx context.Context, id string) (Review, proto.Int
 	return e, sessionReviewInteraction(e), nil
 }
 
+// PendingInteraction loads durable pending review card id from the review store when it is not yet registered in the
+// in-memory fleet map, so route-level owner-only checks apply identically before lazy registration.
+func (s *Component) PendingInteraction(ctx context.Context, id string) (proto.Interaction, bool) {
+	if !s.Possible(id) {
+		return proto.Interaction{}, false
+	}
+	e, ix, err := s.ForAnswer(ctx, id)
+	if err != nil || e.State != Pending {
+		return proto.Interaction{}, false
+	}
+	return ix, true
+}
+
 func (s *Component) readySessionReview(ctx context.Context, id string) (Review, error) {
 	if err := s.host.AwaitListed(ctx, id); err != nil {
 		return Review{}, err
@@ -324,7 +337,7 @@ func (s *Component) prepareSessionReviewAnswer(ctx context.Context, id string, r
 	if e.State != Pending {
 		return true, false, e, "", nil
 	}
-	if err := s.host.AnswerRefusal(r); err != nil {
+	if err := s.host.AnswerRefusal(ctx, ix, r); err != nil {
 		return true, true, e, "", err
 	}
 	action := codereview.ClassifyAnswer(ix, r)
@@ -334,6 +347,10 @@ func (s *Component) prepareSessionReviewAnswer(ctx context.Context, id string, r
 	if ensureReady {
 		if _, registered := s.host.PendingIx(id); !registered {
 			if e, err = s.readySessionReview(ctx, id); err != nil {
+				return true, true, e, "", err
+			}
+			// Defense in depth: re-check owner-only / answer refusal on the lazily registered review before delivery.
+			if err := s.host.AnswerRefusal(ctx, sessionReviewInteraction(e), r); err != nil {
 				return true, true, e, "", err
 			}
 		}

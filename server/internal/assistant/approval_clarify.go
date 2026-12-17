@@ -215,7 +215,8 @@ func (s *Service) publishDetachedPreparedCard(ctx context.Context, ix proto.Inte
 		op: op, durable: durable, caller: s.runCtx(), release: release,
 		deliveries: map[string]clarifyDelivery{}, clarified: true, waiting: true, decisionDeadline: deadline,
 	}
-	p := &pending{ix: ix, done: make(chan proto.Resolution, 1), resolved: make(chan struct{}), prepared: state, deadlineChanged: make(chan struct{}, 1)}
+	ix = stampOwnerOnly(ix)
+	p := &pending{ix: ix, ownerOnly: ix.OwnerOnly, ownerOnlyCached: true, done: make(chan proto.Resolution, 1), resolved: make(chan struct{}), prepared: state, deadlineChanged: make(chan struct{}, 1)}
 	var replaced *pending
 	for {
 		s.fleet.mu.Lock()

@@ -96,21 +96,14 @@ func (s *Service) openForAnswer(id string) (proto.Interaction, bool) {
 	return p.displayInteraction(), true
 }
 
-// answerOnlyDeclines reports whether r only says no: a dismiss, a question's cancel, a denied permission, a plan sent
-// back, or a declined elicitation, with at most the words that go with a no (message, feedback).
 func answerOnlyDeclines(r proto.Resolution) bool { return cardredline.AnswerOnlyDeclines(r) }
-
-// extensionAnswerRefused says whether an answer r not the owner's (notOwnerAnswer) may not settle card ix, and why:
-// the card is owner-only and r does more than decline it. The zero ownerOnlyCard: it may.
 func extensionAnswerRefused(ix proto.Interaction, r proto.Resolution) ownerOnlyCard {
 	return resolveOwnerOnlyRefused(ix, r, true, false)
 }
-
 func stampOwnerOnly(ix proto.Interaction) proto.Interaction {
 	ix.OwnerOnly = ownerOnlyCardOf(ix).ownerOnly() || cardredline.CardOwnerOnly(ix)
 	return ix
 }
-
 func (s *Service) stampCardOwnerOnly(ix proto.Interaction) proto.Interaction {
 	if ix.OwnerOnly {
 		return ix
@@ -124,7 +117,6 @@ func (s *Service) stampCardOwnerOnly(ix proto.Interaction) proto.Interaction {
 	s.fleet.mu.Unlock()
 	return stampOwnerOnly(ix)
 }
-
 func resolveOwnerOnlyRefused(ix proto.Interaction, r proto.Resolution, notOwner, fromVoice bool) ownerOnlyCard {
 	if answerOnlyDeclines(r) {
 		return ownerOnlyCard{}

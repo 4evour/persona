@@ -53,6 +53,28 @@ func NotOwner(h http.Header) bool {
 	return false
 }
 
+type resolveCallerKey struct{}
+
+type resolveCaller struct {
+	notOwner  bool
+	fromVoice bool
+}
+
+// WithResolveCaller records whether a /resolve request came from a non-owner credential or a voice call, so deferred
+// or lazily registered card resolvers (such as session review) can enforce the same owner-only gate before delivery.
+func WithResolveCaller(ctx context.Context, notOwner, fromVoice bool) context.Context {
+	if !notOwner && !fromVoice {
+		return ctx
+	}
+	return context.WithValue(ctx, resolveCallerKey{}, resolveCaller{notOwner: notOwner, fromVoice: fromVoice})
+}
+
+// ResolveCaller reports the (notOwner, fromVoice) flags stored by WithResolveCaller.
+func ResolveCaller(ctx context.Context) (notOwner, fromVoice bool) {
+	c, _ := ctx.Value(resolveCallerKey{}).(resolveCaller)
+	return c.notOwner, c.fromVoice
+}
+
 // Of is who answers through a relayed request: an extension's token, a device, or a credential with no device (the
 // hub token, a pairing code). Platform is the one the app declares ("web/1" is web); Owner is one of the owner's own
 // devices.

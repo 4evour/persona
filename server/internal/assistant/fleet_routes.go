@@ -73,10 +73,12 @@ func (s *Service) fleetHandler(next http.Handler) http.Handler {
 		if open && occurrence == nil {
 			occurrence = &ix.CreatedAt
 		}
-		if notOwner := cardanswer.NotOwner(r.Header); notOwner || fromVoice {
-			// An extension's token, scoped credential, or voice answer makes no standing grant and may only decline
-			// or dismiss an owner-only card before anything is claimed (owner_only_cards.go).
+		notOwner := cardanswer.NotOwner(r.Header)
+		if notOwner || fromVoice {
 			res.Always, res.AlwaysAllow = false, nil
+			if !open && s.sessionReviewPossible(id) {
+				ix, open = s.sessionReviewComp().PendingInteraction(r.Context(), id)
+			}
 			if open {
 				if card := resolveOwnerOnlyRefused(ix, res, notOwner, fromVoice); card.ownerOnly() {
 					s.refuseOwnerOnly(w, r, ix, card, "resolve")
@@ -84,8 +86,8 @@ func (s *Service) fleetHandler(next http.Handler) http.Handler {
 				}
 			}
 		}
-		ctx := r.Context()
-		if !cardanswer.NotOwner(r.Header) {
+		ctx := cardanswer.WithResolveCaller(r.Context(), notOwner, fromVoice)
+		if !notOwner {
 			ctx = actionbatchhost.FromApp(ctx)
 		}
 		if err := s.resolveApprovedAt(db.WithEndedBy(ctx, by), id, res, approver, expected); err != nil {
@@ -125,9 +127,15 @@ func (s *Service) fleetHandler(next http.Handler) http.Handler {
 			case errors.Is(err, errNotPending):
 				s.writeEnded(r.Context(), w, id, res, err, r.Header.Get(RoleHeader) == roleExtension)
 			case errors.Is(err, errInvalidElicitation), errors.Is(err, errInvalidQuestionCancel), errors.Is(err, errInvalidEditedAnswer),
-				errors.Is(err, errInvalidSenderSelection), errors.Is(err, cardanswer.ErrMissingAllow), errors.Is(err, cardanswer.ErrMissingApprove), errors.Is(err, errMissingInteractionField):
+				errors.Is(err, errInvalidSenderSelection), errors.Is(err, cardanswer.ErrMissingAllow), errors.Is(err, cardanswer.ErrMissingApprove),
+				errors.Is(err, cardanswer.ErrUndeclaredAnswerKey), errors.Is(err, errMissingInteractionField):
 				apierr.Write(w, http.StatusBadRequest, err)
 			default:
+				var oo *ownerOnlyReanswer
+				if errors.As(err, &oo) {
+					s.refuseOwnerOnly(w, r, oo.ix, oo.card, "resolve")
+					return
+				}
 				var refusal *commandInputRefusal
 				if errors.As(err, &refusal) {
 					// A refused line typed nothing: 409, the card stays answerable. An unconfirmed one may be in: 502,

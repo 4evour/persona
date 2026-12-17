@@ -26,9 +26,9 @@ type Host interface {
 	platform.Base
 	platform.Routes
 
-	// AnswerRefusal is why a review card refuses r before anything is sent (it takes no edited text and no sender), in
-	// the errors the card routes answer with 400; nil when it takes r.
-	AnswerRefusal(r proto.Resolution) error
+	// AnswerRefusal is why a review card refuses r before anything is sent (no edited text, no sender, and owner-only
+	// gate enforcement for voice or non-owner callers), in the errors the card routes handle; nil when it takes r.
+	AnswerRefusal(ctx context.Context, ix proto.Interaction, r proto.Resolution) error
 	// AwaitListed lists pending review card id among the phone's asks and waits until the card queue has registered
 	// it: the registration's error, ctx's when it ends first, or a gone error when the review is no longer pending.
 	AwaitListed(ctx context.Context, id string) error

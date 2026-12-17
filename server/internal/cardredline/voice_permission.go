@@ -1,7 +1,9 @@
 package cardredline
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -46,14 +48,14 @@ func ClassifyVoicePermission(ix proto.Interaction) int {
 	if ix.ReadOnlyCommand {
 		return VoicePermissionReadOnly
 	}
-	switch strings.ToLower(strings.TrimSpace(ix.ToolName)) {
+	switch tool := strings.ToLower(strings.TrimSpace(ix.ToolName)); tool {
 	case "read", "grep", "glob", "ls":
-		if IsSafeReadOnlyToolInput(ix.Cwd, ix.ToolInput) {
+		if isSafeReadOnlyToolInputFor(tool, ix.Cwd, ix.ToolInput) {
 			return VoicePermissionReadOnly
 		}
 		return VoicePermissionDenied
 	case "bash", "shell", "exec", "command":
-		if IsSafeLocalTestCommand(ExtractToolCommand(ix.ToolInput)) {
+		if cmd, ok := extractStrictShellCommand(ix.ToolInput); ok && IsSafeLocalTestCommand(cmd) {
 			return VoicePermissionLocalTest
 		}
 		return VoicePermissionDenied
@@ -67,17 +69,92 @@ func VoicePermissionAllowed(ix proto.Interaction) bool {
 	return ClassifyVoicePermission(ix) != VoicePermissionDenied
 }
 
+// parseStrictToolInputObject decodes a top-level JSON object strictly (aligned with shellread.InputCommand): invalid
+// JSON, non-object JSON, duplicate or case-colliding keys, and trailing tokens all fail closed.
+func parseStrictToolInputObject(raw json.RawMessage) (map[string]json.RawMessage, bool) {
+	if !json.Valid(raw) {
+		return nil, false
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := d.Token()
+	if err != nil || tok != json.Delim('{') {
+		return nil, false
+	}
+	fields := make(map[string]json.RawMessage)
+	seen := make(map[string]struct{})
+	for d.More() {
+		k, err := d.Token()
+		name, ok := k.(string)
+		if err != nil || !ok {
+			return nil, false
+		}
+		lower := strings.ToLower(name)
+		if _, dup := seen[lower]; dup {
+			return nil, false
+		}
+		seen[lower] = struct{}{}
+		var value json.RawMessage
+		if d.Decode(&value) != nil {
+			return nil, false
+		}
+		fields[name] = value
+	}
+	endTok, err := d.Token()
+	if err != nil || endTok != json.Delim('}') {
+		return nil, false
+	}
+	if _, err := d.Token(); err != io.EOF {
+		return nil, false
+	}
+	return fields, true
+}
+
+// extractStrictShellCommand extracts a single unambiguous string command from a shell ToolInput object, rejecting
+// invalid/non-object JSON, duplicate keys, both command and cmd together, case-variant command keys, and execution
+// override fields such as env, shell, cwd, workdir, script, commandline, args, or stdin.
+func extractStrictShellCommand(raw json.RawMessage) (string, bool) {
+	fields, ok := parseStrictToolInputObject(raw)
+	if !ok {
+		return "", false
+	}
+	var cmd string
+	found := false
+	for name, val := range fields {
+		switch strings.ToLower(name) {
+		case "env", "shell", "cwd", "workdir", "working_directory", "workingdir", "dir",
+			"commandline", "script", "args", "argv", "stdin", "input":
+			return "", false
+		case "command", "cmd":
+			if found || (name != "command" && name != "cmd") {
+				return "", false
+			}
+			var s string
+			if json.Unmarshal(val, &s) != nil {
+				return "", false
+			}
+			s = strings.TrimSpace(s)
+			if s == "" {
+				return "", false
+			}
+			cmd, found = s, true
+		}
+	}
+	return cmd, found
+}
+
 // ExtractToolInputField returns the first non-empty trimmed string field among keys in raw JSON tool input.
 func ExtractToolInputField(raw json.RawMessage, keys ...string) string {
-	if len(raw) == 0 {
-		return ""
-	}
-	var obj map[string]any
-	if json.Unmarshal(raw, &obj) != nil {
+	fields, ok := parseStrictToolInputObject(raw)
+	if !ok {
 		return ""
 	}
 	for _, k := range keys {
-		if s, ok := obj[k].(string); ok && strings.TrimSpace(s) != "" {
+		val, exists := fields[k]
+		if !exists {
+			continue
+		}
+		var s string
+		if json.Unmarshal(val, &s) == nil && strings.TrimSpace(s) != "" {
 			return strings.TrimSpace(s)
 		}
 	}
@@ -89,9 +166,10 @@ func ExtractToolPath(raw json.RawMessage) string {
 	return ExtractToolInputField(raw, "file_path", "path", "notebook_path")
 }
 
-// ExtractToolCommand extracts a shell command string from a permission card's ToolInput.
+// ExtractToolCommand extracts a shell command string strictly from a permission card's ToolInput.
 func ExtractToolCommand(raw json.RawMessage) string {
-	return ExtractToolInputField(raw, "command", "cmd")
+	cmd, _ := extractStrictShellCommand(raw)
+	return cmd
 }
 
 // PathWithinWorkspace ensures target stays inside cwd without ".." traversal or escaping the workspace.
@@ -117,24 +195,67 @@ func PathWithinWorkspace(cwd, target string) bool {
 }
 
 // IsSafeReadOnlyToolInput ensures read-only tools (Read, Grep, Glob, LS) stay inside cwd, never traverse outside via
-// glob/pattern, and never auto-read hidden dot-files such as .env or .git/config.
+// any path or glob/pattern field, never smuggle duplicate/non-string keys, and never auto-read hidden dot-files.
 func IsSafeReadOnlyToolInput(cwd string, raw json.RawMessage) bool {
-	if p := ExtractToolPath(raw); p != "" {
-		if !PathWithinWorkspace(cwd, p) || hasDotSegment(cwd, p) {
-			return false
+	return isSafeReadOnlyToolInputFor("", cwd, raw)
+}
+
+func isSafeReadOnlyToolInputFor(tool, cwd string, raw json.RawMessage) bool {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return tool != "read"
+	}
+	fields, ok := parseStrictToolInputObject(raw)
+	if !ok {
+		return false
+	}
+	hasPath := false
+	for name, val := range fields {
+		switch strings.ToLower(name) {
+		case "file_path", "path", "notebook_path", "filepath", "dir", "directory",
+			"cwd", "workdir", "working_directory", "workingdir", "root", "target", "file":
+			var p string
+			if json.Unmarshal(val, &p) != nil {
+				return false
+			}
+			p = strings.TrimSpace(p)
+			if p != "" {
+				if !PathWithinWorkspace(cwd, p) || hasDotSegment(cwd, p) {
+					return false
+				}
+				hasPath = true
+			}
+		case "pattern", "glob", "include", "path_glob", "file_glob":
+			var pat string
+			if json.Unmarshal(val, &pat) != nil {
+				return false
+			}
+			pat = strings.TrimSpace(pat)
+			if pat != "" {
+				if strings.HasPrefix(pat, "/") || strings.HasPrefix(pat, "~") || filepath.IsAbs(pat) ||
+					pat == ".." || strings.Contains(pat, "..") || strings.ContainsRune(pat, '\x00') ||
+					patternHasDotSegment(pat) {
+					return false
+				}
+			}
 		}
 	}
-	for _, key := range []string{"pattern", "glob"} {
-		pat := ExtractToolInputField(raw, key)
-		if pat == "" {
-			continue
-		}
-		if strings.HasPrefix(pat, "/") || strings.HasPrefix(pat, "~") || filepath.IsAbs(pat) ||
-			pat == ".." || strings.Contains(pat, "..") || strings.ContainsRune(pat, '\x00') {
-			return false
-		}
+	if tool == "read" && !hasPath {
+		return false
 	}
 	return true
+}
+
+func patternHasDotSegment(pat string) bool {
+	norm := strings.ReplaceAll(pat, "\\", "/")
+	for _, seg := range strings.Split(norm, "/") {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if strings.HasPrefix(seg, ".") || strings.Contains(seg, "{.") || strings.Contains(seg, ",.") {
+			return true
+		}
+	}
+	return false
 }
 
 func hasDotSegment(cwd, target string) bool {

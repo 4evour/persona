@@ -66,13 +66,21 @@ func TestSessionReviewCardSpeaksConciseSummaryAndResolvesFullKey(t *testing.T) {
 func TestSessionReviewEmptySummarySafeFallback(t *testing.T) {
 	t.Run("empty summary uses header and never reads long markdown body", func(t *testing.T) {
 		ix := proto.Interaction{
-			ID:       "review_v2",
-			Kind:     proto.IxQuestion,
-			ToolName: sessionReviewTool,
-			Summary:  "   ",
+			ID:           "review_v2",
+			Kind:         proto.IxQuestion,
+			ToolName:     sessionReviewTool,
+			Format:       "markdown",
+			Summary:      "   ",
+			NoHandBack:   true,
+			Resumable:    true,
+			ReviewReport: "## Finding 1\nLONG_SECRET_DIFF_BODY",
 			Questions: []proto.Question{{
 				Question: "Independent review\n\n## Finding 1\nLONG_SECRET_DIFF_BODY",
 				Header:   "Review complete",
+				Options: []proto.QuestionOption{
+					{Label: "Send to agent"},
+					{Label: "Dismiss", Action: proto.QuestionOptionDefer},
+				},
 			}},
 		}
 		vc := cardOf(ix)
@@ -83,11 +91,19 @@ func TestSessionReviewEmptySummarySafeFallback(t *testing.T) {
 
 	t.Run("empty summary and empty header with blank leading lines uses first non-empty line only", func(t *testing.T) {
 		ix := proto.Interaction{
-			ID:       "review_v3",
-			Kind:     proto.IxQuestion,
-			ToolName: sessionReviewTool,
+			ID:           "review_v3",
+			Kind:         proto.IxQuestion,
+			ToolName:     sessionReviewTool,
+			Format:       "markdown",
+			NoHandBack:   true,
+			Resumable:    true,
+			ReviewReport: "LONG_MARKDOWN_REPORT_BODY",
 			Questions: []proto.Question{{
 				Question: "  \r\n\nIndependent review\r\n\nLONG_MARKDOWN_REPORT_BODY",
+				Options: []proto.QuestionOption{
+					{Label: "Send to agent"},
+					{Label: "Dismiss", Action: proto.QuestionOptionDefer},
+				},
 			}},
 		}
 		vc := cardOf(ix)
