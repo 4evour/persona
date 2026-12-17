@@ -3,6 +3,7 @@ import base64
 import json
 import gzip
 import hashlib
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -332,6 +333,49 @@ class ReleasePRTests(unittest.TestCase):
                 descriptor.write_text(json.dumps(bad))
                 with self.subTest(bad=bad), self.assertRaises(release.ReleaseError):
                     release.resolve_target_commit(plan_dir, "0.9.1-beta.3", "beta", merge, cwd=repo)
+
+    def test_legacy_plan_uses_the_resolved_target_and_still_requires_its_policy(self):
+        workspace = tempfile.TemporaryDirectory()
+        self.addCleanup(workspace.cleanup)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(workspace.name)
+        descriptor = Path(".github/release-prs/0.9.2-beta.1.json")
+        descriptor.parent.mkdir(parents=True)
+        output = Path("plan.json")
+        args = ["--repository", "nwverse/persona", "--channel", "beta", "plan", "--pr", "7",
+                "--version", "0.9.2-beta.1", "--merge-commit", OTHER, "--source-commit", "c"*40,
+                "--build", "202612151000", "--out", str(output), "--commit"]
+        for target, wrong in ((OTHER, COMMIT), (COMMIT, OTHER)):
+            if target == COMMIT:
+                descriptor.write_text(json.dumps(dict(version="0.9.2-beta.1", channel="beta", commit=target)))
+            with self.subTest(target=target), patch.object(release, "snapshot", return_value=b"policy") as snapshot:
+                with self.assertRaises(release.ReleaseError):
+                    release.main(args + [wrong])
+                snapshot.assert_not_called()
+                release.main(args + [target])
+                snapshot.assert_called_once_with("nwverse/persona", target, "gh")
+                plan = json.loads(output.read_bytes())
+                self.assertEqual((plan["commit"], plan["merge_commit"], plan["bridge"]), (target, OTHER, "none"))
+                snapshot.side_effect = subprocess.CalledProcessError(1, "gh")
+                with self.assertRaises(subprocess.CalledProcessError):
+                    release.main(args + [target])
+
+    def test_unreadable_or_malformed_descriptor_is_never_treated_as_absent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "0.9.2.json"
+            args = (tmp, "0.9.2", "release", OTHER)
+            path.symlink_to(Path(tmp) / "missing.json")
+            with self.assertRaises(release.ReleaseError):
+                release.resolve_target_commit(*args)
+            path.unlink()
+            invalid_roles = [json.dumps(dict(version="0.9.2", channel="release", commit=OTHER, bridge=value))
+                             for value in ("", None, "auto", "unknown")]
+            for raw in ("", "null", "[]", "{", *invalid_roles):
+                path.write_text(raw)
+                with self.subTest(raw=raw), self.assertRaises(ValueError):
+                    release.resolve_target_commit(*args)
+            with patch.object(Path, "lstat", side_effect=PermissionError), self.assertRaises(PermissionError):
+                release.resolve_target_commit(*args)
 
     def test_verify_artifacts_supports_distinct_pinned_target_and_merge_commit(self):
         with tempfile.TemporaryDirectory() as directory:

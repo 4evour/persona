@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 from urllib.parse import urlencode
@@ -263,11 +264,16 @@ def check_baseline(plan, gh="gh"):
         raise ReleaseError("stable baseline changed; revalidate the release plan")
 
 
+def bridge_role(descriptor, default=None):
+    role = descriptor.get("bridge", default)
+    if role not in ("none", "self", "required") or (role == "self" and descriptor["channel"] != "release"):
+        raise ReleaseError("invalid or missing release bridge role")
+    return role
+
+
 def publication_plan(path, repository, descriptor, build, pr, merge, head, gh="gh"):
     commit, version, channel = descriptor["commit"], descriptor["version"], descriptor["channel"]
-    role = descriptor.get("bridge")
-    if role not in ("none", "self", "required") or (role == "self" and channel != "release"):
-        raise ReleaseError("invalid or missing release bridge role")
+    role = bridge_role(descriptor)
     validate_identity(repository, merge)
     validate_identity(repository, head)
     plan = write_plan(path, repository, channel, version, commit, pr, merge, build, head)
@@ -505,8 +511,18 @@ def bind_cli_web(plan_path, directory):
     return plan
 
 
-def resolve_target_commit(plan_dir, version, channel, merge_commit, cwd=None, runner=subprocess.check_output):
-    """Resolve the pinned target commit from .github/release-prs/<version>.json, or fall back to merge_commit."""
+def _read_descriptor(path):
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(mode):
+        raise ReleaseError("release target descriptor must be a regular file")
+    return path.read_bytes()
+
+
+def release_descriptor(version, channel, merge_commit, plan_dir=".github/release-prs", *, read=_read_descriptor):
+    """Only a confirmed absent descriptor binds a legacy release directly to the merge."""
     if channel not in ("release", "beta"):
         raise ReleaseError("channel must be release or beta")
     if not isinstance(merge_commit, str) or not SHA.fullmatch(merge_commit):
@@ -514,12 +530,10 @@ def resolve_target_commit(plan_dir, version, channel, merge_commit, cwd=None, ru
     tag = "v" + version
     if not ((channel == "beta" and BETA.fullmatch(tag)) or (channel == "release" and STABLE.fullmatch(tag))):
         raise ReleaseError("version and channel differ")
-    descriptor = Path(plan_dir) / (version + ".json")
-    if not descriptor.exists():
-        return merge_commit
-    if descriptor.is_symlink() or not descriptor.is_file():
-        raise ReleaseError("release target descriptor must be a regular file")
-    data = json.loads(descriptor.read_text())
+    raw = read(Path(plan_dir) / (version + ".json"))
+    if raw is None:
+        return {"version": version, "channel": channel, "commit": merge_commit, "bridge": "none"}
+    data = json.loads(raw)
     if not isinstance(data, dict):
         raise ReleaseError("release target descriptor must be a JSON object")
     if data.get("version") != version or data.get("channel") != channel:
@@ -527,12 +541,16 @@ def resolve_target_commit(plan_dir, version, channel, merge_commit, cwd=None, ru
     target = data.get("commit")
     if not isinstance(target, str) or not SHA.fullmatch(target):
         raise ReleaseError("release target descriptor must name a full 40-character commit SHA")
-    if "bridge" in data and data["bridge"] not in ("none", "self", "required"):
-        raise ReleaseError("invalid release bridge role")
+    data["bridge"] = bridge_role(data, default="none")
     if "ci_run_id" in data:
         ci_run_id = data["ci_run_id"]
         if type(ci_run_id) is not int or ci_run_id < 1:
             raise ReleaseError("release target descriptor ci_run_id must be a positive integer")
+    return data
+
+
+def resolve_target_commit(plan_dir, version, channel, merge_commit, cwd=None, runner=subprocess.check_output):
+    target = release_descriptor(version, channel, merge_commit, plan_dir)["commit"]
     if target != merge_commit:
         try:
             runner(["git", "merge-base", "--is-ancestor", target, merge_commit],
@@ -823,8 +841,8 @@ def main(argv=None):
         if args.pr < 1:
             raise ReleaseError("release PR number must be positive")
         validate_identity(args.repository, args.merge_commit)
-        descriptor = json.loads((Path(".github/release-prs") / (args.version + ".json")).read_text())
-        if (descriptor["commit"], descriptor["version"], descriptor["channel"]) != (args.commit, args.version, args.channel):
+        descriptor = release_descriptor(args.version, args.channel, args.merge_commit)
+        if descriptor["commit"] != args.commit:
             raise ReleaseError("descriptor differs from resolved release identity")
         data = publication_plan(args.out, args.repository, descriptor, args.build, args.pr,
                                 args.merge_commit, args.source_commit)

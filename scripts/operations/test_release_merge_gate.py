@@ -85,6 +85,50 @@ class ReleaseMergeGateTests(unittest.TestCase):
                 gate.main(["gate", "7", COMMIT, self.title, *args], env={"GITHUB_REPOSITORY": self.repo},
                           runner=self.successful)
 
+    def test_legacy_descriptor_keeps_the_target_and_defaults_only_the_missing_role(self):
+        del self.descriptor["bridge"]
+
+        def verify():
+            return gate.require_verified(self.repo, 7, COMMIT, self.title, runner=self.successful)
+
+        self.assertEqual(verify(), self.proof)
+        for change in ({"commit": MERGE}, {"bridge": "required"}):
+            with self.subTest(change=change), patch.dict(self.proof, change), self.assertRaises(gate.ReleaseMergeError):
+                verify()
+        for change in ({"bridge": None}, {"bridge": ""}, {"bridge": "auto"}, {"bridge": "self"}, {"ci_run_id": 0},
+                       {"version": "0.9.1-beta.1"}, {"channel": "release"}):
+            with self.subTest(change=change), patch.dict(self.descriptor, change), self.assertRaises(gate.ReleaseMergeError):
+                verify()
+
+    def test_only_a_missing_descriptor_at_the_exact_merge_allows_the_merge_target(self):
+        def verify(error, *, missing_policy=False):
+            def api(command, **kwargs):
+                endpoint = command[2]
+                if "/contents/.github/release-prs/" in endpoint:
+                    self.assertTrue(endpoint.endswith(f"/0.9.2-beta.2.json?ref={MERGE}"))
+                    raise subprocess.CalledProcessError(1, command, output=error)
+                if "/contents/" in endpoint:
+                    self.assertTrue(endpoint.endswith("?ref=" + MERGE))
+                    if missing_policy:
+                        raise subprocess.CalledProcessError(1, command, output=error)
+                return self.successful(command, **kwargs)
+            return gate.require_verified(self.repo, 7, COMMIT, self.title, runner=api)
+
+        absent = '{"status":"404","message":"Not Found"}'
+        with self.assertRaises(gate.ReleaseMergeError):
+            verify(absent)
+        self.proof["commit"] = MERGE
+        self.assertEqual(verify(absent), self.proof)
+        with self.assertRaises(gate.ReleaseMergeError):
+            verify(absent, missing_policy=True)
+        for error in ('{"status":"404","message":"No commit found for the ref"}',
+                      '{"status":"403","message":"Forbidden"}', 'Not Found', None):
+            with self.subTest(error=error), self.assertRaises(gate.ReleaseMergeError):
+                verify(error)
+        self.proof["bridge"] = "required"
+        with self.assertRaises(gate.ReleaseMergeError):
+            verify(absent)
+
     def test_matching_noncanonical_digests_cannot_authorize_a_merge(self):
         # Even if both sources agree, only the canonical GitHub digest is valid.
         for digest in ("d"*64, "sha256:sha256:" + "d"*64, "sha512:" + "d"*64, "sha256:" + "D"*64):

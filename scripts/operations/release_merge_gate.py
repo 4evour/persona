@@ -87,6 +87,17 @@ def verified_run(repository, number, head, merge, title, branch, *, merged=False
     def api(endpoint, *options):
         return runner(["gh", "api", f"repos/{repository}/{endpoint}", *options], text=True)
 
+    def read_descriptor(path):
+        try:
+            response = api(f"contents/{path.as_posix()}?ref={merge}")
+        except subprocess.CalledProcessError as exc:
+            # A missing ref also returns 404, with a different GitHub message.
+            error = json.loads(exc.output or "{}")
+            if error.get("status") == "404" and error.get("message") == "Not Found":
+                return None
+            raise
+        return base64.b64decode(json.loads(response)["content"])
+
     def items(endpoint, key):
         for page in _load_json_pages(api(endpoint, "--paginate")):
             values = page[key]
@@ -127,12 +138,9 @@ def verified_run(repository, number, head, merge, title, branch, *, merged=False
     beta = "-beta." in title
     version = release_pr.release_title(title, beta)
     channel = "beta" if beta else "release"
-    descriptor = json.loads(base64.b64decode(json.loads(api(
-        f"contents/.github/release-prs/{version}.json?ref={merge}"))["content"]))
+    descriptor = release_pr.release_descriptor(version, channel, merge, read=read_descriptor)
     target = descriptor["commit"]
-    if (descriptor["version"] != version or descriptor["channel"] != channel or not SHA.fullmatch(target)
-            or descriptor["bridge"] not in ("none", "self", "required")
-            or proof["repository"] != repository or proof["pr"] != int(number)
+    if (proof["repository"] != repository or proof["pr"] != int(number)
             or (proof["source_commit"], proof["merge_commit"], proof["commit"]) != (head, merge, target)
             or (proof["version"], proof["channel"], proof["bridge"]) != (version, channel, descriptor["bridge"])
             or type(proof["build"]) is not int or not re.fullmatch("[0-9]{12}", str(proof["build"]))
