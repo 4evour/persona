@@ -21,20 +21,27 @@ describe("fetchTodoTimeline", () => {
     const signal = new AbortController().signal;
 
     await expect(fetchTodoTimeline("todo/a b", signal)).resolves.toEqual({ rounds });
-    // Wave 2 (#34278): the Core /tasks twin is tried first; no manager header when none is known.
-    expect(apiMock).toHaveBeenCalledWith("/tasks/todo%2Fa%20b/timeline", {
+    // P1 hotfix (#34278): rounds history is only on /todos/{id}/timeline. The Core /tasks timeline is a different
+    // {events} stream and must never replace it.
+    expect(apiMock).toHaveBeenCalledWith("/todos/todo%2Fa%20b/timeline", {
       query: { limit: "100" },
+      headers: undefined,
       signal,
     });
+    expect(apiMock.mock.calls.some(([path]) => String(path).includes("/tasks/"))).toBe(false);
+  });
+
+  it("never requests the Core /tasks lifecycle timeline even when it answers 200 without rounds", async () => {
+    // The P1 regression: GET /tasks/{id}/timeline returns {id, manager, events} (no rounds) with 200, which used to
+    // normalize to an empty history and silently drop every round. The rounds reader must not call it at all.
+    apiMock.mockResolvedValueOnce({ id: "t1", manager: "assistant", events: [{ id: "e1" }] });
+    await expect(fetchTodoTimeline("t1")).resolves.toEqual({ rounds: [] });
+    expect(apiMock).toHaveBeenCalledTimes(1);
+    expect(apiMock.mock.calls[0]![0]).toBe("/todos/t1/timeline");
   });
 
   it.each([404, 501])("returns null without throwing for an older hub's %d", async (status) => {
-    // A JSON 404 with an empty body is treated as pre-handler absence, so the helper also tries /todos; the timeline
-    // maps either prefix's 404/501 to null. A JSON 501 is a matched-route refusal and is not replayed by the helper.
-    const errors = status === 404
-      ? [new ApiError(status, "not supported", {}), new ApiError(status, "not supported", {})]
-      : [new ApiError(status, "not supported", {})];
-    for (const error of errors) apiMock.mockRejectedValueOnce(error);
+    apiMock.mockRejectedValueOnce(new ApiError(status, "not supported", {}));
     await expect(fetchTodoTimeline("todo-1")).resolves.toBeNull();
   });
 

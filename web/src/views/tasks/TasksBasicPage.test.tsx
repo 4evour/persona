@@ -1281,12 +1281,12 @@ describe("TaskDetailView independent (manager, id) cold read and 5 closed loops"
     });
     vi.stubGlobal("fetch", vi.fn((input: string) => {
       const url = new URL(input, location.origin);
-      // Wave 2: the timeline read tries /tasks first; serve the same rounds payload on either prefix.
-      if (url.pathname.includes("/todos/") || url.pathname.endsWith("/timeline")) return json({ rounds: [{ id: "r1", at, kind: "start", entries: [
+      // P1 hotfix: the rounds reader stays on /todos/{id}/timeline; the /tasks timeline is the separate events stream.
+      if (url.pathname.includes("/todos/") && url.pathname.endsWith("/timeline")) return json({ rounds: [{ id: "r1", at, kind: "start", entries: [
         { id: "first", type: "instruction", at, actor: { kind: "owner" }, text: "Plan the release" },
         { id: "latest", type: "report", at, actor: { kind: "persona" }, text: match ? reason : "Tests passed" },
       ] }] });
-      return json(detail);
+      return url.pathname.endsWith("/timeline") ? json({ events: [{ kind: "created", at }] }) : json(detail);
     }));
     act(() => root.render(<TaskDetailView taskId={detail.task.id} manager={manager} />));
     const byId = (id: string) => host.querySelector<HTMLElement>(`[data-testid="${id}"]`);

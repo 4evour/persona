@@ -1,6 +1,5 @@
-import { ApiError, enc } from "./api";
+import { api, ApiError, enc } from "./api";
 import { ownerHeaders } from "./manager-choice";
-import { apiTaskTwin, taskOwnerHeaders } from "./task-twin";
 import type { TodoRound, TodoTimeline } from "./todo-view-wire";
 
 const TIMELINE_PAGE_LIMIT = 100;
@@ -46,18 +45,19 @@ function query(before?: string): Record<string, string> {
  * the previous page's oldest round id; the pages are merged oldest-window first so the result stays strictly
  * oldest-first. A hub that predates the route is represented as null so the UI can hide itself without a banner or
  * console error; network and service failures remain retryable.
+ *
+ * This must stay on `GET /api/v1/todos/{id}/timeline` (the `{ rounds, more }` round-history contract). The Core
+ * `GET /api/v1/tasks/{id}/timeline` is a different endpoint: it returns the Task lifecycle event stream
+ * `{ id, manager, events }` consumed by `readTaskTimeline` in features/tasks/api.ts. It answers 200 with no `rounds`
+ * field, so switching here silently normalized every task's history to an empty list (#34278 hotfix).
  */
 export async function fetchTodoTimeline(
   todoId: string,
   signal?: AbortSignal,
   options: Omit<TodoTimelineReadOptions, "signal"> = {},
 ): Promise<TodoTimeline | null> {
-  const encodedId = enc(todoId);
-  const taskPath = `/tasks/${encodedId}/timeline`;
-  const legacyPath = `/todos/${encodedId}/timeline`;
-  // An explicit manager keeps the existing ownerHeaders semantics; otherwise reuse the list-stamped owner note so the
-  // /tasks relay selects the right manager (the legacy /todos route could resolve ownership from its table).
-  const headers = options.manager ? ownerHeaders(options.manager) : taskOwnerHeaders(encodedId);
+  const path = `/todos/${enc(todoId)}/timeline`;
+  const headers = ownerHeaders(options.manager);
   // Pages newest-first by fetch order (latest page first, then older windows); reversed at the end to oldest-first.
   const pages: TodoRound[][] = [];
   let before = options.before;
@@ -66,9 +66,7 @@ export async function fetchTodoTimeline(
   for (;;) {
     try {
       for (;;) {
-        const raw = await apiTaskTwin<unknown>(taskPath, legacyPath, {
-          query: query(before), signal, ...(headers ? { headers } : {}),
-        });
+        const raw = await api<unknown>(path, { query: query(before), headers, signal });
         const page = normalizeTimeline(raw);
         // An empty page, or one whose oldest round is the cursor just asked with, means no older data is coming: stop
         // without merging a duplicate instead of paging in a loop.
