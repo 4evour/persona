@@ -3,10 +3,12 @@ package voice
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -276,5 +278,33 @@ func TestVCCallAvatarExpressionsFollowTheirReplies(t *testing.T) {
 		if got := ctlOps(ops); strings.Join(got, "|") != avatarCtlExpression+" "+want || ops[len(ops)-2].kind != "ctl" {
 			t.Fatalf("before the stream of the reply that says %s: %v", want, got)
 		}
+	}
+}
+
+// A pipeline provider with external_tts false takes none of the global tts_url (#34216): with voice_output unset,
+// GET /voices is its dialect's built-in list, as on main, and the global TTS endpoint is never asked.
+func TestVCVoicesOfAPipelineWithoutTTS(t *testing.T) {
+	var asked atomic.Int64
+	tts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked.Add(1)
+		_, _ = io.WriteString(w, `{"voices":[{"id":"global_tts_voice"}],"default":"global_tts_voice"}`)
+	}))
+	t.Cleanup(tts.Close)
+	hub, _ := json.Marshal(map[string]any{
+		"providers": []map[string]any{{"id": "pipe", "url": "https://llm.example.com/v1", "dialect": DialectPipeline,
+			"key": "sk-pipe", "models": []string{"m1"}, "external_tts": false}},
+		"tts_url": tts.URL,
+	})
+	cfg, err := Merge(Sources{HubJSON: hub})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := (&catalog{cfg: &cfg, now: time.Now}).voices(context.Background(), "pipe/m1")
+	if err != nil || asked.Load() != 0 {
+		t.Fatalf("voices %+v (%v): the global TTS endpoint was asked %d times", list, err, asked.Load())
+	}
+	want := builtinVoices(DialectPipeline)
+	if list.Default != want.Default || len(list.Voices) != len(want.Voices) {
+		t.Fatalf("voices %+v, want the built-in %+v", list, want)
 	}
 }

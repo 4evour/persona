@@ -240,9 +240,9 @@ type vcBridge struct {
 	convEnd   int64
 	// A converter at a rate of its own: the resampler of the run of chunks that follow one another (nil: none under
 	// way), where the run's output began (rsAt) and has come to (rsOut samples at the call's rate), and the source
-	// position the next chunk of the run is at (rsNext).
-	rs                  *ttsResampler
-	rsAt, rsOut, rsNext int64
+	// position the next chunk of the run is at (rsNext), and the source sent as it took its last chunk (rsLimit).
+	rs                           *ttsResampler
+	rsAt, rsOut, rsNext, rsLimit int64
 	// The ends the converter was sent (ends numbers them) and not answered yet, where the last one went (flushedTo),
 	// and up to where its converted audio is all in (doneTo, from its ended): -1 none in this generation.
 	ends      uint64
@@ -1089,20 +1089,21 @@ func (b *vcBridge) resampleLocked(l *vcLink, p int64, pcm []byte) (int64, []byte
 	at := b.rsAt + b.rsOut
 	out := b.rs.process(pcm)
 	b.rsOut += int64(len(out) / 2)
-	b.rsNext = p + (n*rate+from/2)/from
+	b.rsNext, b.rsLimit = p+(n*rate+from/2)/from, b.sentAbs
 	return at, out
 }
 
 // endRunLocked ends the resampler's run: the samples it held back go in right after its output, up to the end of the
-// run's own source (never into source sent after it, and never after a gap, which would have the source fill it), and
-// the next chunk starts a new run at its own position.
+// run's own source and of the source sent as it took its last chunk (a chunk's length rounded up does not reach into
+// source sent after it), never after a gap (which would have the source fill it); the next chunk starts a new run at
+// its own position.
 func (b *vcBridge) endRunLocked() {
 	if b.rs == nil {
 		return
 	}
 	at := b.rsAt + b.rsOut
 	if tail := b.rs.flush(); len(tail) > 0 && at <= b.convEnd {
-		n := min(int64(len(tail)/2), max(b.rsNext-at, 0))
+		n := min(int64(len(tail)/2), max(min(b.rsNext, b.rsLimit)-at, 0))
 		b.placeLocked(at, tail[:n*2])
 	}
 	b.rs = nil

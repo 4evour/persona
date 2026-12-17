@@ -345,3 +345,41 @@ func TestReview2DeterministicRound1Checks(t *testing.T) {
 		sameAudio(t, "the reply after the pause", h.reply(), vcConv(at, 960))
 	})
 }
+
+// A converter at a rate of its own whose last chunk of Reply 1 is rounded up honestly (5513 samples at 22050 Hz for
+// 250 ms, 6000 at 24 kHz; 320 at 8 kHz for 958) leaves the resampler holding samples past Reply 1's source: when
+// Reply 1's ended comes after Reply 2's source was sent, none of them goes into Reply 2, which is all its own audio.
+func TestVCBridgeFlushesNoRoundedSampleIntoTheNextReply(t *testing.T) {
+	const src, convR1, convR2 = 10000, -10000, -15000
+	for _, tc := range []struct {
+		name                               string
+		rate, r1Src, r1Conv, r2Src, r2Conv int
+	}{
+		{"22050 Hz, 250 ms", 22050, 6000, 5513, 960, 882},
+		{"8000 Hz, 958 samples", 8000, 958, 320, 960, 320},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fc := newFakeConverter(t, false)
+			fc.readyRate = tc.rate
+			h := newVCHarness(t, fc.url(), "", nil)
+			h.b.Reply()
+			h.b.Audio(vcTone(src, tc.r1Src))
+			h.b.End()
+			conn := fc.conn(t)
+			conn.samples(t, tc.r1Src)
+			end1 := conn.next(t, "end").m["reply"]
+			conn.out(0, 0, vcTone(convR1, tc.r1Conv))
+			h.reply()
+
+			h.b.Reply()
+			h.b.Audio(vcTone(src, tc.r2Src))
+			h.b.End()
+			conn.samples(t, tc.r2Src)
+			end2 := conn.next(t, "end").m["reply"]
+			conn.text(map[string]any{"type": "ended", "reply": end1})
+			conn.out(0, uint64(tc.r1Src), vcTone(convR2, tc.r2Conv))
+			conn.text(map[string]any{"type": "ended", "reply": end2})
+			sameAudio(t, "reply 2", h.reply(), vcTone(convR2, tc.r2Src))
+		})
+	}
+}
