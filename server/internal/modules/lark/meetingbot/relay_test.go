@@ -19,11 +19,12 @@ import (
 )
 
 type relayFakeClient struct {
-	mu         sync.Mutex
-	chatMsgs   []string
-	userMsgs   []string
-	chatErr    error
-	nextMsgSeq int
+	mu          sync.Mutex
+	chatMsgs    []string
+	userMsgs    []string
+	cardUpdates int
+	chatErr     error
+	nextMsgSeq  int
 }
 
 func (c *relayFakeClient) AppID() string  { return "app-test" }
@@ -60,7 +61,12 @@ func (c *relayFakeClient) SendUser(_ context.Context, _, _, content, _ string) (
 	c.userMsgs = append(c.userMsgs, content)
 	return fmt.Sprintf("om-user-%d", c.nextMsgSeq), "oc-owner", nil
 }
-func (c *relayFakeClient) UpdateCard(context.Context, string, string) error { return nil }
+func (c *relayFakeClient) UpdateCard(context.Context, string, string) error {
+	c.mu.Lock()
+	c.cardUpdates++
+	c.mu.Unlock()
+	return nil
+}
 func (c *relayFakeClient) UserName(context.Context, string) (string, error) { return "Alice", nil }
 func (c *relayFakeClient) BotMessage(_ context.Context, _, text, _ string) error {
 	c.mu.Lock()
@@ -103,6 +109,7 @@ type relayFakeHost struct {
 	speakPCM     []byte
 	speakRate    int
 	speakErr     error
+	meetingsOff  bool
 	mu           sync.Mutex
 	logs         []string
 }
@@ -110,7 +117,11 @@ type relayFakeHost struct {
 func (h *relayFakeHost) BotClient() (meetingClient, string, string, string, bool) {
 	return h.client, "ou-owner", "oc-owner", "ou-bot", true
 }
-func (h *relayFakeHost) MeetingsEnabled() bool          { return true }
+func (h *relayFakeHost) MeetingsEnabled() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return !h.meetingsOff
+}
 func (h *relayFakeHost) Capture() recordingwire.Capture { return nil }
 func (h *relayFakeHost) HasMeetingAudio(string) bool    { return true }
 func (h *relayFakeHost) DialMeetingAudio(context.Context, string) (meetingAudioConn, error) {
@@ -172,6 +183,7 @@ func newRelayTestEnv(t *testing.T, withUplink bool) (*Service, *session, *relayF
 	svc.SetRelayPacing(false)
 
 	sess := newSession(svc, client, nil, "123456789", "mtg-1", "Weekly Stability Review")
+	sess.forOwner("ou-owner", nil)
 	sess.attendance = recordingwire.AttendanceListener
 	var aconn *relayFakeAudioConn
 	if withUplink {
@@ -693,4 +705,53 @@ func TestAsyncCardRelayReturnsImmediatelyAndUpdatesCard(t *testing.T) {
 			t.Fatalf("expected owner DM confirmation after async relay, got %q", userMsgs)
 		}
 	})
+}
+
+func TestRelayOwnerGateWithholdsForOtherOwnerOrMeetingsOff(t *testing.T) {
+	cases := []struct {
+		name        string
+		owner       string
+		meetingsOff bool
+	}{
+		{name: "other-owner", owner: "ou-alice"},
+		{name: "meetings-off", owner: "ou-owner", meetingsOff: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, sess, host, _ := newRelayTestEnv(t, true)
+			sess.forOwner(tc.owner, nil)
+			host.mu.Lock()
+			host.meetingsOff = tc.meetingsOff
+			host.mu.Unlock()
+			host.client.mu.Lock()
+			host.client.chatErr = errors.New("chat write denied")
+			host.client.mu.Unlock()
+
+			// 1. Mention alert card must be withheld.
+			svc.OnMentionAlert(context.Background(), recordingwire.LiveMention{
+				ID: "mnt-gated", RecordingID: recordingwire.ID(sess.recordingID),
+				Kind: recordingwire.MentionOwnerQuestion, Matched: "Alice", Text: "Alice, update?", AfterReady: true,
+			})
+			// 2. Remote card update & toast DM must be withheld even if a card record already exists.
+			svc.mu.Lock()
+			svc.mentionCardsByID["mnt-gated"] = &mentionCardRecord{
+				msgID:   "om-prev",
+				owner:   tc.owner,
+				mention: recordingwire.LiveMention{ID: "mnt-gated", RecordingID: recordingwire.ID(sess.recordingID)},
+			}
+			svc.mu.Unlock()
+			svc.finishMentionCardAction(context.Background(), sess.recordingID, "mnt-gated",
+				recordingwire.MentionActionKeepListening, "", "", "Kept listening", true)
+			// 3. Deferred voice answer owner DM fallback must be withheld.
+			sess.handleDeferredVoiceAnswer(context.Background(), "Private late answer.")
+
+			host.client.mu.Lock()
+			gotMsgs := len(host.client.userMsgs)
+			gotUpdates := host.client.cardUpdates
+			host.client.mu.Unlock()
+			if gotMsgs != 0 || gotUpdates != 0 {
+				t.Fatalf("owner gate leaked messages=%d cardUpdates=%d, want 0/0", gotMsgs, gotUpdates)
+			}
+		})
+	}
 }

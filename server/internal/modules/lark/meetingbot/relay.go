@@ -81,6 +81,7 @@ type relayConfig struct {
 type mentionCardRecord struct {
 	msgID   string
 	mention recordingwire.LiveMention
+	owner   string
 }
 
 // SetRelayTimings overrides relay silence-gap wait, max gap wait, poll step, and max spoken duration (for tests).
@@ -565,13 +566,18 @@ func (s *Service) OnMentionAlert(ctx context.Context, mention recordingwire.Live
 	if s == nil || s.host == nil {
 		return
 	}
-	client, ownerOpenID, _, _, ok := s.host.BotClient()
-	if !ok || ownerOpenID == "" {
+	sess := s.sessionByRecordingID(string(mention.RecordingID))
+	if sess == nil {
 		return
 	}
 	lang := s.host.UserLang()
 	card := botcard.BuildMeetingMentionCard(lang, mention, s.host.WebBase())
 	cardJSON := s.host.DecorateOwnerCard(ctx, card.JSON())
+	owner, admit := sess.cardOwner()
+	client, ownerOpenID, _, ok := s.toOwner(owner, admit)
+	if !ok || client == nil || ownerOpenID == "" {
+		return
+	}
 	sendCtx, cancel := context.WithTimeout(ctx, cardCallTimeout)
 	defer cancel()
 	uuid := "mnt-" + string(mention.ID)
@@ -591,7 +597,7 @@ func (s *Service) OnMentionAlert(ctx context.Context, mention recordingwire.Live
 	if s.mentionCardsByID == nil {
 		s.mentionCardsByID = map[recordingwire.MentionID]*mentionCardRecord{}
 	}
-	rec := &mentionCardRecord{msgID: msgID, mention: mention}
+	rec := &mentionCardRecord{msgID: msgID, mention: mention, owner: owner}
 	if msgID != "" {
 		s.mentionCardsByMsg[msgID] = rec
 	}
@@ -617,6 +623,7 @@ func (s *Service) finishMentionCardAction(
 
 	var updatedCard *botcard.Card
 	var msgID string
+	var cardOwner string
 	s.mu.Lock()
 	if rec := s.mentionCardsByID[mentionID]; rec != nil {
 		switch action {
@@ -633,6 +640,7 @@ func (s *Service) finishMentionCardAction(
 		}
 		updatedCard = botcard.BuildMeetingMentionCard(lang, rec.mention, s.host.WebBase())
 		msgID = rec.msgID
+		cardOwner = rec.owner
 	}
 	resp := &botcard.CardResponse{
 		Toast: &botcard.Toast{Type: "success", Content: toastMsg},
@@ -667,14 +675,20 @@ func (s *Service) finishMentionCardAction(
 	s.mu.Unlock()
 
 	if updateRemoteCard {
-		client, ownerOpenID, _, _, ok := s.host.BotClient()
-		if ok && client != nil {
-			if msgID != "" && updatedCard != nil {
-				uctx, ucancel := context.WithTimeout(ctx, cardCallTimeout)
-				_ = client.UpdateCard(uctx, msgID, s.host.DecorateOwnerCard(uctx, updatedCard.JSON()))
-				ucancel()
+		owner, admit := cardOwner, (func() bool)(nil)
+		if sess := s.sessionByRecordingID(recID); sess != nil {
+			owner, admit = sess.cardOwner()
+		}
+		if msgID != "" && updatedCard != nil {
+			uctx, ucancel := context.WithTimeout(ctx, cardCallTimeout)
+			decorated := s.host.DecorateOwnerCard(uctx, updatedCard.JSON())
+			if client, _, _, ok := s.toOwner(owner, admit); ok && client != nil {
+				_ = client.UpdateCard(uctx, msgID, decorated)
 			}
-			if ownerOpenID != "" && strings.TrimSpace(toastMsg) != "" {
+			ucancel()
+		}
+		if strings.TrimSpace(toastMsg) != "" {
+			if client, ownerOpenID, _, ok := s.toOwner(owner, admit); ok && client != nil && ownerOpenID != "" {
 				nctx, ncancel := context.WithTimeout(ctx, cardCallTimeout)
 				uuid := fmt.Sprintf("rlyres-%s-%s", mentionID, action)
 				if len(uuid) > 50 {
@@ -965,7 +979,7 @@ func (s *Service) HandleOwnerProxyDM(ctx context.Context, parentMessageID, rawTe
 			default:
 				msg = formatRelayOwnerFeedback(lang, res, relayText)
 			}
-			client, ownerOpenID, _, _, ok := s.host.BotClient()
+			client, ownerOpenID, _, ok := sess.toOwner()
 			if ok && client != nil && ownerOpenID != "" {
 				nctx, ncancel := context.WithTimeout(rctx, cardCallTimeout)
 				uuid := "dmres-" + string(req.RelayID)
@@ -1083,15 +1097,15 @@ func (sess *session) handleDeferredVoiceAnswer(ctx context.Context, answer strin
 		sess.svc.logf("meetingbot: late answer posted to meeting chat recording=%s", recID)
 		return
 	}
-	_, ownerOpenID, _, _, ok := sess.svc.host.BotClient()
-	if !ok || ownerOpenID == "" {
+	dmMsg := i18n.T(lang, "botcard-meeting.late_answer_owner_dm", i18n.Args{"title": title, "answer": clean})
+	client, ownerOpenID, _, ok := sess.toOwner()
+	if !ok || client == nil || ownerOpenID == "" {
 		return
 	}
-	dmMsg := i18n.T(lang, "botcard-meeting.late_answer_owner_dm", i18n.Args{"title": title, "answer": clean})
 	baseCtx, _ := sess.svc.relayBaseCtx()
 	sendCtx, cancel := context.WithTimeout(baseCtx, cardCallTimeout)
 	defer cancel()
-	msgID, _, err := sess.client.SendUser(sendCtx, ownerOpenID, botcard.TypeText, botcard.TextContent(dmMsg), uuid)
+	msgID, _, err := client.SendUser(sendCtx, ownerOpenID, botcard.TypeText, botcard.TextContent(dmMsg), uuid)
 	if err != nil {
 		sess.svc.logf("meetingbot: late answer owner DM failed recording=%s: %s", recID, errCategory(err))
 		return
