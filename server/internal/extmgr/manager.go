@@ -798,6 +798,13 @@ func (h *Manager) liveMeetingContext(ctx context.Context, id string, since int64
 	return hub.LiveMeetingContext(ctx, cap, id, since, max)
 }
 
+const (
+	eventMeetingLive      = recordinghost.EventMeetingLive
+	liveContextDefaultMax = recordinghost.DefaultLiveContextMax
+	liveContextMaxLimit   = recordinghost.MaxLiveContextLimit
+	liveRelayMaxTextRunes = recordinghost.MaxRelayTextRunes
+)
+
 func (h *Manager) liveMeetingRelay(ctx context.Context, recID, delivery, text, requestID string) (liveRelayOutcome, error) {
 	cap := h.RecordingCapture()
 	if cap == nil {
@@ -810,6 +817,14 @@ func (h *Manager) liveMeetingRelay(ctx context.Context, recID, delivery, text, r
 			errors.Is(err, recordinghost.ErrEmptyRelayText) ||
 			errors.Is(err, recordinghost.ErrRelayTextTooLong) {
 			return liveRelayOutcome{}, fmt.Errorf("%w: %v", errLiveRelayBadInput, err)
+		}
+		if errors.Is(err, recordinghost.ErrNoRelayHandler) {
+			return liveRelayOutcome{
+				raw:      res,
+				relayID:  string(res.RelayID),
+				delivery: string(res.Delivery),
+				reason:   string(res.Reason),
+			}, errLiveRelayNoHandler
 		}
 		return liveRelayOutcome{
 			raw:      res,

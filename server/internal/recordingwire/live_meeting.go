@@ -63,11 +63,15 @@ type MeetingLiveStatePayload struct {
 
 // MeetingLiveEvent is the provider-neutral payload emitted on event.meeting.live and returned
 // as transcript lines by GET /api/v1/meetings/live/{id}/context.
+// For kind "line", Seq is the 1-based live-log position (stable across restarts) and SubSeq is 0.
+// For kind "interim" and "state", Seq is the latest line Seq and SubSeq orders transient events
+// without consuming line sequence numbers.
 type MeetingLiveEvent struct {
 	RecordingID ID                       `json:"recording_id"`
 	Provider    string                   `json:"provider"`
 	Kind        MeetingLiveKind          `json:"kind"`
 	Seq         int64                    `json:"seq"`
+	SubSeq      int64                    `json:"sub_seq,omitempty"`
 	Start       *float64                 `json:"start,omitempty"`
 	End         *float64                 `json:"end,omitempty"`
 	Text        string                   `json:"text,omitempty"`

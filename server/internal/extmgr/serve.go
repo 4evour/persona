@@ -719,8 +719,11 @@ func (h *Manager) authorize(a extwire.Authorize) extwire.Authorized {
 	}
 	out.OK, out.Scope = e.opens(pattern, a.Path)
 	// POST /api/v1/meetings/live/{id}/relay has no ambient scope; admit an extension token only while that
-	// same extension has a running owner-approved mcp_tools.do execution (the handler verifies request_id and digest).
-	if !out.OK && pattern == "POST /api/v1/meetings/live/{id}/relay" && h.meetingRelayGate.hasActiveExtension(e.extension) {
+	// extension holds kb.read and has a running owner-approved mcp_tools.do relay execution (the handler
+	// additionally verifies request_id, recording_id, delivery, and text digest).
+	if !out.OK && pattern == "POST /api/v1/meetings/live/{id}/relay" &&
+		(e.all || slices.Contains(e.scopes, extwire.ScopeKBRead)) &&
+		h.meetingRelayGate.hasActiveExtension(e.extension) {
 		out.OK = true
 	}
 	if out.OK && out.Scope == extwire.ScopeNotify {

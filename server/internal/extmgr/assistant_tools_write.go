@@ -178,9 +178,9 @@ func (h *Manager) callMCPWrite(ctx context.Context, by asker, t offeredTool, arg
 				RequestID:    requestID,
 			}
 			attachMCPWriteDoContext(callCC, callCCOK, &doParams)
-			if !isMixedRead {
-				if digests := approvedRelayTextDigests(doArgs, t.item.VisibleTextFields); len(digests) > 0 {
-					releaseRelay := h.meetingRelayGate.begin(string(t.ext.Record.ID), string(requestID), digests)
+			if !isMixedRead && extensionHasKBRead(t.ext) {
+				if grant, ok := extractApprovedRelayGrant(string(t.ext.Record.ID), name, string(requestID), doArgs, t.item.VisibleTextFields); ok {
+					releaseRelay := h.meetingRelayGate.begin(grant)
 					defer releaseRelay()
 				}
 			}

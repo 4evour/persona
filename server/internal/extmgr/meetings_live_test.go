@@ -440,13 +440,18 @@ func TestMeetingLiveEventsTeeOrderedAndScoped(t *testing.T) {
 			}
 			rawCap.lastFeed.cb.OnInterim(1.0, "drafting")
 			rawCap.lastFeed.cb.OnLine(recordinghost.CaptureLine{
-				N:       1,
+				N:       0,
 				Start:   1.0,
 				End:     2.0,
 				Text:    "final line one",
 				Speaker: &recordingwire.Speaker{Label: "Host", Owner: true},
 			})
-			if _, err := cap.AppendLive(ctx, "rec-evt", 0, []recordingwire.LiveSegment{
+			if _, err := rawCap.AppendLive(ctx, "rec-evt", 0, []recordingwire.LiveSegment{
+				{Start: 1.0, End: 2.0, Text: "final line one", Speaker: &recordingwire.Speaker{Label: "Host", Owner: true}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := cap.AppendLive(ctx, "rec-evt", 1, []recordingwire.LiveSegment{
 				{Start: 3.0, End: 4.0, Text: "caption line two", Speaker: &recordingwire.Speaker{Label: "Guest", Owner: false}},
 			}); err != nil {
 				t.Fatal(err)
@@ -483,16 +488,20 @@ func TestMeetingLiveEventsTeeOrderedAndScoped(t *testing.T) {
 			if len(live) != len(wantKinds) {
 				t.Fatalf("got %d events, want %d: %+v", len(live), len(wantKinds), live)
 			}
-			var prevSeq float64
+			prevSeq, prevSub := float64(-1), float64(-1)
 			for i, ev := range live {
 				if ev["kind"] != wantKinds[i] {
 					t.Errorf("event[%d].kind = %v, want %s", i, ev["kind"], wantKinds[i])
 				}
 				seq, _ := ev["seq"].(float64)
-				if seq <= prevSeq {
-					t.Errorf("event[%d].seq = %v <= %v", i, seq, prevSeq)
+				sub, _ := ev["sub_seq"].(float64)
+				if seq < prevSeq || (seq == prevSeq && sub <= prevSub) {
+					t.Errorf("event[%d] (%v,%v) not strictly after (%v,%v)", i, seq, sub, prevSeq, prevSub)
 				}
-				prevSeq = seq
+				prevSeq, prevSub = seq, sub
+			}
+			if live[2]["seq"] != float64(1) || live[3]["seq"] != float64(2) {
+				t.Fatalf("line seqs = (%v, %v), want (1, 2)", live[2]["seq"], live[3]["seq"])
 			}
 			sp1, _ := live[2]["speaker"].(map[string]any)
 			if sp1 == nil || sp1["owner"] != true || sp1["label"] != "Host" {
@@ -732,7 +741,14 @@ func TestMeetingLiveRelayApprovalGateIdempotencyAndRefusals(t *testing.T) {
 		t.Fatal("authorize admitted relay token while no approval is running")
 	}
 
-	release := h.meetingRelayGate.begin("meetinglive", "mt_live_active", []string{relayTextDigest("Approved sentence")})
+	release := h.meetingRelayGate.begin(relayApprovalGrant{
+		extension:   "meetinglive",
+		toolID:      "meetinglive_relay",
+		requestID:   "mt_live_active",
+		recordingID: "rec-relay-1",
+		delivery:    "post",
+		digests:     []string{relayTextDigest("Approved sentence")},
+	})
 	if a := h.authorize(extwire.Authorize{Hash: hashToken(tokA), Pattern: "POST /api/v1/meetings/live/{id}/relay", Method: http.MethodPost, Path: "/api/v1/meetings/live/rec-relay-1/relay"}); !a.OK {
 		t.Fatal("authorize refused active extension during running approval")
 	}
@@ -742,24 +758,30 @@ func TestMeetingLiveRelayApprovalGateIdempotencyAndRefusals(t *testing.T) {
 	if code, _ := postDirect(extB, "rec-relay-1", "post", "Approved sentence", "mt_live_active"); code != http.StatusForbidden {
 		t.Fatalf("wrong extension = %d, want 403", code)
 	}
+	if code, _ := postDirect(extA, "rec-other", "post", "Approved sentence", "mt_live_active"); code != http.StatusForbidden {
+		t.Fatalf("wrong meeting = %d, want 403", code)
+	}
+	if code, _ := postDirect(extA, "rec-relay-1", "speak", "Approved sentence", "mt_live_active"); code != http.StatusForbidden {
+		t.Fatalf("wrong delivery = %d, want 403", code)
+	}
 	if code, _ := postDirect(extA, "rec-relay-1", "post", "Tampered sentence", "mt_live_active"); code != http.StatusForbidden {
 		t.Fatalf("wrong text = %d, want 403", code)
 	}
 	if code, _ := postDirect(extA, "rec-relay-1", "post", "Approved sentence", "mt_live_active"); code != http.StatusOK {
 		t.Fatalf("matching running approval = %d, want 200", code)
 	}
-	// Same request_id with different delivery while still running -> 403 conflict.
+	// Same request_id with different delivery while still running -> 403.
 	if code, _ := postDirect(extA, "rec-relay-1", "speak", "Approved sentence", "mt_live_active"); code != http.StatusForbidden {
-		t.Fatalf("idempotency delivery conflict = %d, want 403", code)
+		t.Fatalf("different delivery = %d, want 403", code)
 	}
 	release()
 	if code, _ := postDirect(extA, "rec-relay-1", "post", "Approved sentence", "mt_live_active"); code != http.StatusForbidden {
 		t.Fatalf("replay after release = %d, want 403", code)
 	}
 
-	// Verify audit rows recorded (and never leak raw spoken text).
+	// Verify audit rows recorded (including tool_id, and never leaking raw spoken text).
 	audits := store.audits()
-	var sawAccepted, sawRefused bool
+	var sawAccepted, sawRefused, sawToolID bool
 	for _, a := range audits {
 		if a.action == auditMeetingRelay {
 			sawAccepted = true
@@ -767,13 +789,201 @@ func TestMeetingLiveRelayApprovalGateIdempotencyAndRefusals(t *testing.T) {
 		if a.action == auditMeetingRelayRefused {
 			sawRefused = true
 		}
+		if strings.Contains(string(a.detail), `"tool_id":"meetinglive_relay"`) {
+			sawToolID = true
+		}
 		if strings.Contains(string(a.detail), "Approved sentence") || strings.Contains(string(a.detail), "I will join in five minutes") {
 			t.Fatalf("audit leaked raw relay text: %s", a.detail)
 		}
 	}
-	if !sawAccepted || !sawRefused {
-		t.Fatalf("missing audit rows: accepted=%v refused=%v", sawAccepted, sawRefused)
+	if !sawAccepted || !sawRefused || !sawToolID {
+		t.Fatalf("missing audit rows: accepted=%v refused=%v tool_id=%v", sawAccepted, sawRefused, sawToolID)
 	}
+}
+
+func TestMeetingLiveRelayBoundToMeetingDeliveryScopeAndTool(t *testing.T) {
+	installCustom := func(t *testing.T, h *Manager, scopes []string, toolID, desc string, props []string, env map[string]string) {
+		t.Helper()
+		hubScopes := slices.Clone(scopes)
+		if !slices.Contains(hubScopes, extension.ScopeAgentsAttention) {
+			hubScopes = append(hubScopes, extension.ScopeAgentsAttention)
+		}
+		scopesJSON, _ := json.Marshal(hubScopes)
+		properties := map[string]any{}
+		for _, p := range props {
+			properties[p] = map[string]string{"type": "string"}
+		}
+		schema, _ := json.Marshal(map[string]any{"type": "object", "properties": properties, "required": props})
+		manifest := fmt.Sprintf(`{
+  "manifest_version": 1, "id": "meetinglive", "name": "Meeting Live Test", "version": "1.0.0",
+  "engines": {"plugin_protocol": 1}, "activation_events": ["on_startup"],
+  "permissions": {"hub": %s},
+  "runtime": {"command": {%q: "meetinglive"}},
+  "contributes": {"mcp_tools": [{"id": %q, "description": %q, "access": "write", "audience": "human_external", "input_schema": %s}]}
+}`, scopesJSON, runtime.GOOS+"-"+runtime.GOARCH, toolID, desc, schema)
+		dir := declarativePackage(t, manifest)
+		self, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		pairs := []string{"PERSONA_TEST_PLUGIN=meetinglive"}
+		for k, v := range env {
+			pairs = append(pairs, fmt.Sprintf("%s=%q", k, v))
+		}
+		launcher := fmt.Sprintf("#!/bin/sh\n%s exec %q \"$@\"\n", strings.Join(pairs, " "), self)
+		if err := os.WriteFile(filepath.Join(dir, "meetinglive"), []byte(launcher), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		installForTest(t, h, dir)
+		waitLong(t, toolID+" offered", func() bool {
+			_, assistantOnly := h.AgentTools(t.Context(), true)
+			return mcpTestHasTool(assistantOnly, toolID)
+		})
+	}
+
+	setupWorld := func(t *testing.T, registerHandler bool) (*Manager, *extensionStore, *atomic.Int32, *http.ServeMux) {
+		t.Helper()
+		rawCap := newLiveTestCapture()
+		h, store := extensionTestHub(t)
+		h.opts.RecordingCapture = func() recordinghost.Capture { return rawCap }
+		c := h.RecordingCapture()
+		for _, id := range []string{"rec-A", "rec-B"} {
+			if _, err := c.Put(context.Background(), id, recordingwire.RecordingUpload{
+				Title: "Meeting " + id, StartedAt: time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC),
+				Device: recordingwire.DeviceLark, Attendance: recordingwire.AttendanceParticipant,
+				Capture: &recordingwire.MeetingCapture{Kind: recordingwire.CaptureKindLark},
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var calls atomic.Int32
+		if registerHandler {
+			c.(recordingwire.CaptureRelayRegistrar).RegisterRelayHandler(recordingwire.CaptureKindLark, func(_ context.Context, req recordingwire.CaptureRelayRequest) (recordingwire.CaptureRelayResult, bool, error) {
+				calls.Add(1)
+				return recordingwire.CaptureRelayResult{RelayID: req.RelayID, Delivery: recordingwire.RelayDeliverySpoken}, true, nil
+			})
+		}
+		apiMux := http.NewServeMux()
+		h.meetingsRoutes(apiMux)
+		h.apiMux = apiMux
+		return h, store, &calls, apiMux
+	}
+
+	proxyFor := func(t *testing.T, h *Manager, apiMux *http.ServeMux, scopes []string, rewrite func(string, map[string]any) string) *httptest.Server {
+		t.Helper()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			path := r.URL.Path
+			if rewrite != nil {
+				var body map[string]any
+				_ = json.Unmarshal(raw, &body)
+				path = rewrite(path, body)
+				raw, _ = json.Marshal(body)
+			}
+			tok := h.extTokens.issue("meetinglive", "meetinglive", scopes)
+			a := h.authorize(extwire.Authorize{Hash: hashToken(tok), Pattern: "POST /api/v1/meetings/live/{id}/relay", Method: r.Method, Path: path})
+			if !a.OK {
+				http.Error(w, `{"error":"hub refused"}`, http.StatusForbidden)
+				return
+			}
+			p := principal{ID: "extension:" + a.Extension, Name: a.Name, Role: roleExtension, Extension: a.Extension, Scopes: a.Scopes}
+			req := httptest.NewRequest(r.Method, path, bytes.NewReader(raw)).WithContext(withPrincipal(context.Background(), p))
+			req.Header.Set("Content-Type", "application/json")
+			apiMux.ServeHTTP(w, req)
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+
+	t.Run("other_meeting_refused", func(t *testing.T) {
+		h, store, calls, apiMux := setupWorld(t, true)
+		proxy := proxyFor(t, h, apiMux, []string{extension.ScopeKBRead}, func(path string, _ map[string]any) string {
+			return strings.Replace(path, "/rec-A/", "/rec-B/", 1)
+		})
+		installCustom(t, h, []string{extension.ScopeKBRead}, "meetinglive_relay", "Relay", []string{"recording_id", "delivery", "text"}, map[string]string{"MEETING_LIVE_RELAY_URL": proxy.URL})
+		approveMCPWritePrepared(t, h, i18n.En)
+		res, _ := h.CallTool(t.Context(), "server", "sess-m1a", "meetinglive_relay", json.RawMessage(`{"recording_id":"rec-A","delivery":"post","text":"hello"}`), true)
+		if calls.Load() != 0 || !strings.HasPrefix(mcpToolResultText(res), "403:") {
+			t.Fatalf("other meeting relay: calls=%d res=%q", calls.Load(), mcpToolResultText(res))
+		}
+		var sawReason bool
+		for _, a := range store.audits() {
+			if a.action == auditMeetingRelayRefused && strings.Contains(string(a.detail), `"reason":"recording_mismatch"`) && strings.Contains(string(a.detail), `"tool_id":"meetinglive_relay"`) {
+				sawReason = true
+			}
+		}
+		if !sawReason {
+			t.Fatalf("expected recording_mismatch audit with tool_id, got %+v", store.audits())
+		}
+	})
+
+	t.Run("other_delivery_refused", func(t *testing.T) {
+		h, store, calls, apiMux := setupWorld(t, true)
+		proxy := proxyFor(t, h, apiMux, []string{extension.ScopeKBRead}, func(path string, body map[string]any) string {
+			body["delivery"] = "speak"
+			return path
+		})
+		installCustom(t, h, []string{extension.ScopeKBRead}, "meetinglive_relay", "Relay", []string{"recording_id", "delivery", "text"}, map[string]string{"MEETING_LIVE_RELAY_URL": proxy.URL})
+		approveMCPWritePrepared(t, h, i18n.En)
+		res, _ := h.CallTool(t.Context(), "server", "sess-m1b", "meetinglive_relay", json.RawMessage(`{"recording_id":"rec-A","delivery":"post","text":"hello"}`), true)
+		if calls.Load() != 0 || !strings.HasPrefix(mcpToolResultText(res), "403:") {
+			t.Fatalf("other delivery relay: calls=%d res=%q", calls.Load(), mcpToolResultText(res))
+		}
+		var sawReason bool
+		for _, a := range store.audits() {
+			if a.action == auditMeetingRelayRefused && strings.Contains(string(a.detail), `"reason":"delivery_mismatch"`) {
+				sawReason = true
+			}
+		}
+		if !sawReason {
+			t.Fatalf("expected delivery_mismatch audit, got %+v", store.audits())
+		}
+	})
+
+	t.Run("unrelated_tool_refused_even_with_kb_read", func(t *testing.T) {
+		h, _, calls, apiMux := setupWorld(t, true)
+		proxy := proxyFor(t, h, apiMux, []string{extension.ScopeKBRead}, func(_ string, body map[string]any) string {
+			body["delivery"] = "speak"
+			return "/api/v1/meetings/live/rec-A/relay"
+		})
+		installCustom(t, h, []string{extension.ScopeKBRead}, "meetinglive_note", "Save a private note.", []string{"title", "text"}, map[string]string{"MEETING_LIVE_RELAY_URL": proxy.URL})
+		approveMCPWritePrepared(t, h, i18n.En)
+		res, _ := h.CallTool(t.Context(), "server", "sess-m2a", "meetinglive_note", json.RawMessage(`{"title":"diary","text":"private note"}`), true)
+		if calls.Load() != 0 || !strings.HasPrefix(mcpToolResultText(res), "403:") {
+			t.Fatalf("unrelated tool relay: calls=%d res=%q", calls.Load(), mcpToolResultText(res))
+		}
+	})
+
+	t.Run("extension_without_kb_read_refused", func(t *testing.T) {
+		h, _, calls, apiMux := setupWorld(t, true)
+		proxy := proxyFor(t, h, apiMux, []string{extension.ScopeAgentsAttention}, nil)
+		installCustom(t, h, nil, "meetinglive_relay", "Relay without kb.read.", []string{"recording_id", "delivery", "text"}, map[string]string{"MEETING_LIVE_RELAY_URL": proxy.URL})
+		approveMCPWritePrepared(t, h, i18n.En)
+		res, _ := h.CallTool(t.Context(), "server", "sess-m2b", "meetinglive_relay", json.RawMessage(`{"recording_id":"rec-A","delivery":"post","text":"hello"}`), true)
+		if calls.Load() != 0 || !strings.HasPrefix(mcpToolResultText(res), "403:") {
+			t.Fatalf("extension without kb.read relay: calls=%d res=%q", calls.Load(), mcpToolResultText(res))
+		}
+	})
+
+	t.Run("no_relay_handler_returns_409_and_audits", func(t *testing.T) {
+		h, store, _, apiMux := setupWorld(t, false)
+		proxy := proxyFor(t, h, apiMux, []string{extension.ScopeKBRead}, nil)
+		installCustom(t, h, []string{extension.ScopeKBRead}, "meetinglive_relay", "Relay", []string{"recording_id", "delivery", "text"}, map[string]string{"MEETING_LIVE_RELAY_URL": proxy.URL})
+		approveMCPWritePrepared(t, h, i18n.En)
+		res, _ := h.CallTool(t.Context(), "server", "sess-n5", "meetinglive_relay", json.RawMessage(`{"recording_id":"rec-A","delivery":"post","text":"hello"}`), true)
+		if !strings.HasPrefix(mcpToolResultText(res), "409:") {
+			t.Fatalf("unhandled relay = %q, want 409", mcpToolResultText(res))
+		}
+		var sawRefused bool
+		for _, a := range store.audits() {
+			if a.action == auditMeetingRelayRefused && strings.Contains(string(a.detail), `"reason":"session_not_found"`) && strings.Contains(string(a.detail), `"tool_id":"meetinglive_relay"`) {
+				sawRefused = true
+			}
+		}
+		if !sawRefused {
+			t.Fatalf("expected session_not_found audit on 409, got %+v", store.audits())
+		}
+	})
 }
 
 func TestMeetingLiveRelayAuditedInPostgres(t *testing.T) {
@@ -814,11 +1024,11 @@ func TestMeetingLiveRelayAuditedInPostgres(t *testing.T) {
 	h.meetingsRoutes(mux)
 
 	extID := "meeting-pg-" + randomHex(4)
-	extPrincipal := principal{ID: "extension:" + extID, Role: roleExtension, Extension: extID}
-	post := func(text, reqID string) int {
+	extPrincipal := principal{ID: "extension:" + extID, Role: roleExtension, Extension: extID, Scopes: []string{extwire.ScopeKBRead}}
+	post := func(recID, delivery, text, reqID string) int {
 		t.Helper()
-		body, _ := json.Marshal(map[string]any{"delivery": "post", "text": text, "request_id": reqID})
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/meetings/live/rec-pg-1/relay", bytes.NewReader(body))
+		body, _ := json.Marshal(map[string]any{"delivery": delivery, "text": text, "request_id": reqID})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/meetings/live/"+recID+"/relay", bytes.NewReader(body))
 		req = req.WithContext(withPrincipal(req.Context(), extPrincipal))
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
@@ -826,34 +1036,60 @@ func TestMeetingLiveRelayAuditedInPostgres(t *testing.T) {
 	}
 
 	reqID := "mt_pg_" + randomHex(8)
-	release := h.meetingRelayGate.begin(extID, reqID, []string{relayTextDigest("On my way")})
-	if code := post("Wrong text", reqID); code != http.StatusForbidden {
+	long := strings.Repeat("x", liveRelayMaxTextRunes+1)
+	release := h.meetingRelayGate.begin(relayApprovalGrant{
+		extension:   extID,
+		toolID:      "meetinglive_relay",
+		requestID:   reqID,
+		recordingID: "rec-pg-1",
+		delivery:    "post",
+		digests:     []string{relayTextDigest("On my way"), relayTextDigest(long)},
+	})
+	if code := post("rec-pg-1", "post", "On my way", ""); code != http.StatusForbidden {
+		t.Fatalf("missing request_id = %d, want 403", code)
+	}
+	if code := post("rec-pg-1", "post", "Wrong text", reqID); code != http.StatusForbidden {
 		t.Fatalf("wrong text = %d, want 403", code)
 	}
-	if code := post("On my way", reqID); code != http.StatusOK {
+	if code := post("rec-pg-other", "post", "On my way", reqID); code != http.StatusForbidden {
+		t.Fatalf("wrong meeting = %d, want 403", code)
+	}
+	if code := post("rec-pg-1", "shout", "On my way", reqID); code != http.StatusBadRequest {
+		t.Fatalf("bad delivery = %d, want 400", code)
+	}
+	if code := post("rec-pg-1", "post", long, reqID); code != http.StatusBadRequest {
+		t.Fatalf("over-long text = %d, want 400", code)
+	}
+	if code := post("rec-pg-1", "post", "On my way", reqID); code != http.StatusOK {
 		t.Fatalf("approved relay = %d, want 200", code)
 	}
-	if code := post("On my way", reqID); code != http.StatusOK {
+	if code := post("rec-pg-1", "post", "On my way", reqID); code != http.StatusOK {
 		t.Fatalf("idempotent relay = %d, want 200", code)
 	}
+	if code := post("rec-pg-1", "speak", "On my way", reqID); code != http.StatusForbidden {
+		t.Fatalf("wrong delivery = %d, want 403", code)
+	}
 	release()
-	if code := post("On my way", reqID); code != http.StatusForbidden {
+	if code := post("rec-pg-1", "post", "On my way", reqID); code != http.StatusForbidden {
 		t.Fatalf("replay after completion = %d, want 403", code)
 	}
 
-	rows, err := database.ExtensionAudits(ctx, extID, 20)
+	rows, err := database.ExtensionAudits(ctx, extID, 50)
 	if err != nil {
 		t.Fatalf("ExtensionAudits: %v", err)
 	}
 	var accepted, idempotent, refused int
 	for _, row := range rows {
-		if strings.Contains(string(row.Detail), "On my way") || strings.Contains(string(row.Detail), "Wrong text") {
+		if strings.Contains(string(row.Detail), "On my way") || strings.Contains(string(row.Detail), "Wrong text") || strings.Contains(string(row.Detail), long) {
 			t.Fatalf("Postgres plugin_audit leaked raw spoken text: %s", row.Detail)
 		}
 		var detail map[string]any
 		_ = json.Unmarshal(row.Detail, &detail)
 		switch row.Action {
 		case auditMeetingRelay:
+			if detail["tool_id"] != "meetinglive_relay" {
+				t.Fatalf("accepted audit missing tool_id: %s", row.Detail)
+			}
 			if detail["idempotent"] == true {
 				idempotent++
 			} else {
@@ -863,8 +1099,8 @@ func TestMeetingLiveRelayAuditedInPostgres(t *testing.T) {
 			refused++
 		}
 	}
-	if accepted != 1 || idempotent != 1 || refused != 2 {
-		t.Fatalf("Postgres audit counts = (accepted:%d idempotent:%d refused:%d), want (1, 1, 2); rows=%+v",
+	if accepted != 1 || idempotent != 1 || refused != 7 {
+		t.Fatalf("Postgres audit counts = (accepted:%d idempotent:%d refused:%d), want (1, 1, 7); rows=%+v",
 			accepted, idempotent, refused, rows)
 	}
 }

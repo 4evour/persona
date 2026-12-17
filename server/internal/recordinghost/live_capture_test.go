@@ -303,24 +303,29 @@ func TestCaptureOfTeesLinesInterimsAndStateInSeqOrder(t *testing.T) {
 	}
 	feed.SetCanSpeak(true)
 
-	// Drive interim + final line through CaptureCallbacks.
+	// Drive interim + final line through CaptureCallbacks (0-based live.json position N=0 -> seq 1).
 	raw.lastFeed.cb.OnInterim(1.0, "working on")
 	raw.lastFeed.cb.OnLine(CaptureLine{
-		N:       1,
+		N:       0,
 		Start:   1.0,
 		End:     2.5,
 		Text:    "working on the release",
 		Speaker: &recordingwire.Speaker{Label: "Speaker A", Owner: true},
 	})
 
-	// Drive device-mode captions through AppendLive, plus a duplicate retry that must not double-emit.
-	if _, err := cap1.AppendLive(ctx, "rec-1", 0, []recordingwire.LiveSegment{
+	// Drive device-mode captions through AppendLive at position 1..2 (seq 2..3), plus a duplicate retry.
+	if _, err := raw.AppendLive(ctx, "rec-1", 0, []recordingwire.LiveSegment{
+		{Start: 1.0, End: 2.5, Text: "working on the release", Speaker: &recordingwire.Speaker{Label: "Speaker A", Owner: true}},
+	}); err != nil {
+		t.Fatalf("seed raw line 0: %v", err)
+	}
+	if _, err := cap1.AppendLive(ctx, "rec-1", 1, []recordingwire.LiveSegment{
 		{Start: 3.0, End: 4.0, Text: "sounds good", Speaker: &recordingwire.Speaker{Label: "Speaker B", Owner: false}},
 		{Start: 4.5, End: 5.5, Text: "let us ship it"},
 	}); err != nil {
 		t.Fatalf("AppendLive: %v", err)
 	}
-	if _, err := cap1.AppendLive(ctx, "rec-1", 0, []recordingwire.LiveSegment{
+	if _, err := cap1.AppendLive(ctx, "rec-1", 1, []recordingwire.LiveSegment{
 		{Start: 3.0, End: 4.0, Text: "sounds good"},
 		{Start: 4.5, End: 5.5, Text: "let us ship it"},
 	}); err != nil {
@@ -340,18 +345,18 @@ func TestCaptureOfTeesLinesInterimsAndStateInSeqOrder(t *testing.T) {
 	mu.Unlock()
 
 	wantKinds := []recordingwire.MeetingLiveKind{
-		recordingwire.MeetingLiveState,   // Put started
-		recordingwire.MeetingLiveState,   // SetCanSpeak(true)
-		recordingwire.MeetingLiveInterim, // OnInterim
-		recordingwire.MeetingLiveLine,    // OnLine
-		recordingwire.MeetingLiveLine,    // AppendLive[0]
-		recordingwire.MeetingLiveLine,    // AppendLive[1]
-		recordingwire.MeetingLiveState,   // End
+		recordingwire.MeetingLiveState,   // Put started (seq 0, sub_seq 1)
+		recordingwire.MeetingLiveState,   // SetCanSpeak(true) (seq 0, sub_seq 2)
+		recordingwire.MeetingLiveInterim, // OnInterim (seq 0, sub_seq 3)
+		recordingwire.MeetingLiveLine,    // OnLine N=0 (seq 1)
+		recordingwire.MeetingLiveLine,    // AppendLive pos 1 (seq 2)
+		recordingwire.MeetingLiveLine,    // AppendLive pos 2 (seq 3)
+		recordingwire.MeetingLiveState,   // End (seq 3, sub_seq 1)
 	}
 	if len(events) != len(wantKinds) {
 		t.Fatalf("got %d events, want %d: %+v", len(events), len(wantKinds), events)
 	}
-	var lastSeq int64
+	var lastSeq, lastSub int64 = -1, -1
 	for i, ev := range events {
 		if ev.Kind != wantKinds[i] {
 			t.Errorf("event[%d].Kind = %q, want %q", i, ev.Kind, wantKinds[i])
@@ -359,11 +364,15 @@ func TestCaptureOfTeesLinesInterimsAndStateInSeqOrder(t *testing.T) {
 		if ev.RecordingID != "rec-1" || ev.Provider != "lark" {
 			t.Errorf("event[%d] identity = (%q, %q), want (rec-1, lark)", i, ev.RecordingID, ev.Provider)
 		}
-		if ev.Seq <= lastSeq {
-			t.Errorf("event[%d].Seq = %d is not strictly greater than %d", i, ev.Seq, lastSeq)
+		if ev.Seq < lastSeq || (ev.Seq == lastSeq && ev.SubSeq <= lastSub) {
+			t.Errorf("event[%d] (%d,%d) is not strictly after (%d,%d)", i, ev.Seq, ev.SubSeq, lastSeq, lastSub)
 		}
-		lastSeq = ev.Seq
+		lastSeq, lastSub = ev.Seq, ev.SubSeq
 	}
+	if events[3].Seq != 1 || events[4].Seq != 2 || events[5].Seq != 3 {
+		t.Fatalf("line seqs = (%d, %d, %d), want (1, 2, 3)", events[3].Seq, events[4].Seq, events[5].Seq)
+	}
+	ReleaseLayer(layer)
 	if events[0].State == nil || events[0].State.Phase != recordingwire.MeetingLivePhaseStarted {
 		t.Fatalf("event[0].State = %+v, want phase started", events[0].State)
 	}
@@ -531,9 +540,9 @@ func TestLiveHubRelayRegistrarAndBotNames(t *testing.T) {
 		t.Fatalf("BotDisplayNames = %v", got)
 	}
 
-	// No handler yet -> session_not_found.
+	// No handler yet -> ErrNoRelayHandler + session_not_found.
 	res, err := hub.Relay(ctx, cap, "rec-r1", recordingwire.RelayModeSpeak, "hello", "mt_1")
-	if err != nil || res.Delivery != recordingwire.RelayDeliveryFailed || res.Reason != recordingwire.RelayReasonSessionNotFound {
+	if !errors.Is(err, ErrNoRelayHandler) || res.Delivery != recordingwire.RelayDeliveryFailed || res.Reason != recordingwire.RelayReasonSessionNotFound {
 		t.Fatalf("unhandled relay = %+v, err=%v", res, err)
 	}
 
@@ -562,5 +571,192 @@ func TestLiveHubRelayRegistrarAndBotNames(t *testing.T) {
 	}
 	if _, err := hub.Relay(ctx, cap, "rec-r1", recordingwire.RelayModePost, strings.Repeat("a", MaxRelayTextRunes+1), "mt_2"); !errors.Is(err, ErrRelayTextTooLong) {
 		t.Fatalf("oversize text err = %v", err)
+	}
+}
+
+func TestSeqStableAcrossRestartAndSinceCatchUp(t *testing.T) {
+	ctx := context.Background()
+	raw := newFakeCapture()
+	const id = "rec-seq"
+	started := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+
+	hub1 := NewLiveHub()
+	cap1 := WrapCapture(raw, hub1)
+	var events []recordingwire.MeetingLiveEvent
+	hub1.AddEventSink(func(ev recordingwire.MeetingLiveEvent) { events = append(events, ev) })
+
+	if _, err := cap1.Put(ctx, id, recordingwire.RecordingUpload{
+		Title: "Seq Review", StartedAt: started, Device: recordingwire.DeviceLark,
+		Attendance: recordingwire.AttendanceParticipant,
+		Capture:    &recordingwire.MeetingCapture{Kind: recordingwire.CaptureKindLark},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	feed, err := cap1.OpenFeed(ctx, id, CaptureCallbacks{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := feed.Start(nil); err != nil {
+		t.Fatal(err)
+	}
+	feed.SetCanSpeak(true)
+	cb := raw.lastFeed.cb
+	line := func(pos int, text string) {
+		t.Helper()
+		if _, err := raw.AppendLive(ctx, id, pos, []recordingwire.LiveSegment{{Start: float64(pos), End: float64(pos) + 1, Text: text}}); err != nil {
+			t.Fatal(err)
+		}
+		cb.OnLine(CaptureLine{N: pos, Start: float64(pos), End: float64(pos) + 1, Text: text})
+	}
+	cb.OnInterim(0, "draft zero")
+	cb.OnInterim(0, "draft zero again")
+	line(0, "line zero")
+	cb.OnInterim(1, "draft one")
+	line(1, "line one")
+	line(2, "line two")
+
+	before := map[string]int64{}
+	var cursor int64
+	for _, ev := range events {
+		if ev.Kind == recordingwire.MeetingLiveLine {
+			before[ev.Text] = ev.Seq
+			cursor = ev.Seq
+		}
+	}
+	ctx1, ok, err := hub1.LiveMeetingContext(ctx, cap1, id, 0, 50)
+	if err != nil || !ok {
+		t.Fatalf("context before restart: ok=%v err=%v", ok, err)
+	}
+	for _, l := range ctx1.Lines {
+		if before[l.Text] != l.Seq {
+			t.Fatalf("before restart event seq and context seq differ for %q: %d vs %d", l.Text, before[l.Text], l.Seq)
+		}
+	}
+
+	// Hub restart: a fresh LiveHub over the same persisted capture.
+	hub2 := NewLiveHub()
+	cap2 := WrapCapture(raw, hub2)
+	ctx2, ok, err := hub2.LiveMeetingContext(ctx, cap2, id, 0, 50)
+	if err != nil || !ok {
+		t.Fatalf("context after restart: ok=%v err=%v", ok, err)
+	}
+	for _, l := range ctx2.Lines {
+		if want := before[l.Text]; want != l.Seq {
+			t.Fatalf("%q seq %d before restart, %d after", l.Text, want, l.Seq)
+		}
+	}
+	if ctx2.LatestSeq < cursor {
+		t.Fatalf("latest_seq went backwards across restart: %d < %d", ctx2.LatestSeq, cursor)
+	}
+
+	// Resume capture after restart and append one more line.
+	feed2, err := cap2.OpenFeed(ctx, id, CaptureCallbacks{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := feed2.Start(nil); err != nil {
+		t.Fatal(err)
+	}
+	cb2 := raw.lastFeed.cb
+	if _, err := raw.AppendLive(ctx, id, 3, []recordingwire.LiveSegment{{Start: 3, End: 4, Text: "line three after restart"}}); err != nil {
+		t.Fatal(err)
+	}
+	cb2.OnLine(CaptureLine{N: 3, Start: 3, End: 4, Text: "line three after restart"})
+
+	caught, ok, err := hub2.LiveMeetingContext(ctx, cap2, id, cursor, 50)
+	if err != nil || !ok || len(caught.Lines) != 1 || caught.Lines[0].Text != "line three after restart" || caught.Lines[0].Seq != 4 {
+		t.Fatalf("catch-up context after restart = %+v (ok=%v err=%v)", caught, ok, err)
+	}
+	all, ok, err := hub2.LiveMeetingContext(ctx, cap2, id, 0, 50)
+	if err != nil || !ok || len(all.Lines) != 4 {
+		t.Fatalf("all context after restart = %+v (ok=%v err=%v), want 4 lines", all, ok, err)
+	}
+}
+
+func TestSinceOlderThanBufferReadsPersistedLines(t *testing.T) {
+	ctx := context.Background()
+	raw := newFakeCapture()
+	const id = "rec-gap"
+	hub := NewLiveHub()
+	c := WrapCapture(raw, hub)
+	if _, err := c.Put(ctx, id, recordingwire.RecordingUpload{
+		Title: "Long", StartedAt: time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC), Device: recordingwire.DeviceLark,
+		Capture: &recordingwire.MeetingCapture{Kind: recordingwire.CaptureKindLark},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const total = 600
+	for i := range total {
+		if _, err := c.AppendLive(ctx, id, i, []recordingwire.LiveSegment{{Start: float64(i), End: float64(i) + 1, Text: "line " + string(rune('a'+(i%26)))}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, ok, err := hub.LiveMeetingContext(ctx, c, id, 10, 5)
+	if err != nil || !ok || len(got.Lines) != 5 || got.Lines[0].Seq != 11 {
+		t.Fatalf("context?since=10 = %+v (ok=%v err=%v), want seq 11..15", got, ok, err)
+	}
+}
+
+func TestEndedMeetingsAreReleased(t *testing.T) {
+	ctx := context.Background()
+	raw := newFakeCapture()
+	hub := NewLiveHub()
+	c := WrapCapture(raw, hub)
+	for m := range 40 {
+		id := "rec-mem-" + string(rune('a'+(m%26))) + "-" + string(rune('0'+(m/26)))
+		if _, err := c.Put(ctx, id, recordingwire.RecordingUpload{
+			Title: id, StartedAt: time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC), Device: recordingwire.DeviceLark,
+			Capture: &recordingwire.MeetingCapture{Kind: recordingwire.CaptureKindLark},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 20 {
+			if _, err := c.AppendLive(ctx, id, i, []recordingwire.LiveSegment{{Start: float64(i), End: float64(i) + 1, Text: "line"}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := c.Stop(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Put(ctx, id, recordingwire.RecordingUpload{Complete: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hub.mu.Lock()
+	kept := len(hub.sessions)
+	hub.mu.Unlock()
+	if kept != 0 {
+		t.Fatalf("ended meetings left %d sessions in LiveHub, want 0", kept)
+	}
+}
+
+func TestNoInterimsWhileAttendanceOff(t *testing.T) {
+	ctx := context.Background()
+	raw := newFakeCapture()
+	const id = "rec-off"
+	hub := NewLiveHub()
+	c := WrapCapture(raw, hub)
+	var interims []string
+	hub.AddEventSink(func(ev recordingwire.MeetingLiveEvent) {
+		if ev.Kind == recordingwire.MeetingLiveInterim {
+			interims = append(interims, ev.Text)
+		}
+	})
+	if _, err := c.Put(ctx, id, recordingwire.RecordingUpload{
+		Title: "Off", StartedAt: time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC), Device: recordingwire.DeviceLark,
+		Attendance: recordingwire.AttendanceParticipant,
+		Capture:    &recordingwire.MeetingCapture{Kind: recordingwire.CaptureKindLark},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.OpenFeed(ctx, id, CaptureCallbacks{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetAttendance(ctx, id, recordingwire.AttendanceOff); err != nil {
+		t.Fatal(err)
+	}
+	raw.lastFeed.cb.OnInterim(5, "said while attendance is off")
+	if len(interims) != 0 {
+		t.Fatalf("meeting.live emitted %d interims while attendance was off: %q", len(interims), interims)
 	}
 }

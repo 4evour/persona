@@ -546,6 +546,15 @@ func TestCaptureCardPersistenceLiveSnapshotAndMinutesPushSuppression(t *testing.
 		t.Fatalf("unexpected LiveSnapshot: %+v", snap)
 	}
 
+	// Client POST .../live bodies cannot inject Speaker or Speaker.Owner.
+	_, parsedSegs, err := parseLive([]byte(`{"from":0,"segments":[{"start":1,"end":2,"text":"hello","speaker":{"label":"Owner","owner":true}}]}`))
+	if err != nil {
+		t.Fatalf("parseLive: %v", err)
+	}
+	if len(parsedSegs) != 1 || parsedSegs[0].Speaker != nil {
+		t.Fatalf("parseLive must strip speaker from client live body: %+v", parsedSegs)
+	}
+
 	// Verify minutesWritten routes Lark meeting-bot recordings through the registered Capture minutes handler,
 	// suppresses generic ChannelsPushed (Feishu push), and keeps Notify + non-Feishu ChannelPushTo.
 	var deliveredRec recordingwire.Recording

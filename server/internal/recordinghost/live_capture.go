@@ -25,6 +25,7 @@ const (
 	MaxLiveContextLimit = 200
 
 	maxLiveBufferedLines = 500
+	maxEndedHistory      = 256
 )
 
 var (
@@ -34,6 +35,8 @@ var (
 	ErrEmptyRelayText = errors.New("relay text is required")
 	// ErrRelayTextTooLong is returned when a relay request exceeds MaxRelayTextRunes.
 	ErrRelayTextTooLong = errors.New("relay text is too long")
+	// ErrNoRelayHandler is returned when no capture provider has registered a relay handler for the meeting.
+	ErrNoRelayHandler = errors.New("no relay handler registered for meeting")
 )
 
 // LiveEventSink receives provider-neutral live meeting events teed from Capture.
@@ -48,6 +51,8 @@ type LiveHub struct {
 	nextSink      uint64
 	sinks         map[uint64]LiveEventSink
 	sessions      map[string]*liveSession
+	endedIDs      map[string]struct{}
+	endedRing     []string
 	relayHandlers map[recordingwire.CaptureKind]recordingwire.CaptureRelayHandler
 }
 
@@ -60,7 +65,8 @@ type liveSession struct {
 	started        bool
 	ended          bool
 	botNames       []string
-	seq            int64
+	lastLineSeq    int64
+	subSeq         int64
 	lastAppendNext int
 	lines          []recordingwire.MeetingLiveEvent
 }
@@ -70,6 +76,7 @@ func NewLiveHub() *LiveHub {
 	return &LiveHub{
 		sinks:         map[uint64]LiveEventSink{},
 		sessions:      map[string]*liveSession{},
+		endedIDs:      map[string]struct{}{},
 		relayHandlers: map[recordingwire.CaptureKind]recordingwire.CaptureRelayHandler{},
 	}
 }
@@ -88,6 +95,16 @@ func hubForLayer(l Layer) *LiveHub {
 		}
 	}
 	return NewLiveHub()
+}
+
+// ReleaseLayer drops the cached LiveHub associated with l when a recording layer shuts down.
+func ReleaseLayer(l Layer) {
+	if l == nil {
+		return
+	}
+	if t := reflect.TypeOf(l); t != nil && t.Comparable() {
+		layerHubs.Delete(l)
+	}
 }
 
 type liveHubProvider interface {
@@ -211,7 +228,7 @@ func (h *LiveHub) Relay(ctx context.Context, cap Capture, recID string, delivery
 		RelayID:  req.RelayID,
 		Delivery: recordingwire.RelayDeliveryFailed,
 		Reason:   recordingwire.RelayReasonSessionNotFound,
-	}, nil
+	}, ErrNoRelayHandler
 }
 
 func (h *LiveHub) preferredKind(ctx context.Context, cap Capture, recID string) recordingwire.CaptureKind {
@@ -286,8 +303,8 @@ func (h *LiveHub) LiveMeetings(ctx context.Context, cap Capture) (recordingwire.
 }
 
 // LiveMeetingContext returns metadata and recent transcript lines (in S1 MeetingLiveEvent shape)
-// for an active meeting id, reading from live state or falling back to persisted ActiveCaptures and
-// LiveSnapshot after restart.
+// for an active meeting id. Persisted LiveSegments are the source of truth so seq values stay
+// stable across restarts and since= catch-up never drops lines beyond the in-memory ring buffer.
 func (h *LiveHub) LiveMeetingContext(ctx context.Context, cap Capture, id string, since int64, max int) (recordingwire.LiveMeetingContext, bool, error) {
 	id = strings.TrimSpace(id)
 	if cap == nil || id == "" {
@@ -388,32 +405,36 @@ func (h *LiveHub) buildSummary(ac recordingwire.ActiveCapture, snap recordingwir
 }
 
 func (h *LiveHub) contextLines(id, provider string, ac recordingwire.ActiveCapture, snap recordingwire.CaptureLiveSnapshot) ([]recordingwire.MeetingLiveEvent, int64) {
+	var memLines []recordingwire.MeetingLiveEvent
+	var memLatest int64
 	if h != nil {
 		h.mu.Lock()
-		if s := h.sessions[id]; s != nil && len(s.lines) > 0 {
-			cp := make([]recordingwire.MeetingLiveEvent, len(s.lines))
-			for i, ev := range s.lines {
-				ev.Speaker = ev.Speaker.Clone()
-				if ev.Provider == "" {
-					ev.Provider = provider
+		if s := h.sessions[id]; s != nil {
+			memLatest = s.lastLineSeq
+			if len(s.lines) > 0 {
+				memLines = make([]recordingwire.MeetingLiveEvent, len(s.lines))
+				for i, ev := range s.lines {
+					ev.Speaker = ev.Speaker.Clone()
+					if ev.Provider == "" {
+						ev.Provider = provider
+					}
+					memLines[i] = ev
 				}
-				cp[i] = ev
 			}
-			latest := s.seq
-			h.mu.Unlock()
-			return cp, latest
 		}
 		h.mu.Unlock()
 	}
 
-	// Restart recovery path: rebuild S1-shaped lines from persisted live.json (LiveSnapshot.LiveSegments)
-	// or fall back to persisted segments.json (ActiveCapture.Segments).
+	var out []recordingwire.MeetingLiveEvent
+	var persistedLatest int64
+
+	// Persisted live.json (LiveSnapshot.LiveSegments) is authoritative so seq = pos + 1 stays
+	// invariant across restarts and across the in-memory ring buffer boundary.
 	if len(snap.LiveSegments) > 0 {
-		out := make([]recordingwire.MeetingLiveEvent, 0, len(snap.LiveSegments))
-		var latest int64
+		out = make([]recordingwire.MeetingLiveEvent, 0, len(snap.LiveSegments))
 		for i, seg := range snap.LiveSegments {
 			seq := int64(i + 1)
-			latest = seq
+			persistedLatest = seq
 			if strings.TrimSpace(seg.Text) == "" {
 				continue
 			}
@@ -429,22 +450,18 @@ func (h *LiveHub) contextLines(id, provider string, ac recordingwire.ActiveCaptu
 				Speaker:     seg.Speaker.Clone(),
 			})
 		}
-		return out, latest
-	}
-
-	if len(ac.Segments) > 0 {
-		out := make([]recordingwire.MeetingLiveEvent, 0, len(ac.Segments))
-		var latest int64
+	} else if len(memLines) == 0 && len(ac.Segments) > 0 {
+		// Fallback when no live.json exists yet: segments.json carries no verified provider owner flag.
+		out = make([]recordingwire.MeetingLiveEvent, 0, len(ac.Segments))
 		for i, seg := range ac.Segments {
 			seq := int64(i + 1)
-			latest = seq
+			persistedLatest = seq
 			if strings.TrimSpace(seg.Text) == "" {
 				continue
 			}
 			start, end := seg.Start, seg.End
 			var sp *recordingwire.Speaker
 			if label := strings.TrimSpace(string(seg.Speaker)); label != "" {
-				// Persisted RecordingSegment has no verified provider owner flag; never infer Owner from a label.
 				sp = &recordingwire.Speaker{Label: label, Owner: false}
 			}
 			out = append(out, recordingwire.MeetingLiveEvent{
@@ -458,9 +475,37 @@ func (h *LiveHub) contextLines(id, provider string, ac recordingwire.ActiveCaptu
 				Speaker:     sp,
 			})
 		}
-		return out, latest
 	}
-	return []recordingwire.MeetingLiveEvent{}, 0
+
+	// Merge any in-memory tail lines not yet present in LiveSegments, and preserve provider-supplied
+	// speaker metadata if an in-memory line carried it for an already-persisted position.
+	if len(memLines) > 0 {
+		if len(out) == 0 {
+			out = memLines
+		} else {
+			bySeq := make(map[int64]int, len(out))
+			for idx, ev := range out {
+				bySeq[ev.Seq] = idx
+			}
+			for _, ev := range memLines {
+				if idx, exists := bySeq[ev.Seq]; exists {
+					if out[idx].Speaker == nil && ev.Speaker != nil {
+						out[idx].Speaker = ev.Speaker.Clone()
+					}
+					continue
+				}
+				if ev.Seq > persistedLatest {
+					out = append(out, ev)
+				}
+			}
+		}
+	}
+
+	latest := max(persistedLatest, memLatest)
+	if len(out) == 0 {
+		return []recordingwire.MeetingLiveEvent{}, latest
+	}
+	return out, latest
 }
 
 func filterContextLines(all []recordingwire.MeetingLiveEvent, since int64, max int) []recordingwire.MeetingLiveEvent {
@@ -497,6 +542,30 @@ func (h *LiveHub) sessionLocked(id string) *liveSession {
 	return s
 }
 
+func (h *LiveHub) markEndedLocked(id string) {
+	delete(h.sessions, id)
+	if h.endedIDs == nil {
+		h.endedIDs = map[string]struct{}{}
+	}
+	if _, exists := h.endedIDs[id]; !exists {
+		h.endedIDs[id] = struct{}{}
+		h.endedRing = append(h.endedRing, id)
+		if len(h.endedRing) > maxEndedHistory {
+			oldest := h.endedRing[0]
+			h.endedRing = h.endedRing[1:]
+			delete(h.endedIDs, oldest)
+		}
+	}
+}
+
+func (h *LiveHub) isEndedLocked(id string) bool {
+	if h.endedIDs == nil {
+		return false
+	}
+	_, ok := h.endedIDs[id]
+	return ok
+}
+
 func (h *LiveHub) emit(id string, build func(s *liveSession) (recordingwire.MeetingLiveEvent, bool)) {
 	if h == nil || strings.TrimSpace(id) == "" {
 		return
@@ -508,20 +577,38 @@ func (h *LiveHub) emit(id string, build func(s *liveSession) (recordingwire.Meet
 	s := h.sessionLocked(id)
 	ev, ok := build(s)
 	if !ok {
+		if s.ended {
+			h.markEndedLocked(id)
+		}
 		h.mu.Unlock()
 		return
 	}
-	s.seq++
 	ev.RecordingID = recordingwire.ID(id)
 	ev.Provider = s.provider
-	ev.Seq = s.seq
-	if ev.Kind == recordingwire.MeetingLiveLine {
+	switch ev.Kind {
+	case recordingwire.MeetingLiveLine:
+		if ev.Seq <= 0 {
+			ev.Seq = s.lastLineSeq + 1
+		}
+		if ev.Seq > s.lastLineSeq {
+			s.lastLineSeq = ev.Seq
+			s.subSeq = 0
+		}
+		ev.SubSeq = 0
 		stored := ev
 		stored.Speaker = ev.Speaker.Clone()
 		s.lines = append(s.lines, stored)
 		if len(s.lines) > maxLiveBufferedLines {
 			s.lines = s.lines[len(s.lines)-maxLiveBufferedLines:]
 		}
+	default:
+		// Interim and state events never consume line seq numbers.
+		s.subSeq++
+		ev.Seq = s.lastLineSeq
+		ev.SubSeq = s.subSeq
+	}
+	if s.ended {
+		h.markEndedLocked(id)
 	}
 	sinks := make([]LiveEventSink, 0, len(h.sinks))
 	for _, fn := range h.sinks {
@@ -549,26 +636,16 @@ func (h *LiveHub) onPut(id string, u recordingwire.RecordingUpload) {
 	provider := ""
 	if u.Capture != nil && u.Capture.Kind != "" {
 		provider = string(u.Capture.Kind)
-	} else if u.Device != "" {
-		provider = strings.TrimSpace(u.Device)
 	}
 	ended := u.Complete || u.EndedAt != nil
 	h.emit(id, func(s *liveSession) (recordingwire.MeetingLiveEvent, bool) {
-		if provider != "" {
-			s.provider = provider
-		}
-		if t := strings.TrimSpace(u.Title); t != "" {
-			s.title = t
-		}
-		if !u.StartedAt.IsZero() {
-			s.startedAt = u.StartedAt
-		}
-		if att := strings.TrimSpace(u.Attendance); att != "" {
-			s.attendance = att
-		}
 		if ended {
-			if s.ended {
+			if s.ended || h.isEndedLocked(id) {
+				s.ended = true
 				return recordingwire.MeetingLiveEvent{}, false
+			}
+			if provider != "" {
+				s.provider = provider
 			}
 			s.ended = true
 			s.canSpeak = false
@@ -580,6 +657,19 @@ func (h *LiveHub) onPut(id string, u recordingwire.RecordingUpload) {
 					CanSpeak:   false,
 				},
 			}, true
+		}
+		delete(h.endedIDs, id)
+		if provider != "" {
+			s.provider = provider
+		}
+		if t := strings.TrimSpace(u.Title); t != "" {
+			s.title = t
+		}
+		if !u.StartedAt.IsZero() {
+			s.startedAt = u.StartedAt
+		}
+		if att := strings.TrimSpace(u.Attendance); att != "" {
+			s.attendance = att
 		}
 		if u.Capture != nil && !s.started {
 			s.started = true
@@ -602,12 +692,12 @@ func (h *LiveHub) onLine(id string, line recordingwire.CaptureLine) {
 	}
 	start, end := line.Start, line.End
 	speaker := line.Speaker.Clone()
-	h.emit(id, func(s *liveSession) (recordingwire.MeetingLiveEvent, bool) {
-		if int64(line.N) > s.seq {
-			s.seq = int64(line.N)
-		}
+	// CaptureLine.N is the 0-based live.json position; seq is always pos + 1.
+	lineSeq := int64(line.N + 1)
+	h.emit(id, func(_ *liveSession) (recordingwire.MeetingLiveEvent, bool) {
 		return recordingwire.MeetingLiveEvent{
 			Kind:    recordingwire.MeetingLiveLine,
+			Seq:     lineSeq,
 			Start:   &start,
 			End:     &end,
 			Text:    line.Text,
@@ -621,7 +711,10 @@ func (h *LiveHub) onInterim(id string, start float64, text string) {
 		return
 	}
 	at := start
-	h.emit(id, func(_ *liveSession) (recordingwire.MeetingLiveEvent, bool) {
+	h.emit(id, func(s *liveSession) (recordingwire.MeetingLiveEvent, bool) {
+		if s.attendance == recordingwire.AttendanceOff {
+			return recordingwire.MeetingLiveEvent{}, false
+		}
 		return recordingwire.MeetingLiveEvent{
 			Kind:  recordingwire.MeetingLiveInterim,
 			Start: &at,
@@ -638,11 +731,7 @@ func (h *LiveHub) onAppendLive(id string, from int, segs []recordingwire.LiveSeg
 	s := h.sessionLocked(id)
 	prevNext := s.lastAppendNext
 	if from > prevNext {
-		// Seed sequence after a restart so newly appended lines continue strictly past persisted lines.
 		prevNext = from
-		if int64(from) > s.seq {
-			s.seq = int64(from)
-		}
 	}
 	startIdx := 0
 	if prevNext > from {
@@ -656,16 +745,19 @@ func (h *LiveHub) onAppendLive(id string, from int, segs []recordingwire.LiveSeg
 	if startIdx >= len(segs) {
 		return
 	}
-	for _, raw := range segs[startIdx:] {
-		clean := recordingwire.CleanLive(raw)
+	for i := startIdx; i < len(segs); i++ {
+		clean := recordingwire.CleanLive(segs[i])
 		if strings.TrimSpace(clean.Text) == "" {
 			continue
 		}
 		start, end := clean.Start, clean.End
 		speaker := clean.Speaker.Clone()
+		// LiveSegment at index i occupies 0-based live.json position from+i; seq is always pos + 1.
+		lineSeq := int64(from + i + 1)
 		h.emit(id, func(_ *liveSession) (recordingwire.MeetingLiveEvent, bool) {
 			return recordingwire.MeetingLiveEvent{
 				Kind:    recordingwire.MeetingLiveLine,
+				Seq:     lineSeq,
 				Start:   &start,
 				End:     &end,
 				Text:    clean.Text,
@@ -680,6 +772,10 @@ func (h *LiveHub) onState(id string, phase recordingwire.MeetingLivePhase, atten
 		return
 	}
 	h.emit(id, func(s *liveSession) (recordingwire.MeetingLiveEvent, bool) {
+		if phase == recordingwire.MeetingLivePhaseEnded && (s.ended || h.isEndedLocked(id)) {
+			s.ended = true
+			return recordingwire.MeetingLiveEvent{}, false
+		}
 		changed := false
 		if attendance != nil && *attendance != s.attendance {
 			s.attendance = *attendance
@@ -691,17 +787,16 @@ func (h *LiveHub) onState(id string, phase recordingwire.MeetingLivePhase, atten
 		}
 		switch phase {
 		case recordingwire.MeetingLivePhaseStarted:
+			delete(h.endedIDs, id)
 			if !s.started {
 				s.started = true
 				s.ended = false
 				changed = true
 			}
 		case recordingwire.MeetingLivePhaseEnded:
-			if !s.ended {
-				s.ended = true
-				s.canSpeak = false
-				changed = true
-			}
+			s.ended = true
+			s.canSpeak = false
+			changed = true
 		}
 		if !changed {
 			return recordingwire.MeetingLiveEvent{}, false
@@ -718,13 +813,7 @@ func (h *LiveHub) onState(id string, phase recordingwire.MeetingLivePhase, atten
 }
 
 func providerKindOf(ac recordingwire.ActiveCapture) recordingwire.CaptureKind {
-	if ac.Capture.Kind != "" {
-		return ac.Capture.Kind
-	}
-	if ac.Device != "" {
-		return recordingwire.CaptureKind(strings.TrimSpace(ac.Device))
-	}
-	return ""
+	return ac.Capture.Kind
 }
 
 func newRelayID() recordingwire.RelayID {

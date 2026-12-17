@@ -13,25 +13,23 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/meetingwire"
 )
 
 const (
-	eventMeetingLive         = "meeting.live"
 	auditMeetingRelay        = "meeting_relay"
 	auditMeetingRelayRefused = "meeting_relay_refused"
 
-	liveContextDefaultMax    = 50
-	liveContextMaxLimit      = 200
-	liveRelayMaxTextRunes    = 500
 	relayFinishedHistorySize = 4096
 )
 
 var (
 	errLiveMeetingsUnavailable = errors.New("live meetings unavailable")
 	errLiveRelayBadInput       = errors.New("invalid relay request")
+	errLiveRelayNoHandler      = errors.New("no relay handler registered")
 )
 
 type liveRelayOutcome struct {
@@ -52,6 +50,17 @@ func (ps *extensions) meetingLiveWanted() bool {
 		return false
 	}
 	return ps.reg == nil || len(ps.eventSubscribers(eventMeetingLive)) > 0
+}
+
+func extensionHasKBRead(ext *extension.Extension) bool {
+	if ext == nil {
+		return false
+	}
+	granted := ext.Record.Granted
+	if len(granted.Hub) > 0 {
+		return slices.Contains(granted.Hub, extwire.ScopeKBRead)
+	}
+	return granted.HubAPI
 }
 
 // liveMeetingReadCaller authorizes GET /api/v1/meetings/live and GET /api/v1/meetings/live/{id}/context
@@ -136,8 +145,9 @@ func (h *Manager) getMeetingLiveContext(w http.ResponseWriter, r *http.Request) 
 }
 
 // postMeetingLiveRelay serves POST /api/v1/meetings/live/{id}/relay.
-// Accepted only while the same extension's approved mcp_tools.do with that request_id is running
-// and the text digest matches the approved text; otherwise returns 403. Idempotent by request_id.
+// Accepted only while the same kb.read-holding extension's approved mcp_tools.do with that request_id,
+// recording_id, delivery, and text digest is running; otherwise returns 403. Idempotent by request_id.
+// Every attempt reaching this handler is written to plugin_audit without storing raw spoken text.
 func (h *Manager) postMeetingLiveRelay(w http.ResponseWriter, r *http.Request) {
 	if h.isMember() {
 		writeErrCode(w, http.StatusForbidden, codeMeetingsForbidden, i18n.Err("hub-meetings.forbidden"))
@@ -151,11 +161,13 @@ func (h *Manager) postMeetingLiveRelay(w http.ResponseWriter, r *http.Request) {
 	}
 	recID := strings.TrimSpace(r.PathValue("id"))
 	if recID == "" {
+		h.auditRelayRefused(r, extID, "", "", "", "", "bad_input")
 		writeMeetingsErr(w, meetingwire.ErrBadInput)
 		return
 	}
 	var req meetingLiveRelayRequest
 	if !readMeetingsBody(w, r, &req) {
+		h.auditRelayRefused(r, extID, "", recID, "", "", "bad_input")
 		return
 	}
 	reqID := strings.TrimSpace(req.RequestID)
@@ -163,29 +175,27 @@ func (h *Manager) postMeetingLiveRelay(w http.ResponseWriter, r *http.Request) {
 	text := strings.TrimSpace(req.Text)
 	textDigest := relayTextDigest(text)
 
-	if reason := h.meetingRelayGate.verify(extID, reqID, textDigest); reason != "" {
-		h.audit(r.Context(), extID, auditMeetingRelayRefused, actorOf(r.Context()), map[string]any{
-			"recording_id": recID,
-			"request_id":   reqID,
-			"delivery":     delivery,
-			"reason":       reason,
-		})
+	if !h.relayExtensionHasKBRead(extID, p.Scopes) {
+		h.auditRelayRefused(r, extID, "", recID, reqID, delivery, "missing_scope")
 		writeErrCode(w, http.StatusForbidden, codeMeetingsForbidden, i18n.Err("hub-meetings.forbidden"))
 		return
 	}
-	if (delivery != "speak" && delivery != "post") || text == "" || utf8.RuneCountInString(text) > liveRelayMaxTextRunes {
+
+	toolID, reason := h.meetingRelayGate.verify(extID, reqID, recID, delivery, textDigest)
+	if reason != "" {
+		h.auditRelayRefused(r, extID, toolID, recID, reqID, delivery, reason)
+		writeErrCode(w, http.StatusForbidden, codeMeetingsForbidden, i18n.Err("hub-meetings.forbidden"))
+		return
+	}
+	if !validRelayDelivery(delivery) || text == "" || utf8.RuneCountInString(text) > liveRelayMaxTextRunes {
+		h.auditRelayRefused(r, extID, toolID, recID, reqID, delivery, "bad_input")
 		writeMeetingsErr(w, meetingwire.ErrBadInput)
 		return
 	}
 
-	exec, existing, refuseReason := h.meetingRelayGate.claim(extID, reqID, recID, delivery, textDigest)
+	exec, toolID, existing, refuseReason := h.meetingRelayGate.claim(extID, reqID, recID, delivery, textDigest)
 	if refuseReason != "" {
-		h.audit(r.Context(), extID, auditMeetingRelayRefused, actorOf(r.Context()), map[string]any{
-			"recording_id": recID,
-			"request_id":   reqID,
-			"delivery":     delivery,
-			"reason":       refuseReason,
-		})
+		h.auditRelayRefused(r, extID, toolID, recID, reqID, delivery, refuseReason)
 		writeErrCode(w, http.StatusForbidden, codeMeetingsForbidden, i18n.Err("hub-meetings.forbidden"))
 		return
 	}
@@ -193,10 +203,16 @@ func (h *Manager) postMeetingLiveRelay(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-exec.done:
 		case <-r.Context().Done():
+			h.auditRelayRefused(r, extID, toolID, recID, reqID, delivery, "wait_cancelled")
 			writeErrCode(w, http.StatusServiceUnavailable, codeMeetingsUnavailable, i18n.Err("hub-meetings.err_unavailable"))
 			return
 		}
-		h.audit(r.Context(), extID, auditMeetingRelay, actorOf(r.Context()), map[string]any{
+		if errors.Is(exec.err, errLiveRelayNoHandler) {
+			h.auditRelayRefused(r, extID, toolID, recID, reqID, delivery, "session_not_found")
+			writeLiveRelayErr(w, exec.err)
+			return
+		}
+		detail := map[string]any{
 			"recording_id": recID,
 			"request_id":   reqID,
 			"delivery":     delivery,
@@ -205,7 +221,11 @@ func (h *Manager) postMeetingLiveRelay(w http.ResponseWriter, r *http.Request) {
 			"relay_id":     exec.outcome.relayID,
 			"text_digest":  textDigest,
 			"idempotent":   true,
-		})
+		}
+		if toolID != "" {
+			detail["tool_id"] = toolID
+		}
+		h.audit(r.Context(), extID, auditMeetingRelay, actorOf(r.Context()), detail)
 		if exec.err != nil {
 			writeLiveRelayErr(w, exec.err)
 			return
@@ -219,6 +239,12 @@ func (h *Manager) postMeetingLiveRelay(w http.ResponseWriter, r *http.Request) {
 	exec.err = err
 	close(exec.done)
 
+	if errors.Is(err, errLiveRelayNoHandler) {
+		h.auditRelayRefused(r, extID, toolID, recID, reqID, delivery, "session_not_found")
+		writeLiveRelayErr(w, err)
+		return
+	}
+
 	auditDetail := map[string]any{
 		"recording_id": recID,
 		"request_id":   reqID,
@@ -228,6 +254,9 @@ func (h *Manager) postMeetingLiveRelay(w http.ResponseWriter, r *http.Request) {
 		"relay_id":     outcome.relayID,
 		"text_digest":  textDigest,
 		"idempotent":   false,
+	}
+	if toolID != "" {
+		auditDetail["tool_id"] = toolID
 	}
 	if err != nil {
 		auditDetail["error"] = true
@@ -241,10 +270,37 @@ func (h *Manager) postMeetingLiveRelay(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, outcome.raw)
 }
 
+func (h *Manager) relayExtensionHasKBRead(extID string, principalScopes []string) bool {
+	if len(principalScopes) > 0 && !slices.Contains(principalScopes, extwire.ScopeKBRead) {
+		return false
+	}
+	if h.extensions != nil && h.extensions.reg != nil {
+		if ext := h.extensions.reg.GetExact(extID); ext != nil {
+			return extensionHasKBRead(ext)
+		}
+	}
+	return true
+}
+
+func (h *Manager) auditRelayRefused(r *http.Request, extID, toolID, recID, reqID, delivery, reason string) {
+	detail := map[string]any{
+		"recording_id": recID,
+		"request_id":   reqID,
+		"delivery":     delivery,
+		"reason":       reason,
+	}
+	if toolID != "" {
+		detail["tool_id"] = toolID
+	}
+	h.audit(r.Context(), extID, auditMeetingRelayRefused, actorOf(r.Context()), detail)
+}
+
 func writeLiveRelayErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, errLiveRelayBadInput):
 		writeMeetingsErr(w, meetingwire.ErrBadInput)
+	case errors.Is(err, errLiveRelayNoHandler):
+		writeErrCode(w, http.StatusConflict, "session_not_found", i18n.Err("hub-meetings.err_unavailable"))
 	case errors.Is(err, errLiveMeetingsUnavailable):
 		writeMeetingsErr(w, meetingwire.ErrNotReady)
 	default:
@@ -252,7 +308,20 @@ func writeLiveRelayErr(w http.ResponseWriter, err error) {
 	}
 }
 
+func validRelayDelivery(delivery string) bool {
+	return delivery == "speak" || delivery == "post"
+}
+
 // ---- Approval-bound relay gate ----
+
+type relayApprovalGrant struct {
+	extension   string
+	toolID      string
+	requestID   string
+	recordingID string
+	delivery    string
+	digests     []string
+}
 
 type relayApprovalGate struct {
 	mu           sync.Mutex
@@ -262,9 +331,12 @@ type relayApprovalGate struct {
 }
 
 type runningRelayApproval struct {
-	extension string
-	digests   []string
-	exec      *relayExecution
+	extension   string
+	toolID      string
+	recordingID string
+	delivery    string
+	digests     []string
+	exec        *relayExecution
 }
 
 type relayExecution struct {
@@ -276,8 +348,9 @@ type relayExecution struct {
 	err         error
 }
 
-func (g *relayApprovalGate) begin(extID, requestID string, digests []string) func() {
-	if g == nil || extID == "" || requestID == "" || len(digests) == 0 {
+func (g *relayApprovalGate) begin(grant relayApprovalGrant) func() {
+	if g == nil || grant.extension == "" || grant.requestID == "" || grant.recordingID == "" ||
+		!validRelayDelivery(grant.delivery) || len(grant.digests) == 0 {
 		return func() {}
 	}
 	g.mu.Lock()
@@ -288,13 +361,16 @@ func (g *relayApprovalGate) begin(extID, requestID string, digests []string) fun
 		g.finished = map[string]struct{}{}
 	}
 	// Never reactivate a request_id that already completed.
-	if _, used := g.finished[requestID]; used {
+	if _, used := g.finished[grant.requestID]; used {
 		g.mu.Unlock()
 		return func() {}
 	}
-	g.active[requestID] = &runningRelayApproval{
-		extension: extID,
-		digests:   slices.Clone(digests),
+	g.active[grant.requestID] = &runningRelayApproval{
+		extension:   grant.extension,
+		toolID:      grant.toolID,
+		recordingID: grant.recordingID,
+		delivery:    grant.delivery,
+		digests:     slices.Clone(grant.digests),
 	}
 	g.mu.Unlock()
 
@@ -302,13 +378,13 @@ func (g *relayApprovalGate) begin(extID, requestID string, digests []string) fun
 	return func() {
 		once.Do(func() {
 			g.mu.Lock()
-			delete(g.active, requestID)
+			delete(g.active, grant.requestID)
 			if g.finished == nil {
 				g.finished = map[string]struct{}{}
 			}
-			if _, ok := g.finished[requestID]; !ok {
-				g.finished[requestID] = struct{}{}
-				g.finishedRing = append(g.finishedRing, requestID)
+			if _, ok := g.finished[grant.requestID]; !ok {
+				g.finished[grant.requestID] = struct{}{}
+				g.finishedRing = append(g.finishedRing, grant.requestID)
 				if len(g.finishedRing) > relayFinishedHistorySize {
 					oldest := g.finishedRing[0]
 					g.finishedRing = g.finishedRing[1:]
@@ -334,53 +410,65 @@ func (g *relayApprovalGate) hasActiveExtension(extID string) bool {
 	return false
 }
 
-func (g *relayApprovalGate) verify(extID, requestID, textDigest string) string {
+func (g *relayApprovalGate) verify(extID, requestID, recordingID, delivery, textDigest string) (string, string) {
 	if g == nil || extID == "" || requestID == "" {
-		return "missing_request_id"
+		return "", "missing_request_id"
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	run := g.active[requestID]
 	if run == nil {
 		if _, was := g.finished[requestID]; was {
-			return "replay"
+			return "", "replay"
 		}
-		return "no_running_approval"
+		return "", "no_running_approval"
 	}
 	if run.extension != extID {
-		return "wrong_extension"
+		return run.toolID, "wrong_extension"
+	}
+	if run.recordingID != recordingID {
+		return run.toolID, "recording_mismatch"
+	}
+	if validRelayDelivery(delivery) && run.delivery != delivery {
+		return run.toolID, "delivery_mismatch"
 	}
 	if !relayDigestMatches(run.digests, textDigest) {
-		return "text_mismatch"
+		return run.toolID, "text_mismatch"
 	}
-	return ""
+	return run.toolID, ""
 }
 
-func (g *relayApprovalGate) claim(extID, requestID, recordingID, delivery, textDigest string) (*relayExecution, bool, string) {
+func (g *relayApprovalGate) claim(extID, requestID, recordingID, delivery, textDigest string) (*relayExecution, string, bool, string) {
 	if g == nil || extID == "" || requestID == "" {
-		return nil, false, "missing_request_id"
+		return nil, "", false, "missing_request_id"
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	run := g.active[requestID]
 	if run == nil {
 		if _, was := g.finished[requestID]; was {
-			return nil, false, "replay"
+			return nil, "", false, "replay"
 		}
-		return nil, false, "no_running_approval"
+		return nil, "", false, "no_running_approval"
 	}
 	if run.extension != extID {
-		return nil, false, "wrong_extension"
+		return nil, run.toolID, false, "wrong_extension"
+	}
+	if run.recordingID != recordingID {
+		return nil, run.toolID, false, "recording_mismatch"
+	}
+	if run.delivery != delivery {
+		return nil, run.toolID, false, "delivery_mismatch"
 	}
 	if !relayDigestMatches(run.digests, textDigest) {
-		return nil, false, "text_mismatch"
+		return nil, run.toolID, false, "text_mismatch"
 	}
 	if run.exec != nil {
 		if run.exec.recordingID == recordingID && run.exec.delivery == delivery &&
 			subtle.ConstantTimeCompare([]byte(run.exec.textDigest), []byte(textDigest)) == 1 {
-			return run.exec, true, ""
+			return run.exec, run.toolID, true, ""
 		}
-		return nil, false, "idempotency_conflict"
+		return nil, run.toolID, false, "idempotency_conflict"
 	}
 	exec := &relayExecution{
 		recordingID: recordingID,
@@ -389,7 +477,38 @@ func (g *relayApprovalGate) claim(extID, requestID, recordingID, delivery, textD
 		done:        make(chan struct{}),
 	}
 	run.exec = exec
-	return exec, false, ""
+	return exec, run.toolID, false, ""
+}
+
+// extractApprovedRelayGrant builds a relay approval grant only when the approved tool arguments
+// explicitly name a target recording_id, a valid delivery ("speak" or "post"), and approved text.
+func extractApprovedRelayGrant(extID, toolID, requestID string, args json.RawMessage, visibleFields []string) (relayApprovalGrant, bool) {
+	if len(args) == 0 || extID == "" || requestID == "" {
+		return relayApprovalGrant{}, false
+	}
+	var root map[string]any
+	if err := json.Unmarshal(args, &root); err != nil || len(root) == 0 {
+		return relayApprovalGrant{}, false
+	}
+	recRaw, _ := root["recording_id"].(string)
+	delRaw, _ := root["delivery"].(string)
+	recordingID := strings.TrimSpace(recRaw)
+	delivery := strings.TrimSpace(delRaw)
+	if recordingID == "" || !validRelayDelivery(delivery) {
+		return relayApprovalGrant{}, false
+	}
+	digests := approvedRelayTextDigests(args, visibleFields)
+	if len(digests) == 0 {
+		return relayApprovalGrant{}, false
+	}
+	return relayApprovalGrant{
+		extension:   extID,
+		toolID:      toolID,
+		requestID:   requestID,
+		recordingID: recordingID,
+		delivery:    delivery,
+		digests:     digests,
+	}, true
 }
 
 func relayTextDigest(text string) string {
