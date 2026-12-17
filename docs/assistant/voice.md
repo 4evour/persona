@@ -1277,6 +1277,8 @@ An optional OpenAI-compatible streaming TTS endpoint lets voice calls speak with
 
 ### 5.12 The official package and this module (#28665)
 
+#### Current behavior (today)
+
 The official `voice` package (5.8, #16264) is not built from this repository at release time. It lives in the official
 marketplace's repository (`nwverse/persona-extensions`, `extensions/voice`) as a **port** of `server/internal/modules/voice`
 pinned to a persona revision (its `port.json`, checked by its `tools/portcheck`), and is published there on its own
@@ -1302,10 +1304,13 @@ frame the bot sent, so the bot never spoke.
   touches neither the covered files nor the record passes without a merge; otherwise the merge is `git merge-tree
   --write-tree` (git 2.38 and later) or, on an older git, a merge in a throwaway worktree. A conflict asks for the base
   to be merged in first (exit 1); a git failure is "could not run" (exit 2), and `merge-pr.sh` says which.
-- **The rule for the package.** A port is published under **exactly** the version the record names at its `port.json`
-  `source` revision, never another: a higher one would let a later persona change, recorded under a lower patch version,
-  pass for code the package carries. A packaging-only republish therefore re-ports from a newer revision.
-  `nwverse/persona-extensions`'s `tools/portcheck` is the place to check it (nwverse/persona-extensions#1809).
+- **Current rule for the package.** Today, `nwverse/persona-extensions`'s `tools/portcheck` holds the port to strict
+  parity with the module at `port.json`'s `source` revision: every ported file matches the source (with imports
+  rewritten), unlisted Go files fail the check, the package's settings schema equals the built-in's, and
+  `persona-extension.json`'s `version` equals **exactly** the version `official_package.json` names at that revision
+  (nwverse/persona-extensions#1809). Under this rule, publishing a higher version than the record would let a later
+  persona change recorded under a lower patch version pass for code the package carries, so a packaging-only republish
+  re-ports from a newer revision.
 - **The built-in stands in.** On a build with the module, an installed official voice package (the built-in's verified
   successor or a fresh install from the official marketplace) whose version is below the record runs older voice code
   than the hub's own (`voicePackageOlder`: an installed version the host cannot read as one, malformed or with build
@@ -1326,6 +1331,49 @@ frame the bot sent, so the bot never spoke.
   upstream session before its `ready`): without `meeting_duplex` it makes no call. The call's `ready` has the last word
   (no `meeting_duplex` there either: the call ends before any meeting audio goes to it). Either way it says why
   (`voice_outdated`, [meeting-minutes.md](./meeting-minutes.md), "Phase 5: hub transcription").
+- **Why the port-only flow no longer carries new features.** `server/internal/modules/voice` is now frozen under the
+  `internal_temp` size ratchet (`server/internal/archguard/testdata/internal_temp_size.txt`): it can only shrink.
+  Landing a new voice feature in the module first, bumping `official_package.json`, and porting it afterward is no
+  longer permitted by the ratchet.
+
+#### Proposed rule: the official package as the source for new voice features
+
+> **Status: proposal (pending Core review).** Raised in the
+> [nwverse/persona#33486 design reply](https://github.com/nwverse/persona/pull/33486#issuecomment-7805644612). Nothing in
+> this subsection is enforced yet; the rules under "Current behavior (today)" above remain in effect until Core agrees
+> and the corresponding `tools/portcheck` changes land in `nwverse/persona-extensions`.
+
+After one final catch-up re-port of `extensions/voice` to the current record under the existing port rules, the
+relationship between the package and the module shifts as follows:
+
+- **The package becomes the source for new voice features.** New voice capabilities (and any extension points voice
+  exposes for domain add-ons) are authored directly in `nwverse/persona-extensions` (`extensions/voice`) rather than
+  first in `server/internal/modules/voice`.
+- **The record becomes the stand-in floor, not the exact published version.** `server/internal/modules/voice/official_package.json`
+  keeps recording the digest and version of the module's covered code, and remains the floor `voicePackageOlder` and
+  `voiceStandIn` compare an installed package against. It stops requiring the published package's version to equal the
+  record: in `nwverse/persona-extensions`, `tools/portcheck` checks that `persona-extension.json`'s `version` is greater
+  than or equal to (`>=`) the record at `port.json`'s `source` revision, allows a declared package-owned file section
+  alongside byte-verified ported files, and checks that the package's settings schema is a superset of the built-in's
+  rather than strictly equal. Neither `scripts/ci/voice_package_record.py` nor `voicePackageOlder` requires code
+  changes: a package whose version is at or above the record already runs itself.
+- **Package-owned releases start at `2.0.0`.** Once `extensions/voice` ships code beyond the built-in module, its
+  releases start at `2.0.0` (the `2.x` line). Because `2.x` always sorts above the module's `1.2.x` record, the
+  built-in stand-in will never swap a `2.x` package back to older built-in code when a later module fix bumps the
+  record. (Bumping patch versions within `1.2.x` would collide with future module fix records, and build metadata such as
+  `+vc` is treated as older by `voicePackageOlder`.)
+- **The module takes fixes only, and each fix must be carried to the package.** `server/internal/modules/voice` is
+  feature-frozen and accepts fixes only (net size neutral or shrinking under `internal_temp_size.txt`). Every fix that
+  touches the module's covered files still updates the digest and bumps `official_package.json`'s version (for example
+  `1.2.15`, `1.2.16`, ...) as `scripts/ci/voice_package_record.py` enforces today, and must also be carried to
+  `nwverse/persona-extensions` (`extensions/voice`) by advancing `port.json`'s `source` revision so `tools/portcheck`
+  verifies the module diff between source revisions has been ported.
+- **Built-in stand-in and owners who stay on the built-in.** The built-in module and `voiceStandIn` stay in place,
+  frozen on the `1.2.x` feature set, until the module shrinks to zero and is retired from `internal_temp_size.txt`.
+  Owners who cannot move from the built-in to the package today (5.8: `hub.json` takeover, a quota gateway's upstream,
+  or a configured `archive_machine`) will not receive `2.x` package-owned features unless those migration gaps are
+  closed; whether to close those gaps or accept that boundary is an open question in the
+  [#33486 design reply](https://github.com/nwverse/persona/pull/33486#issuecomment-7805644612).
 
 ### 5.13 Avatar (#29340)
 
