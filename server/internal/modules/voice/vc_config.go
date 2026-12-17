@@ -2,6 +2,7 @@ package voice
 
 import (
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -19,7 +20,7 @@ const (
 	WarnVCURL            = "vc_url"              // vc_url is not a valid http(s) URL: voice conversion is off
 	WarnVCSourceVoice    = "vc_source_voice"     // vc_source_voice is not a valid voice id: the service's default voice
 	WarnVoiceOutput      = "voice_output"        // voice_output is none of original, tts, convert: the automatic choice
-	WarnVoiceOutputNoTTS = "voice_output_no_tts" // voice_output tts without a valid tts_url: the original voice
+	WarnVoiceOutputNoTTS = "voice_output_no_tts" // voice_output tts with no valid tts_url (global or a provider's): the original voice
 	WarnVoiceOutputNoVC  = "voice_output_no_vc"  // voice_output convert without a valid vc_url: the original voice
 )
 
@@ -62,18 +63,27 @@ func (c *Config) VC() VCEndpoint {
 	return VCEndpoint{convertURL: conv, voicesURL: voices, key: strings.TrimSpace(c.VCKey)}
 }
 
-// CallVoiceOutput is how the voice of a call whose upstream speaks is made: voice_output when what it needs is set,
-// else the original voice; unset, TTS when tts_url is set and the original voice otherwise (as before voice_output).
-// A pipeline upstream has no voice of its own and always uses TTS (callVoiceOutput).
-func (c *Config) CallVoiceOutput() string {
+// CallVoiceOutput is CallVoiceOutputFor with no provider in particular (its TTS the global tts_url).
+func (c *Config) CallVoiceOutput() string { return c.CallVoiceOutputFor(nil) }
+
+// CallVoiceOutputFor is how the voice of a call on provider p (nil: none in particular) is made, its TTS the one p
+// resolves (TTSFor): voice_output when what it needs is set, else the original voice; unset, TTS when there is one and
+// the original voice otherwise (as before voice_output). A pipeline upstream has no voice of its own: TTS when there is
+// one, never conversion. Dictation is neither (callVoiceOutput).
+func (c *Config) CallVoiceOutputFor(p *Provider) string {
 	if c == nil {
 		return VoiceOutputOriginal
 	}
-	switch strings.TrimSpace(c.VoiceOutput) {
+	hasTTS := c.TTSFor(p).Configured()
+	mode := strings.TrimSpace(c.VoiceOutput)
+	if p != nil && p.Dialect == DialectPipeline {
+		mode = ""
+	}
+	switch mode {
 	case VoiceOutputOriginal:
 		return VoiceOutputOriginal
 	case VoiceOutputTTS:
-		if c.HasTTS() {
+		if hasTTS {
 			return VoiceOutputTTS
 		}
 		return VoiceOutputOriginal
@@ -83,7 +93,7 @@ func (c *Config) CallVoiceOutput() string {
 		}
 		return VoiceOutputOriginal
 	}
-	if c.HasTTS() {
+	if hasTTS {
 		return VoiceOutputTTS
 	}
 	return VoiceOutputOriginal
@@ -142,8 +152,8 @@ func (c *Config) validateVC() {
 	switch c.VoiceOutput {
 	case "", VoiceOutputOriginal:
 	case VoiceOutputTTS:
-		if !c.HasTTS() {
-			c.Warnings = append(c.Warnings, WarnVoiceOutputNoTTS)
+		if !c.HasTTS() && !slices.ContainsFunc(c.Providers, func(p Provider) bool { return c.TTSFor(&p).Configured() }) {
+			c.Warnings = append(c.Warnings, WarnVoiceOutputNoTTS) // no TTS for any provider
 		}
 	case VoiceOutputConvert:
 		if !c.vc.Configured() {

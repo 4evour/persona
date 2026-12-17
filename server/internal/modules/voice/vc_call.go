@@ -19,19 +19,13 @@ import (
 // go by. The captions stay the upstream's transcript. Every cut that clears the app (clearApp) or pauses the call
 // clears the bridge, so nothing of a cut reply plays after it.
 
-// callVoiceOutput is how this call's voice is made: the config's choice, but nothing of either for dictation, and for a
-// pipeline upstream (it has no voice of its own) TTS when tts_url is set and never conversion.
+// callVoiceOutput is how this call's voice is made: the config's choice for its provider (CallVoiceOutputFor: a
+// pipeline upstream speaks through its TTS, never converted), and nothing of either for dictation.
 func (c *conversation) callVoiceOutput(p *Provider) string {
 	if c.dictation {
 		return VoiceOutputOriginal
 	}
-	if p != nil && p.Dialect == DialectPipeline {
-		if c.pl.cfg.HasTTS() {
-			return VoiceOutputTTS
-		}
-		return VoiceOutputOriginal
-	}
-	return c.pl.cfg.CallVoiceOutput()
+	return c.pl.cfg.CallVoiceOutputFor(p)
 }
 
 // resolveVCVoice picks the converter's voice for this call: the app's when the converter lists it (or lists nothing

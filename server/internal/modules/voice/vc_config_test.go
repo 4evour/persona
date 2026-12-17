@@ -106,3 +106,42 @@ func TestDeriveVCURLs(t *testing.T) {
 		}
 	}
 }
+
+// The call voice follows the TTS a call's provider resolves (Config.TTSFor, #34189): a provider's own tts_url makes
+// TTS available on it alone, external_tts false keeps a provider on its own voice with a global tts_url, and
+// voice_output still decides between them; a pipeline provider speaks through its TTS and is never converted.
+func TestVoiceOutputFollowsTheProvidersTTS(t *testing.T) {
+	off := false
+	for _, tc := range []struct {
+		name, mode, globalTTS string
+		p                     Provider
+		want, any             string // for p, and for no provider in particular
+		warned                bool   // voice_output_no_tts
+	}{
+		{"its own tts_url, unset", "", "", Provider{TTSURL: "https://tts.example.com"}, VoiceOutputTTS, VoiceOutputOriginal, false},
+		{"its own tts_url, tts", VoiceOutputTTS, "", Provider{TTSURL: "https://tts.example.com"}, VoiceOutputTTS, VoiceOutputOriginal, false},
+		{"its own tts_url, original", VoiceOutputOriginal, "", Provider{TTSURL: "https://tts.example.com"}, VoiceOutputOriginal, VoiceOutputOriginal, false},
+		{"external_tts false, unset", "", "https://tts.example.com", Provider{ExternalTTS: &off}, VoiceOutputOriginal, VoiceOutputTTS, false},
+		{"external_tts false, tts", VoiceOutputTTS, "https://tts.example.com", Provider{ExternalTTS: &off}, VoiceOutputOriginal, VoiceOutputTTS, false},
+		{"external_tts false, convert", VoiceOutputConvert, "https://tts.example.com", Provider{ExternalTTS: &off}, VoiceOutputConvert, VoiceOutputConvert, false},
+		{"no TTS anywhere, tts", VoiceOutputTTS, "", Provider{}, VoiceOutputOriginal, VoiceOutputOriginal, true},
+		{"a pipeline with its own tts_url, convert", VoiceOutputConvert, "", Provider{Dialect: DialectPipeline, TTSURL: "https://tts.example.com"}, VoiceOutputTTS, VoiceOutputConvert, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := tc.p
+			p.ID, p.URL = "p", "wss://live.example.com/v1/live"
+			cfg := Config{Providers: []Provider{p}, TTSURL: tc.globalTTS, VoiceOutput: tc.mode, VCURL: "https://vc.example.com"}
+			cfg.validateTTS()
+			cfg.validateVC()
+			if got := cfg.CallVoiceOutputFor(&cfg.Providers[0]); got != tc.want {
+				t.Fatalf("for the provider: %q, want %q", got, tc.want)
+			}
+			if got := cfg.CallVoiceOutput(); got != tc.any {
+				t.Fatalf("for no provider in particular: %q, want %q", got, tc.any)
+			}
+			if got := slices.Contains(cfg.Warnings, WarnVoiceOutputNoTTS); got != tc.warned {
+				t.Fatalf("voice_output_no_tts warned %v, want %v (%v)", got, tc.warned, cfg.Warnings)
+			}
+		})
+	}
+}
