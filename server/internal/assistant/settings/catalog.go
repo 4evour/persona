@@ -14,6 +14,7 @@ import (
 )
 
 const (
+	UIPlacementsKey            = "appearance.ui_placements"
 	AutoFreshSegmentKey        = "assistant.auto_fresh_segment"
 	DiscoveredOptInKey         = "execution.discovered_opt_in"
 	PromptWorkerSlimKey        = "assistant.prompt_worker_slim"
@@ -26,7 +27,13 @@ const (
 	CapabilityUsageKey         = "assistant.capability_usage"
 	AgentNotesDispatchKey      = "assistant.agent_notes_dispatch"
 	AgentNotesDispatchBytesKey = "assistant.agent_notes_dispatch_bytes"
-	AgentBackgroundSearchKey   = "assistant.agent_background_search"
+	// ToolStartupBudgetBytesKey, ToolDiscoveryBudgetBytesKey, PinnedSkillSummaryBytesKey and
+	// PinnedSkillSummaryItemBytesKey bound the compact Assistant tool surface and pinned skill summaries (budget.go).
+	ToolStartupBudgetBytesKey      = "assistant.tool_startup_budget_bytes"
+	ToolDiscoveryBudgetBytesKey    = "assistant.tool_discovery_budget_bytes"
+	PinnedSkillSummaryBytesKey     = "assistant.pinned_skill_summary_bytes"
+	PinnedSkillSummaryItemBytesKey = "assistant.pinned_skill_summary_item_bytes"
+	AgentBackgroundSearchKey       = "assistant.agent_background_search"
 	// CrossSpaceBorrowKey lets the main conversation read a private space (spaceborrow.Key). Its on or off value shows on
 	// the approval card, and under Autonomous the card still waits for the owner (autonomy's settings gate).
 	CrossSpaceBorrowKey = "assistant.cross_space_borrow_enabled"
@@ -41,6 +48,9 @@ const (
 	// TerminalCooldownKey is the terminal-model-unavailable cooldown document (#32524); the resolved config and
 	// validation live in internal/assistant/models.
 	TerminalCooldownKey = "assistant.model_terminal_cooldown"
+	// ReportLinesKey paces, or turns off, the one-line paraphrase of a task's progress reports (agent.triage); the
+	// document and its checks live in internal/assistant/reportline, whose Key is this same literal.
+	ReportLinesKey = "assistant.report_lines"
 	// QuotaRoutingKey is the quota routing document (quotaroute.SettingKey): its mode (off, shadow, on) and the
 	// scorer's numbers. The resolved config, defaults and validation live in internal/assistant/quotaroute.
 	QuotaRoutingKey = "assistant.quota_routing"
@@ -84,6 +94,11 @@ func CatalogKeys() []string {
 
 var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 	return map[string]assistantwire.Setting{
+		UIPlacementsKey: {
+			Title: "Interface Layout",
+			About: "Appearance and placement of controls by screen. Get entry IDs, recommendations and legal choices.",
+			Value: `set {"operations":[{"op":"set_visibility","target":{"scope":"…","region_id":"…","id":"…"},"visibility":"more"}]}. Reset with a target or {"all":true}.`,
+		},
 		"web.fonts.sans": {
 			Title: "Shared Web interface font",
 			About: "Interface font in Appearance. The serif preset affects reading text only. Browser-specific overrides take precedence.",
@@ -121,6 +136,10 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 		},
 		AgentNotesDispatchKey:             LocalizeAgentKnowledgeSetting(assistantwire.Setting{Key: AgentNotesDispatchKey}, i18n.En),
 		AgentNotesDispatchBytesKey:        LocalizeAgentKnowledgeSetting(assistantwire.Setting{Key: AgentNotesDispatchBytesKey}, i18n.En),
+		ToolStartupBudgetBytesKey:         LocalizeAgentKnowledgeSetting(assistantwire.Setting{Key: ToolStartupBudgetBytesKey}, i18n.En),
+		ToolDiscoveryBudgetBytesKey:       LocalizeAgentKnowledgeSetting(assistantwire.Setting{Key: ToolDiscoveryBudgetBytesKey}, i18n.En),
+		PinnedSkillSummaryBytesKey:        LocalizeAgentKnowledgeSetting(assistantwire.Setting{Key: PinnedSkillSummaryBytesKey}, i18n.En),
+		PinnedSkillSummaryItemBytesKey:    LocalizeAgentKnowledgeSetting(assistantwire.Setting{Key: PinnedSkillSummaryItemBytesKey}, i18n.En),
 		AgentBackgroundSearchKey:          LocalizeAgentKnowledgeSetting(assistantwire.Setting{Key: AgentBackgroundSearchKey}, i18n.En),
 		UrgentCallOncallEnabledKey:        LocalizeAgentKnowledgeSetting(assistantwire.Setting{Key: UrgentCallOncallEnabledKey}, i18n.En),
 		UrgentCallOncallP0BreakQuietKey:   LocalizeAgentKnowledgeSetting(assistantwire.Setting{Key: UrgentCallOncallP0BreakQuietKey}, i18n.En),
@@ -409,6 +428,14 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 			Value: `{"enabled":bool,"idle_failure":bool,"top_action":"retry_top"|"owner","excluded_kinds":[…],` +
 				`"ladders":{"<tier>":["retry"|"effort+"|"next"|"stay",…]}}; an empty document is the off default`,
 		},
+		ReportLinesKey: {
+			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_report_lines"),
+			About: "The one-line summary a model writes of each progress report a task's Agent sends, shown in Progress. " +
+				"enabled (default true): off writes no summary and the report's own text shows. debounce_seconds " +
+				"(default 60, 0-3600): at most one summary per task per window; the newest report in a window gets it " +
+				"when the window ends. Reports are kept and shown either way",
+			Value: `{"enabled":bool,"debounce_seconds":0-3600}; omitted fields keep the current value`,
+		},
 		TerminalCooldownKey: {
 			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_terminal_cooldown"),
 			About: "Pause background requests to a model that answers with a deterministic unsupported/unavailable " +
@@ -417,6 +444,18 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 				"trigger set; notify (default true) sends the owner one reminder per period. cooldown is a Go duration " +
 				"from 1m to 2h (default 15m); the operator PERSONA_MODEL_TERMINAL_COOLDOWN override still wins for the term",
 			Value: `{"enabled":bool,"match":"strict"|"broad","notify":bool,"cooldown":"15m"}; omitted fields keep the current value`,
+		},
+		KBRewritePacingKey: {
+			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_kb_rewrite_pacing"),
+			About: "How often the knowledge base may rewrite its summaries in the background. A chat is summarized again at most " +
+				"every chat_min_interval (default 3h) unless chat_min_lines new messages wait (default 50); a project's summary is " +
+				"rewritten at most every project_cooldown (default 4h), with the news in between folded into one rewrite (a " +
+				"kb_update of the project with refresh true goes first); a project's knowledge points are distilled at most every " +
+				"distill_cooldown (default 6h); a topic is merged once merge_batch candidates wait (default 20) or the oldest has " +
+				"waited merge_wait (default 12h). Nothing is dropped: what waits is rewritten when its wait ends. Durations are " +
+				"from 0s (no wait, as before pacing) to 168h. Applies within five minutes",
+			Value: `{"chat_min_interval":"3h","chat_min_lines":50,"project_cooldown":"4h","distill_cooldown":"6h",` +
+				`"merge_batch":20,"merge_wait":"12h"}; omitted fields take their defaults`,
 		},
 		QuotaRoutingKey: {
 			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_quota_routing"),
@@ -1214,10 +1253,15 @@ func DirectionAutoReviewPolicyID(key string) (string, bool) {
 
 // CardTitleKeys maps static persona_settings keys to assistant-settings_tool i18n title keys.
 var CardTitleKeys = map[string]string{
+	UIPlacementsKey:                                 "title_ui_placements",
 	"web.fonts.sans":                                "title_web_sans",
 	"web.fonts.mono":                                "title_web_mono",
 	AgentNotesDispatchKey:                           "title_agent_notes_dispatch",
 	AgentNotesDispatchBytesKey:                      "title_agent_notes_dispatch_bytes",
+	ToolStartupBudgetBytesKey:                       "title_tool_startup_budget_bytes",
+	ToolDiscoveryBudgetBytesKey:                     "title_tool_discovery_budget_bytes",
+	PinnedSkillSummaryBytesKey:                      "title_pinned_skill_summary_bytes",
+	PinnedSkillSummaryItemBytesKey:                  "title_pinned_skill_summary_item_bytes",
 	AgentBackgroundSearchKey:                        "title_agent_background_search",
 	"modules":                                       "title_modules",
 	"assistant.standing_authorizations":             "title_standing_authorizations",
@@ -1322,6 +1366,8 @@ var CardTitleKeys = map[string]string{
 	ScheduleLauncherFallbackKey:                     "title_schedule_launcher_fallback",
 	ReworkEscalationKey:                             "title_rework_escalation",
 	TerminalCooldownKey:                             "title_terminal_cooldown",
+	KBRewritePacingKey:                              "title_kb_rewrite_pacing",
+	ReportLinesKey:                                  "title_report_lines",
 	QuotaRoutingKey:                                 "title_quota_routing",
 	"assistant.approval_plain_explain":              "title_approval_plain_explain",
 	"assistant.cross_space_borrow_enabled":          "title_cross_space_borrow",
@@ -1364,6 +1410,12 @@ func LocalizeAgentKnowledgeSetting(entry assistantwire.Setting, lang i18n.Lang) 
 		entry.Title = i18n.T(lang, prefix+"title_agent_notes_dispatch_bytes")
 		entry.About = i18n.T(lang, prefix+"about_agent_notes_dispatch_bytes")
 		entry.Value = i18n.T(lang, prefix+"value_agent_notes_dispatch_bytes")
+		return entry
+	case ToolStartupBudgetBytesKey, ToolDiscoveryBudgetBytesKey, PinnedSkillSummaryBytesKey, PinnedSkillSummaryItemBytesKey:
+		suffix := strings.TrimPrefix(entry.Key, "assistant.")
+		entry.Title = i18n.T(lang, prefix+"title_"+suffix)
+		entry.About = i18n.T(lang, prefix+"about_"+suffix)
+		entry.Value = i18n.T(lang, prefix+"value_"+suffix)
 		return entry
 	case AgentBackgroundSearchKey:
 		entry.Title = i18n.T(lang, prefix+"title_agent_background_search")

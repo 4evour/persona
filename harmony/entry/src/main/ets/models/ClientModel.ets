@@ -189,6 +189,7 @@ import type { HeldBlockerMeta, UndeliveredBackgroundTask } from '../core/HeldMes
 import { tr, Strings } from '../design/Strings';
 import { withSourceContext, messageDisplay } from './Compatibility';
 import { MutationRecord, MutationStore } from './MutationStore';
+import { canonicalMutationPath } from './TaskRouteCompat';
 import { TranscriptModel } from './TranscriptModel';
 import type { TranscriptLoadState } from './TranscriptModel';
 import type { ItemsErrorKind } from '../core/ItemsLoadRecovery';
@@ -2366,7 +2367,12 @@ export class ClientModel {
   isAppInForeground(): boolean { return !this.retired && this.foreground; }
   isForegroundChat(): boolean { return !this.retired && this.foreground && this.chatVisible && this.isChat(); }
   reportError(error: Error | HttpFailure): void { this.failure(error as Error); }
-  operationBlocked(path: string): boolean { return this.unresolvedWrites.some((record: MutationRecord) => record.path === path); }
+  operationBlocked(path: string): boolean {
+    // Compare through canonicalMutationPath so a journal record persisted under /todos before the
+    // prefix upgrade still blocks the equivalent /tasks write afterwards (#34278 W1b).
+    const canonical = canonicalMutationPath(path);
+    return this.unresolvedWrites.some((record: MutationRecord) => canonicalMutationPath(record.path, record.method) === canonical);
+  }
   private failure(error: Error): void {
     // Reads cancelled by a rejected socket must not replace the reason already shown for this connection.
     if (!this.connected && this.reconnectPaused && this.error &&
@@ -6515,12 +6521,15 @@ export class ClientModel {
     }
   }
 
-  async applyWidgetTodoToggle(todoId: string, done: boolean): Promise<WidgetTodoToggleResult> {
+  async applyWidgetTodoToggle(todoId: string, done: boolean, manager: string = ''): Promise<WidgetTodoToggleResult> {
     const cleanId = (todoId || '').trim();
     if (!cleanId) return 'drop';
     if (!this.connected && !this.demo) return 'retry';
     const generation = this.generation, scope = this.scope(), repo = this.repo();
-    const path = '/api/v1/todos/' + segment(cleanId);
+    // Wave 1 (#34278): Core /tasks writes must name the task's owning manager; the Widget WAL
+    // entry carries it. The repo also sends the active profile manager header.
+    const cleanManager = (manager || '').trim() || this.profile.manager || '';
+    const path = '/api/v1/tasks/' + segment(cleanId) + (cleanManager ? '?manager=' + segment(cleanManager) : '');
     if (this.operationBlocked(path)) return 'retry';
     try {
       await repo.call(path, 'PATCH', Wire.payload(['done'], [done]), '', (): boolean => this.owns(generation, scope));

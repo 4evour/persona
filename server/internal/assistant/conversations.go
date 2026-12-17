@@ -24,6 +24,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/keptwatch"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
+	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/spaceborrow"
 	"github.com/nwverse/persona/server/internal/assistant/spaceprofile"
@@ -1156,7 +1157,7 @@ func (s *Service) sendRelay(ctx context.Context, machine, to string, msg relayMs
 			return superviseRoundReply{}, false, err
 		}
 	} else if s.isBackground(ctx, to) {
-		s.backgroundModel(ctx, params) // its own model purpose, on every message as the main chat's is (supervise_background.go)
+		s.models().RelayBackgroundModel(ctx, machine, to, params) // its own model purpose, on every message as the main chat's is
 	} else if s.conversationModelPurpose(ctx, machine, to) == models.PurposeMain {
 		s.models().RelayMainModel(ctx, machine, to, params)
 	}
@@ -1659,7 +1660,7 @@ func (s *Service) toolConversationRead(ctx context.Context, self string, args js
 	var res struct {
 		Items []proto.Item `json:"items"`
 	}
-	if err := s.call(ctx, c.MachineID, DeviceSessionItems, map[string]any{"session_id": c.SessionID, "turns": min(a.Turns, 10)}, &res); err != nil {
+	if err := s.call(ctx, c.MachineID, DeviceSessionItems, map[string]any{"session_id": c.SessionID, "turns": min(a.Turns, 10), "lazy_images": true}, &res); err != nil {
 		return "", err
 	}
 	head := fmt.Sprintf("「%s」 %s (%s)", conversationName(c, s.settings(ctx).Main), c.SessionID, stateNames[c.State])
@@ -1845,7 +1846,7 @@ func (s *Service) toolConversationNew(ctx context.Context, self string, args jso
 		delivery := msg
 		delivery.Text, speed = body, s.models().AssistantStartSpeedOf(sctx, cmp.Or(machine, s.settings(sctx).MachineID), preset)
 		return s.startSignedIn(sctx, StartParams{Text: prompts.MessageSourceText(relayText(delivery, words), msg.source()), MachineID: machine, Space: space, Origin: OriginSpawned, OriginRef: self,
-			Launcher: preset.Launcher, Model: preset.Model, Effort: preset.Effort, ServiceTier: speed.ServiceTier(), RequireLauncher: a.Tier != ""})
+			Launcher: preset.Launcher, Model: preset.Model, Effort: preset.Effort, ServiceTier: speed.ServiceTier(), RequireLauncher: a.Tier != "", Visitor: requestrole.NotOwner(ctx)})
 	})
 	if err != nil && c.SessionID == "" {
 		return "", err

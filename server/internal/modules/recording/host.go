@@ -48,7 +48,6 @@ type Host interface {
 
 	// The knowledge base the manager has open.
 	MeetingStore(ctx context.Context) (recordingwire.MeetingStore, error)
-	KBOff(err error) bool
 	KBWake()
 	KBReadOnly(ctx context.Context) bool
 	KBConnected() bool
@@ -61,8 +60,6 @@ type Host interface {
 	// Pushes and channels.
 	Notify(ctx context.Context, n assistantwire.Notification) error
 	NoteCard(ctx context.Context, source string, n assistantwire.Notification)
-	Answered(err error) bool
-	PushRefused(err error) bool
 	ChannelsPushed(machine, session, title, body string)
 	FeishuPushKeyed(ctx context.Context, machine, session, title, body, key string) error
 	ChannelPushTo(ctx context.Context, machine, session, title, body, ref string, took func(id string) bool) (map[string]error, error)
@@ -74,7 +71,6 @@ type Host interface {
 
 	// Models.
 	MeetingAnswerModel() recordingwire.Model
-	ModelUnavailable(err error) bool
 	ApplyModel(ctx context.Context, purpose string, params map[string]any) error
 
 	// Computers and their conversations.
@@ -96,7 +92,6 @@ type Host interface {
 	SessionsChanged(machine string)
 	IsMainOn(ctx context.Context, machine, session string) bool
 	LastSeq(ctx context.Context, machine, sid string) int
-	TurnErrorTransient(sess proto.Session) bool
 
 	// Guest conversations and the conversations' origins.
 	GuestOf(ctx context.Context, machine, session string) ([]string, bool, error)
@@ -120,9 +115,6 @@ type Host interface {
 	PutSpaceRecordingRoute(w http.ResponseWriter, r *http.Request, u recordingwire.RecordingUpload, clean recordingwire.UploadCleaner)
 	DeleteSpaceRecording(w http.ResponseWriter, r *http.Request, id string) bool
 	SpaceRecordingStates(ctx context.Context) (kept []recordingwire.RecordingState, deleted []string)
-
-	// Requests.
-	DecodeLargeBody(w http.ResponseWriter, r *http.Request, v any, limit int64) error
 }
 
 // Origin is a conversation's origin as the core keeps it (ConversationOrigins, OriginsOf).
@@ -293,8 +285,4 @@ func (s *Recordings) putSpaceRecordingRoute(w http.ResponseWriter, r *http.Reque
 }
 func (s *Recordings) spaceRecordingStates(ctx context.Context) (kept []recordingwire.RecordingState, deleted []string) {
 	return s.h.SpaceRecordingStates(ctx)
-}
-
-func (s *Recordings) decodeLargeBody(w http.ResponseWriter, r *http.Request, v any, limit int64) error {
-	return s.h.DecodeLargeBody(w, r, v, limit)
 }

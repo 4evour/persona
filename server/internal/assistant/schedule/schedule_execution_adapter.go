@@ -295,11 +295,13 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 	c.host.Logf("task %s resolved execution: retried=%t launcher=%q model=%q effort=%q task_model=%t task_effort=%t", t.ID, retried,
 		ex.Launcher, ex.Model, ex.Effort, model.override.Model != "", model.override.Effort != "")
 	here, launcher := ex.MachineID, ex.Launcher
+	t.SpaceTargetWorkdir = ex.SpaceTargetWorkdir
 	ex.LegacyCompatible = legacyExecution && !proto.IsExternalLauncher(launcher)
 	t.PermissionMode = ex.PermissionMode
 	run.Conversation = "new"
-	// With default directories, prepare once per run so the canonical node directory is part of compatibility.
-	if t.Cwd == "" {
+	// Prepare once per run so the canonical node directory is part of compatibility. Space tasks always start in
+	// the Space directory, including when they also carry a separate target work folder.
+	if t.Space != "" || t.Cwd == "" {
 		ex.Cwd, err = c.host.PrepareSpace(ctx, here, t.Space)
 		if err != nil {
 			return taskAttemptResult{task: t, run: run, err: err}
@@ -385,7 +387,7 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 	run.MachineID, run.SessionID = sess.MachineID, sess.SessionID
 	c.host.Logf("task %s ran %s after its time (new conversation %s, kept for the next runs)", t.ID, lateness(due, time.Now()), textfmt.Short(sess.SessionID))
 	if fallback == nil {
-		c.AdoptConversation(t.ID, sess.MachineID, sess.SessionID, sess.Launcher, ex)
+		c.AdoptConversation(t.ID, t.Visitor, sess.MachineID, sess.SessionID, sess.Launcher, ex)
 	}
 	workout.Keep(assistantwire.SessionRef{MachineID: sess.MachineID, SessionID: sess.SessionID}, run.ConversationReason == "source_unavailable")
 	c.host.TitleFixed(sess.MachineID, sess.SessionID, time.Now(), t.Label()) // "MMDD | scheduled | task name", the same for every run in it

@@ -302,6 +302,16 @@ line's rule (at most 30 characters, 60 outside Chinese and Japanese; no subject 
 or `todo_…` ids, while PR and issue numbers stay), from the whole report, off the Agent's tool call, and keeps it as
 `supervision.progress.line`. It is written only while the progress is still that report: a newer report wins and a late
 answer is dropped. With no model, an error or an empty answer there is no line, and the row shows `text` as before.
+The paraphrase is paced per task (`server/internal/assistant/reportline`, setting `assistant.report_lines`): a task's
+first report gets its line at once, and the reports of the next 60 seconds (`debounce_seconds`, 0 to 3600; 0 writes
+every report's line at once) share one call when that window ends, the newest report getting the line. A changed setting
+applies from the task's next report: a shorter window then brings the waiting call forward. With `enabled: false` no line
+is written at all, a line still waiting for its window's end included, and a report while it is off drops the waiting
+line, so the first report once it is back on gets its line at once. Each report reads the setting once, and gives the
+read up after 5 seconds (the defaults apply then), so a database that does not answer holds the Agent's tool call no
+longer; a line that waited reads it again when its window ends. Shutting the service down drops the waiting lines.
+Either way each report is kept and shown as it arrives: only the line waits or is left out, and the row shows `text`
+meanwhile.
 `text` keeps the Agent's words in one line; `detail` keeps the whole report (Markdown, at most 2000 characters) when it
 differs from `text`. Tapping the row opens the task's details, which show the report as written (`detail ?? text`) with
 Markdown rendered (web: over the Agent's chat in the task's side panel, folding to its title line, and on the to-do's page; Android:
@@ -1896,7 +1906,9 @@ Table `task_plans`: `id`, `conversation`, `tasks` (JSON: each item's `title`, `n
 `continues`, `continues_why`, `started_why`, and the hub's `brief`): "Briefs" above.
 
 - MCP tool `task_plan` (assistant only): accepts a task list. From the main conversation or a direction's lead, start directly unless an item has a request gate or an `owner_step`, or the track confirms every hand-off ("A supervisor's own plan starts at once" above). Elsewhere, start directly if every item is read-only, `user_requested` (with `assistant.start_requested_tasks` enabled; not in a direction's lead that a hand-over of the owner's quoted words was sent into, until the owner next writes there), covered by a `tasks.trust` entry (its directory or one above it), or, in a round the hub started for a scheduled task, covered by that scheduled task's own start grant ("A scheduled task's own start grant" below); otherwise save an `open` plan and emit chat activity.
-  Return the plan ID and each task's state (text). Automatic dispatch is reported as queued, not as proof of an Agent start. `machine_policy` defaults to `fixed` (including old saved plans); only explicit `flexible` tasks may move off an unhealthy machine. The policy survives storage, card edits and retry. Fixed tasks fail on their own target and can retry there after health recovery.
+  Return the plan ID and each task's state (text). Automatic dispatch is reported as queued, not as proof of an Agent start. An omitted or empty `machine_policy` is treated as fixed for launcher health, quota refusal and placement health (including old saved plans without the field); only explicit `flexible` performs ordinary rerouting. The policy survives storage, card edits and retry. Fixed tasks fail on their own target and can retry there after health recovery. Under `dynamic_slots: "on"` and `spill: "on_refusal"`, a newly saved plan whose policy is omitted can use the separate refusal-spill path, but explicit `fixed` and plans that already persist `fixed` (including pre-upgrade defaults) cannot; local-bound and other pinned work never spills.
+
+  `assistant.admission` also accepts `dynamic_slots` (`off`, `shadow` by default, or `on`), `spill` (`off` by default or `on_refusal`, active only with dynamic slots on), and `repo_paths` (repository remote to computer id/name to absolute checkout path). Recommendation headroom exposes the resolved `free_slots` estimate. See `docs/server/launcher-health.md`, “Dynamic slots, spill and repository paths”, for path validation, matching and the full compatibility contract.
 - After a read-only inventory, the Assistant can propose requested cleanup with one Start card when the targets, scope
   and effects are clear. The plan brief shows what the owner is approving. Every plan containing `owner_step: irreversible`
   waits for the owner's Start, including in autonomous mode. A change to the work or its target needs a new plan and

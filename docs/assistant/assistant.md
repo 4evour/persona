@@ -1739,7 +1739,8 @@ A recurring check-in sent back to a direction's lead conversation includes up to
 **Watching for updates (#21459, #21594).** Requests like "tell me when Alice emails me" or "let me know if someone
 mentions billing in this chat" create deterministic server watch rules (`watch_source`, `assistant_external_watches`)
 instead of polling on a timer. Each rule specifies what to match (source plus optional senders, keywords, or
-`@mentions`), what to do on match (`notify` for a zero-model direct push or `wake` to ask Persona to read and follow
+`@mentions`; the mention `dm` matches a direct chat with a person, so `["me", "dm"]` means "@me or a direct message"),
+what to do on match (`notify` for a zero-model direct push or `wake` to ask Persona to read and follow
 up), and whether it stays active until turned off (`one_shot: false`, the default) or triggers once (`one_shot: true`).
 Everyday app UIs list, pause, resume, and delete watches through the plain-language `/api/v1/assistant/watches` routes
 and reload live on `assistant_watches` events (`server/internal/assistant/externalsources/external_watches_routes.go`,
@@ -3940,8 +3941,10 @@ settled items). A forward request with `fresh_segment: true` explicitly selects 
 dimension is unchanged, including on `agy`. It prepares an empty new segment under the same public conversation. An
 explicit request during a running turn queues until the turn ends. If the conversation requests its own rotation,
 it should finish the turn after reporting that the switch is queued. The batch checks again before starting the
-handoff. Starting work, a blocked turn, background work, queued input, running compaction or a pending interaction
-still returns `refused` with `code: "busy"`. Automatic rotations remain idle-only.
+handoff. An offline source with no pending interaction or switch is allowed because the new segment does not depend on
+the old process. Starting work, a blocked turn, background work, queued input, running compaction, a pending interaction
+or switch and an unknown state still return `refused`, with `code` naming the precise reason (`needs_you`,
+`pending_switch`, `unknown`, `blocked` or `state_unavailable`; `busy` is reserved for durable database contention). Automatic rotations remain idle-only.
 The per-item intent is durable, so `restore_batch_id` also makes a real handoff segment toward the saved before-image
 rather than turning a same-execution restore into an in-place pick. Omitting `fresh_segment` preserves the ordinary
 classifier and queue behavior.

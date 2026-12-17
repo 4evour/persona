@@ -25,6 +25,7 @@ if __name__ == "__main__":
 
 import ui_placement_parity as parity
 from ui_governance import discovery, slots
+from ui_governance.slots import web_paths as web_graph_paths
 from ui_governance.lexical import source_without_comments
 
 
@@ -52,8 +53,17 @@ class Entry:
     via: tuple[str, ...] = field(default=(), compare=False)
 
 
-def violations(before, after, moved=()):
-    """Match identical occurrences first. Hiding a permanent entry is not an addition."""
+def violations(before, after, moved=(), canon=None):
+    """Match identical occurrences first. Hiding a permanent entry is not an addition.
+
+    ``canon`` normalizes the path-bearing fields of both sides to the same repository-root spelling
+    before counting, so a pure cross-directory move does not look like delete-plus-add. When it is
+    given, the moved-loss selection uses its canonical new->old map.
+    """
+    if canon is not None:
+        before = [canon.entry(entry) for entry in before]
+        after = [canon.entry(entry) for entry in after]
+        moved = canon.reverse
     base, head = Counter(before), Counter(after)
     removed = base - head
     offered = {entry.identity for entry in base if entry.surface == "offers"}
@@ -153,8 +163,11 @@ def parser(compiler=TYPESCRIPT, version="", config=None):
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           text=True, encoding="utf-8") as process:
         @lru_cache(maxsize=None)
-        def parse(path, text, optional=False):
-            request = {"config": config, "files": {path: text}, "optional": optional}
+        def parse(path, text, optional=False, deps=()):
+            # `deps` is a hashable tuple of (repo-relative path, source) seam files loaded from the SAME snapshot.
+            files = {path: text}
+            files.update(dict(deps))
+            request = {"config": config, "path": path, "files": files, "optional": optional}
             print(json.dumps(request), file=process.stdin, flush=True)
             response = process.stdout.readline()
             if not response:
@@ -192,6 +205,146 @@ def caller_path(path):
             and not path.endswith((".test.tsx", ".test.jsx", ".spec.tsx", ".spec.jsx")))
 
 
+WEB_PATH_TOKEN = re.compile(r"web/src/[^\s,;:'\"()\[\]{}]+")
+REL_PATH_TOKEN = re.compile(r"(?<![\w.])(?:\.\.?/)[^\s,;:'\"()\[\]{}#]+(?:#[^\s,;:'\"()\[\]{}]+)?")
+IMPORT_SPEC = re.compile(r"(import\s*\(\s*)(['\"])([^'\"]+)\2(\s*\))")
+MODULE_SUFFIXES = (".tsx", ".ts", ".jsx", ".js")
+
+
+def module_stem(path):
+    """The extension-less, index-collapsed module identity of a repository path."""
+    for suffix in MODULE_SUFFIXES:
+        if path.endswith(suffix):
+            path = path[: -len(suffix)]
+            break
+    if path.endswith("/index"):
+        path = path[: -len("/index")]
+    return path
+
+
+class PathCanon:
+    """Canonical repository-root spelling of every path embedded in a comparison.
+
+    A cross-directory move rewrites relative import specifiers and the owner paths carried in
+    surfaces, identities and visibility filters. Resolving a relative specifier against the
+    declaring file and then mapping it through the unified old->new move table makes both sides of a
+    pure move compare equal. The resolver is a pure snapshot transform: ``known`` is the set of
+    blob paths from the Git trees and no filesystem read happens here.
+    """
+
+    def __init__(self, renames, known=()):
+        self.renames = dict(renames or {})
+        # Canonical destination -> canonical source, for the moved-loss selection.
+        self.reverse = {}
+        for old, new in self.renames.items():
+            self.reverse.setdefault(self._follow(old), old)
+        self.known = set(known or ())
+
+    def _follow(self, path):
+        seen = set()
+        while path in self.renames and path not in seen:
+            seen.add(path)
+            path = self.renames[path]
+        return path
+
+    def canon_path(self, path):
+        """Map a repository-root path (possibly extension-less) to its canonical destination."""
+        if not path:
+            return path
+        canonical = self._follow(path)
+        if canonical != path:
+            return canonical
+        stem = module_stem(path)
+        for old, new in self.renames.items():
+            if module_stem(old) == stem:
+                return self._follow(new)
+        return path
+
+    @lru_cache(maxsize=None)
+    def resolve_module(self, declaring, spec):
+        """Resolve a relative specifier to one repository-root module path.
+
+        The two catalog passes can label new content with its retired alias (or vice versa), so a
+        spec is tried against the declaring path and its move counterparts. A path that exists in
+        either tree wins over a merely syntactic variant.
+        """
+        if not spec.startswith("."):
+            return None
+        owners = [declaring]
+        for candidate in (self.renames.get(declaring), self.reverse.get(declaring)):
+            if candidate and candidate not in owners:
+                owners.append(candidate)
+        variants = []
+        for owner in owners:
+            for variant in candidates(owner, spec):
+                if variant not in variants:
+                    variants.append(variant)
+        if not variants:
+            return None
+        for variant in variants:
+            if variant in self.known:
+                return variant
+        return variants[0]
+
+    def canon_spec(self, declaring, spec):
+        """Canonical extension-less module spelling of one import specifier."""
+        resolved = self.resolve_module(declaring, spec)
+        if resolved is None:
+            return spec
+        return module_stem(self.canon_path(resolved))
+
+    def canon_target(self, declaring, target):
+        """Normalize ``spec#symbol`` target strings while preserving the export symbol."""
+        if not target:
+            return target
+        if "#" in target:
+            spec, symbol = target.split("#", 1)
+            return self.canon_spec(declaring, spec) + "#" + symbol
+        return self.canon_spec(declaring, target)
+
+    def canon_binding(self, declaring, spec):
+        """Canonicalize the specifier half of a resolved ``binding()`` result."""
+        if not spec:
+            return spec
+        return self.canon_spec(declaring, spec) if spec.startswith(".") else self.canon_path(spec)
+
+    def canon_text(self, declaring, text):
+        """Rewrite every path-like token in a surface, identity or filter fragment."""
+        if not text:
+            return text
+
+        def import_repl(match):
+            return match.group(1) + match.group(2) + self.canon_spec(declaring, match.group(3)) + \
+                match.group(2) + match.group(4)
+
+        text = IMPORT_SPEC.sub(import_repl, text)
+
+        def rel_repl(match):
+            token = match.group(0)
+            if "#" in token:
+                spec, symbol = token.split("#", 1)
+                return self.canon_spec(declaring, spec) + "#" + symbol
+            return self.canon_spec(declaring, token)
+
+        text = REL_PATH_TOKEN.sub(rel_repl, text)
+        text = WEB_PATH_TOKEN.sub(lambda match: self.canon_path(match.group(0)), text)
+        return text
+
+    def entry(self, entry):
+        return replace(entry, path=self.canon_path(entry.path),
+                       surface=self.canon_text(entry.path, entry.surface),
+                       identity=self.canon_text(entry.path, entry.identity),
+                       target=self.canon_target(entry.path, entry.target),
+                       via=tuple(self.canon_path(path) for path in entry.via))
+
+    def filters(self, counter):
+        """Canonicalize the ``(path, value)`` keys of an action-visibility filter counter."""
+        canonical = Counter()
+        for (path, value), count in counter.items():
+            canonical[(self.canon_path(path), self.canon_text(path, value))] += count
+        return canonical
+
+
 def header_ids(text):
     header = "core/conversation.header"
     return {entry for region, entry in parity.web_registry(source_without_comments(text), {header}) if region == header}
@@ -216,6 +369,38 @@ def relevant(before, changed, config):
                 if any(host in candidates(path, specifier) for specifier in imports):
                     return True
     return False
+
+
+MAX_SEAM_ROUNDS = 6
+
+
+def enrich_seam_module(parse, read, path, text, optional=False):
+    """Resolve typed-seam aliases entirely from the current reviewed snapshot.
+
+    The AST parser never reads disk: it reports the relative candidate modules its import/export walk could not
+    find in the supplied `files` map. Load exactly those candidates through this snapshot's own reader (the base
+    or merged tree) and retry, so the two trees stay strictly isolated even though one Node process serves both.
+    """
+    deps: dict[str, str] = {}
+    tried: set[str] = set()
+    module = parse(path, text, optional)
+    for _ in range(MAX_SEAM_ROUNDS):
+        missing = [candidate for candidate in (module.get("missingSeams") or ()) if candidate not in tried]
+        if not missing:
+            return module
+        tried.update(missing)
+        loaded = read(missing) or {}
+        added = False
+        for candidate in missing:
+            content = loaded.get(candidate)
+            if content is None or candidate in deps:
+                continue
+            deps[candidate] = content
+            added = True
+        if not added:
+            return module
+        module = parse(path, text, optional, tuple(sorted(deps.items())))
+    return module
 
 
 def snapshot(read, parse, touched=(), config=None, optional=False, *, locate=candidates):
@@ -303,7 +488,9 @@ def snapshot(read, parse, touched=(), config=None, optional=False, *, locate=can
                 if owner:
                     surface += " via " + owner
                 target = mount.get("target", "")
-                if not discovery.atomic(target or name):
+                # The shell graph is a managed core host: use the narrow shell-only name rule so a
+                # renamed callback (`onConfirm`/`onStop`/`expand`) cannot wash a new business action.
+                if not discovery.shell_atomic(target or name):
                     entries.append(Entry(surface, identity, guarded, path, mount["line"], bool(registered),
                                          mount.get("hint", ""), target,
                                          mount.get("condition", "") if name != bindings["menu"] else "", via=via))
@@ -338,7 +525,7 @@ def snapshot(read, parse, touched=(), config=None, optional=False, *, locate=can
         # nor the local import alias has to survive a host move.
         if not text:
             continue
-        module = parse(path, text)
+        module = enrich_seam_module(parse, read, path, text)
         hook_aliases = module.get("hookAliases") or {}
         for supplied in module["supplied"]:
             binding = module["imports"].get(supplied["local"])
@@ -510,7 +697,7 @@ def banner_placements(read, parse):
 
 def page_entries(files, parse, owners, catalog, read=None, previous=None, *,
                  locate=candidates, prior_locate=candidates, row_ids=None, banner_ids=None,
-                 projection_facts=None):
+                 projection_facts=None, canon=None):
     """Unregistered siblings still count when one slot in the file is registered."""
     def binding(path, module, local, resolve):
         if local not in module["imports"]:
@@ -522,7 +709,33 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None, *,
                 specifier = paths[0]
         return specifier, symbol
 
+    def bind(path, module, local, resolve):
+        # Normalize the resolved module spelling so a mount offset matches across a move.
+        result = binding(path, module, local, resolve)
+        if canon is not None and result:
+            specifier, symbol = result
+            result = (canon.canon_binding(path, specifier), symbol)
+        return result
+
+    # A renamed file is compared under its new key while the prior snapshot keeps the old key.
+    previous_by_canon = {}
+    if canon is not None and previous:
+        previous_by_canon = {canon.canon_path(key): key for key in previous}
+
+    def previous_key(path):
+        if not previous:
+            return None
+        if path in previous:
+            return path
+        if canon is not None:
+            return previous_by_canon.get(canon.canon_path(path))
+        return None
+
     row_ids = row_ids or {}
+    # Registered managed core shell/conversation hosts (slot-role hosts plus the Web header graph)
+    # use the narrow dismiss-only name rule. Ordinary unregistered pages keep the broad verb-name
+    # exemption because their bodies are governed by the page policy/page_roots instead.
+    managed_web = set(catalog.roles) | web_graph_paths(catalog.web)
     summaries = {path: parse(path, text) for path, text in files.items()}
     entries, filters = [], Counter()
 
@@ -583,6 +796,10 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None, *,
                                  target=mount["source"], condition=condition))
         if path in owners.pages:
             continue
+        # One predicate per host: a managed shell/conversation host cannot wash a real action
+        # through a broad verb-shaped callback name, including actions reached via local or
+        # imported child components (the sub-action checks below).
+        is_atomic = discovery.shell_atomic if path in managed_web else discovery.atomic
         existing = Counter()
         previews = set()
         # Local composition graph: a mounted local component may own no direct non-atomic action yet still render
@@ -600,7 +817,7 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None, *,
             if name in stack:
                 return False
             direct = any(entry.get("owner") == name and entry.get("kind") != "mount"
-                         and not discovery.atomic(entry.get("target") or entry.get("kind"))
+                         and not is_atomic(entry.get("target") or entry.get("kind"))
                          for entry in module["entries"])
             if direct:
                 action_cache[name] = True
@@ -611,9 +828,10 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None, *,
                     return True
             action_cache[name] = False
             return False
-        if previous and path in previous:
-            prior = parse(path, previous[path])
-            existing.update((item["local"], binding(path, prior, item["local"], prior_locate), item["condition"])
+        prev_path = previous_key(path)
+        if prev_path is not None:
+            prior = parse(prev_path, previous[prev_path])
+            existing.update((item["local"], bind(prev_path, prior, item["local"], prior_locate), item["condition"])
                             for item in prior["entries"] if item["kind"] == "mount")
             if path == CHAT_PREVIEW and read:
                 regions = {item["preview"][0] for item in module["entries"] if item.get("preview")}
@@ -626,7 +844,7 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None, *,
             kind, local, target = item["kind"], item["local"], item["target"]
             # Expand and collapse on a mode switch change the timeline itself.
             switch = catalog.display_hosts.get(path, {}).get(item["owner"]) == "containers"
-            if discovery.atomic(target or kind) and not switch:
+            if is_atomic(target or kind) and not switch:
                 continue
             if (banner := item.get("banner")) and not any(ref is item for _, ref in frames.values()):
                 # Keep looking for ordinary controls below. Passive banners also count, even
@@ -677,7 +895,7 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None, *,
                         kind = "slot " + local
                     elif read and paths:
                         # Only follow newly mounted direct imports, never a project-wide graph.
-                        key = local, binding(path, module, local, locate), item["condition"]
+                        key = local, bind(path, module, local, locate), item["condition"]
                         if existing[key]:
                             existing[key] -= 1
                             continue
@@ -687,13 +905,13 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None, *,
                         child_module = parse(*child)
                         exported = child_module["exports"].get(symbol, (None, symbol))[1]
                         if not any(e["owner"] == exported and e["kind"] != "mount" and
-                                   not discovery.atomic(e["target"] or e["kind"]) for e in child_module["entries"]):
+                                   not is_atomic(e["target"] or e["kind"]) for e in child_module["entries"]):
                             continue
                         kind = "control " + local
                     else:
                         continue
                 if symbol == "default":
-                    kind = binding(path, module, local, locate)[0]
+                    kind = bind(path, module, local, locate)[0]
             elif kind == "mount":
                 # Same atomic-operation rule as the imported-child path: a component
                 # whose only non-mount entries are atomic actions (retry/close/…) owns
@@ -750,7 +968,8 @@ def compare(base, head):
         return violations(snapshot(lambda requested: base, parse, paths), snapshot(lambda requested: head, parse, paths))
 
 
-def check(change, config, discover=(), owners=None, catalog=None, *, exact=True, extended=False, moves=None):
+def check(change, config, discover=(), owners=None, catalog=None, *, exact=True, extended=False, moves=None,
+          canon=None):
     """Read just the two reachable graphs. A child-only edit can affect an unchanged host."""
     touched = set(change.touched)
     if not discover and not any(caller_path(path) or path.endswith(".ts") for path in touched):
@@ -807,10 +1026,10 @@ def check(change, config, discover=(), owners=None, catalog=None, *, exact=True,
                 old, new = (parse(binding, read([binding], merged)[binding])["registered"] for merged in (False, True))
                 if not old or old != new:
                     failures.append(f"{binding}: migration changes header placement bindings")
-            original = (lambda p, t: parse(p, t, True)) if extended else parse
+            original = (lambda p, t, optional=False, deps=(): parse(p, t, True, deps)) if extended else parse
             before = snapshot(read, original, callers, config, optional=extended, locate=prior_locate)
             after = snapshot(lambda paths: read(paths, merged=True), parse, callers, config, locate=locate)
-            failures.extend(violations(before, after, moved))
+            failures.extend(violations(before, after, moved, canon))
         if discover:
             def merged(paths):
                 return read(paths, merged=True)
@@ -852,13 +1071,16 @@ def check(change, config, discover=(), owners=None, catalog=None, *, exact=True,
             old, filters = page_entries(prior, parse, owners, catalog, locate=prior_locate,
                                         banner_ids=banner_placements(read, parse) if banners else None,
                                         row_ids=row_placements(read, parse) if rows else None,
-                                        projection_facts=facts_before)
+                                        projection_facts=facts_before, canon=canon)
             new, kept = page_entries(merged(discover), parse, owners, catalog, merged, prior,
                                      locate=locate, prior_locate=prior_locate,
                                      banner_ids=banner_placements(merged, parse) if banners else None,
                                      row_ids=row_placements(merged, parse) if rows else None,
-                                     projection_facts=facts_after)
-            failures.extend(violations(old, new, moved))
+                                     projection_facts=facts_after, canon=canon)
+            if canon is not None:
+                filters = canon.filters(filters)
+                kept = canon.filters(kept)
+            failures.extend(violations(old, new, moved, canon))
             failures.extend(f"{path}: lost action visibility filter {value[:80]}" for path, value in filters - kept)
         return failures
 
