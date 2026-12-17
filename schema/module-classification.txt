@@ -110,6 +110,11 @@ go server/internal/agentexec/agy/promptnotice core
 go server/internal/agentexec/agy/quota core
 go server/internal/agentexec/agy/usagedir core
 go server/internal/agentexec/claude core
+go server/internal/agentexec/codex core
+go server/internal/agentexec/codex/codexdesktop core
+go server/internal/agentexec/codex/codexrewrite core
+go server/internal/agentexec/codex/codexspare core
+go server/internal/agentexec/light core
 go server/internal/agentexec/termhost core
 go server/internal/agentprompt core
 go server/internal/agentref core
@@ -208,6 +213,7 @@ go server/internal/chatsearch/searchtext core
 go server/internal/assistant/checkpointfork core
 go server/internal/assistant/checkup core
 go server/internal/assistant/coalesce core
+go server/internal/assistant/closeoutgate core
 go server/internal/assistant/codereview core
 go server/internal/assistant/codexgoal core
 go server/internal/assistant/codexgoal/codexgoaltest core
@@ -781,6 +787,7 @@ go server/internal/node/agytranscripttest core
 go server/internal/node/bgmatch core
 go server/internal/node/checkpointrewind core
 go server/internal/node/claudediscovery core
+go server/internal/node/claudemodelpick core
 go server/internal/node/clipshare core
 go server/internal/node/codexapptest core
 go server/internal/node/codexdesktop core
