@@ -1,9 +1,26 @@
 # Lessons: assistant (headless Claude / Codex)
 
+- A passive receipt owns its input, not a whole conversation (#34018). Check for active ownership separately
+  when routing approvals, selecting an anchor, mirroring a turn and publishing completion markers. A delayed answer
+  can arrive in the same read as the next turn. Only a current answer may suppress that turn's mirror.
+
+- A completed send and an observed turn are separate facts (#33974). The session list and the delayed settlement
+  callback can present the same idle conversation twice. Keep a bounded wait after a queued send, release on a
+  working update, and retain working-to-idle changes seen while the send is still in flight.
+
 - Keep the origin of a default alongside its value before replacing a manager hello (#33378). A local launcher
   can match the hub's choice today and mask a different one tomorrow. Bind both the reply and the updates to
   the connection at dial time. Looking up the current connection when an old reply runs gives it the new
   connection's authority.
+
+- A launch failure leaves the original runtime identity intact (#33580). Resolve the original
+  launcher once before retrying so an intervening probe cannot change the permission decision. A fixed task
+  has a dedicated dispatch health check. Refusing its plan earlier can exhaust the task before its next retry.
+
+- A retry can outlive the machine's launcher inventory (#34009). Take the original runtime from the live
+  declaration, overrides or last-seen data first. Only known built-in names remain identifiable without them.
+  Use the launcher view’s name fallback for Cursor, OMP and Pi as well (#34023). An unknown alias cannot
+  establish a same-runtime retry.
 
 - Supervisor privacy must cover every projection of the same work (#31969). Redacting only
   `space_supervisors` leaves private tasks, sessions or nested Agents visible through legacy direction,
@@ -593,6 +610,11 @@ Pitfalls, unusual behavior, and decisions at the time (formerly `CLAUDE.md`; ind
   all. `botUpdateAnswerCard` (`server/internal/modules/lark/turn.go`) waits `answer_card_wait` (5 seconds, the first progress backoff) and
   tries once more before the answer falls back to a card of its own; another refusal still falls back at once. Waiting
   synchronously is the whole fix here: the run is over, so no tick can write that card later.
+
+- **A live input can outlive its projection.** A runtime may accept an input into a native queue, show it in the
+  conversation and then drop the projection when the foreground wait expires. A missing answer cannot prove the worker
+  refused the input. Preserve its ID for readback. A busy session can already be on its next request, so check the
+  original turn's closing marker before declaring the result unknown.
 
 - **A quiet ending says nothing when the run has no card left, so a timeout must carry a note** (#3930). `channel.Run.Check`
   returned the 2-hour held timeout (`HeldMost`) with no note, and `checkChannelRun` turns an empty note into `Quiet`; the

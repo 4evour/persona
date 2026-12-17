@@ -63,19 +63,19 @@ var toolPrompts = map[string]string{
 	"answer_card":       "voice_answer_card",
 }
 
-// toolLabels are what the app shows while a tool runs.
-var toolLabels = map[string]string{
-	"search_knowledge":  "查知识库",
-	"kb_get":            "读知识库",
-	"inbox_list":        "看收件箱",
-	"todo_list":         "看待办",
-	"calendar_upcoming": "看日程",
-	"schedule_list":     "看提醒",
-	"list_agents":       "看 Agents",
-	"draft_reply":       "起草回复",
-	"send_to_agent":     "发给 Agent",
-	"ask_persona":       "交给 Persona",
-	"delegate_task":     "交给对话",
+// toolLabelKeys maps voice tools to their localized progress labels shown while a tool runs.
+var toolLabelKeys = map[string]string{
+	"search_knowledge":  "voice-session.tool_search_knowledge",
+	"kb_get":            "voice-session.tool_kb_get",
+	"inbox_list":        "voice-session.tool_inbox_list",
+	"todo_list":         "voice-session.tool_todo_list",
+	"calendar_upcoming": "voice-session.tool_calendar_upcoming",
+	"schedule_list":     "voice-session.tool_schedule_list",
+	"list_agents":       "voice-session.tool_list_agents",
+	"draft_reply":       "voice-session.tool_draft_reply",
+	"send_to_agent":     "voice-session.tool_send_to_agent",
+	"ask_persona":       "voice-session.tool_ask_persona",
+	"delegate_task":     "voice-session.tool_delegate_task",
 }
 
 // toolDecls declares the named tools, in toolNames' order, then controlTools' (delegate_task, remain_silent,

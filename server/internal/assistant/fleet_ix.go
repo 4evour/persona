@@ -836,25 +836,8 @@ func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Intera
 		// claimed on the old card wins instead.
 		replaced = nil
 		var attempt *clarifyAttempt
-		if prepared != nil && prepared.op.Replacement != "" {
-			for _, old := range s.fleet.interactions {
-				if old.prepared != nil && old.prepared.clarified && !old.claimed && !old.prepared.terminal &&
-					old.prepared.op.Replacement == prepared.op.Replacement && old.ix.MachineID == ix.MachineID && old.ix.SessionID == ix.SessionID {
-					if old.prepared.attempt != nil {
-						attempt = old.prepared.attempt
-						break
-					}
-					replaced = old
-					old.claimed = true
-					old.prepared.terminal = true
-					old.prepared.reportStatus = "replaced"
-					old.prepared.outcome = approvalops.Outcome{Text: fmt.Sprintf("Newer approval %s replaced this proposal. Nothing changed; a decision on the fresh card is required.", ix.ID)}
-					old.prepared.result = proto.Resolution{Dismiss: true, Reason: "replaced"}
-					old.resolution = &old.prepared.result
-					stopPreparedTimersLocked(old.prepared)
-					break
-				}
-			}
+		if prepared != nil {
+			replaced, attempt = s.replaceClarifiedProposalLocked(ix, prepared.op.Replacement)
 		}
 		if attempt != nil {
 			s.fleet.mu.Unlock()
@@ -1492,6 +1475,11 @@ func (s *Service) resolveActiveAnswer(ctx context.Context, id string, r proto.Re
 	if p != nil && !expected.matches(p.ix) {
 		s.fleet.mu.Unlock()
 		return fmt.Errorf("interaction %s is %w", id, errNotPending)
+	}
+	if p != nil && p.ix.ToolName == "collab_send" && r.Allow != nil && (!devicewire.IsOwnerAnswer(ctx) ||
+		authorization != nil || r.AnsweredBy != "" || r.Always || r.AlwaysAllow != nil || r.Remembered) {
+		s.fleet.mu.Unlock()
+		return errOutboundOwnerAnswer
 	}
 	if p != nil && !actionbatchhost.Permitted(ctx, p.ix, r) {
 		s.fleet.mu.Unlock()
@@ -2231,6 +2219,11 @@ func (s *Service) askHub(ctx context.Context, ix proto.Interaction) (proto.Resol
 	}
 	if m, ok := s.fleetMachine(ix.MachineID); ok {
 		ix.MachineID = m.ID
+	}
+	// A group turn always needs its own device answer. Do not consume
+	// remembered grants or run the manager's autonomous policy for it.
+	if ix.ToolName == "collab_send" && ix.Private && ix.DecisionClass == proto.DecisionInPerson && ix.SessionID == "" && ix.MachineID == "" {
+		return s.waitInteraction(ctx, s.ownCard(ctx, ix))
 	}
 	if ix.Kind == proto.IxPermission && !ix.OwnerProposal && len(ix.ToolInput) > 0 {
 		if book, ok := newOwnerActionBook(s.store()); ok {

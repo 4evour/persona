@@ -132,8 +132,10 @@ var (
 		"--passthrough": true, "--passthru": true, "--glob-case-insensitive": true, "--include-zero": true,
 		"--byte-offset": true, "--pretty": true, "--max-columns-preview": true,
 		"--no-context-separator": true, "--line-buffered": true, "--block-buffered": true,
-		"--files": true, "--follow": true, "--search-zip": true, "--unrestricted": true,
-		"--no-unicode": true, "--crlf": true, "--mmap": true, "--no-mmap": true,
+		"--files": true, "--follow": true, "--no-follow": true, "--search-zip": true, "--unrestricted": true,
+		"--unicode": true, "--no-unicode": true, "--crlf": true, "--no-crlf": true, "--mmap": true, "--no-mmap": true,
+		"--no-column": true, "--stop-on-nonmatch": true, "--no-stats": true, "--type-list": true,
+		"--no-ignore-messages": true, "--no-ignore-files": true, "--no-ignore-exclude": true,
 	}
 )
 
@@ -433,6 +435,29 @@ func dateReads(args []string) bool {
 			i++
 			if args[i] != "date" && args[i] != "seconds" && args[i] != "ns" {
 				return false
+			}
+		case strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && len(a) > 1:
+			for j := 1; j < len(a); j++ {
+				switch a[j] {
+				case 'u', 'R', 'j':
+				case 'v':
+					var val string
+					if j+1 < len(a) {
+						val = a[j+1:]
+					} else {
+						if i+1 >= len(args) {
+							return false
+						}
+						i++
+						val = args[i]
+					}
+					if val == "" {
+						return false
+					}
+					j = len(a)
+				default:
+					return false
+				}
 			}
 		default:
 			return false

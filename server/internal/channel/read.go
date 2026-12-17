@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -104,6 +105,7 @@ func readTurnPass(ctx context.Context, src ItemSource, r *Run, startAfter int, r
 				i, ok = r.Find(items, holds)
 			}
 			if ok {
+				i = turnInputGroupStart(items, i)
 				kept, found = slices.Clone(items[i:]), true
 			}
 		case named || r.Head:
@@ -130,7 +132,9 @@ func readTurnPass(ctx context.Context, src ItemSource, r *Run, startAfter int, r
 	if !r.Head && len(r.MsgIDs) == 1 {
 		// A probe can match on a page before the runtime echoes the actual request on a later page.
 		if i := slices.IndexFunc(kept, func(it proto.Item) bool { return it.ClientMsgID == r.MsgIDs[0] }); i > 0 {
-			kept = kept[i:]
+			if i = turnInputGroupStart(kept, i); i > 0 {
+				kept = kept[i:]
+			}
 		}
 	}
 	allFound := found && allMsgIDsPresent(r.MsgIDs, kept)
@@ -148,6 +152,7 @@ func readTurnPass(ctx context.Context, src ItemSource, r *Run, startAfter int, r
 	if !found || !all {
 		return Reading{Last: after, History: history, Rescanned: rescan}, firstTo, false, nil
 	}
+	receiptTail := r.ReceiptPending && !bounded
 	if named && len(answer) == 0 && !slices.ContainsFunc(tail, func(it proto.Item) bool { return it.Role == "assistant" }) {
 		// Its message is in, nothing after it yet: its turn has not answered (the session's status can come before its
 		// lines, two messages one right after the other): as one still waiting. Unless the turn was stopped before it
@@ -163,10 +168,10 @@ func readTurnPass(ctx context.Context, src ItemSource, r *Run, startAfter int, r
 		}
 		if (bounded || why != "" || hasTurnDuration(lastTurn)) && !retrying(lastTurn) && !tail[0].Queued {
 			if _, _, all, _ := runAnswerTail(r, notQueued(kept)); all {
-				return Reading{Found: true, Last: after, History: history, Rescanned: rescan, Stopped: why}, firstTo, true, nil
+				return Reading{Found: true, Last: after, History: history, Rescanned: rescan, Stopped: why, receiptTail: receiptTail}, firstTo, true, nil
 			}
 		}
-		return Reading{Last: after, History: history, Rescanned: rescan}, firstTo, allFound, nil
+		return Reading{Last: after, History: history, Rescanned: rescan, receiptTail: receiptTail}, firstTo, allFound, nil
 	}
 	var out []string
 	for _, it := range answer {
@@ -179,17 +184,24 @@ func readTurnPass(ctx context.Context, src ItemSource, r *Run, startAfter int, r
 		out = append(out, TrimAnswer(text))
 	}
 	words := endsInWords(tail)
+	completed := words && lastTurnCompleted(tail)
+	// An idle session can vouch for an unmarked reply only at its current
+	// tail. A later turn or a conflicting duration needs positive proof.
+	if r.ReceiptPending && words && !completed && (bounded || hasTurnDuration(tail)) {
+		return Reading{Last: after, History: history, Rescanned: rescan, receiptTail: receiptTail}, firstTo, allFound, nil
+	}
 	return Reading{
-		Answer:     strings.Join(out, "\n\n"),
-		Found:      true,
-		Last:       after,
-		History:    history,
-		Rescanned:  rescan,
-		Stopped:    Stopped(tail),
-		Words:      words,
-		Completed:  words && lastTurnCompleted(tail),
-		InFlight:   inFlight(tail),
-		LastItemAt: lastItemAt(tail),
+		receiptTail: receiptTail,
+		Answer:      strings.Join(out, "\n\n"),
+		Found:       true,
+		Last:        after,
+		History:     history,
+		Rescanned:   rescan,
+		Stopped:     Stopped(tail),
+		Words:       words,
+		Completed:   completed,
+		InFlight:    inFlight(tail),
+		LastItemAt:  lastItemAt(tail),
 	}, firstTo, true, nil
 }
 
@@ -240,8 +252,11 @@ func allMsgIDsPresent(ids []string, items []proto.Item) bool {
 }
 
 func isSupervisionTurnStart(it proto.Item) bool {
-	return it.Role == "user" && it.Kind == proto.KindText && !it.Queued &&
-		it.Source != nil && it.Source.Kind == proto.SourceSupervision
+	if it.Role != "user" || it.Kind != proto.KindText || it.Queued {
+		return false
+	}
+	src := prompts.ItemSource(it)
+	return src != nil && src.Kind == proto.SourceSupervision
 }
 
 // isContinuationTurnStart reports whether it is a hub/manager continuation or wake for the current turn
@@ -299,21 +314,35 @@ func isCIWakeID(id string) bool {
 // there sent the passing line written before it as the answer and never the real one (#31323). Only a span that
 // already ended in the assistant's words stops at it: that turn answered, and what follows answers the other message.
 func trimRunPart(items []proto.Item, standalone bool) []proto.Item {
+	groupEnd := 1
+	leadClientID := ""
+	if len(items) > 0 {
+		leadClientID = items[0].ClientMsgID
+		if isTurnInput(items[0]) {
+			groupEnd = turnInputGroupEnd(items, 0)
+			if gid := turnInputGroupClientID(items, 0, groupEnd); gid != "" {
+				leadClientID = gid
+			}
+		}
+	}
 	for i := 1; i < len(items); i++ {
 		it := items[i]
 		if isSupervisionTurnStart(it) {
 			return items[:i]
 		}
-		if isContinuationTurnStart(it) || takenMidTurn(items[:i], it) {
+		if isContinuationTurnStart(it) || takenMidTurn(items[:i], leadClientID, it) {
 			continue
 		}
 		if it.ClientMsgID != "" {
-			if it.ClientMsgID != items[0].ClientMsgID {
+			if i < groupEnd {
+				continue
+			}
+			if it.ClientMsgID != leadClientID {
 				return items[:i]
 			}
 			continue // another block of the same input
 		}
-		if standalone && isTurnInput(it) && (it.Seq == 0 || it.Seq != items[0].Seq) {
+		if standalone && isTurnInput(it) && i >= groupEnd && (it.Seq == 0 || it.Seq != items[0].Seq) {
 			return items[:i]
 		}
 	}
@@ -322,8 +351,8 @@ func trimRunPart(items []proto.Item, standalone bool) []proto.Item {
 
 // takenMidTurn: it is another message's text or picture that went into the turn before still at work (it had not
 // answered yet), not the start of a turn of its own.
-func takenMidTurn(before []proto.Item, it proto.Item) bool {
-	return it.Queued && it.Role == "user" && it.ClientMsgID != "" && it.ClientMsgID != before[0].ClientMsgID && !endsInWords(before)
+func takenMidTurn(before []proto.Item, leadClientID string, it proto.Item) bool {
+	return it.Queued && it.Role == "user" && it.ClientMsgID != "" && it.ClientMsgID != leadClientID && !endsInWords(before)
 }
 
 // RunAnswer is the answer to r's messages and whether they are in the transcript. A folded run takes each of its
@@ -335,6 +364,7 @@ func RunAnswer(r *Run, items []proto.Item) ([]proto.Item, bool) {
 		if !ok {
 			return nil, false
 		}
+		start = turnInputGroupStart(items, start)
 		items = items[start:]
 	}
 	answer, _, all, _ := runAnswerTail(r, items)
@@ -363,11 +393,17 @@ func runAnswerTail(r *Run, items []proto.Item) (answer, tail []proto.Item, all, 
 	}
 	var parts [][]proto.Item
 	seen, cur, ids := map[string]bool{}, "", false
-	for _, it := range items {
-		ids = ids || it.ClientMsgID != ""
-		if ours[it.ClientMsgID] && it.ClientMsgID != cur || len(parts) == 0 {
-			if ours[it.ClientMsgID] {
-				cur, seen[it.ClientMsgID] = it.ClientMsgID, true
+	for i, it := range items {
+		msgID := it.ClientMsgID
+		if msgID == "" && it.Kind == proto.KindImage && isTurnInput(it) {
+			if start, end := turnInputGroupContaining(items, i); start >= 0 {
+				msgID = turnInputGroupClientID(items, start, end)
+			}
+		}
+		ids = ids || msgID != ""
+		if ours[msgID] && msgID != cur || len(parts) == 0 {
+			if ours[msgID] {
+				cur, seen[msgID] = msgID, true
 			}
 			parts = append(parts, nil)
 		}
@@ -475,21 +511,163 @@ func isTurnInput(it proto.Item) bool {
 	return it.Role == "user" && !it.Queued && it.ToolUseID == "" && (it.Kind == proto.KindText || it.Kind == proto.KindImage)
 }
 
-// lastTurnStart returns the index of the last user input item starting a turn in items, or -1 when items carry none.
-func lastTurnStart(items []proto.Item) int {
-	for i := len(items) - 1; i >= 0; i-- {
-		it := items[i]
-		if !isTurnInput(it) {
-			continue
-		}
-		if it.Kind == proto.KindImage {
-			if i > 0 && items[i-1].Seq == it.Seq && items[i-1].Role == "user" && items[i-1].Kind == proto.KindText {
-				continue
-			}
-		}
-		return i
+func turnInputPrefix(id string) string {
+	if i := strings.LastIndexByte(id, '#'); i > 0 {
+		return id[:i]
 	}
-	return -1
+	return ""
+}
+
+func sameTurnInputRecord(prev, cur proto.Item) bool {
+	if !isTurnInput(prev) || !isTurnInput(cur) {
+		return false
+	}
+	prevPrefix, curPrefix := turnInputPrefix(prev.ID), turnInputPrefix(cur.ID)
+	if prev.Seq > 0 && cur.Seq > 0 {
+		if prev.Seq != cur.Seq {
+			return false
+		}
+		return prevPrefix == "" || curPrefix == "" || prevPrefix == curPrefix
+	}
+	return prev.Seq == 0 && cur.Seq == 0 && prevPrefix != "" && prevPrefix == curPrefix && prev.ID != cur.ID
+}
+
+func sameTurnInputGroupMember(groupClientID string, groupSrc *proto.MessageSource, groupRelayID string, groupHasNonImage bool, candidate proto.Item) bool {
+	curSrc := prompts.ItemSource(candidate)
+	curRelayID := prompts.RelayMessageID(candidate.Text)
+	switch {
+	case groupClientID != "" && candidate.ClientMsgID != "":
+		if groupClientID != candidate.ClientMsgID {
+			return false
+		}
+	case groupClientID != "" && candidate.ClientMsgID == "":
+		if candidate.Kind != proto.KindImage || curSrc != nil || curRelayID != "" {
+			return false
+		}
+	case groupClientID == "" && candidate.ClientMsgID != "":
+		if groupHasNonImage || groupSrc != nil || groupRelayID != "" {
+			return false
+		}
+	}
+	if groupRelayID != "" && curRelayID != "" {
+		if groupRelayID != curRelayID {
+			return false
+		}
+	} else if groupClientID == "" && candidate.ClientMsgID == "" {
+		if groupRelayID != "" && candidate.Kind != proto.KindImage {
+			return false
+		}
+		if curRelayID != "" && groupHasNonImage {
+			return false
+		}
+	}
+	if groupSrc != nil && curSrc != nil {
+		return *groupSrc == *curSrc
+	}
+	if groupClientID != "" || candidate.ClientMsgID != "" {
+		return true
+	}
+	if groupSrc != nil {
+		return candidate.Kind == proto.KindImage
+	}
+	if curSrc != nil {
+		return !groupHasNonImage
+	}
+	return true
+}
+
+func turnInputGroupClientID(items []proto.Item, start, end int) string {
+	for i := start; i < end; i++ {
+		if items[i].ClientMsgID != "" {
+			return items[i].ClientMsgID
+		}
+	}
+	return ""
+}
+
+func turnInputGroupEnd(items []proto.Item, start int) int {
+	if start < 0 || start >= len(items) || !isTurnInput(items[start]) {
+		return start
+	}
+	groupClientID := items[start].ClientMsgID
+	groupSrc := prompts.ItemSource(items[start])
+	groupRelayID := prompts.RelayMessageID(items[start].Text)
+	groupHasNonImage := items[start].Kind != proto.KindImage
+	end := start + 1
+	for end < len(items) && sameTurnInputRecord(items[end-1], items[end]) &&
+		sameTurnInputGroupMember(groupClientID, groupSrc, groupRelayID, groupHasNonImage, items[end]) {
+		if groupClientID == "" {
+			groupClientID = items[end].ClientMsgID
+		}
+		if groupSrc == nil {
+			groupSrc = prompts.ItemSource(items[end])
+		}
+		if groupRelayID == "" {
+			groupRelayID = prompts.RelayMessageID(items[end].Text)
+		}
+		if items[end].Kind != proto.KindImage {
+			groupHasNonImage = true
+		}
+		end++
+	}
+	return end
+}
+
+func turnInputGroupContaining(items []proto.Item, idx int) (int, int) {
+	if idx < 0 || idx >= len(items) || !isTurnInput(items[idx]) {
+		return -1, -1
+	}
+	baseStart := idx
+	for baseStart > 0 && sameTurnInputRecord(items[baseStart-1], items[baseStart]) {
+		baseStart--
+	}
+	pos := baseStart
+	for pos <= idx {
+		next := turnInputGroupEnd(items, pos)
+		if next <= pos {
+			return idx, idx + 1
+		}
+		if idx < next {
+			return pos, next
+		}
+		pos = next
+	}
+	return idx, idx + 1
+}
+
+func turnInputGroupStart(items []proto.Item, idx int) int {
+	if start, _ := turnInputGroupContaining(items, idx); start >= 0 {
+		return start
+	}
+	return idx
+}
+
+func lastTurnInputGroup(items []proto.Item) (int, int) {
+	for i := len(items) - 1; i >= 0; i-- {
+		if isTurnInput(items[i]) {
+			return turnInputGroupContaining(items, i)
+		}
+	}
+	return -1, -1
+}
+
+func matchesTurnInputID(opening []proto.Item, userItemID string) bool {
+	if userItemID == "" {
+		return false
+	}
+	for _, it := range opening {
+		if it.ID == userItemID {
+			return true
+		}
+	}
+	return false
+}
+
+// lastTurnStart returns the index of the first item in the last user input group starting a turn in items,
+// or -1 when items carry none.
+func lastTurnStart(items []proto.Item) int {
+	start, _ := lastTurnInputGroup(items)
+	return start
 }
 
 // lastTurnCompleted reports whether the last answered turn in items has a closing turn_duration marker belonging to
@@ -498,16 +676,14 @@ func lastTurnCompleted(items []proto.Item) bool {
 	if !endsInWords(items) {
 		return false
 	}
-	start := lastTurnStart(items)
+	start, end := lastTurnInputGroup(items)
 	turn := items
-	hasUser := false
-	userID := ""
+	var opening []proto.Item
 	if start >= 0 {
-		if isSupervisionTurnStart(items[start]) {
+		opening = items[start:end]
+		if slices.ContainsFunc(opening, isSupervisionTurnStart) {
 			return false
 		}
-		hasUser = true
-		userID = items[start].ID
 		turn = items[start:]
 	}
 	lastText := -1
@@ -525,8 +701,8 @@ func lastTurnCompleted(items []proto.Item) bool {
 			continue
 		}
 		if it.TurnDuration != nil && it.TurnDuration.UserItemID != "" {
-			if hasUser {
-				if userID != "" && it.TurnDuration.UserItemID == userID {
+			if len(opening) > 0 {
+				if matchesTurnInputID(opening, it.TurnDuration.UserItemID) {
 					return true
 				}
 				continue

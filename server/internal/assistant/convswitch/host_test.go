@@ -19,10 +19,6 @@ type fakeHost struct {
 
 var errNoFake = errors.New("convswitch test: not faked")
 
-func (fakeHost) AccessibleConversation(context.Context, string, string) (proto.Session, error) {
-	return proto.Session{}, errNoFake
-}
-
 func (fakeHost) AccessibleConversationOnMachine(context.Context, string, string, string) (proto.Session, error) {
 	return proto.Session{}, errNoFake
 }
@@ -37,13 +33,16 @@ func (fakeHost) ConversationSwitchBlocked(string, string, proto.Session, bool) b
 
 func (fakeHost) DirectionMachine(context.Context, string) string { return "" }
 
-func (fakeHost) FailoverEligibleOffline(context.Context, string, string) bool { return false }
-
-func (fakeHost) LimitFallbackValid(context.Context, ConversationSwitchItem, proto.Session, ConversationSwitchFallback) bool {
-	return false
+func (fakeHost) LimitFallbackStatus(context.Context, ConversationSwitchItem, proto.Session, ConversationSwitchFallback) (bool, bool) {
+	return false, false
 }
 
-func (fakeHost) HistoryWake() {}
+func (h fakeHost) AutoFresh() RotationPolicy { return h }
+func (fakeHost) Valid(context.Context, ConversationSwitchState, ConversationSwitchItem, ConversationSwitchAutoFresh) bool {
+	return true
+}
+func (fakeHost) Committed(ConversationSwitchBatch) {}
+func (fakeHost) HistoryWake()                      {}
 
 func (fakeHost) KnownSpace(context.Context, string) (string, error) { return "", nil }
 
@@ -54,8 +53,6 @@ func (fakeHost) LinkDown(error) bool { return false }
 func (fakeHost) LogicalChanged() {}
 
 func (fakeHost) MachineID(context.Context) string { return "" }
-
-func (fakeHost) MachinePhysicallyOffline(context.Context, string) bool { return false }
 
 func (fakeHost) Models() SwitchModels { return nil }
 

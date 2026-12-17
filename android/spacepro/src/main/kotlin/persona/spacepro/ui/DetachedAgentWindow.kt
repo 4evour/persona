@@ -16,7 +16,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -27,11 +31,16 @@ import com.pico.spatial.ui.design.Icon
 import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.design.TitleBar
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import persona.core.contracts.AgentState
 import persona.spacepro.R
 import persona.spacepro.state.DetachedWindowBinding
+import persona.spacepro.state.DetachedWindowShortcutAction
 import persona.spacepro.state.SpatialAppController
+import persona.spacepro.state.SpatialKeyboardShortcuts
 import persona.spacepro.state.TerminalPanelRole
+import persona.spacepro.state.toDetachedAgentWindowSlice
 
 /**
  * Independent pop-out spatial WindowContainer (`persona_agent_window`) for a single live Agent:
@@ -45,14 +54,22 @@ fun DetachedAgentWindow(
     bundleSessionId: String?,
     modifier: Modifier = Modifier,
 ) {
-    val state by controller.state.collectAsState()
     // Resolved once per window: later pop-outs or selection changes must never retarget this window (#21529).
     val binding = remember(controller, bundleMachineId, bundleSessionId) {
         DetachedWindowBinding.resolve(bundleMachineId, bundleSessionId, controller.state.value.poppedAgentWindowKey)
     }
     val targetKey = binding.key
+    val initialSlice = remember(controller, targetKey) {
+        controller.state.value.toDetachedAgentWindowSlice(targetKey)
+    }
+    val sliceFlow = remember(controller, targetKey) {
+        controller.state.map { it.toDetachedAgentWindowSlice(targetKey) }.distinctUntilChanged()
+    }
+    val slice by sliceFlow.collectAsState(initial = initialSlice)
+    val state = remember(slice) { slice.toScopedUiState() }
     val palette = LocalSpatialPalette.current
     val context = LocalContext.current
+    val hostView = LocalView.current
     val photoActions = remember(controller, context) {
         PhotoComposerActions(
             onAttach = { key -> controller.attachPhoto(context, key) },
@@ -60,8 +77,8 @@ fun DetachedAgentWindow(
             onRetry = { key, id -> controller.retryPendingPhoto(context, key, id) },
         )
     }
-    val session = targetKey?.let { key -> state.sessions.firstOrNull { it.key == key } }
-    val computer = session?.let { s -> state.machines.firstOrNull { it.id == s.machineId } }
+    val session = slice.session
+    val computer = slice.computer
 
     DisposableEffect(targetKey) {
         if (targetKey != null) {
@@ -77,7 +94,32 @@ fun DetachedAgentWindow(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .adaptiveGlassSurface(fill = palette.windowGlass, rim = palette.rimLight, radius = SpatialTokens.WindowRadius),
+            .adaptiveGlassSurface(fill = palette.windowGlass, rim = palette.rimLight, radius = SpatialTokens.WindowRadius)
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown || targetKey == null) return@onPreviewKeyEvent false
+                val native = event.nativeKeyEvent
+                val canDismiss = slice.activeDictationForSession || slice.sessionReview?.pickerOpen == true
+                val action = SpatialKeyboardShortcuts.resolveDetached(
+                    keyCode = native.keyCode,
+                    metaPressed = native.isMetaPressed,
+                    ctrlPressed = native.isCtrlPressed,
+                    altPressed = native.isAltPressed,
+                    shiftPressed = native.isShiftPressed,
+                    terminalActive = false,
+                    canDismissLayer = canDismiss,
+                ) ?: return@onPreviewKeyEvent false
+                when (action) {
+                    DetachedWindowShortcutAction.DismissTopLayer -> {
+                        if (slice.activeDictationForSession) controller.cancelInlineDictation()
+                        else if (slice.sessionReview?.pickerOpen == true) controller.closeSessionReviewPicker(targetKey)
+                    }
+                    DetachedWindowShortcutAction.ToggleDictation -> {
+                        if (slice.activeDictationForSession) controller.stopInlineDictation(sendNow = false)
+                        else controller.startInlineDictation(context, targetKey, hostView)
+                    }
+                }
+                true
+            },
     ) {
         TitleBar(
             title = {

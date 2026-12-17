@@ -100,6 +100,9 @@ function verdict(place, target) {
 // Keep this boundary at the host level so ordinary view helpers and message body renderers remain reusable.
 const HOSTS = new Set([
   "main", "App", "views/MacChrome", "views/side-panel-chunks",
+  "views/assistant/AssistantTrayContents", "views/assistant/IncomingCallHost",
+  "views/NewWorktreeHost", "views/CloseAgentLauncher", "views/CloseSpaceHost", "views/chat/ForwardHost",
+  "views/NodePrompt", "text-lookup/host", "views/ShortcutHelp", "views/SidebarPeek",
   "views/Sidebar", "views/SidebarDerived", "views/SidebarRail", "views/SidebarRows",
   "views/ConversationRowDecorations", "views/assistant/AllChatsPopover",
   "views/PersonaAssistant", "views/PhoneTabBar", "views/SplitStage", "views/SidePanel", "views/Palette",
@@ -107,7 +110,10 @@ const HOSTS = new Set([
   "views/chat/MessageStream", "views/chat/message-action-model", "views/chat/message-display-mode", "views/chat/SelectionMenu", "views/chat/Picking",
   "views/chat/share-image", "views/chat/ExportDialog", "views/chat/ExportImage",
   "views/chat/MessageActions", "views/chat/ReplyBar", "views/chat/Composer", "views/chat/ComposerPanel",
-  "views/chat/AgentStatusLine", "views/chat/RunningStatusBar",
+  "views/chat/composer-layout/host", "views/chat/ComposerPinnedTool", "views/chat/CollapsibleComposer",
+  "views/chat/AgentStatusLine", "views/chat/RefinedAgentStatusLine", "views/chat/RunningStatusBar",
+  "views/chat/StoppedAgentLine", "views/chat/ReadOnlyAgentLine", "views/chat/ContextRestartNotice",
+  "views/chat/QueueStrip", "views/chat/QueuePanel",
 ]);
 const CONTRACTS = "core/ui-contracts";
 const SHELL_DIRS = ["core/shell", "views/shell", "shell"];
@@ -145,7 +151,21 @@ function shellVerdict(file, abs, partial, audit) {
     if (under(target, CONTRACTS) || target.startsWith("lib/ui-placements-")) return null;
     return "The public shell contracts may only depend on placement readers and other contracts.";
   }
+  if (["core/module-contributions", "core/module-page-slots"].includes(target) &&
+      !/^core\/(ChatSlots|NewAgentSlots|TasksSlots|SettingsRows)\.tsx$/.test(from) &&
+      !(from === "views/assistant/IncomingCall.tsx" && target === "core/module-page-slots")) {
+    return "Only slot hosts can read module contributions.";
+  }
+  if (target === "core/SettingsRows" && !["views/settings/ModelsSettings.tsx", "views/settings/integrations/LarkGatewaySettings.tsx"].includes(from))
+    return "Only the managed Settings hosts can mount module rows.";
+  if (target === "core/ModuleCard" && from !== "views/chat/Interactions.tsx")
+    return "Only the interaction host can mount module cards.";
   const page = pageBodies.has("web/src/" + from);
+  if (!page && from === "views/assistant/Tasks.tsx" && target === "views/assistant/AssistantTrayContents") return null;
+  if (target === "views/shell/root-overlays") {
+    if (!page && ["App.tsx", "views/side-panel-chunks.ts", "views/UsageBars.tsx", "views/assistant/Tasks.tsx"].includes(from)) return null;
+    return "Only the root overlay hosts may use the registry. Use core/ui-contracts for placement reads.";
+  }
   if (!page) {
     if (from.startsWith("core/") || shellHost(stem(from))) return null;
     // The existing conversation and sidebar implementations are split across sibling files.
@@ -173,6 +193,9 @@ const boundary = {
   create(context) {
     const file = context.filename ?? context.getFilename();
     const place = placeOf(file);
+    const from = srcPath(file);
+    const feature = place.kind === "module" && !TEST.test(file);
+    const standalone = !TEST.test(file) && (under(from, "pages") || pageBodies.has("web/src/" + from));
     const check = (node, source) => {
       if (!source) return;
       let spec = "", partial = false;
@@ -189,6 +212,33 @@ const boundary = {
       if (!spec.startsWith(".") && !spec.startsWith("/src/")) return;
       const abs = spec.startsWith("/") ? resolve(SRC, "..", spec.slice(1)) : resolve(dirname(file), spec);
       const incomplete = partial && !spec.endsWith("/") && !spec.endsWith(".");
+      const entry = stem(srcPath(abs));
+      if (feature && entry.endsWith("/test-register")) {
+        context.report({ node, message: "Module registration fixtures are test-only." });
+        return;
+      }
+      if (feature && entry === "core/module-host" && !["modules/mail/test-register.ts", "modules/recording/test-register.ts"].includes(from)) {
+        const readOnly = node.type === "TSImportType" || node.importKind === "type" || node.exportKind === "type" ||
+          node.type === "ImportDeclaration" && node.specifiers.every(s => s.importKind === "type" ||
+            ["moduleOn", "hubServes", "useModuleStates"].includes(s.imported?.name));
+        if (!readOnly) context.report({ node, message: "Modules declare contributions on their descriptor. Only the shell may register or load them." });
+        return;
+      }
+      if (feature && ["lib/palette", "lib/panel"].includes(entry) &&
+          (node.type !== "ImportDeclaration" || node.specifiers.some(s => s.type !== "ImportSpecifier"))) {
+        context.report({ node, message: "Use named imports for shell helpers." });
+        return;
+      }
+      if ((standalone || feature) && ["views/NewAgent", "views/UsagePopover"].includes(entry)) {
+        context.report({ node: source, message: "Use the shell opener instead of mounting a global overlay." });
+        return;
+      }
+      if (!TEST.test(file) && (entry === "lib/palette" || entry === "lib/panel") &&
+          node.specifiers?.some(s => ["registerContextCommands", "registerSidePanelPreloader", "useSidePanelHost"].includes((s.imported ?? s.local)?.name)) &&
+          !["App.tsx", "lib/node-palette.ts"].includes(from)) {
+        context.report({ node: source, message: "Global registrations belong to the shell." });
+        return;
+      }
       const message = verdict(place, landing(abs, partial, incomplete)) ??
         shellVerdict(file, abs, partial, context.options[0] === "audit");
       if (message) context.report({ node: source, message });
@@ -200,7 +250,17 @@ const boundary = {
       TSImportType: (n) => check(n, n.source ?? n.argument?.literal),
       ImportExpression: (n) => check(n, n.source),
       TSExternalModuleReference: (n) => check(n, n.expression),
-      CallExpression: (n) => { if (n.callee.name === "require") check(n, n.arguments[0]); },
+      CallExpression(n) {
+        if (n.callee.name === "require") check(n, n.arguments[0]);
+        if (!standalone && !feature) return;
+        const name = n.callee.name ?? n.callee.property?.name;
+        // The picture-in-picture window owns its own document. A stage portal uses the provided element.
+        if (feature && name === "createRoot" && n.arguments[0]?.object?.property?.name === "document") return;
+        if (["registerContextCommands", "registerSidePanelPreloader", "useSidePanelHost", "registerShellEntry", "registerRootOverlay", "createRoot", "hydrateRoot"].includes(name) ||
+            name === "createPortal" && n.arguments[1]?.object?.name === "document") {
+          context.report({ node: n, message: "Modules and standalone pages cannot register global entries or mount another root." });
+        }
+      },
     };
   },
 };

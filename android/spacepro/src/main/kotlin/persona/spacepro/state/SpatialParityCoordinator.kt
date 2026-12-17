@@ -129,12 +129,27 @@ internal class SpatialParityCoordinator(
                             client = connection.http.client,
                             isCurrent = { isCurrentLiveConnection(hubGen, connection) },
                         )
-                        SpatialParityCodecs.summarizeTokenUsage(assistantMgmt.usageDays(30).days, 0)
+                        coroutineScope {
+                            val daysReq = async { runCatching { assistantMgmt.usageDays(30).days }.getOrNull() }
+                            val hoursReq = async { runCatching { assistantMgmt.usageHours(7) }.getOrNull() }
+                            val projectsReq = async { runCatching { assistantMgmt.usageProjects() }.getOrNull() }
+                            val days = daysReq.await() ?: return@coroutineScope null
+                            SpatialParityCodecs.summarizeTokenUsage(
+                                days = days,
+                                activeWindowsCount = 0,
+                                hourlyUsage = hoursReq.await(),
+                                projectUsage = projectsReq.await(),
+                            )
+                        }
                     }.getOrNull()
                 }
                 val extensionsDeferred = async {
                     if (extMgmt == null) null
                     else runCatching { extMgmt.listing().extensions }.getOrNull()
+                }
+                val subscriptionsDeferred = async {
+                    if (extMgmt == null) null
+                    else runCatching { extMgmt.subscriptionSummary() }.getOrNull()
                 }
                 val loadsDeferred = async {
                     if (token == null || baseUrl == null) null
@@ -152,6 +167,7 @@ internal class SpatialParityCoordinator(
                 val todos = todosDeferred.await()
                 val usage = usageDeferred.await()
                 val extensions = extensionsDeferred.await()
+                val subscriptions = subscriptionsDeferred.await()
                 val loads = loadsDeferred.await()
 
                 synchronized(hubStorageLock) {
@@ -165,6 +181,7 @@ internal class SpatialParityCoordinator(
                                 directions = prev.directions,
                                 tokenUsage = usage ?: prev.tokenUsage,
                                 extensions = extensions ?: prev.extensions,
+                                subscriptions = subscriptions ?: prev.subscriptions,
                                 machineLoads = loads ?: prev.machineLoads,
                                 loading = false,
                             ),
@@ -509,5 +526,65 @@ internal class SpatialParityCoordinator(
         val bytes = runCatching { activeTransport.image(sessionKey, itemId) }.getOrNull() ?: return null
         if (!isCurrentHubGen(hubGen)) return null
         return bytes.takeIf { it.isNotEmpty() }
+    }
+
+    /**
+     * Searches assistant conversation history via `HttpAssistantManagement.searchChats` on Live hubs,
+     * falling back cleanly to local assistant session search in Demo mode.
+     */
+    suspend fun searchAssistantChats(
+        query: String,
+        limit: Int = 20,
+    ): List<persona.core.contracts.api.AssistantSearchResult> {
+        val trimmed = query.trim()
+        if (trimmed.length < 2) return emptyList()
+        val hubGen: Long
+        val connection: OkHttpHubConnection?
+        val token: String?
+        val baseUrl: String?
+        val isDemo: Boolean
+        synchronized(hubStorageLock) {
+            hubGen = currentGenLocked()
+            connection = activeLiveConnectionLocked()
+            token = activeTokenLocked()
+            baseUrl = connection?.route?.value?.endpoint?.url ?: activeHubUrlLocked()
+            isDemo = activeDemoHubLocked() != null && connection == null
+        }
+        if (isDemo) {
+            val needle = trimmed.lowercase()
+            return state.value.assistantSessions.mapNotNull { session ->
+                val titleHit = session.displayTitle.lowercase().contains(needle)
+                val bodyHit = session.lastText?.lowercase()?.contains(needle) == true
+                if (!titleHit && !bodyHit) return@mapNotNull null
+                persona.core.contracts.api.AssistantSearchResult(
+                    sessionId = session.sessionId,
+                    machineId = session.machineId,
+                    title = session.displayTitle,
+                    main = session.sessionId == state.value.mainAssistantSessionId,
+                    updatedAt = session.updatedAt,
+                    titleMatch = titleHit,
+                    hits = if (bodyHit && !titleHit) {
+                        listOf(
+                            persona.core.contracts.api.AssistantSearchHit(
+                                snippet = session.lastText.orEmpty().trim().take(120),
+                            ),
+                        )
+                    } else {
+                        emptyList()
+                    },
+                )
+            }.take(limit.coerceIn(1, 50))
+        }
+        if (connection == null || token == null || baseUrl == null) return emptyList()
+        val answer = runCatching {
+            HttpAssistantManagement(
+                baseUrl = baseUrl,
+                token = token,
+                client = connection.http.client,
+                isCurrent = { isCurrentLiveConnection(hubGen, connection) },
+            ).searchChats(trimmed, limit)
+        }.getOrNull() ?: return emptyList()
+        if (!isCurrentLiveConnection(hubGen, connection)) return emptyList()
+        return answer.results
     }
 }
