@@ -734,6 +734,9 @@ func TestRelayOwnerGateWithholdsForOtherOwnerOrMeetingsOff(t *testing.T) {
 			})
 			// 2. Remote card update & toast DM must be withheld even if a card record already exists.
 			svc.mu.Lock()
+			if svc.mentionCardsByID == nil {
+				svc.mentionCardsByID = map[recordingwire.MentionID]*mentionCardRecord{}
+			}
 			svc.mentionCardsByID["mnt-gated"] = &mentionCardRecord{
 				msgID:   "om-prev",
 				owner:   tc.owner,
