@@ -231,6 +231,43 @@ class ReleasePRTests(unittest.TestCase):
                 release.schedule_version("nwverse/persona", "beta", "v0.9.1", COMMIT, OTHER, [],
                                          bridge="required", recommended_bridge="v0.9.1-beta.2")
 
+    def test_required_bridge_core_is_strictly_newer_than_the_anchor(self):
+        # A candidate that already clears the anchor is kept; an equal or older
+        # candidate is re-derived from the anchor, not from a stale Latest pointer.
+        cases = (
+            ("v0.21.0", "v0.20.0", ["fix: x"], "0.21.0"),
+            ("v0.20.1", "v0.20.0", ["fix: x"], "0.20.1"),
+            ("v0.20.0", "v0.20.0", ["feat: x"], "0.21.0"),
+            ("v0.19.0", "v0.20.0", ["feat: x"], "0.21.0"),
+            ("v0.19.0", "v0.20.0", ["fix: x"], "0.20.1"),
+        )
+        for candidate, anchor, subjects, expected in cases:
+            with self.subTest(candidate=candidate, anchor=anchor):
+                self.assertEqual(release.required_bridge_core(candidate, subjects, anchor), expected)
+                self.assertGreater(release.stable_parts("v" + expected), release.stable_parts(anchor))
+        with self.assertRaises(release.ReleaseError):
+            release.required_bridge_core("v0.20.0", [], "v0.20.0-beta.1")
+
+    def test_lagging_latest_stable_cannot_schedule_a_version_at_or_below_the_anchor(self):
+        # Review scenario: Latest still points at v0.19.0 while the published
+        # required-bridge anchor is v0.20.0. Both channels must select a core
+        # strictly newer than the anchor or ValidateReleaseTransition rejects it.
+        with patch.object(release, "tags", return_value={}):
+            for channel, subject, expected in (
+                ("beta", "feat: ship a feature", "0.21.0-beta.1"),
+                ("beta", "fix: repair a bug", "0.20.1-beta.1"),
+                ("release", "feat: ship a feature", "0.21.0"),
+                ("release", "fix: repair a bug", "0.20.1"),
+            ):
+                with self.subTest(channel=channel, subject=subject):
+                    selected = release.schedule_version(
+                        "nwverse/persona", channel, "v0.19.0", COMMIT, OTHER,
+                        [subject], bridge="required", recommended_bridge="v0.20.0")
+                    self.assertEqual(selected, expected)
+                    core = selected.split("-beta.", 1)[0]
+                    self.assertGreater(release.stable_parts("v" + core),
+                                       release.stable_parts("v0.20.0"))
+
     def test_orphaned_release_branches_reserve_their_versions(self):
         with patch.object(release, "tags", return_value={"v0.9.1": "a" * 40, "v0.9.1-beta.1": "b" * 40, "v0.9.1-beta.8": "c" * 40}):
             self.assertEqual(release.next_version("nwverse/persona", True, stable_tag="v0.9.1",

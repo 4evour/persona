@@ -175,6 +175,23 @@ def scheduled_bridge(policy):
     return "none"
 
 
+def required_bridge_core(candidate_tag, subjects, recommended_bridge):
+    """Return a release core strictly newer than the required-bridge anchor.
+
+    ValidateReleaseTransition requires the release (and the beta that precedes
+    it) to sort after the pinned anchor; a prerelease of the anchor's own core
+    sorts below that stable. The GitHub Latest pointer can lag an already
+    published anchor, so one bump from the latest stable may still land at or
+    below the anchor. Keep a candidate that already clears it; otherwise bump
+    from the authoritative anchor instead of the stale pointer.
+    """
+    anchor = stable_parts("v" + recommended_bridge.removeprefix("v"))
+    candidate = stable_parts(candidate_tag)
+    if candidate > anchor:
+        return "%d.%d.%d" % candidate
+    return stable_version("v%d.%d.%d" % anchor, subjects)
+
+
 def schedule_version(repository, channel, stable_tag, commit, previous_commit, subjects, reserved=(),
                      *, bridge="none", recommended_bridge=""):
     if not isinstance(commit, str) or not SHA.fullmatch(commit):
@@ -183,16 +200,17 @@ def schedule_version(repository, channel, stable_tag, commit, previous_commit, s
         if previous_commit == commit:
             return None
         if bridge == "required":
-            # A beta precedes the stable release with the same version core.
-            anchor = "v" + recommended_bridge.removeprefix("v")
-            if stable_parts(stable_tag) <= stable_parts(anchor):
-                stable_tag = "v" + stable_version(stable_tag, subjects)
+            # The beta shares the upcoming stable core, which must clear the anchor.
+            stable_tag = "v" + required_bridge_core(stable_tag, subjects, recommended_bridge)
         return next_version(repository, True, stable_tag=stable_tag, reserved=reserved)
     if channel != "release":
         raise ReleaseError("schedule channel must be release or beta")
     if previous_commit == commit:
         return None
-    return next_version(repository, False, stable_version(stable_tag, subjects), reserved=reserved)
+    core = stable_version(stable_tag, subjects)
+    if bridge == "required":
+        core = required_bridge_core("v" + core, subjects, recommended_bridge)
+    return next_version(repository, False, core, reserved=reserved)
 
 
 def next_build(current_build):
