@@ -50,9 +50,8 @@ func TestCodexRejectRunDatesRefusalBeforeLock(t *testing.T) {
 	deadline := time.Now().Add(time.Second)
 	for {
 		buf := make([]byte, 1<<20)
-		size := runtime.Stack(buf, true)
 		waiting := false
-		for _, block := range strings.Split(string(buf[:size]), "\n\n") {
+		for _, block := range strings.Split(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
 			if strings.Contains(block, "(*codexRemote).run") && strings.Contains(block, "sync.(*Mutex).Lock") {
 				waiting = true
 				break
@@ -66,9 +65,7 @@ func TestCodexRejectRunDatesRefusalBeforeLock(t *testing.T) {
 		}
 		runtime.Gosched()
 	}
-	// The dial returned at or before this point (the same reading on a coarse clock), and run stays at the lock until
-	// the clock has passed it, so a refusal dated after the lock is strictly later.
-	boundary := time.Now()
+	boundary := time.Now() // a coarse clock (about 0.3 ms on Windows) may give the dial's return this same reading
 	waitFor(t, "the clock to pass the boundary", func() bool { return time.Now().After(boundary) })
 	r.mu.Unlock()
 	locked = false

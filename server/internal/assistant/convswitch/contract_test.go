@@ -1,7 +1,9 @@
 package convswitch
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -32,14 +34,15 @@ func TestConditionalSwitchRechecksSource(t *testing.T) {
 	if err := q.Check(t.Context(), chatModels{}, source); err != nil {
 		t.Fatal(err)
 	}
-	for name, change := range map[string]func(*Snapshot){
-		"logical session":  func(s *Snapshot) { s.logical.SessionID = "another" },
-		"physical machine": func(s *Snapshot) { s.physical.MachineID = "origin" },
-		"physical session": func(s *Snapshot) { s.physical.SessionID = "new" },
-		"active segment":   func(s *Snapshot) { s.segment = "later" },
-		"epoch":            func(s *Snapshot) { s.epoch++ },
-		"model":            func(s *Snapshot) { s.execution.Model = "manual" },
-		"permission":       func(s *Snapshot) { s.execution.PermissionMode = "default" },
+	for name, change := range map[string]func(*SwitchSnapshot){
+		"logical session":  func(s *SwitchSnapshot) { s.logical.SessionID = "another" },
+		"physical machine": func(s *SwitchSnapshot) { s.physical.MachineID = "origin" },
+		"physical session": func(s *SwitchSnapshot) { s.physical.SessionID = "new" },
+		"active segment":   func(s *SwitchSnapshot) { s.segment = "later" },
+		"epoch":            func(s *SwitchSnapshot) { s.epoch++ },
+		"revision":         func(s *SwitchSnapshot) { s.pick.Revision++ },
+		"model":            func(s *SwitchSnapshot) { s.execution.Model = "manual" },
+		"permission":       func(s *SwitchSnapshot) { s.execution.PermissionMode = "default" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			now := source
@@ -72,5 +75,24 @@ func TestConditionalSwitchOriginalPickChangedSinceInspection(t *testing.T) {
 	source.pickedAt = source.pickedAt.Add(time.Second)
 	if err := q.Check(t.Context(), chatModels{}, source); !errors.Is(err, errChanged) {
 		t.Fatalf("same execution was picked again before reset: %v", err)
+	}
+}
+
+func TestLogicalSwitchCarry(t *testing.T) {
+	var legacy LogicalSwitchRequest
+	if err := json.Unmarshal([]byte(`{"fresh_segment":true}`), &legacy); err != nil || legacy.Carry != assistantwire.SegmentCarryUnset {
+		t.Fatalf("legacy switch: %+v, %v", legacy, err)
+	}
+	if b, err := json.Marshal(legacy); err != nil || bytes.Contains(b, []byte(`"carry"`)) {
+		t.Fatalf("legacy request gained a carry mode: %s, %v", b, err)
+	}
+	for _, raw := range []string{`"other"`, `""`, `null`} {
+		var request LogicalSwitchRequest
+		if err := json.Unmarshal([]byte(`{"fresh_segment":true,"carry":`+raw+`}`), &request); err == nil {
+			t.Fatalf("preparation accepted %s", raw)
+		}
+	}
+	if _, err := json.Marshal(LogicalSwitchRequest{FreshSegment: true, Carry: "future"}); err == nil {
+		t.Fatal("persisted an invalid carry mode")
 	}
 }

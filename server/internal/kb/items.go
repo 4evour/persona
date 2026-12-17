@@ -523,10 +523,6 @@ func (e *Engine) SearchRanked(query string, messages bool, limit int, skip ...fu
 // SearchKindFiltered is SearchKind with an optional path predicate; files for which skipPath returns true are skipped
 // before being read and never consume limit.
 func (e *Engine) SearchKindFiltered(query, kind string, messages bool, limit int, skipPath func(rel string) bool, skip ...func(line string) bool) []Hit {
-	return e.searchKindCovered(nil, query, kind, messages, limit, skipPath, skip...)
-}
-
-func (e *Engine) searchKindCovered(coverage *searchCoverage, query, kind string, messages bool, limit int, skipPath func(rel string) bool, skip ...func(line string) bool) []Hit {
 	switch kind {
 	case KindProject, KindChat, KindPerson, KindDoc, KindMeeting, KindEvent, KindRecording, KindTopic:
 	default:
@@ -538,7 +534,6 @@ func (e *Engine) searchKindCovered(coverage *searchCoverage, query, kind string,
 	}
 	s.skip = skip
 	s.skipPath = skipPath
-	s.coverage = coverage
 	list := e.List(kind, "")
 	if kind == KindRecording { // kb_list's order for recordings, newest first (List ranks them by the model's importance)
 		start := map[string]time.Time{}
@@ -600,7 +595,6 @@ func (e *Engine) SearchKind(query, kind string, messages bool, limit int, skip .
 
 // searcher gathers the hits of Search and SearchKind: the lines with every word of the query, at most limit.
 type searcher struct {
-	coverage  *searchCoverage
 	e         *Engine
 	match     func(string) bool
 	ws        []string
@@ -687,7 +681,7 @@ func (s *searcher) scanAll(l []*dirEnt, keep ...func(*dirEnt) bool) {
 }
 
 func (s *searcher) full() bool {
-	return s.coverage.full() || s.coverage == nil && len(s.hits) >= s.limit
+	return len(s.hits) >= s.limit
 }
 
 // scan adds the lines of file p that match, until the limit.
@@ -708,10 +702,6 @@ func (s *searcher) scan(p string) {
 			return
 		}
 		if s.match(l) && !s.skipped(l) {
-			s.coverage.match(rel, t.raw)
-			if len(s.hits) >= s.limit {
-				continue
-			}
 			s.hits = append(s.hits, Hit{Path: rel, Line: clip(strings.TrimSpace(l), 300)})
 		}
 	}
@@ -757,6 +747,12 @@ func (e *Engine) List(kind, tag string, includeUntitled ...bool) []Entry {
 
 // ListByBodyState filters at enumeration time, before ranking and paging.
 func (e *Engine) ListByBodyState(kind, tag string, includeUntitled bool, states []string) []Entry {
+	return e.ListForTool(kind, tag, includeUntitled, states, true)
+}
+
+// ListForTool skips resolving linked project sources for navigation rows.
+// Other readers keep the full entry contract through ListByBodyState.
+func (e *Engine) ListForTool(kind, tag string, includeUntitled bool, states []string, provenance bool) []Entry {
 	var out []Entry
 	has := func(t []string) bool {
 		if tag == "" {
@@ -771,7 +767,7 @@ func (e *Engine) ListByBodyState(kind, tag string, includeUntitled bool, states 
 	}
 	switch kind {
 	case KindProject:
-		return e.listProjectEntries(has)
+		return e.listProjectEntries(has, provenance)
 	case KindChat:
 		for _, c := range e.Store.Chats() {
 			if has(c.Tags) {
@@ -810,10 +806,13 @@ func (e *Engine) ListByBodyState(kind, tag string, includeUntitled bool, states 
 	return out
 }
 
-func (e *Engine) listProjectEntries(has func([]string) bool) []Entry {
+func (e *Engine) listProjectEntries(has func([]string) bool, provenance bool) []Entry {
 	e.Store.metaMu.Lock()
 	defer e.Store.metaMu.Unlock()
 	catalog := e.projectSourceLookup()
+	if !provenance {
+		catalog = nil
+	}
 	var out []Entry
 	for _, project := range e.Store.Projects() {
 		if has(project.Tags) && project.Live() {
@@ -892,39 +891,115 @@ func recordingEntry(r *Recording) Entry {
 
 // Prompt is a short Markdown digest of the most important projects and chats, for the assistant's live snapshot.
 func (e *Engine) Prompt(projects, chats int) string {
+	return e.PromptContext(context.Background(), projects, chats)
+}
+
+// One slot per store covers the last limits and language. In-process writes
+// replace the generation. External edits become visible after the short TTL.
+func (s *Store) invalidatePrompt() { s.prompt.Store(&promptSnapshot{}) }
+
+type promptSnapshot struct {
+	projects, chats int
+	language, text  string
+	expires         time.Time
+}
+
+// PromptContext ranks on metadata alone. Only selected projects need evidence,
+// and the digest never needs a catalog of source links.
+func (e *Engine) PromptContext(ctx context.Context, projects, chats int) string {
+	if ctx.Err() != nil {
+		return ""
+	}
+	s := e.Store
 	d := prompts.KBDigest{Language: e.knowledgeOwner().Language}
-	// What has ended stays out (#9427): a done project, one whose chats have all ended at their source though it is not
-	// finished yet, and a chat that ended there (a pull request merged or closed).
-	for _, p := range e.List(KindProject, "") {
-		if len(d.Projects) >= projects {
-			break
+	old := s.prompt.Load()
+	if old != nil && old.projects == projects && old.chats == chats && old.language == d.Language && time.Now().Before(old.expires) {
+		return old.text
+	}
+	for _, kind := range []string{KindProject, KindChat} {
+		if ctx.Err() != nil {
+			return ""
 		}
-		if strings.HasSuffix(p.Extra, "done") || strings.HasSuffix(p.Extra, "ignored") {
+		if kind == KindProject && projects <= 0 || kind == KindChat && chats <= 0 {
 			continue
 		}
-		if pr, ok := e.Store.Project(p.ID); ok {
-			if ended, _ := e.projectEnded(pr); ended {
-				continue
+		ids, err := s.entityIDs(kind)
+		if err != nil {
+			return ""
+		}
+		var entries []Entry
+		for _, id := range ids {
+			if ctx.Err() != nil {
+				return ""
+			}
+			if kind == KindChat {
+				if c, ok := s.Chat(id); ok && !c.Ended() && c.Importance != "P3" {
+					entries = append(entries, Entry{ID: c.ID, Name: c.Name, Importance: c.Importance, Relevance: c.Relevance, Updated: c.LastAt, OneLine: c.OneLine})
+				}
+			} else if p, ok := s.Project(id); ok && p.Live() && p.Status != "done" && p.Status != "ignored" {
+				entries = append(entries, Entry{ID: p.Slug, Importance: p.Importance, Relevance: p.Relevance, Updated: p.Updated})
 			}
 		}
-		if p.ProjectMode == referenceOnly || p.Freshness != nil && p.Freshness.Fields["one_line"].NeedsReview {
-			p.OneLine = ""
+		Rank(entries)
+		for _, entry := range entries {
+			if ctx.Err() != nil {
+				return ""
+			}
+			if kind == KindChat {
+				d.Chats = append(d.Chats, digestEntry(entry))
+				if len(d.Chats) >= chats {
+					break
+				}
+			} else if project, ok := e.promptProject(ctx, entry.ID); ok {
+				d.Projects = append(d.Projects, digestEntry(project))
+				if len(d.Projects) >= projects {
+					break
+				}
+			}
 		}
-		d.Projects = append(d.Projects, digestEntry(p))
 	}
-	for _, c := range e.List(KindChat, "") {
-		if len(d.Chats) >= chats {
-			break
-		}
-		if c.Importance == "P3" {
-			continue
-		}
-		if ch, ok := e.Store.Chat(c.ID); ok && ch.Ended() {
-			continue
-		}
-		d.Chats = append(d.Chats, digestEntry(c))
+	if ctx.Err() != nil {
+		return ""
 	}
-	return prompts.RenderKBDigest(d)
+	text := prompts.RenderKBDigest(d)
+	s.prompt.CompareAndSwap(old, &promptSnapshot{projects, chats, d.Language, text, time.Now().Add(90 * time.Second)})
+	return text
+}
+
+func (e *Engine) promptProject(ctx context.Context, id string) (Entry, bool) {
+	s := e.Store
+	if !s.metaMu.TryLock() {
+		const retry = 5 * time.Millisecond
+		timer := time.NewTimer(retry)
+		defer timer.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return Entry{}, false
+			case <-timer.C:
+			}
+			if s.metaMu.TryLock() {
+				break
+			}
+			timer.Reset(retry)
+		}
+	}
+	defer s.metaMu.Unlock()
+	p, ok := s.Project(id)
+	if !ok || !p.Live() || p.Status == "done" || p.Status == "ignored" {
+		return Entry{}, false
+	}
+	if ended, _ := e.projectEndedContext(ctx, p); ended || ctx.Err() != nil {
+		return Entry{}, false
+	}
+	x := Entry{ID: p.Slug, Name: p.Name, Importance: p.Importance, Relevance: p.Relevance}
+	if p.Mode != referenceOnly && p.OneLine != "" {
+		fresh, _ := e.projectFreshnessContext(ctx, p, s.Summary(KindProject, id))
+		if fresh == nil || !fresh.Fields["one_line"].NeedsReview {
+			x.OneLine = p.OneLine
+		}
+	}
+	return x, true
 }
 
 func digestEntry(x Entry) prompts.KBDigestEntry {
