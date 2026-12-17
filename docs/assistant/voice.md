@@ -1283,11 +1283,12 @@ The official `voice` package (5.8, #16264) is not built from this repository at 
 marketplace's repository (`nwverse/persona-extensions`, `extensions/voice`) as a **port** of `server/internal/modules/voice`
 pinned to a persona revision (its `port.json`, checked by its `tools/portcheck`), and is published there on its own
 cycle: a source change with a higher version is packaged on that repository's `main`, and a signed catalog update
-brings it to the official marketplace, from which hubs upgrade it by themselves when it is idle
-([extensions.md](../extensions/extensions.md), "Official marketplace"). A hub deploy replaces only `personad`. A hub that
-moved its voice to the package therefore kept the package's code however far the module moved on: the package 1.0.1,
-ported before #27582, ignored a meeting bot's `continuous: true` and ran a push-to-talk meeting call that dropped every
-frame the bot sent, so the bot never spoke.
+brings it to the official marketplace, from which hubs upgrade it by themselves when it is idle (unless automatic
+upgrades are turned off, or the newer version requests additional permissions, in which case the upgrade stops at
+`needs_permission` until the owner confirms; [extensions.md](../extensions/extensions.md), "Official marketplace"). A hub
+deploy replaces only `personad`. A hub that moved its voice to the package therefore kept the package's code however far
+the module moved on: the package 1.0.1, ported before #27582, ignored a meeting bot's `continuous: true` and ran a
+push-to-talk meeting call that dropped every frame the bot sent, so the bot never spoke.
 
 - **The record.** `server/internal/modules/voice/official_package.json` names the package version that carries the
   ported code as it is now, and a digest of that code: the module's production Go files and `module.json`, the templates
@@ -1304,37 +1305,45 @@ frame the bot sent, so the bot never spoke.
   touches neither the covered files nor the record passes without a merge; otherwise the merge is `git merge-tree
   --write-tree` (git 2.38 and later) or, on an older git, a merge in a throwaway worktree. A conflict asks for the base
   to be merged in first (exit 1); a git failure is "could not run" (exit 2), and `merge-pr.sh` says which.
-- **Current rule for the package.** Today, `nwverse/persona-extensions`'s `tools/portcheck` holds the port to strict
-  parity with the module at `port.json`'s `source` revision: every ported file matches the source (with imports
-  rewritten), unlisted Go files fail the check, the package's settings schema equals the built-in's, and
-  `persona-extension.json`'s `version` equals **exactly** the version `official_package.json` names at that revision
-  (nwverse/persona-extensions#1809). Under this rule, publishing a higher version than the record would let a later
-  persona change recorded under a lower patch version pass for code the package carries, so a packaging-only republish
-  re-ports from a newer revision.
+- **Current rule for the package.** Today, `nwverse/persona-extensions`'s `tools/portcheck` keeps `extensions/voice` an
+  auditable port of the module at `port.json`'s `source` revision: every Go file is either ported as-is (imports
+  rewritten) in `files`, part of a minimal copy in `decls` whose declarations match the source (or are listed in
+  `changed_decls`, with `trim` verified to only omit struct fields), or explicitly listed in `changed` or `new` with a
+  reason; unlisted Go files fail the check, omitted module files are listed in `dropped` with a reason, templates and
+  catalogs in `data` match byte for byte, and `persona-extension.json`'s `version` equals **exactly** the version
+  `official_package.json` names at that revision (nwverse/persona-extensions#1809). Separately, the package's own Go
+  test `TestConfigWithinBuiltinSchema` (`extensions/voice/main_test.go`, run by `scripts/ci.sh`) holds the package's
+  settings schema to the built-in's `voiceConfigSchema` (adding `"format": "uri"` on the network URL fields). Under the
+  exact-version rule, publishing a higher version than the record would let a later persona change recorded under a
+  lower patch version pass for code the package carries, so a packaging-only republish re-ports from a newer revision.
 - **The built-in stands in.** On a build with the module, an installed official voice package (the built-in's verified
   successor or a fresh install from the official marketplace) whose version is below the record runs older voice code
   than the hub's own (`voicePackageOlder`: an installed version the host cannot read as one, malformed or with build
   metadata, counts as older; a pre-release counts as older than its own release and newer than the release before). The
   host then starts `personad voice` in the package's slot (`voiceStandIn`, `server/internal/extmgr/voice_standin.go`): the
   same row, settings, key and socket, with the built-in's runtime, its full hub credential (the program is the hub's own
-  binary, as before the owner's upgrade) and what `voiceSpec` gives the built-in (a quota gateway's and Volcengine
-  Speech's upstreams; a change of either restarts it, as it restarts the built-in). The package's own command-line tools
-  are not put on its `PATH`, and it is never confined to the package's sandbox: the sandbox state is read once when it is
-  chosen, and a package the owner sandboxed runs as installed (the built-in never runs in a sandbox). Nothing is written:
-  the row stays the package's, the catalog and the extension's page still show the package's version, and its log says
-  once per start that the built-in runs in its place. The choice is made each time the extension's program starts, so a
-  hub deploy, a restart of the extension or an upgrade of the package applies it without a hub restart: once the
-  marketplace's version reaches the record, the automatic upgrade restarts the extension and the package's own program
-  runs again, with no owner step and no setting. A package at the record's version or newer always runs itself.
+  binary, as before the owner's upgrade) and what `voiceSpec` gives the built-in (a quota gateway's, Volcengine
+  Speech's, and DeepSeek Speech's upstreams; a change of any of them restarts it, as it restarts the built-in). The
+  package's own command-line tools are not put on its `PATH`, and it is never confined to the package's sandbox: the
+  sandbox state is read once when it is chosen, and a package the owner sandboxed runs as installed (the built-in never
+  runs in a sandbox). Nothing is written: the row stays the package's, the catalog and the extension's page still show
+  the package's version, and its log says once per start that the built-in runs in its place. The choice is made each
+  time the extension's program starts, so a hub deploy, a restart of the extension or an upgrade of the package applies
+  it without a hub restart: once the marketplace's version reaches the record, an automatic upgrade restarts the
+  extension and the package's own program runs again with no owner step when permissions are unchanged; when the newer
+  version requests additional permissions, the automatic upgrade stops at `needs_permission` until the owner confirms in
+  the app (and owners who turned automatic upgrades off upgrade manually). A package at the record's version or newer
+  always runs itself.
 - **The meeting bot checks.** Where neither runs continuous meeting calls (a build without the module, a sandboxed
   package), the meeting bot reads the extension's `GET /info` before it dials (`Manager.VoiceFeatures`; a call starts an
   upstream session before its `ready`): without `meeting_duplex` it makes no call. The call's `ready` has the last word
   (no `meeting_duplex` there either: the call ends before any meeting audio goes to it). Either way it says why
   (`voice_outdated`, [meeting-minutes.md](./meeting-minutes.md), "Phase 5: hub transcription").
-- **Why the port-only flow no longer carries new features.** `server/internal/modules/voice` is now frozen under the
-  `internal_temp` size ratchet (`server/internal/archguard/testdata/internal_temp_size.txt`): it can only shrink.
-  Landing a new voice feature in the module first, bumping `official_package.json`, and porting it afterward is no
-  longer permitted by the ratchet.
+- **Why the port-only flow no longer carries new features.** `server/internal/modules/voice` is frozen under the
+  `internal_temp` size ratchet (`server/internal/archguard/testdata/internal_temp_size.txt`): it can only shrink (file
+  and line counts must not grow, and new features must not be added to `internal_temp` modules). Landing a new voice
+  feature in the module first, bumping `official_package.json`, and porting it afterward is therefore blocked by the
+  ratchet and module freeze.
 
 #### Proposed rule: the official package as the source for new voice features
 
@@ -1353,10 +1362,11 @@ relationship between the package and the module shifts as follows:
   keeps recording the digest and version of the module's covered code, and remains the floor `voicePackageOlder` and
   `voiceStandIn` compare an installed package against. It stops requiring the published package's version to equal the
   record: in `nwverse/persona-extensions`, `tools/portcheck` checks that `persona-extension.json`'s `version` is greater
-  than or equal to (`>=`) the record at `port.json`'s `source` revision, allows a declared package-owned file section
-  alongside byte-verified ported files, and checks that the package's settings schema is a superset of the built-in's
-  rather than strictly equal. Neither `scripts/ci/voice_package_record.py` nor `voicePackageOlder` requires code
-  changes: a package whose version is at or above the record already runs itself.
+  than or equal to (`>=`) the record at `port.json`'s `source` revision and allows a declared package-owned file section
+  alongside byte-verified ported files, while the package's settings test (`TestConfigWithinBuiltinSchema`) checks that
+  the package's settings schema is a superset of the built-in's rather than strictly equal. Neither
+  `scripts/ci/voice_package_record.py` nor `voicePackageOlder` requires code changes: a package whose version is at or
+  above the record already runs itself.
 - **Package-owned releases start at `2.0.0`.** Once `extensions/voice` ships code beyond the built-in module, its
   releases start at `2.0.0` (the `2.x` line). Because `2.x` always sorts above the module's `1.2.x` record, the
   built-in stand-in will never swap a `2.x` package back to older built-in code when a later module fix bumps the
@@ -1370,10 +1380,11 @@ relationship between the package and the module shifts as follows:
   verifies the module diff between source revisions has been ported.
 - **Built-in stand-in and owners who stay on the built-in.** The built-in module and `voiceStandIn` stay in place,
   frozen on the `1.2.x` feature set, until the module shrinks to zero and is retired from `internal_temp_size.txt`.
-  Owners who cannot move from the built-in to the package today (5.8: `hub.json` takeover, a quota gateway's upstream,
-  or a configured `archive_machine`) will not receive `2.x` package-owned features unless those migration gaps are
-  closed; whether to close those gaps or accept that boundary is an open question in the
-  [#33486 design reply](https://github.com/nwverse/persona/pull/33486#issuecomment-7805644612).
+  Owners who cannot move from the built-in to the package today (5.8 and `voiceStaysBuiltin` in
+  `server/internal/extmgr/builtin_market_upgrade.go`: `hub.json` takeover, a quota gateway's upstream, a Volcengine
+  Speech upstream, a DeepSeek Speech upstream, or a configured `archive_machine`) will not receive `2.x` package-owned
+  features unless those migration gaps are closed; whether to close those gaps or accept that boundary is an open
+  question in the [#33486 design reply](https://github.com/nwverse/persona/pull/33486#issuecomment-7805644612).
 
 ### 5.13 Avatar (#29340)
 
