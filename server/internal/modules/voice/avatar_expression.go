@@ -487,25 +487,44 @@ func (c *conversation) avatarOpenTurn(t *avatarTurn) {
 	a.send.add(avatarOp{kind: opOpen, turn: t, rate: t.rate})
 }
 
+// avatarLeadAdd adds a piece of a reply's caption (text, the tag its line opened with) to its opening so far (lead,
+// tag): done once that tag names one of the declared expressions, or the first sentence is in, or the caption is final.
+func avatarLeadAdd(lead, tag, text, textTag string, replace, final bool, expressions []string) (string, string, bool) {
+	if textTag != "" {
+		tag = textTag
+	}
+	if replace {
+		lead = text
+	} else if utf8.RuneCountInString(lead) < avatarLeadMost {
+		lead += text
+	}
+	return lead, tag, final || slices.Contains(expressions, tag) || avatarLeadReady(lead)
+}
+
 // avatarUpText takes a piece of the upstream's caption of its reply (a call without TTS; mu held), without the tag
 // its line opened with (tag, "" none): once that tag names an expression the session declared, or the first sentence is
 // in, the reply's expression is chosen, and sent at once when its stream is open already (it lands where the reply's
 // audio has reached at the avatar). Only on a service that marks its replies: without that, a caption cannot be told to
 // belong to the reply the avatar speaks.
+//
+// With conversion a caption runs ahead of its reply's converted audio: while a reply the upstream began has not begun
+// to play, its caption's opening is kept for it (upNext) and read as its audio begins (avatarUpConverted).
 func (c *conversation) avatarUpText(text, tag string, replace, final bool) {
 	a := c.av
-	if !c.turnsEnd || a.upLeadDone {
+	if !c.turnsEnd {
 		return
 	}
-	if tag != "" {
-		a.upTag = tag
+	if n := len(a.upNext); n > 0 {
+		if l := &a.upNext[n-1]; !l.done {
+			l.lead, l.tag, l.done = avatarLeadAdd(l.lead, l.tag, text, tag, replace, final, a.ctl.expressions)
+		}
+		return
 	}
-	if replace {
-		a.upLead = text
-	} else if utf8.RuneCountInString(a.upLead) < avatarLeadMost {
-		a.upLead += text
+	if a.upLeadDone {
+		return
 	}
-	if !final && !slices.Contains(a.ctl.expressions, a.upTag) && !avatarLeadReady(a.upLead) {
+	var done bool
+	if a.upLead, a.upTag, done = avatarLeadAdd(a.upLead, a.upTag, text, tag, replace, final, a.ctl.expressions); !done {
 		return
 	}
 	a.upLeadDone = true

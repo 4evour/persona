@@ -553,6 +553,13 @@ func TestAvatarLookToolOnlyWithLooks(t *testing.T) {
 // ctl, made live.
 func newUpCtlAvatarCall(t *testing.T, ctl avatarControls) (*upCall, *ctlAvatarSession) {
 	t.Helper()
+	return newUpCtlAvatarCallWith(t, ctl, nil)
+}
+
+// newUpCtlAvatarCallWith is newUpCtlAvatarCall with the plugin's config and the plugin edited (nil: as it is) before the
+// call starts.
+func newUpCtlAvatarCallWith(t *testing.T, ctl avatarControls, edit func(*Config, *Plugin)) (*upCall, *ctlAvatarSession) {
+	t.Helper()
 	conns := make(chan *websocket.Conn, 4)
 	up := newFakeUpstream(t, func(u *fakeUpstream, c *websocket.Conn, f map[string]any) {
 		if f["type"] == "session.start" {
@@ -562,7 +569,13 @@ func newUpCtlAvatarCall(t *testing.T, ctl avatarControls) (*upCall, *ctlAvatarSe
 	})
 	cfg := liveProvider(up)
 	withAvatar(&cfg)
+	if edit != nil {
+		edit(&cfg, nil)
+	}
 	pl := testPlugin(t, cfg, agentHub(t).server(t))
+	if edit != nil {
+		edit(nil, pl)
+	}
 	fake := newFakeAvatar()
 	sessions := make(chan *ctlAvatarSession, 4)
 	fake.wrap = func(s *fakeAvatarSession) avatarLink {

@@ -790,6 +790,9 @@ func (c *conversation) handleLocked(gen int, e event) []byte {
 		c.replying = true
 		c.avatarTagsReset() // its lines begin anew
 		if c.vc != nil {
+			if c.av != nil {
+				c.avatarUpNext() // its caption comes now, its converted audio later
+			}
 			c.vc.Reply() // its reply frame and the avatar's route go with its converted audio (onVCReply)
 		} else if c.tts != nil {
 			if c.ttsCurGen != 0 {
@@ -1020,6 +1023,7 @@ func (c *conversation) lost(gen int, why error) {
 			c.ttsCutAt = time.Time{}
 			c.cancelTTSLocked(false)
 		}
+		c.vcCutLocked() // nothing of the conversion bridge goes out before the close
 		c.closeReply(true)
 		down, text := c.down.session == sessionNo(gen), c.down.text
 		c.mu.Unlock()

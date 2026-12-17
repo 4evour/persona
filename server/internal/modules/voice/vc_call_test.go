@@ -215,3 +215,66 @@ func TestVCVoicesComeFromTheConverter(t *testing.T) {
 		t.Fatalf("a listed voice became %q", got)
 	}
 }
+
+// A pipeline upstream has no voice of its own: with voice_output convert its calls speak through TTS when tts_url is
+// set and the way they did without it otherwise, never converted; dictation is never converted either.
+func TestVCCallVoiceOutputOfEachUpstream(t *testing.T) {
+	for _, tc := range []struct {
+		name, dialect  string
+		tts, dictation bool
+		want           string
+	}{
+		{"live", DialectLive, true, false, VoiceOutputConvert},
+		{"pipeline with tts_url", DialectPipeline, true, false, VoiceOutputTTS},
+		{"pipeline without tts_url", DialectPipeline, false, false, VoiceOutputOriginal},
+		{"dictation", DialectLive, false, true, VoiceOutputOriginal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := Config{VoiceOutput: VoiceOutputConvert, VCURL: "https://vc.example.com"}
+			if tc.tts {
+				cfg.TTSURL = "https://tts.example.com"
+			}
+			cfg.validateTTS()
+			cfg.validateVC()
+			c := &conversation{pl: &Plugin{cfg: cfg}, dictation: tc.dictation}
+			if got := c.callVoiceOutput(&Provider{ID: "p", Dialect: tc.dialect}); got != tc.want {
+				t.Fatalf("%q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// With the avatar live, each converted reply's expression comes from its own caption: the upstream's captions run
+// ahead of the converted audio, so the next reply's caption is in while the reply before it still waits for its audio,
+// and neither takes the other's.
+func TestVCCallAvatarExpressionsFollowTheirReplies(t *testing.T) {
+	setVar(t, &avatarDrain, 50*time.Millisecond)
+	fc := newFakeConverter(t, false)
+	uc, s := newUpCtlAvatarCallWith(t, testControls, func(c *Config, pl *Plugin) {
+		if c != nil {
+			c.VoiceOutput, c.VCURL = VoiceOutputConvert, fc.url()
+		}
+		if pl != nil {
+			pl.vcClock = newFakeVCClock()
+		}
+	})
+	cv := fc.conn(t)
+	say := func(id, caption string) {
+		uc.send(replyLifecycleEvent(id, "response.created"))
+		uc.send(map[string]any{"type": "session.output_transcript.delta", "delta": caption})
+		uc.a.until(func(f map[string]any) bool { return f["type"] == "transcript" && f["role"] == "assistant" })
+		uc.audio(3200)
+		uc.send(replyLifecycleEvent(id, "response.completed"))
+		cv.samples(t, 1600)
+		cv.next(t, "end")
+	}
+	say("r1", "Sure, I can do that. Haha! ")
+	say("r2", "Wow, that was quick! ")
+	cv.emit(3200) // both replies' audio, converted only now
+	for _, want := range []string{"nod", "surprised"} {
+		ops := slices.DeleteFunc(s.until(t, "open"), func(op fakeOp) bool { return op.kind == "key" })
+		if got := ctlOps(ops); strings.Join(got, "|") != avatarCtlExpression+" "+want || ops[len(ops)-2].kind != "ctl" {
+			t.Fatalf("before the stream of the reply that says %s: %v", want, got)
+		}
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -26,12 +27,17 @@ import (
 // route and the pacing go by the converted audio as they went by the upstream's. A reply the service does not mark
 // begins with its first audio and ends after vcTimings.idleEnd without more.
 //
-// Each reply keeps its source PCM by sample position. A reply whose conversion fails (the converter cannot be reached,
-// no converted audio within firstAudio of when its original audio would have started playing, converted audio more
-// than behind late, the connection drops, an error frame) plays on as its original audio from the position already
-// played, with a crossfade over the frame converted audio was held back for, and replies queued behind it play as
-// original too; the next reply tries again. breakAfter such replies in a row pause conversion for breakFor (the
-// plugin's vcBreaker): replies then play their original audio directly.
+// Each reply keeps its source PCM by sample position. A reply whose conversion fails (the converter cannot be reached
+// or never says ready, no converted audio within firstAudio of when its original audio would have started playing,
+// converted audio more than behind late, the connection drops, an error frame) plays on as its original audio from the
+// position already played, with a crossfade over the frame converted audio was held back for, and replies queued
+// behind it play as original too; the next reply tries again. breakAfter such replies in a row pause conversion for
+// breakFor (the plugin's vcBreaker): replies then play their original audio directly, and the converter is dialed
+// again as the pause ends.
+//
+// Converted audio is taken only for source the converter was sent: a chunk at a position it was not sent is dropped,
+// one longer than its source is cut at that source's end, and a gap before a chunk is filled from the source. A
+// converter speaking a rate of its own is resampled as one stream across chunks that follow one another.
 //
 // Clear (a barge-in, a reconnect, a pause) bumps the call's generation, drops every queued frame and the source kept,
 // and sends the converter clear with a new converter generation; its output of an older one is dropped. Callbacks
@@ -45,23 +51,26 @@ const (
 	vcBreakFor       = 5 * time.Minute        // how long it pauses
 	vcIdleEnd        = 500 * time.Millisecond // a reply the service does not mark ends after this long without audio
 	vcLatencyMargin  = 300 * time.Millisecond // on top of the delay the converter declares (ready.latency_ms)
+	vcLatencyMost    = 2 * time.Second        // the most of a declared delay allowed for: no call waits a minute
 	vcBlockMS        = 250                    // the block size asked of the converter
-	vcDialMost       = 5 * time.Second        // the converter's WebSocket and its ready
+	vcDialMost       = 5 * time.Second        // the converter's WebSocket; then, on the bridge's clock, its ready
 	vcWriteMost      = 5 * time.Second        // one write to the converter
 	vcHeader         = 12                     // gen uint32 + pos uint64 before each converted chunk
 )
 
 // vcTimings are the bridge's durations and its breaker's count (tests make them their own).
 // firstAudio and behind are floors: a converter that declares a longer delay (ready.latency_ms, one serving several
-// calls on one GPU with longer blocks) gets that delay plus margin.
+// calls on one GPU with longer blocks) gets that delay, up to latencyMost, plus margin. ready is how long a link may
+// wait for the converter's ready before it is let go (0: no limit).
 type vcTimings struct {
-	firstAudio, behind, margin, crossfade, idleEnd, breakFor time.Duration
-	breakAfter                                               int
+	firstAudio, behind, margin, latencyMost, crossfade, idleEnd, breakFor, ready time.Duration
+	breakAfter                                                                   int
 }
 
 func defaultVCTimings() vcTimings {
-	return vcTimings{firstAudio: vcFirstAudioMost, behind: vcBehindMost, margin: vcLatencyMargin, crossfade: vcCrossfade,
-		idleEnd: vcIdleEnd, breakFor: vcBreakFor, breakAfter: vcBreakAfter}
+	return vcTimings{firstAudio: vcFirstAudioMost, behind: vcBehindMost, margin: vcLatencyMargin,
+		latencyMost: vcLatencyMost, crossfade: vcCrossfade, idleEnd: vcIdleEnd, breakFor: vcBreakFor, ready: vcDialMost,
+		breakAfter: vcBreakAfter}
 }
 
 // vcClock is the bridge's time: the wall clock, or a test's fake one.
@@ -102,16 +111,16 @@ func (k *vcBreaker) openUntil(now time.Time) (time.Time, bool) {
 	return k.until, now.Before(k.until)
 }
 
-// fail counts one reply that fell back at now; true when that paused conversion.
-func (k *vcBreaker) fail(now time.Time, tm vcTimings) bool {
+// fail counts one reply that fell back at now; paused when that paused conversion, until then.
+func (k *vcBreaker) fail(now time.Time, tm vcTimings) (until time.Time, paused bool) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.failed++
 	if k.failed < tm.breakAfter {
-		return false
+		return time.Time{}, false
 	}
 	k.until = now.Add(tm.breakFor)
-	return true
+	return k.until, true
 }
 
 // ok counts one reply converted to its end.
@@ -229,7 +238,11 @@ type vcBridge struct {
 	sentAbs   int64
 	conv      []byte
 	convEnd   int64
-	rs        *ttsResampler
+	// A converter at a rate of its own: the resampler of the run of chunks that follow one another (nil: none under
+	// way), where the run's output began (rsAt) and has come to (rsOut samples at the call's rate), and the source
+	// position the next chunk of the run is at (rsNext).
+	rs                  *ttsResampler
+	rsAt, rsOut, rsNext int64
 	// The ends the converter was sent (ends numbers them) and not answered yet, where the last one went (flushedTo),
 	// and up to where its converted audio is all in (doneTo, from its ended): -1 none in this generation.
 	ends      uint64
@@ -244,7 +257,9 @@ type vcLink struct {
 	conn    *websocket.Conn
 	ready   bool
 	rate    int
-	latency time.Duration // what its ready said (latency_ms)
+	latency time.Duration // what its ready said (latency_ms), up to vcTimings.latencyMost
+	readyBy vcTimer       // lets it go when its ready is overdue
+	strayed bool          // it sent audio for a position it was not sent (logged once)
 	ctx     context.Context
 	cancel  context.CancelFunc
 	mu      sync.Mutex
@@ -290,13 +305,18 @@ func newVCBridge(cfg vcBridgeConfig) *vcBridge {
 // Gen is the call's generation of the bridge's output.
 func (b *vcBridge) Gen() uint64 { return b.gen.Load() }
 
-// Warm dials the converter ahead of the call's first reply, unless conversion is paused. Never blocks.
+// Warm dials the converter ahead of the call's first reply, or as conversion's pause ends. Never blocks.
 func (b *vcBridge) Warm() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if !b.closed && !b.brk.open(b.clock.Now()) {
-		b.ensureLinkLocked()
+	if b.closed {
+		return
 	}
+	if until, open := b.brk.openUntil(b.clock.Now()); open {
+		b.warmAtLocked(until)
+		return
+	}
+	b.ensureLinkLocked()
 }
 
 // Reply marks the start of a reply the service marked (evReply): the one before ends. Never blocks.
@@ -612,6 +632,9 @@ func (b *vcBridge) trimLocked() {
 		if n := min(b.played-at, int64(len(b.conv)/2)); n > 0 {
 			b.conv = b.conv[n*2:]
 		}
+		if b.convEnd < b.played { // the source played on past it (a short reply's tail): converted audio goes on from there
+			b.conv, b.convEnd = nil, b.played
+		}
 	}
 }
 
@@ -740,14 +763,20 @@ func (b *vcBridge) fallBackLocked(why string) {
 	if head == b.replies[0] {
 		converted = pcmDuration(int(b.played-head.start)*2, b.rate)
 	}
-	if b.link != nil {
+	switch l := b.link; {
+	case l != nil && l.ready:
 		b.newGenLocked()
-	} else {
-		b.conv, b.convEnd = nil, -1
+	case l != nil: // it never said ready: let it go, so the next reply dials again
+		b.link = nil
+		l.close()
+		fallthrough
+	default:
+		b.conv, b.convEnd, b.rs = nil, -1, nil
 	}
 	paused := ""
-	if b.brk.fail(b.clock.Now(), b.tm) {
+	if until, ok := b.brk.fail(b.clock.Now(), b.tm); ok {
 		paused = fmt.Sprintf("; conversion pauses for %v after %d replies in a row", b.tm.breakFor, b.tm.breakAfter)
+		b.warmAtLocked(until)
 	}
 	b.logf("warning voice_convert_fallback: reason %s, reply %d after %v converted: the rest plays in the original voice%s",
 		why, head.n, logDur(converted), paused)
@@ -760,9 +789,7 @@ func (b *vcBridge) newGenLocked() {
 	b.sentAbs, b.genBase = -1, 0
 	b.conv, b.convEnd = nil, -1
 	b.flushes, b.flushedTo, b.doneTo = nil, -1, -1
-	if b.rs != nil {
-		b.rs = newTTSResampler(b.link.rate, b.rate)
-	}
+	b.rs = nil
 	b.link.sendJSON(map[string]any{"type": "clear", "gen": b.streamGen})
 }
 
@@ -830,11 +857,13 @@ func (b *vcBridge) ensureLinkLocked() {
 		return
 	}
 	b.dialing = true
+	b.wg.Add(1)
 	go b.connect()
 }
 
-// connect dials the converter and says start.
+// connect dials the converter and says start; a ready overdue by vcTimings.ready lets the link go.
 func (b *vcBridge) connect() {
+	defer b.wg.Done()
 	ctx, cancel := context.WithTimeout(b.ctx, vcDialMost)
 	conn, err := b.dial(ctx, b.ep)
 	cancel()
@@ -858,8 +887,32 @@ func (b *vcBridge) connect() {
 	b.link, b.streamGen, b.sentAbs, b.genBase, b.conv, b.convEnd, b.rs = l, 0, -1, 0, nil, -1, nil
 	b.flushes, b.flushedTo, b.doneTo = nil, -1, -1
 	l.sendJSON(map[string]any{"type": "start", "voice": b.voice, "rate": b.rate, "block_ms": vcBlockMS})
-	go l.writes(func() { b.lost(l, vcWhyDropped) })
-	go b.read(l)
+	if b.tm.ready > 0 {
+		l.readyBy = b.clock.AfterFunc(b.tm.ready, func() { b.unready(l) })
+	}
+	b.wg.Add(2)
+	go func() {
+		defer b.wg.Done()
+		l.writes(func() { b.lost(l, vcWhyDropped) })
+	}()
+	go func() {
+		defer b.wg.Done()
+		b.read(l)
+	}()
+}
+
+// unready lets l go when the converter has not said ready on it in time: a reply waiting on it falls back, and the
+// next reply dials again.
+func (b *vcBridge) unready(l *vcLink) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed || b.link != l || l.ready {
+		return
+	}
+	b.link = nil
+	l.close()
+	b.logf("voice conversion: the converter did not say ready within %v", b.tm.ready)
+	b.fallBackLocked(vcWhyConnect)
 }
 
 // dialVC opens the converter's WebSocket, with its key when it has one (sent nowhere else).
@@ -892,7 +945,7 @@ func (b *vcBridge) read(l *vcLink) {
 			return
 		}
 		if typ == websocket.MessageBinary {
-			b.convertedLocked(data)
+			b.convertedLocked(l, data)
 		} else {
 			b.controlLocked(l, data)
 		}
@@ -926,30 +979,38 @@ func (b *vcBridge) redialLocked(l *vcLink) {
 // controlLocked takes one of the converter's text frames.
 func (b *vcBridge) controlLocked(l *vcLink, data []byte) {
 	var m struct {
-		Type    string `json:"type"`
-		Rate    int    `json:"rate"`
-		Latency int    `json:"latency_ms"`
-		Reply   uint64 `json:"reply"`
-		Code    string `json:"code"`
+		Type    string  `json:"type"`
+		Rate    int     `json:"rate"`
+		Latency float64 `json:"latency_ms"`
+		Reply   uint64  `json:"reply"`
+		Code    string  `json:"code"`
 	}
 	if json.Unmarshal(data, &m) != nil {
 		return
 	}
 	switch m.Type {
 	case "ready":
+		if l.ready {
+			return
+		}
 		l.ready, l.rate = true, b.rate
-		if m.Latency > 0 && m.Latency <= 60_000 {
-			l.latency = time.Duration(m.Latency) * time.Millisecond
+		if l.readyBy != nil {
+			l.readyBy.Stop()
+		}
+		allowed := ""
+		if most := float64(b.tm.latencyMost / time.Millisecond); m.Latency > most {
+			m.Latency, allowed = most, fmt.Sprintf(" (allowed for up to %v)", b.tm.latencyMost)
+		}
+		if m.Latency > 0 {
+			l.latency = time.Duration(m.Latency * float64(time.Millisecond))
 		}
 		if m.Rate >= TTSSampleRateMin && m.Rate <= TTSSampleRateMax {
 			l.rate = m.Rate
 		}
 		b.rs = nil
-		if l.rate != b.rate {
-			b.rs = newTTSResampler(l.rate, b.rate)
-		}
-		b.logf("voice conversion: ready, %d Hz, latency %d ms", l.rate, m.Latency)
+		b.logf("voice conversion: ready, %d Hz, latency %.0f ms%s", l.rate, max(m.Latency, 0), allowed)
 		b.sendPendingLocked()
+		b.armLocked() // the deadlines now allow for its delay
 	case "ended":
 		kept := b.flushes[:0]
 		for _, f := range b.flushes {
@@ -960,48 +1021,105 @@ func (b *vcBridge) controlLocked(l *vcLink, data []byte) {
 			}
 		}
 		b.flushes = kept
+		b.endRunLocked() // it sent all it had: the resampler's held-back samples go in, and the next chunk starts anew
 		b.pumpLocked()
 	case "error":
 		b.link = nil
 		l.close()
-		b.logf("voice conversion: the converter said error %s", firstNonEmpty(clipRunes(m.Code, 64), "(no code)"))
+		code := m.Code
+		if key := b.ep.Key(); key != "" {
+			code = strings.ReplaceAll(code, key, "[key]")
+		}
+		b.logf("voice conversion: the converter said error %s", firstNonEmpty(clipRunes(code, 64), "(no code)"))
 		b.fallBackLocked(vcWhyError)
 		b.redialLocked(l)
 	}
 }
 
-// convertedLocked takes one chunk of converted audio: a later generation's only, at its source position.
-func (b *vcBridge) convertedLocked(data []byte) {
-	if len(data) < vcHeader || b.sentAbs < 0 || b.convEnd < 0 {
+// convertedLocked takes one chunk of converted audio from l: a later generation's only, at its source position, and
+// only for source the converter was sent (a chunk at a position it was not sent is dropped).
+func (b *vcBridge) convertedLocked(l *vcLink, data []byte) {
+	if len(data) < vcHeader || b.sentAbs < 0 || b.convEnd < 0 || b.sentAbs < b.genBase {
 		return
 	}
 	if binary.LittleEndian.Uint32(data[0:4]) != b.streamGen {
 		return // of a generation cleared: never played
 	}
-	p := b.genBase + int64(binary.LittleEndian.Uint64(data[4:12]))
+	pos := binary.LittleEndian.Uint64(data[4:12])
+	if pos >= uint64(b.sentAbs-b.genBase) {
+		if !l.strayed {
+			l.strayed = true
+			b.logf("voice conversion: the converter sent audio for source it was not sent; dropped")
+		}
+		return
+	}
+	p := b.genBase + int64(pos) // below sentAbs: no overflow
 	pcm := data[vcHeader:]
 	pcm = pcm[:len(pcm)/2*2]
-	if b.rs != nil {
-		pcm = b.rs.process(pcm)
+	if len(pcm) == 0 {
+		return
 	}
-	if p > b.convEnd {
-		// The converter left samples out: the source fills them, so nothing is skipped.
-		fill := b.sourceLocked(b.convEnd, p)
+	if l.rate != b.rate {
+		p, pcm = b.resampleLocked(l, p, pcm)
+	}
+	b.placeLocked(p, pcm)
+	b.pumpLocked()
+}
+
+// resampleLocked brings a chunk at the converter's own rate to the call's, and says where its output goes. Chunks that
+// follow one another (each at the source position where the last one's source ended, give or take the rounding of a
+// chunk's length) go through one resampler, which holds a sample or so of each back until the next comes: their
+// output follows on. Any other chunk (after a gap, or an overlap) ends that run and starts a new one at its position,
+// or where the converted audio is when that is within the rounding (after an end flushed the run, say), so no lone
+// sample of the source comes between them.
+func (b *vcBridge) resampleLocked(l *vcLink, p int64, pcm []byte) (int64, []byte) {
+	n := int64(len(pcm) / 2)
+	rate, from := int64(b.rate), int64(l.rate)
+	if tol := (rate+from-1)/from + 1; b.rs == nil || p < b.rsNext-tol || p > b.rsNext+tol {
+		b.endRunLocked()
+		at := p
+		if p >= b.convEnd-tol && p <= b.convEnd+tol {
+			at = b.convEnd
+		}
+		b.rs, b.rsAt, b.rsOut = newTTSResampler(l.rate, b.rate), at, 0
+	}
+	at := b.rsAt + b.rsOut
+	out := b.rs.process(pcm)
+	b.rsOut += int64(len(out) / 2)
+	b.rsNext = p + (n*rate+from/2)/from
+	return at, out
+}
+
+// endRunLocked ends the resampler's run: the samples it held back go in after its output, and the next chunk starts a
+// new run at its own position.
+func (b *vcBridge) endRunLocked() {
+	if b.rs == nil {
+		return
+	}
+	if tail := b.rs.flush(); len(tail) > 0 {
+		b.placeLocked(b.rsAt+b.rsOut, tail)
+	}
+	b.rs = nil
+}
+
+// placeLocked keeps converted audio (at the call's rate) that begins at source position at: what was had already is
+// not taken again, nothing past the source sent is kept (a chunk longer than its source does not run into the next
+// reply), and the source fills a gap before it, so nothing is skipped.
+func (b *vcBridge) placeLocked(at int64, pcm []byte) {
+	from, to := max(at, b.convEnd), min(at+int64(len(pcm)/2), b.sentAbs)
+	if to <= from {
+		return
+	}
+	if from > b.convEnd {
+		fill := b.sourceLocked(b.convEnd, from)
 		b.conv = append(b.conv, fill...)
 		b.convEnd += int64(len(fill) / 2)
-		if b.convEnd < p { // not kept any more (played): positions go on from p
-			b.conv, b.convEnd = nil, p
+		if b.convEnd < from { // not kept any more (played): positions go on from here
+			b.conv, b.convEnd = nil, from
 		}
 	}
-	if skip := b.convEnd - p; skip > 0 { // already had: not again
-		if skip >= int64(len(pcm)/2) {
-			return
-		}
-		pcm = pcm[skip*2:]
-	}
-	b.conv = append(b.conv, pcm...)
-	b.convEnd += int64(len(pcm) / 2)
-	b.pumpLocked()
+	b.conv = append(b.conv, pcm[(from-at)*2:(to-at)*2]...)
+	b.convEnd = to
 }
 
 // deliver hands the call what the bridge queued, in order, on its own goroutine.
@@ -1063,7 +1181,11 @@ func (l *vcLink) writes(failed func()) {
 			}
 		}
 		m := l.queue[0]
+		l.queue[0] = vcMsg{}
 		l.queue = l.queue[1:]
+		if len(l.queue) == 0 {
+			l.queue = nil
+		}
 		l.mu.Unlock()
 		ctx, cancel := context.WithTimeout(l.ctx, vcWriteMost)
 		err := l.conn.Write(ctx, m.typ, m.b)
@@ -1078,6 +1200,9 @@ func (l *vcLink) writes(failed func()) {
 }
 
 func (l *vcLink) close() {
+	if l.readyBy != nil {
+		l.readyBy.Stop()
+	}
 	l.cancel()
 	_ = l.conn.CloseNow()
 }

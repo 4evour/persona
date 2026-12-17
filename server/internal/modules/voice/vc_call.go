@@ -19,14 +19,17 @@ import (
 // go by. The captions stay the upstream's transcript. Every cut that clears the app (clearApp) or pauses the call
 // clears the bridge, so nothing of a cut reply plays after it.
 
-// callVoiceOutput is how this call's voice is made: the config's choice, but TTS for a pipeline upstream (it has no
-// voice of its own) and nothing of either for dictation.
+// callVoiceOutput is how this call's voice is made: the config's choice, but nothing of either for dictation, and for a
+// pipeline upstream (it has no voice of its own) TTS when tts_url is set and never conversion.
 func (c *conversation) callVoiceOutput(p *Provider) string {
 	if c.dictation {
 		return VoiceOutputOriginal
 	}
-	if p != nil && p.Dialect == DialectPipeline && c.pl.cfg.HasTTS() {
-		return VoiceOutputTTS
+	if p != nil && p.Dialect == DialectPipeline {
+		if c.pl.cfg.HasTTS() {
+			return VoiceOutputTTS
+		}
+		return VoiceOutputOriginal
 	}
 	return c.pl.cfg.CallVoiceOutput()
 }
@@ -118,7 +121,7 @@ func (c *conversation) onVCReply(gen uint64, start bool) {
 	now := time.Now()
 	if start {
 		if c.av != nil {
-			c.avatarUpReply(now)
+			c.avatarUpConverted(now)
 		} else {
 			c.openReply(now)
 		}
@@ -141,10 +144,14 @@ func (c *conversation) upReplyEndLocked(now time.Time) {
 	c.noteReadbackReplyEndLocked(now)
 }
 
-// vcCutLocked drops what the bridge has of the call's speech (mu held): the app drops what it has not played.
+// vcCutLocked drops what the bridge has of the call's speech (mu held): the app drops what it has not played, and the
+// avatar the openings kept for replies that will not play now.
 func (c *conversation) vcCutLocked() {
 	if c.vc != nil {
 		c.vc.Clear()
+		if c.av != nil {
+			c.av.upNext = nil
+		}
 	}
 }
 

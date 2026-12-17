@@ -120,7 +120,7 @@ func (k *fakeVCClock) Advance(d time.Duration) {
 }
 
 // fakeConverter serves GET /v1/audio/convert and its voices. auto converts what comes as it comes and answers end at
-// once; otherwise a test sends the output (fcConn.emit). failStart answers start with an error frame.
+// once; otherwise a test sends the output (fcConn.emit). failStart answers start with an error frame, silent not at all.
 type fakeConverter struct {
 	t   *testing.T
 	srv *httptest.Server
@@ -128,7 +128,9 @@ type fakeConverter struct {
 	mu        sync.Mutex
 	auto      bool
 	failStart bool
+	silent    bool
 	latencyMS int // what its ready says
+	readyRate int // the rate its ready says (0: start's)
 	conns     []*fcConn
 	headers   []http.Header
 	voiceAuth []string
@@ -191,6 +193,13 @@ func (fc *fakeConverter) set(auto, failStart bool) {
 	fc.mu.Unlock()
 }
 
+// setSilent has the converter leave start unanswered (no ready, no error) or answer it again.
+func (fc *fakeConverter) setSilent(silent bool) {
+	fc.mu.Lock()
+	fc.silent = silent
+	fc.mu.Unlock()
+}
+
 func (fc *fakeConverter) header(i int) http.Header {
 	fc.mu.Lock()
 	defer fc.mu.Unlock()
@@ -218,7 +227,7 @@ func (fc *fakeConverter) serve(conn *fcConn) {
 			return
 		}
 		fc.mu.Lock()
-		auto, failStart, latency := fc.auto, fc.failStart, fc.latencyMS
+		auto, failStart, silent, latency, rate := fc.auto, fc.failStart, fc.silent, fc.latencyMS, fc.readyRate
 		fc.mu.Unlock()
 		if typ == websocket.MessageBinary {
 			conn.mu.Lock()
@@ -239,11 +248,18 @@ func (fc *fakeConverter) serve(conn *fcConn) {
 			conn.mu.Lock()
 			conn.start = m
 			conn.mu.Unlock()
-			if failStart {
+			switch {
+			case silent:
+				continue
+			case failStart:
 				conn.text(map[string]any{"type": "error", "code": "no_model", "message": "the model is not loaded"})
 				continue
 			}
-			conn.text(map[string]any{"type": "ready", "rate": m["rate"], "latency_ms": latency})
+			ready := map[string]any{"type": "ready", "rate": m["rate"], "latency_ms": latency}
+			if rate != 0 {
+				ready["rate"] = rate
+			}
+			conn.text(ready)
 		case "end":
 			if auto {
 				conn.text(map[string]any{"type": "ended", "reply": m["reply"]})
@@ -283,6 +299,13 @@ func (conn *fcConn) raw(gen uint32, pos uint64, src []byte) {
 	_ = conn.c.Write(context.Background(), websocket.MessageBinary, conn.chunk(gen, pos, src))
 }
 
+// out sends pcm as converted audio of gen at pos, as it is (not the negated source).
+func (conn *fcConn) out(gen uint32, pos uint64, pcm []byte) {
+	frame := binary.LittleEndian.AppendUint32(nil, gen)
+	frame = binary.LittleEndian.AppendUint64(frame, pos)
+	_ = conn.c.Write(context.Background(), websocket.MessageBinary, append(frame, pcm...))
+}
+
 func (conn *fcConn) chunk(gen uint32, pos uint64, src []byte) []byte {
 	out := binary.LittleEndian.AppendUint32(nil, gen)
 	out = binary.LittleEndian.AppendUint64(out, pos)
@@ -308,6 +331,23 @@ func (conn *fcConn) next(t *testing.T, typ string) fcMsg {
 			}
 		case <-ctx.Done():
 			t.Fatalf("the converter never got a %s frame", typ)
+		}
+	}
+}
+
+// closed waits until the hub closes the connection, skipping what it sent before.
+func (conn *fcConn) closed(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for {
+		select {
+		case _, ok := <-conn.got:
+			if !ok {
+				return
+			}
+		case <-ctx.Done():
+			t.Fatal("the hub kept the connection open")
 		}
 	}
 }

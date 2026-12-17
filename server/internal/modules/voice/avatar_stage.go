@@ -130,6 +130,15 @@ type avatarStage struct {
 	// expression (avatar_expression.go); upLeadDone: enough of it came.
 	upLead, upTag string
 	upLeadDone    bool
+	// upNext: with conversion, the openings of the replies the upstream began whose converted audio has not begun to
+	// play, in order (their captions run ahead of it); each becomes upLead as its reply's audio begins (onVCReply).
+	upNext []avatarUpLead
+}
+
+// avatarUpLead is the opening of one reply's caption kept for it (avatarStage.upNext).
+type avatarUpLead struct {
+	lead, tag string
+	done      bool
 }
 
 // avatarTurn is one reply pushed to the avatar.
@@ -252,13 +261,38 @@ func (c *conversation) avatarQuietHidden() {
 // avatarUpGap: with no turn-end signal from the service, this long without its audio ends a reply (a call without TTS).
 var avatarUpGap = 1500 * time.Millisecond
 
-// avatarUpReply: the upstream begins a reply (evReply, a call without TTS; mu held). The reply before it is all pushed;
-// this one is spoken by the avatar if it is live now, else as PCM in its reply frames as before. Decided once: a reply
-// does not move to the avatar half way.
+// avatarUpReply: the upstream begins a reply (evReply, a call without TTS; mu held): its caption's opening begins
+// anew, and its route is decided (avatarUpRoute).
 func (c *conversation) avatarUpReply(now time.Time) {
+	c.av.upLead, c.av.upTag, c.av.upLeadDone = "", "", false
+	c.avatarUpRoute(now)
+}
+
+// avatarUpConverted: a reply's converted audio begins to play (onVCReply; mu held): the opening its caption gave as
+// the upstream sent it (avatarUpNext) is its own now, and its route is decided.
+func (c *conversation) avatarUpConverted(now time.Time) {
+	a := c.av
+	a.upLead, a.upTag, a.upLeadDone = "", "", false
+	if len(a.upNext) > 0 {
+		l := a.upNext[0]
+		a.upNext = a.upNext[1:]
+		a.upLead, a.upTag, a.upLeadDone = l.lead, l.tag, l.done
+	}
+	c.avatarUpRoute(now)
+}
+
+// avatarUpNext: with conversion, the upstream begins a reply its converted audio will begin later (evReply; mu held):
+// its caption's opening is kept for it until then.
+func (c *conversation) avatarUpNext() {
+	c.av.upNext = append(c.av.upNext, avatarUpLead{})
+}
+
+// avatarUpRoute: the upstream's reply begins to play (mu held). The reply before it is all pushed; this one is spoken
+// by the avatar if it is live now, else as PCM in its reply frames as before. Decided once: a reply does not move to
+// the avatar half way.
+func (c *conversation) avatarUpRoute(now time.Time) {
 	a := c.av
 	c.avatarEnd(0)
-	a.upLead, a.upTag, a.upLeadDone = "", "", false
 	if c.avatarRoutes() {
 		a.upRoute = avatarRouteAvatar
 		return
