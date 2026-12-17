@@ -488,6 +488,22 @@ class TagReleaseTests(unittest.TestCase):
             tag_release.release_pr.standalone_plan(self.root / "plan.json", "example/project", "v0.2.1",
                                                     self.commit, 202611110749, self.repo)
 
+    def test_standalone_descriptor_defaults_only_an_omitted_bridge_role(self):
+        descriptor = self.repo / ".github/release-prs/0.7.0-beta.2.json"
+        descriptor.parent.mkdir(parents=True)
+        data = dict(version="0.7.0-beta.2", channel="beta", commit=self.commit)
+        args = (self.root / "plan.json", "example/project", "v0.7.0-beta.2", self.commit, 202611110749, self.repo)
+        with patch.object(tag_release.release_pr, "tag_commit", return_value=self.commit), \
+                patch.object(tag_release.release_pr, "snapshot", return_value=b"policy") as snapshot:
+            descriptor.write_text(json.dumps(data))
+            plan = tag_release.release_pr.standalone_plan(*args)
+            self.assertEqual(plan["bridge"], "none")
+            snapshot.assert_called_once_with("example/project", self.commit, "gh")
+            for role in (None, "", "auto", "self"):
+                descriptor.write_text(json.dumps(dict(data, bridge=role)))
+                with self.subTest(role=role), self.assertRaisesRegex(ValueError, "bridge role"):
+                    tag_release.release_pr.standalone_plan(*args)
+
     def test_promotion_retry_reuses_the_verified_uploaded_receipt(self):
         events = []
         assets = self.release_receipt()
@@ -922,6 +938,53 @@ class TagReleaseTests(unittest.TestCase):
         prepare.assert_not_called()
         run.assert_not_called()
         finish.assert_called_once()
+
+    def test_hub_agent_and_publisher_share_one_pinned_plan_and_build(self):
+        config = dict(self.config(), platform="hub", agent=["agent"], command=["publisher"])
+        tag = "v0.2.1"
+        descriptor = config["worktree"] / ".github/release-prs/0.2.1.json"
+        descriptor.parent.mkdir(parents=True)
+        descriptor.write_text(json.dumps(dict(version=tag[1:], channel="release", bridge="self")))
+        seen = []
+
+        def run(command, *, env, **kwargs):
+            path = Path(env["PERSONA_RELEASE_PLAN"])
+            self.assertEqual(path, config["state_dir"] / "plan.json")
+            self.assertEqual(env["PERSONA_RELEASE_BUILD"], "202611110749")
+            raw = path.read_bytes()
+            plan = json.loads(raw)
+            self.assertEqual((plan["tag"], plan["commit"], plan["build"]), (tag, self.commit, 202611110749))
+            self.assertEqual("PERSONA_RELEASE_COMMAND" in env, command == ["agent"])
+            seen.append((command[0], raw))
+
+        with patch.object(tag_release, "prepare_worktree"), \
+                patch.object(tag_release, "release_build", side_effect=[202611110749]) as build, \
+                patch.object(tag_release.release_pr, "tag_commit", return_value=self.commit), \
+                patch.object(tag_release.release_pr, "snapshot", return_value=b"policy") as snapshot, \
+                patch.object(tag_release.release_pr, "stable_baseline", return_value=("v0.2.0", "a"*40, b"old")), \
+                patch.object(tag_release.subprocess, "run", side_effect=run), \
+                patch.object(tag_release, "read_receipt", return_value=[]), \
+                patch.object(tag_release, "use_ci_hub_artifacts", return_value=[]), \
+                patch.object(tag_release, "finish_publication", return_value=0):
+            self.assertEqual(tag_release.invoke_agent(config, tag, self.commit), 0)
+        self.assertEqual([name for name, _ in seen], ["agent", "publisher"])
+        self.assertEqual(seen[0][1], seen[1][1])
+        build.assert_called_once()
+        snapshot.assert_called_once()
+
+    def test_hub_agent_cannot_change_the_pinned_plan_before_publication(self):
+        config = dict(self.config(), platform="hub", agent=["agent"], command=["publisher"])
+
+        def change_plan(command, *, env, **kwargs):
+            self.assertEqual(command, ["agent"])
+            Path(env["PERSONA_RELEASE_PLAN"]).write_text("{}")
+
+        with patch.object(tag_release, "prepare_worktree"), \
+                patch.object(tag_release.release_pr, "tag_commit", return_value=self.commit), \
+                patch.object(tag_release.release_pr, "snapshot", return_value=b"policy"), \
+                patch.object(tag_release.subprocess, "run", side_effect=change_plan), \
+                self.assertRaisesRegex(ValueError, "plan differs"):
+            tag_release.invoke_agent(config, "v0.2.1-beta.1", self.commit)
 
     def test_agent_runs_under_lock_before_the_deterministic_publisher(self):
         data = json.loads(self.config_path.read_text())

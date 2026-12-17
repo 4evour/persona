@@ -298,6 +298,7 @@ def standalone_plan(path, repository, tag, commit, build, root, gh="gh"):
     descriptor = root / ".github/release-prs" / (tag[1:] + ".json")
     if descriptor.is_file():
         data = json.loads(descriptor.read_text())
+        data.setdefault("bridge", "none")
         if (data["version"], data["channel"], data.get("commit", commit)) != (tag[1:], channel, commit):
             raise ReleaseError("standalone release descriptor conflicts with the tag")
     elif channel == "beta":

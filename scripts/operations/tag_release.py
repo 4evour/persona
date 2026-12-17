@@ -809,31 +809,49 @@ def finish_publication(config, tag, commit, platform, assets):
     return 0
 
 
-def publish_once(config, tag, commit):
+def resume_publication(config, tag, commit):
+    state = config["state_dir"] / "state.json"
+    if not state.exists():
+        return None
+    previous = json.loads(state.read_text())
+    if (previous.get("tag"), previous.get("commit")) != (tag, commit):
+        return None
+    if previous.get("phase") == "complete":
+        print("Already published " + config["platform"] + " " + tag, flush=True)
+        return 0
+    if previous.get("phase") == "uploaded":
+        return finish_publication(config, tag, commit, config["platform"], read_receipt(state, commit))
+    return None
+
+
+def publication_environment(config, tag, commit):
+    platform = config["platform"]
+    build = release_build(config["repository"], tag)
+    env = dict(os.environ, PERSONA_RELEASE_TAG=tag, PERSONA_RELEASE_COMMIT=commit,
+               PERSONA_RELEASE_VERSION=tag[1:], PERSONA_RELEASE_BUILD=str(build),
+               PERSONA_RELEASE_REPOSITORY=config["repository"],
+               PERSONA_RELEASE_PLATFORM=platform, PERSONA_RELEASE_WORKTREE=str(config["worktree"]))
+    if platform == "hub":
+        path = config["state_dir"] / "plan.json"
+        release_pr.standalone_plan(path, config["repository"], tag, commit, build, config["worktree"])
+        env["PERSONA_RELEASE_PLAN"] = str(path.resolve())
+    return env
+
+
+def publish_once(config, tag, commit, env=None):
+    if env is None:
+        resumed = resume_publication(config, tag, commit)
+        if resumed is not None:
+            return resumed
     platform = config["platform"]
     state = config["state_dir"] / "state.json"
-    if state.exists():
-        previous = json.loads(state.read_text())
-        if previous.get("tag") == tag and previous.get("commit") == commit and previous.get("phase") == "complete":
-            print("Already published " + platform + " " + tag, flush=True)
-            return 0
-        if previous.get("tag") == tag and previous.get("commit") == commit and previous.get("phase") == "uploaded":
-            assets = read_receipt(state, commit)
-            return finish_publication(config, tag, commit, platform, assets)
     prepare_worktree(config, commit)
     fields = {key: str(config[key]) for key in ("repo", "worktree", "state_dir")}
     fields.update(tag=tag, commit=commit, version=tag[1:])
     write_state(state, {"tag": tag, "commit": commit, "platform": platform, "phase": "publishing"})
     command = [item.format(**fields) for item in config["command"]]
-    env = dict(os.environ, PERSONA_RELEASE_TAG=tag, PERSONA_RELEASE_COMMIT=commit,
-               PERSONA_RELEASE_VERSION=tag[1:], PERSONA_RELEASE_BUILD=str(release_build(config["repository"], tag)),
-               PERSONA_RELEASE_REPOSITORY=config["repository"],
-               PERSONA_RELEASE_PLATFORM=platform, PERSONA_RELEASE_WORKTREE=str(config["worktree"]))
-    if platform == "hub":
-        path = config["state_dir"] / "plan.json"
-        release_pr.standalone_plan(path, config["repository"], tag, commit,
-                                   int(env["PERSONA_RELEASE_BUILD"]), config["worktree"])
-        env["PERSONA_RELEASE_PLAN"] = str(path.resolve())
+    if env is None:
+        env = publication_environment(config, tag, commit)
     subprocess.run(command, cwd=config["worktree"], env=env, check=True)
     assets = read_receipt(Path(config["receipt"]).expanduser(), commit)
     assets = drop_missing_helpers(assets, config["state_dir"])
@@ -844,15 +862,9 @@ def publish_once(config, tag, commit):
 def invoke_agent(config, tag, commit):
     if "agent" not in config:
         return publish_once(config, tag, commit)
-    state = config["state_dir"] / "state.json"
-    if state.exists():
-        previous = json.loads(state.read_text())
-        if previous.get("tag") == tag and previous.get("commit") == commit and previous.get("phase") == "complete":
-            print("Already published " + config["platform"] + " " + tag, flush=True)
-            return 0
-        if previous.get("tag") == tag and previous.get("commit") == commit and previous.get("phase") == "uploaded":
-            assets = read_receipt(state, commit)
-            return finish_publication(config, tag, commit, config["platform"], assets)
+    resumed = resume_publication(config, tag, commit)
+    if resumed is not None:
+        return resumed
     # Prepare the source before the Agent starts, and retain this process's lock
     # across both its decision and the deterministic publication command.
     prepare_worktree(config, commit)
@@ -862,17 +874,18 @@ def invoke_agent(config, tag, commit):
     prompt = Path(__file__).with_name("tag_release_prompt.md")
     fields.update(tag=tag, commit=commit, version=tag[1:], prompt_file=str(prompt), log_file=str(log))
     command = [item.format(**fields) for item in config["agent"]]
-    environment = dict(os.environ, PERSONA_RELEASE_TAG=tag, PERSONA_RELEASE_COMMIT=commit,
-                       PERSONA_RELEASE_VERSION=tag[1:], PERSONA_RELEASE_REPOSITORY=config["repository"],
-                       PERSONA_RELEASE_PLATFORM=config["platform"], PERSONA_RELEASE_WORKTREE=str(config["worktree"]),
-                       PERSONA_RELEASE_COMMAND=json.dumps(config["command"]),
-                       PERSONA_RELEASE_RECEIPT=config.get("receipt", ""))
+    env = publication_environment(config, tag, commit)
+    if config["platform"] == "hub":
+        plan = Path(env["PERSONA_RELEASE_PLAN"])
+        digest = hashlib.sha256(plan.read_bytes()).hexdigest()
+    environment = dict(env, PERSONA_RELEASE_COMMAND=json.dumps(config["command"]),
+                       PERSONA_RELEASE_RECEIPT=config["receipt"])
     with log.open("a") as output:
         subprocess.run(command, cwd=config["repo"], env=environment, stdin=subprocess.DEVNULL,
                        stdout=output, stderr=subprocess.STDOUT, check=True)
-    # The command runs under the same lock and source identity even when an Agent
-    # chooses the concrete platform commands. It never receives credentials here.
-    return publish_once(config, tag, commit)
+    if config["platform"] == "hub":
+        release_pr.verify_plan_digest(plan, digest)
+    return publish_once(config, tag, commit, env)
 
 
 def tick(config):
