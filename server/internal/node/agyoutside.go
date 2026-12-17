@@ -162,7 +162,7 @@ func (n *Node) agyOutsideCall(ctx context.Context, method, id string, params jso
 		return nil, nil, false
 	}
 	if method == "session.send" {
-		unlock := n.typing.lock(id)
+		unlock := n.execution().Writes().Take(id)
 		defer unlock()
 	}
 	ctx, cancel := context.WithTimeout(ctx, agyInputSendWait)
@@ -196,6 +196,21 @@ func (n *Node) agyOutsideCall(ctx context.Context, method, id string, params jso
 				return err
 			}
 			text = attachImages(text, paths)
+		}
+		// A terminal outside the companion only exposes cancel and send.
+		if opts.Steer && !n.steerBlocked(id) {
+			root := n.agyRootKnownFor(conversation)
+			status, _, err := agySummaryStatusFn(ctx, root, conversation)
+			if err == nil && (status == "CASCADE_RUN_STATUS_RUNNING" || status == "RUNNING") {
+				err := interruptForSteer(ctx, func(ctx context.Context) (bool, error) {
+					return false, ls.cancelCascadeInvocation(ctx, conversation)
+				}, func(ctx context.Context) bool {
+					return agySummaryIdle(ctx, root, conversation)
+				})
+				if err != nil {
+					return err
+				}
+			}
 		}
 		return agyOutsideError(ls.sendCascadeMessage(ctx, conversation, text))
 	}

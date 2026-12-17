@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/node/agygeminidir"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -76,10 +77,20 @@ func TestAgyKeepsFileSignIn(t *testing.T) {
 	}
 }
 
+// agyTokenIso is a model.run folder whose data directory links a token file when token is true.
+func agyTokenIso(t *testing.T, token, byFlag bool) agygeminidir.Isolation {
+	t.Helper()
+	_, data := agyTokenHome(t, token)
+	iso, err := agygeminidir.Prepare(t.TempDir(), data, "", agySignInFiles, byFlag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return iso
+}
+
 func TestAgyWarmProcessEnvKeepsFileSignIn(t *testing.T) {
-	withToken, _ := agyTokenHome(t, true)
-	without, _ := agyTokenHome(t, false)
-	base := []string{"PATH=/usr/bin"}
+	withToken, without := agyTokenIso(t, true, true), agyTokenIso(t, false, false)
+	base := []string{"PATH=/usr/bin", "HOME=/real-home"}
 	if got := fileSignInValues(agyWarmProcessEnv(base, withToken)); !slices.Equal(got, []string{"1"}) {
 		t.Errorf("isolated home with a token file: %v, want [1]", got)
 	}
@@ -90,14 +101,16 @@ func TestAgyWarmProcessEnvKeepsFileSignIn(t *testing.T) {
 	if got := fileSignInValues(agyWarmProcessEnv(explicit, withToken)); !slices.Equal(got, []string{"0"}) {
 		t.Errorf("explicit value: %v, want [0]", got)
 	}
+	if !slices.Contains(agyWarmProcessEnv(base, withToken), "HOME=/real-home") || !slices.Contains(agyWarmProcessEnv(base, without), "HOME="+without.Home()) {
+		t.Error("HOME is replaced only for an agy without the folder flag")
+	}
 }
 
 func TestAgyWarmShellLauncherKeepsFileSignIn(t *testing.T) {
 	t.Setenv(agyFileSignInEnv, "")
 	os.Unsetenv(agyFileSignInEnv)
 	for _, token := range []bool{true, false} {
-		isoHome, _ := agyTokenHome(t, token)
-		cmd, err := (&Node{}).buildAgyWarmCmd(proto.ModelRunParams{Launcher: "agy"}, false, agyWarmLaunch{}, t.TempDir(), isoHome)
+		cmd, err := (&Node{}).buildAgyWarmCmd(proto.ModelRunParams{Launcher: "agy"}, false, agyWarmLaunch{}, t.TempDir(), agyTokenIso(t, token, token))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -178,6 +191,76 @@ func TestAgyLauncherModelsKeepsFileSignIn(t *testing.T) {
 		script := strings.Join(cmd.Args, " ")
 		if got := strings.Contains(script, "export "+agyFileSignInEnv+`="${`); got != token {
 			t.Errorf("token file %v: models script keeps the file sign-in: %v\n%s", token, got, script)
+		}
+	}
+}
+
+func TestAgyUnifiedTokenFileSupport(t *testing.T) {
+	home, dataDir := agyTokenHome(t, false)
+	unifiedPath := filepath.Join(dataDir, agyUnifiedTokenFile)
+	sessionPath := filepath.Join(dataDir, agyUnifiedSessionFile)
+	legacyPath := filepath.Join(dataDir, agyLegacyTokenFile)
+
+	unifiedJSON := `{"id_token_email":"unified@example.com","unified":true,"token":{"access_token":"at-u","refresh_token":"rt-u"}}`
+	legacyJSON := `{"id_token_email":"legacy@example.com","token":{"access_token":"at-l","refresh_token":"rt-l"}}`
+
+	// Unified token without session marker is inactive in agy 1.5.31.
+	if err := os.WriteFile(unifiedPath, []byte(unifiedJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if agyKeepsFileSignIn(nil, dataDir) {
+		t.Fatal("unified token without session marker must not activate file sign-in")
+	}
+	if _, _, exists := readAgyTokenFileState(legacyPath); exists {
+		t.Fatal("unified token without session marker must not resolve as active")
+	}
+
+	// Adding the session marker activates antigravity-oauth-token-unified.
+	if err := os.WriteFile(sessionPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !agyKeepsFileSignIn(nil, dataDir) {
+		t.Fatal("unified token + session marker must keep agy on file storage")
+	}
+	wantUnified := agySignInIdentity(unifiedJSON)
+	if id, valid, exists := readAgyTokenFileState(legacyPath); !exists || !valid || id != wantUnified {
+		t.Fatalf("readAgyTokenFileState(unified) = (%q, %v, %v), want (%q, true, true)", id, valid, exists, wantUnified)
+	}
+
+	// Unified + session takes precedence over legacy when both exist.
+	if err := os.WriteFile(legacyPath, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if id, valid, exists := readAgyTokenFileState(legacyPath); !exists || !valid || id != wantUnified {
+		t.Fatalf("readAgyTokenFileState(both) = (%q, %v, %v), want (%q, true, true)", id, valid, exists, wantUnified)
+	}
+
+	// The model.run folder links both unified files so agy 1.5.31 reads them.
+	n := &Node{home: home}
+	for _, byFlag := range []bool{false, true} {
+		iso, err := agygeminidir.Prepare(t.TempDir(), dataDir, home, agySignInFiles, byFlag)
+		for _, name := range []string{agyUnifiedTokenFile, agyUnifiedSessionFile} {
+			if _, statErr := os.Stat(filepath.Join(iso.DataDir(), name)); err != nil || statErr != nil {
+				t.Errorf("flag=%v: missing %s in the model.run folder: %v %v", byFlag, name, err, statErr)
+			}
+		}
+	}
+
+	// Secret and path guards protect unified token files just like the legacy file.
+	for _, name := range []string{agyUnifiedTokenFile, agyUnifiedSessionFile} {
+		p := filepath.Join(dataDir, name)
+		if !n.agentSecret(p) {
+			t.Errorf("agentSecret(%s) = false, want true", name)
+		}
+		if err := n.offLimits(p); err == nil {
+			t.Errorf("offLimits(%s) = nil, want error", name)
+		}
+	}
+	denyEntries := n.inboxSecretDenyEntries(true)
+	for _, name := range []string{agyUnifiedTokenFile, agyUnifiedSessionFile} {
+		want := filepath.Join(dataDir, name)
+		if !slices.ContainsFunc(denyEntries, func(e inboxSecretEntry) bool { return e.path == want }) {
+			t.Errorf("inboxSecretDenyEntries missing %s", want)
 		}
 	}
 }

@@ -14,11 +14,15 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/actionbatch"
 	"github.com/nwverse/persona/server/internal/agentprompt"
+	"github.com/nwverse/persona/server/internal/assistant/actionbatchhost"
+	"github.com/nwverse/persona/server/internal/assistant/admissionline"
 	"github.com/nwverse/persona/server/internal/assistant/agentwait"
+	"github.com/nwverse/persona/server/internal/assistant/askvalidation"
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistant/channelroute"
+	"github.com/nwverse/persona/server/internal/assistant/checkpointfork"
 	"github.com/nwverse/persona/server/internal/assistant/custody"
 	"github.com/nwverse/persona/server/internal/assistant/decisionbrief"
 	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
@@ -31,13 +35,14 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/northstar"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
-	"github.com/nwverse/persona/server/internal/assistant/ownerwait"
 	"github.com/nwverse/persona/server/internal/assistant/ownerwords/source"
 	"github.com/nwverse/persona/server/internal/assistant/pushgrade"
+	"github.com/nwverse/persona/server/internal/assistant/rolepipeline"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/spacereview"
 	"github.com/nwverse/persona/server/internal/assistant/supervisors/supervisionstore"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
 	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
@@ -46,7 +51,6 @@ import (
 	"github.com/nwverse/persona/server/internal/healthhost"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
-	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/knowledgeuihost"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -85,17 +89,18 @@ func (s *Service) Tools(ctx context.Context) []proto.Tool {
 	if s.storeFn.Load() != nil {
 		cfg = s.settings(ctx)
 	}
-	tools := prompts.WireTools(toolNames, cfg.collaborationRolesOn())
-	if coveredByTaskOn(cfg) {
-		// The default-off covered_by_task switch adds covered_by_todo_id to task_review's schema (#31238).
-		for i := range tools {
-			if tools[i].Name == "task_review" {
-				tr := prompts.TaskReviewTool(s.toolLanguage(ctx), true)
-				tools[i].Description, tools[i].InputSchema = tr.Description, tr.InputSchema
-				break
-			}
+	tools := prompts.WireToolsWithWorkspaceFork(toolNames, cfg.collaborationRolesOn(), cfg.workspaceCheckpointRewindOn())
+	for i := range tools {
+		switch {
+		case tools[i].Name == "task_plan" && s.poolsOn():
+			plan := prompts.TaskPlanWithPools(s.toolLanguage(ctx), cfg.collaborationRolesOn())
+			tools[i].Description, tools[i].InputSchema = plan.Description, plan.InputSchema
+		case tools[i].Name == "task_review" && coveredByTaskOn(cfg):
+			tr := prompts.TaskReviewTool(s.toolLanguage(ctx), true)
+			tools[i].Description, tools[i].InputSchema = tr.Description, tr.InputSchema
 		}
 	}
+	tools = append(tools, toolsNamed(actionbatchhost.Tools())...)
 	// The history importer's tools are listed while its module is in the build and switched on. The importer's own
 	// readiness is not a listing gate: a module that is on but not started yet still owns these names, and a call
 	// before it starts answers its own module-state refusal.
@@ -105,7 +110,7 @@ func (s *Service) Tools(ctx context.Context) []proto.Tool {
 	if ownerReplyApprovalOn(cfg) {
 		tools = append(tools, toolsNamed([]string{ownerActionPrepareTool})...)
 	}
-	tools = append(tools, toolsNamed([]string{"todo_split", "todo_merge", "todo_external_run", "todo_evidence_add"})...)
+	tools = append(tools, toolsNamed([]string{"todo_split", "todo_merge", "todo_external_run", "todo_evidence_add", "bgjob_register", "bgjob_update", "bgjob_status", "bgjob_ack"})...)
 	tools = append(tools, toolsNamed(toolfold.TaskKernelToolNames)...)
 	if s.urgentcall().On(ctx) {
 		tools = append(tools, toolsNamed([]string{"urgent_call"})...)
@@ -222,7 +227,8 @@ func (s *Service) appTool(ctx context.Context, app string, call ToolCall, args j
 	return res
 }
 
-func (s *Service) runTool(ctx context.Context, machine, self, name string, args json.RawMessage) (string, error) {
+func (s *Service) runTool(ctx context.Context, machine, self, name string, args json.RawMessage) (res string, err error) {
+	defer func() { s.tasks.sendFailures.ObserveToolCall(self, name, args, res, err, time.Now()) }()
 	if slices.Contains(healthToolNames, name) && s.agentCallerSpace(ctx, machine, self) != SpaceHealth {
 		return "", errors.New(name + " is only available in a known Health conversation")
 	}
@@ -245,6 +251,8 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		return s.knowledge.HistoryTool(ctx, name, args)
 	}
 	switch name {
+	case checkpointfork.ToolName:
+		return s.checkpointFork().Tool(ctx, machine, self, args)
 	case "decision_record", "decisions_query":
 		return s.toolEntries(ctx, machine, self, name, args)
 	case "rulebook_read":
@@ -265,6 +273,11 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		return s.toolAskUser(ctx, machine, self, args)
 	case "ask_user_withdraw":
 		return s.toolAskUserWithdraw(ctx, machine, self, args)
+	case actionbatch.Tool:
+		if s.isInboxOrigin(ctx, machine, self, false) {
+			return "", errors.New("Inbox cannot propose external sends")
+		}
+		return s.fleet.batchDelivery.Propose(ctx, s.lang(ctx), machine, self, args, s.devs, s.nodeCall, s.waitInteraction)
 	case ownerActionPrepareTool:
 		return s.toolOwnerActionPrepare(ctx, machine, self, args)
 	case "view_show", "view_update", "view_get":
@@ -353,8 +366,6 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		return s.toolSecretRun(ctx, machine, self, args) // secret_run.go
 	case "skill_import":
 		return s.toolSkillImport(ctx, machine, self, args)
-	case "list_places":
-		return s.toolListPlaces(ctx) // savedplaces_wire.go
 	case "save_place":
 		return s.toolSavePlace(ctx, args)
 	case "inbox_draft":
@@ -709,7 +720,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 				if strings.TrimSpace(a.ResumeTodoID) != "" {
 					return "", errors.New("todo_id on agent_send only works with resume: send again with resume true and resume_why")
 				}
-				return "", stoppedRefusal(c)
+				return "", taskapp.StoppedRefusal(agentLabel(c))
 			}
 			resume = cleanWhy(a.ResumeWhy)
 			if resume == "" && s.modelLedOrchestration(ctx) {
@@ -1086,45 +1097,18 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			return "", waitErr
 		}
 		var a struct {
-			Machine           string             `json:"machine"`
-			Cwd               string             `json:"cwd"`
-			Workspace         *TaskWorkspace     `json:"workspace"`
-			Prompt            string             `json:"prompt"`
-			TodoID            string             `json:"todo_id"`
-			AgentNotes        []string           `json:"agent_notes"`
-			DistinctFrom      []TaskDistinctFrom `json:"distinct_from"`
-			SkipProjectMemory bool               `json:"skip_project_memory"`
-			ModelAliases      proto.ModelAliases `json:"model_aliases"`
-			Launcher          string             `json:"launcher"`
-			Runtime           string             `json:"runtime"`
-			Channel           string             `json:"channel"`
-			Model             string             `json:"model"`
-			Effort            string             `json:"effort"`
-			Speed             string             `json:"speed"`
-			Capability        string             `json:"capability"`
-			PermissionMode    string             `json:"permission_mode"`
-			Tier              string             `json:"tier"`
-			Pool              string             `json:"pool"`
-			Host              string             `json:"host"` // agy (the Antigravity companion) or an engine host; "": the hub's choice (start_host.go)
-			Worktree          struct {
-				Branch string `json:"branch"`
-			} `json:"worktree"`
-			Ultracode bool   `json:"ultracode"`
-			AgyMode   string `json:"agy_mode"`
-			// Attachments: the user's pictures and files, by their paths on this conversation's computer (#2437).
-			Attachments []string `json:"attachments"`
-			// SecretEnv: environment variables the Agent gets from secret providers, by reference, after the user
-			// approves on the phone (secret_handoff.go).
-			SecretEnv map[string]string `json:"secret_env"`
-			// RolePipeline: start this Agent as the first stage of a collaboration-role pipeline. The Agent's first
-			// prompt is that stage's prompt; the durable document is written once the Agent is linked.
-			RolePipeline *assistantwire.RolePipelinePlanSpec `json:"role_pipeline"`
+			assistantwire.AgentStartInput
+			DistinctFrom []TaskDistinctFrom `json:"distinct_from"`
 		}
 		if err := checkSecretEnvArg(args); err != nil {
 			return "", fmt.Errorf("%w; no agent was started", err)
 		}
 		if err := json.Unmarshal(args, &a); err != nil {
 			return "", errors.New("invalid agent_start arguments; no agent was started")
+		}
+		grant, err := readAccess(s).Grant(ctx, s.canonical(machine), self, true, a.ReadScopes)
+		if err != nil {
+			return "", err
 		}
 		if err := a.ModelAliases.Validate(); err != nil {
 			return "", err
@@ -1146,11 +1130,14 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		a.Pool = strings.TrimSpace(a.Pool)
 		var rolePipeline *assistantwire.RolePipelineStartRequest
 		if a.RolePipeline != nil && a.RolePipeline.Enabled && s.rolePipelineOn(ctx) {
-			in, enabled := rolePipelineStartRequest(a.RolePipeline, s.collaborationRoles(ctx))
+			in, enabled := rolepipeline.StartRequest(a.RolePipeline, s.collaborationRoles(ctx))
 			if enabled {
-				preview, err := normalizeRolePipeline("agent-start", a.Prompt, in, maxReworkRoundsOf(s.settings(ctx)), time.Now(), s.collaborationRoles(ctx))
+				preview, err := rolepipeline.Normalize("agent-start", a.Prompt, in, maxReworkRoundsOf(s.settings(ctx)), time.Now(), s.collaborationRoles(ctx))
 				if err != nil {
 					return "", fmt.Errorf("the role pipeline is not valid; no agent was started: %w", err)
+				}
+				if preview.Stages[0].PersonalAgent != nil {
+					return "", errors.New("use a task plan or the task pipeline to start with a personal Agent; no terminal was started")
 				}
 				a.Prompt = preview.Stages[0].Prompt
 				rolePipeline = &in
@@ -1161,11 +1148,10 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if err := s.ensureTodosLoaded(ctx); err != nil {
 			return "", err
 		}
-		targetTodo, err := s.resolveAgentStartTodo(ctx, self, a.TodoID, a.Prompt)
+		targetTodo, err := s.resolveAgentStartTodo(ctx, self, string(a.TodoID), a.Prompt)
 		if err != nil {
 			return "", err
 		}
-		a.TodoID = targetTodo.ID
 		intent.TodoID = targetTodo.ID
 		if _, err := s.checkPlanRepositoryDuplicatesForPolicy(ctx, []PlanTask{intent}, s.modelLedOrchestration(ctx)); err != nil {
 			return "", err
@@ -1216,7 +1202,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			return "", fmt.Errorf("%w; no agent was started", err)
 		}
 		a.Cwd = proto.ExpandHome(a.Cwd, am.Home)
-		if !dispatch.spaceWorkspace() && !dispatch.scratchWorkspace() && assistantWorkspace(am, a.Cwd) {
+		if !dispatch.spaceWorkspace() && !dispatch.scratchWorkspace() && s.agentWorkdirBlocked(ctx, am, a.Cwd) {
 			return "", i18n.Err("rpc-errors.agent_assistant_workspace")
 		}
 		if dispatch.spaceWorkspace() || dispatch.scratchWorkspace() {
@@ -1251,9 +1237,29 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		decision := newPlacement(am.ID, "enforce")
 		ctx = context.WithValue(ctx, placementKey{}, decision)
 		var fit models.StartAgent
-		resolved, tierChoice, err := s.models().ResolveLaunch(ctx, models.LaunchResolveReq{
+		req := models.LaunchResolveReq{
 			Draft: draftIn, DraftFn: launchadapt.DraftFromAgentStart, EntryPoint: "agent_start", DescribePreset: true, TaskDispatch: s.collaborationRolesEnabled(ctx), Space: callerSpace, DirectionID: s.callerDirection(ctx, self), Target: &am, OutAgent: &fit, RequireLauncher: a.Pool != "", FailClosedReadonly: true, Caller: assistantwire.LaunchCallerInput{Ceiling: callerCeiling, CeilingSource: callerCeilingSource, Outbound: "allowed"},
-		})
+		}
+		resolved, tierChoice, err := s.models().ResolveLaunch(ctx, req)
+		// Resolve a failed default on the actual destination before confirmation.
+		// Never use the failed pair itself when no suitable machine was found.
+		note := ""
+		if failed := models.HealthBlockedLauncher(err); failed != "" && draftIn.Launcher == "" && a.Pool == "" && !dispatch.spaceWorkspace() {
+			admCfg := s.admissionSettings(ctx)
+			if alt, why, moved := s.models().HealthDetour(ctx, am, failed, func(cand Device) bool {
+				if key, args, err := admissionline.CheckTaskDedicatedMachine(firstNonEmpty(cand.Name, cand.ID), admCfg, cand.ID, s.canonical, nil); err != nil {
+					s.placementHit(ctx, cand.ID, key, args)
+					return false
+				}
+				return true
+			}); moved {
+				decision.markPending(alt.ID)
+				a.Cwd, am, note = models.Rehome(a.Cwd, am, alt), alt, why
+				req.Draft.Machine, req.Draft.Workdir = am.ID, a.Cwd
+				resolved, tierChoice, err = s.models().ResolveLaunch(ctx, req)
+			}
+		}
+		decision.Reason = note
 		if err != nil {
 			if len(decision.candidate(am.ID).Hits) > 0 {
 				decision.ReasonKey = "launcher_missing"
@@ -1262,6 +1268,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			}
 			return "", fmt.Errorf("%w; no agent was started", err)
 		}
+		resolved.DelegatedReadScopes = grant
 		tier := resolved.Preset
 		if err := checkAliasAgent(a.ModelAliases, fit); err != nil {
 			return "", err
@@ -1304,11 +1311,12 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if a.AgyMode != "" && fit.Agent == agentprompt.Antigravity {
 			where += " · agy_mode=" + a.AgyMode
 		}
-		// A managed Space worker on the Space host stays inside that Space and inherits its categories: the owner's
+		// A Space worker on the Space host stays inside that Space and inherits its categories: the owner's
 		// current request is the confirmation, so do not ask again. Another computer, another Space and every outward
 		// send keep the existing boundary check.
-		internalSpaceStart := dispatch.spaceWorkspace() && callerSpace != "" && dispatch.Workspace != nil &&
-			dispatch.Workspace.Space == callerSpace && s.canonical(am.ID) == s.canonical(dispatch.Machine) &&
+		ownManaged := dispatch.spaceWorkspace() && dispatch.Workspace.Space == callerSpace
+		ownWorkdir := (dispatch.Workspace == nil || dispatch.Workspace.Mode == workspaceNone) && s.spaceSlugAt(ctx, am, a.Cwd) == callerSpace
+		internalSpaceStart := callerSpace != "" && (ownManaged || ownWorkdir) && s.canonical(am.ID) == s.canonical(dispatch.Machine) &&
 			s.canonical(am.ID) == s.canonical(machine) && s.verifiedOwnerRequestTurn(ctx, machine, self)
 		if !internalSpaceStart {
 			target := ""
@@ -1345,33 +1353,8 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if a.Ultracode {
 			params["ultracode"] = true
 		}
-		// A launcher that failed its health check here runs on a machine where it works (launcher_health_check.go).
 		picked := gated
 		launcher := s.models().StartLauncher(ctx, picked)
-		alt, note, moved := am, "", false
-		if a.Pool == "" && !proto.IsAgyAccountLauncher(launcher) {
-			alt, note, moved = s.models().HealthDetour(ctx, am, launcher)
-		}
-		decision.Reason = note
-		if moved {
-			decision.markPending(alt.ID)
-			a.Cwd = models.Rehome(a.Cwd, am, alt)
-			params["cwd"], am = a.Cwd, alt
-			detourDraft := draftIn
-			detourDraft.Machine, detourDraft.Workdir = alt.ID, a.Cwd
-			reResolved, rePick, rerr := s.models().ResolveLaunch(sctx, models.LaunchResolveReq{
-				Draft: detourDraft, DraftFn: launchadapt.DraftFromAgentStart, EntryPoint: "agent_start", DescribePreset: true, TaskDispatch: s.collaborationRolesEnabled(ctx), Space: callerSpace, Target: &alt, OutAgent: &fit, RequireLauncher: a.Pool != "", FailClosedReadonly: true, Caller: assistantwire.LaunchCallerInput{Ceiling: callerCeiling, CeilingSource: callerCeilingSource, Outbound: "allowed"},
-			})
-			if rerr != nil {
-				return "", fmt.Errorf("%w; no agent was started", rerr)
-			}
-			if !resolved.SameExplicitChoices(reResolved) {
-				return "", fmt.Errorf("detour computer %s cannot preserve explicit launch choices; no agent was started", alt.Name)
-			}
-			resolved, tierChoice = reResolved, rePick
-			picked = cmp.Or(resolved.LegacyLauncher, resolved.Runtime)
-			prompt = s.withRoleInstruction(ctx, fit.Agent, a.Prompt, tierChoice)
-		}
 		s.models().ApplyResolvedToParams(sctx, resolved, params)
 		companion := resolved.Host == "companion" && strings.TrimSpace(a.Host) == ""
 		prompt = agentprompt.ApplyAgyMode(fit.Agent, a.AgyMode, prompt)
@@ -1442,7 +1425,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		}
 		if s.settings(sctx).NotesEnabled() && self != "" {
 			if _, guest, err := s.guestOf(sctx, machine, self); err == nil && !guest {
-				params["prompt"] = s.withAgentNotes(sctx, am, a.Cwd, a.AgentNotes, params["prompt"].(string))
+				params["prompt"] = s.withAgentNotes(sctx, am, a.Cwd, targetTodo.ID, a.AgentNotes, params["prompt"].(string))
 			}
 		}
 		// The user's attachments, after any detour: to the machine the agent starts on (#2437).
@@ -1633,7 +1616,14 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 				warning += " The role pipeline was not recorded: " + clip(oneLine(perr.Error()), 160) + "."
 			} else if saved != nil && len(saved.Stages) > 0 {
 				st := saved.Stages[0]
-				s.bindRoleStageSession(ctx, task.ID, 0, am.ID, res.Session.SessionID, cmp.Or(res.Session.Agent, fit.Snapshot), st.Model, a.Cwd, st.ReadOnly, st.Worktree, time.Now())
+				launcher, model, effort := "", st.Model, ""
+				if tierChoice != nil {
+					launcher, model, effort = tierChoice.Tier.Launcher, cmp.Or(tierChoice.Tier.Model, model), tierChoice.Tier.Effort
+				}
+				s.bindRoleStageSession(ctx, task.ID, assistantwire.RolePipelineStageSession{StageIndex: 0,
+					MachineID: assistantwire.RolePipelineMachineID(am.ID), SessionID: assistantwire.RolePipelineSessionID(res.Session.SessionID),
+					Agent: cmp.Or(res.Session.Agent, fit.Snapshot), Launcher: launcher, Model: model, Effort: effort,
+					Cwd: a.Cwd, ReadOnly: st.ReadOnly, Worktree: st.Worktree}, time.Now())
 			}
 		}
 		return finish(fmt.Sprintf("Started on %s in %s: session %s, a task of this conversation (its card is in the conversation; "+
@@ -1718,9 +1708,9 @@ func startResultUnknown(err error) bool {
 		return p.Code == "operation_unknown"
 	}
 	var re *rpc.Error
-	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
+	return nodeDelivered(err) != "none" && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
 		errors.Is(err, rpc.ErrClosed) || errors.As(err, &re) &&
-		(re.Message == rpc.ErrClosed.Error() || re.Code == proto.CodeStartOutcomeUnknown)
+		(re.Message == rpc.ErrClosed.Error() || re.Code == proto.CodeStartOutcomeUnknown))
 }
 
 // linkStartedAgentTask attaches a confirmed session to its prepared task. If the user closed that card while the start
@@ -1924,29 +1914,36 @@ type questions struct {
 
 func (s *Service) toolAskUser(ctx context.Context, machine, sessionID string, args json.RawMessage) (string, error) {
 	now := time.Now()
-	a, da, deadline, err := parseAskUserArgs(args, now)
-	if err != nil {
-		return "", err
+	a, da, deadline, report := parseAskUserArgsReport(args, now)
+	// When argument parsing already rejects the call, merge the independent decision-brief findings into the same
+	// report so the model gets every missing/conflicting item in one retry. A single finding stays its original error.
+	if report.Len() > 0 {
+		return "", askvalidation.Combine(report, decisionbrief.ForAsk(ctx).CheckAskUserFindings(args, a.DecisionScope, a.OwnerAction))
 	}
+	// A syntactically complete call keeps the #30819 order: the task-acceptance redirect runs before the brief gate,
+	// so an acceptance ask is redirected to task_review with its skeleton instead of being told to add brief fields.
 	if err := s.maybeRedirectTaskAcceptanceAsk(ctx, sessionID, args); err != nil {
 		return "", err
 	}
-	if err := decisionbrief.ForAsk(ctx).CheckAskUser(args, a.DecisionScope, a.OwnerAction); err != nil {
-		return "", err
+	briefErrs := decisionbrief.ForAsk(ctx).CheckAskUserFindings(args, a.DecisionScope, a.OwnerAction)
+	if len(briefErrs) > 0 {
+		// The brief gate is the only failure left: attach the mode's required-combination list so one retry is enough,
+		// while preserving every brief leaf for stale-schema classification.
+		return "", askvalidation.CombineBrief(askvalidation.ModeHint(a), briefErrs)
 	}
 	if a.DecisionScope == "internal" && s.justMeNow(machine, sessionID) {
 		return "", errors.New("cannot route an internal ask_user during a private (Just me) turn: decide execution details yourself or supply why_owner/owner_action for an owner decision")
 	}
 	expires := now.Add(askUserWait)
-	if len(a.ContextView) > 0 || a.hasPreview || !deadline.At.IsZero() {
+	if len(a.ContextView) > 0 || a.HasPreview || !deadline.At.IsZero() {
 		var m map[string]json.RawMessage
 		if err := json.Unmarshal(args, &m); err != nil {
 			return "", fmt.Errorf("arguments: %v", err)
 		}
 		maps.DeleteFunc(m, func(key string, _ json.RawMessage) bool {
-			return strings.EqualFold(key, "context_view") || a.hasPreview && strings.EqualFold(key, "questions")
+			return strings.EqualFold(key, "context_view") || a.HasPreview && strings.EqualFold(key, "questions")
 		})
-		if a.hasPreview {
+		if a.HasPreview {
 			// The display preview lives in ix.Questions. Keep the rest of the arguments, including recommendations.
 			var raw struct {
 				Questions []map[string]json.RawMessage `json:"questions"`
@@ -1967,8 +1964,10 @@ func (s *Service) toolAskUser(ctx context.Context, machine, sessionID string, ar
 				expires = deadline.At
 			}
 		}
-		if args, err = json.Marshal(m); err != nil {
+		if out, err := json.Marshal(m); err != nil {
 			return "", err
+		} else {
+			args = out
 		}
 	}
 	ix := proto.Interaction{
@@ -1978,7 +1977,7 @@ func (s *Service) toolAskUser(ctx context.Context, machine, sessionID string, ar
 	}
 	// An explicit todo_id is validated, not silently dropped: it must name an open task this session may act on.
 	// When omitted, askround falls back to the session's active task. A rejected id errors before any card is sent.
-	if explicit := strings.TrimSpace(a.TodoID); explicit != "" {
+	if explicit := strings.TrimSpace(string(a.TodoID)); explicit != "" {
 		todoID, ok := s.bindExplicitAskTodo(ctx, machine, sessionID, explicit)
 		if !ok {
 			return "", fmt.Errorf("ask_user todo_id %q does not name an open task this session can bind to", explicit)
@@ -2274,17 +2273,7 @@ func (s *Service) machineByName(ctx context.Context, id string) (Device, bool) {
 
 // machineNamed is machineByName in a machine list already read.
 func machineNamed(devices []Device, id string) (Device, bool) {
-	for _, m := range devices {
-		if m.ID == id {
-			return m, true
-		}
-	}
-	for _, m := range devices {
-		if strings.EqualFold(m.Name, id) || strings.EqualFold(m.SSHHost, id) {
-			return m, true
-		}
-	}
-	return Device{}, false
+	return assistantwire.FindMachine(devices, id)
 }
 
 func (s *Service) machineIDs(ctx context.Context) string {
@@ -2761,7 +2750,7 @@ func (s *Service) describeAgentsPage(ctx context.Context, callerMachine, self, s
 		if c.Loop != nil {
 			b.WriteString(" · /loop")
 		}
-		if n := len(c.Background); n > 0 {
+		if n := c.BlockingBackgroundCount(); n > 0 {
 			fmt.Fprintf(&b, " · 后台任务 %d", n)
 		}
 		if state == "done" {
@@ -2925,30 +2914,11 @@ func sendParams(session, text string, dismissNotice bool) map[string]any {
 	return p
 }
 
-// silentRow: c stopped on the hub's own word that its turn had no output (silent_turns.go, #10187): not finished, and
-// the owner's to continue, as the apps' Needs-you tray has an interrupted task.
-func silentRow(c proto.Session) bool {
-	return c.TurnError != "" && proto.SilentTurnKind(c.TurnErrorKind) && (c.State == proto.StateUnread || c.State == proto.StateIdle)
-}
-
-// upstreamRow: c stopped on an exhausted upstream account pool or >= 2 consecutive no-work upstream 5xx turns (#13372):
-// surfaced in agents_list and the live snapshot while keeping wire State and TurnErrorKind unchanged.
-func upstreamRow(c proto.Session) bool {
-	return c.TurnError != "" && c.TurnErrorCode == proto.TurnErrorUpstreamUnavailable &&
-		(c.State == proto.StateUnread || c.State == proto.StateIdle)
-}
-
-// agentsListState is c's state as agents_list filters and sorts it: a silentRow or upstreamRow is needs_you, as the
-// snapshot groups it (snapshotAgentGroup), never "done, not seen" or hidden under idle.
-func agentsListState(c proto.Session) string {
-	if silentRow(c) || upstreamRow(c) {
-		return proto.StateNeedsYou
-	}
-	if unverifiedAgyTurn(c) {
-		return proto.StateUnknown
-	}
-	return c.State
-}
+func silentRow(c proto.Session) bool          { return todoruntime.SilentRow(c) }
+func upstreamRow(c proto.Session) bool        { return todoruntime.UpstreamRow(c) }
+func agentsListState(c proto.Session) string  { return todoruntime.AgentsListState(c) }
+func agyTerminalSession(c proto.Session) bool { return todoruntime.AgyTerminalSession(c) }
+func unverifiedAgyTurn(c proto.Session) bool  { return todoruntime.UnverifiedAgyTurn(c) }
 
 // agentsListLabel is how agents_list names c's state: as the apps' rows do, a silentRow or upstreamRow as what it is.
 func agentsListLabel(c proto.Session) string {
@@ -2961,50 +2931,6 @@ func agentsListLabel(c proto.Session) string {
 		return "被停下了，没做完" // i18n-ignore: agents_list output for the model, as the lines around it
 	}
 	return "中断了，没做完" // i18n-ignore: agents_list output for the model, as the lines around it
-}
-
-func agyTerminalSession(c proto.Session) bool {
-	return c.Agent == "agy" && c.PaneID != "" && c.SourceKind != "runtime"
-}
-
-func unverifiedAgyTurn(c proto.Session) bool {
-	return agyTerminalSession(c) && !c.NativeTurnVerified && (c.State == proto.StateWorking || c.State == proto.StateUnread)
-}
-
-// kbUpdateText is the words a kb_update writes (names, notes, summaries, log lines, profile items), not its ids, links
-// or settings.
-func kbUpdateText(args json.RawMessage) string {
-	var u kbwire.Update
-	if json.Unmarshal(args, &u) != nil {
-		return ""
-	}
-	parts := []string{u.Name, u.Status, u.Goal, u.MyRole, u.Note, u.Summary, u.Log}
-	if u.Pinned != nil {
-		parts = append(parts, *u.Pinned)
-	}
-	if u.CommunicationStyle != nil {
-		parts = append(parts, *u.CommunicationStyle)
-	}
-	parts = append(parts, u.Aliases...)
-	parts = append(parts, u.Tags...)
-	if p := u.Profile; p != nil {
-		for _, items := range [][]kbwire.ProfileItem{p.Facts, p.Views, p.Inferences} {
-			for _, it := range items {
-				parts = append(parts, it.Text, it.Basis)
-			}
-		}
-		for _, c := range p.Commitments {
-			parts = append(parts, c.Text)
-		}
-	}
-	var b strings.Builder
-	for _, p := range parts {
-		if p = strings.TrimSpace(p); p != "" {
-			b.WriteString(p)
-			b.WriteByte('\n')
-		}
-	}
-	return strings.TrimSpace(b.String())
 }
 
 // kbWriteCheckKey carries what a knowledge-base write from a conversation is checked against (withKBWriteCheck).
@@ -3032,93 +2958,19 @@ func (s *Service) healthTools(ctx context.Context, machine, session string) []pr
 	return localizedMCPTools(toolsNamed(healthToolNames), s.toolLanguage(ctx))
 }
 
-type askUserCall struct {
-	// TodoID optionally links an owner-facing acceptance/verification question to its task.
-	// It never grants task access; an unauthorized or unknown id keeps ordinary ask_user behavior.
-	TodoID    string `json:"todo_id,omitempty"`
-	Questions []struct {
-		Question    string                 `json:"question"`
-		Body        string                 `json:"body,omitempty"`
-		BodyFormat  string                 `json:"body_format,omitempty"`
-		Header      string                 `json:"header"`
-		MultiSelect bool                   `json:"multiSelect"`
-		Options     []proto.QuestionOption `json:"options"`
-	} `json:"questions"`
-	Wait          *bool                `json:"wait"` // Unset waits for an answer.
-	DecisionScope string               `json:"decision_scope"`
-	WhyOwner      string               `json:"why_owner"`
-	OwnerAction   string               `json:"owner_action"`
-	ContextView   wire.ContextViewJSON `json:"context_view,omitempty"`
-	hasPreview    bool
+// askUserCall is the parsed ask_user arguments; the aggregated validator lives in the askvalidation component so the
+// assistant root package does not grow.
+type askUserCall = askvalidation.Call
+
+// parseAskUserArgs validates question tool calls for the manager and notify judgment evaluation. It returns every
+// independent argument problem in one aggregated error (a single problem keeps its original error verbatim).
+func parseAskUserArgs(args json.RawMessage, now time.Time) (a askUserCall, da askDeadlineArgs, deadline askDeadline, err error) {
+	a, da, deadline, report := parseAskUserArgsReport(args, now)
+	return a, da, deadline, report.Err()
 }
 
-// parseAskUserArgs validates question tool calls for the manager and notify judgment evaluation.
-func parseAskUserArgs(args json.RawMessage, now time.Time) (a askUserCall, da askDeadlineArgs, deadline askDeadline, err error) {
-	if err := json.Unmarshal(args, &a); err != nil {
-		return a, da, deadline, fmt.Errorf("ask_user arguments: %w", err)
-	}
-	if len(a.Questions) == 0 {
-		return a, da, deadline, fmt.Errorf("questions are required")
-	}
-	if a.WhyOwner != "" && !slices.Contains(whyOwners, a.WhyOwner) {
-		return a, da, deadline, fmt.Errorf("why_owner is one of %s", strings.Join(whyOwners, ", "))
-	}
-	if a.OwnerAction != "" && !slices.Contains([]string{"personal_unlock", "login", "second_factor", "experience_check", "spending"}, a.OwnerAction) {
-		return a, da, deadline, errors.New("owner_action must name a personal unlock, login, second factor, experience check or spending")
-	}
-	if err := json.Unmarshal(args, &da); err != nil {
-		return a, da, deadline, fmt.Errorf("arguments: %v", err) // a deadline or reversible of the wrong type is no deadline to ignore
-	}
-	deadline, err = readAskDeadline(da, now)
-	if err != nil {
-		return a, da, deadline, err
-	}
-	if a.DecisionScope != "" && a.DecisionScope != "internal" && a.DecisionScope != "owner" {
-		return a, da, deadline, errors.New("decision_scope must be internal or owner")
-	}
-	if a.WhyOwner == "" && a.OwnerAction == "" && a.DecisionScope != "internal" {
-		return a, da, deadline, errors.New("say decision_scope=internal for execution questions, or supply why_owner/owner_action for an owner decision; personal unlocks must use owner_action=personal_unlock, never provide a private key")
-	}
-	if a.DecisionScope == "internal" && (a.WhyOwner != "" || a.OwnerAction != "") {
-		return a, da, deadline, errors.New("an owner reason or personal action cannot be labelled internal")
-	}
-	// grants_execute only unlocks a read-only task's writable continuation; the component owns the safety rule that it
-	// must not launder a spending/personal/outward/irreversible or internal owner gate.
-	for qi := range a.Questions {
-		for _, o := range a.Questions[qi].Options {
-			if o.GrantsExecute {
-				if reason := ownerwait.GrantRejection(a.OwnerAction, a.WhyOwner, a.DecisionScope); reason != "" {
-					return a, da, deadline, errors.New(reason)
-				}
-			}
-		}
-	}
-	if !deadline.At.IsZero() && deadline.Reversible && (a.OwnerAction != "" || a.WhyOwner == whyVisible || a.WhyOwner == whyIrreversible) {
-		return a, da, deadline, errors.New("personal actions, outward writes, spending and irreversible decisions cannot take a default")
-	}
-	// Answers come back keyed by question text: two questions with the same text would lose one answer.
-	asked := make([]proto.Question, len(a.Questions))
-	for i, q := range a.Questions {
-		if len(q.Body) > proto.QuestionBodyMaxBytes {
-			return a, da, deadline, fmt.Errorf("questions[%d].body: at most %d UTF-8 bytes", i, proto.QuestionBodyMaxBytes)
-		}
-		a.hasPreview = a.hasPreview || q.Body != "" || q.BodyFormat != ""
-		a.Questions[i].BodyFormat = proto.NormalizeQuestionBodyFormat(q.BodyFormat)
-		asked[i].Question = q.Question
-	}
-	if proto.HasDuplicateQuestionText(asked) {
-		return a, da, deadline, i18n.Err("hub-hub.duplicate_question")
-	}
-	if string(a.ContextView) == "null" {
-		a.ContextView = nil
-	} else if len(a.ContextView) != 0 {
-		if _, a.ContextView, err = wire.ParseContextView(a.ContextView); err != nil {
-			return a, da, deadline, fmt.Errorf("context_view: %w", err)
-		}
-	}
-	// The original arguments go to JSONB. Go's decoder replaces malformed UTF-8 and unpaired surrogates.
-	if err := wire.CheckJSONBStringEncoding(args); err != nil {
-		return a, da, deadline, fmt.Errorf("ask_user arguments: %w", err)
-	}
-	return a, da, deadline, nil
+// parseAskUserArgsReport is parseAskUserArgs with the structured findings, used by toolAskUser to merge the
+// decision-brief gate into the same one-retry report.
+func parseAskUserArgsReport(args json.RawMessage, now time.Time) (a askUserCall, da askDeadlineArgs, deadline askDeadline, report *askvalidation.Report) {
+	return askvalidation.Parse(args, now)
 }

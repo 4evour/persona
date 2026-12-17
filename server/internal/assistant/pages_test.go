@@ -23,6 +23,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/views"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extmgr"
@@ -665,14 +666,14 @@ func TestPageToolCallers(t *testing.T) {
 	}
 	s.id = ""
 	// Dashboards off: nobody; an open conversation's list is made again (its discovery cursor moves)
-	on := s.guardDiscoveryCursor(ctx, "server", "main-1", true, "base")
+	on := guardDiscoveryCursorForTest(s, ctx, "server", "main-1", true, "base")
 	setSettings(t, s, func(v *Settings) { v.Dashboards = nil })
 	if pageListed(s, "server", "main-1") {
 		t.Fatal("listed while Dashboards are off")
 	}
 	// Dashboards on adds the cursor's :page segment; off removes exactly that one (others, such as
 	// :external-sources, stay as they are).
-	if off := s.guardDiscoveryCursor(ctx, "server", "main-1", true, "base"); off == on || !strings.Contains(on, ":page") || off != strings.Replace(on, ":page", "", 1) {
+	if off := guardDiscoveryCursorForTest(s, ctx, "server", "main-1", true, "base"); off == on || !strings.Contains(on, ":page") || off != strings.Replace(on, ":page", "", 1) {
 		t.Fatalf("the discovery cursor: on %q, off %q", on, off)
 	}
 	if _, err := callPage(s, "server", "main-1", map[string]any{"action": "list"}); err == nil || !strings.Contains(err.Error(), "Settings › Assistant") {
@@ -1191,7 +1192,7 @@ func TestDashboardsEndToEnd(t *testing.T) {
 		t.Fatalf("feed: %d %v", w.Code, err)
 	}
 	p, _ := database.AssistantPage(context.Background(), id)
-	if !slices.ContainsFunc(feed.Items, func(it FeedItem) bool { return it.Kind == views.FeedView && it.Ref == p.OfferView }) {
+	if !slices.ContainsFunc(feed.Items, func(it FeedItem) bool { return it.Kind == assistantwire.FeedView && it.Ref == p.OfferView }) {
 		t.Fatalf("the preview is in the feed: %+v", feed.Items)
 	}
 

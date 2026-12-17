@@ -1,6 +1,6 @@
 // Package recordinghost is the seam between the core and the meeting recording module (internal/modules/recording,
 // docs/architecture/core-and-modules.md "Recording"): what the core asks of the module (Layer) and what the module
-// asks of the core (Host), each in terms both sides name (the standard library, the knowledge base, the contracts).
+// asks of the core (Host), each in terms both sides name (the standard library and the contracts).
 // The composition root (internal/modules/all) provides the module in the init of its file, under the module's build
 // constraint; without it nothing is provided and the core runs with no recording layer: no recording routes, no
 // meeting tools, feature flags or jobs.
@@ -12,17 +12,15 @@ package recordinghost
 import (
 	"context"
 	"encoding/json"
-	"github.com/nwverse/persona/server/internal/recordingwire"
 	"net/http"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/moduleswitch"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 	"github.com/nwverse/persona/server/internal/transcribejob"
 )
 
@@ -31,22 +29,21 @@ const ModuleID = "recording"
 
 // Layer is what the core asks of the recording module.
 type Layer interface {
-	// Routes registers the module's HTTP routes (through Host.Handle); engine is the knowledge base for a route.
-	Routes(engine func(http.ResponseWriter, *http.Request) *kb.Engine)
+	// Routes registers the module's HTTP routes through Host.Handle. A nil store means the host answered.
+	Routes(access func(http.ResponseWriter, *http.Request) recordingwire.SyncStore)
 	// AudioSocket serves GET /api/v1/recordings/{id}/audio, the phone's audio socket.
 	AudioSocket(w http.ResponseWriter, r *http.Request)
 	// Capture returns the server-internal meeting capture port implemented by the recording module.
 	Capture() Capture
-	// Hook gives knowledge base e the module's callbacks (minutes written, live changes, day recaps) and its write
-	// side; core is e as the storage port, which the module's writers reach the store through.
-	Hook(e *kb.Engine, core recordingwire.Core)
-	// AttendResume picks the attended meetings up again from their live logs when e opens.
-	AttendResume(e *kb.Engine)
+	// Hook builds the provider and callbacks for one writable knowledge base.
+	Hook(core recordingwire.Core, summaries recordingwire.WritersInCore, otherRecaps recordingwire.OtherDayRecaps) recordingwire.Hooks
+	// AttendResume picks the attended meetings up again from their live logs when a writable knowledge base opens.
+	AttendResume(recordingwire.Provider)
 	// FinalPasses runs hub transcription's final passes until ctx ends.
 	FinalPasses(ctx context.Context)
 	// RoomsSweep and HubSweep end the rooms, audio sockets and jobs of transcripts cut and recordings gone.
-	RoomsSweep(ctx context.Context, e *kb.Engine)
-	HubSweep(e *kb.Engine)
+	RoomsSweep(ctx context.Context, p recordingwire.Provider)
+	HubSweep(recordingwire.RecordingLookup)
 	// Wait waits until the module's background work (hub transcription's sockets, runs and passes, the questions being
 	// answered) has ended, or ctx ends: the service stops (kbEnd) and tests drain.
 	Wait(ctx context.Context) error
@@ -130,8 +127,7 @@ type Host interface {
 	MeetingRoomWebRead(ctx context.Context) bool
 	RoomWorkTools() []RoomWorkTool
 
-	KB(ctx context.Context) (*kb.Engine, error)
-	KBOff(err error) bool
+	MeetingStore(ctx context.Context) (recordingwire.MeetingStore, error)
 	KBWake()
 	KBReadOnly(ctx context.Context) bool
 	KBConnected() bool
@@ -142,18 +138,15 @@ type Host interface {
 
 	Notify(ctx context.Context, n assistantwire.Notification) error
 	NoteCard(ctx context.Context, source string, n assistantwire.Notification)
-	Answered(err error) bool
-	PushRefused(err error) bool
 	ChannelsPushed(machine, session, title, body string)
 	FeishuPushKeyed(ctx context.Context, machine, session, title, body, key string) error
 	ChannelPushTo(ctx context.Context, machine, session, title, body, ref string, took func(id string) bool) (map[string]error, error)
 
-	ActionTodos(ctx context.Context, list []kb.MinutesAction, actions []string, kind, recording string, version int,
-		note func(kb.MinutesAction) string) (out []any, made, byTask map[string]string, err error)
+	ActionTodos(ctx context.Context, list []recordingwire.MinutesAction, actions []string, kind, recording string, version int,
+		note func(recordingwire.MinutesAction) string) (out []any, made, byTask map[string]string, err error)
 	ActionTodo(ctx context.Context, todoID string) string
 
-	Model(purpose string) kb.Model
-	ModelUnavailable(err error) bool
+	MeetingAnswerModel() recordingwire.Model
 	ApplyModel(ctx context.Context, purpose string, params map[string]any) error
 
 	Call(ctx context.Context, device, method string, params, out any) error
@@ -174,7 +167,6 @@ type Host interface {
 	SessionsChanged(machine string)
 	IsMainOn(ctx context.Context, machine, session string) bool
 	LastSeq(ctx context.Context, machine, sid string) int
-	TurnErrorTransient(sess proto.Session) bool
 
 	GuestOf(ctx context.Context, machine, session string) ([]string, bool, error)
 	RoomOf(ctx context.Context, machine, session string) (string, bool, error)
@@ -197,8 +189,6 @@ type Host interface {
 	PutSpaceRecordingRoute(w http.ResponseWriter, r *http.Request, u recordingwire.RecordingUpload, clean recordingwire.UploadCleaner)
 	DeleteSpaceRecording(w http.ResponseWriter, r *http.Request, id string) bool
 	SpaceRecordingStates(ctx context.Context) (kept []recordingwire.RecordingState, deleted []string)
-
-	DecodeLargeBody(w http.ResponseWriter, r *http.Request, v any, limit int64) error
 }
 
 var port = moduleswitch.NewPort[func(Host) Layer]("recordinghost")

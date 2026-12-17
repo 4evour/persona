@@ -87,6 +87,8 @@ func (e *Engine) Ingest(ctx context.Context, src Source, sc SourceChat, msgs []S
 	var dups map[string]time.Time
 	// repairs: already-received larksync messages arriving with a resolved SenderName to backfill pre-#15486 "?:" lines.
 	var repairs []SourceMessage
+	// reactionUpdates: already-archived messages arriving with updated emoji reactions to refresh their continuation line in place.
+	var reactionUpdates []SourceMessage
 	for _, m := range msgs {
 		if err := ctx.Err(); err != nil {
 			return 0, err
@@ -95,6 +97,11 @@ func (e *Engine) Ingest(ctx context.Context, src Source, sc SourceChat, msgs []S
 			if exists && syncSource(src) && !m.Mine && strings.TrimSpace(m.SenderName) != "" {
 				if lr, hasLine := r.Lines[m.ID]; hasLine && !lr.Mine && lr.Hash != "" {
 					repairs = append(repairs, m)
+				}
+			}
+			if exists && (m.ReactionsUpdated || len(m.Reactions) > 0) {
+				if lr, hasLine := r.Lines[m.ID]; hasLine && lr.Hash != "" {
+					reactionUpdates = append(reactionUpdates, m)
 				}
 			}
 			continue
@@ -176,6 +183,11 @@ func (e *Engine) Ingest(ctx context.Context, src Source, sc SourceChat, msgs []S
 		}
 		if needChatNameFill {
 			c.Name = sc.Name
+		}
+	}
+	if len(reactionUpdates) > 0 {
+		if err := e.updateMessageReactions(src, sc, cut, reactionUpdates); err != nil {
+			return 0, err
 		}
 	}
 	if len(lines) == 0 {
@@ -742,6 +754,13 @@ func (e *Engine) apply(kind, id string, uu UserUpdate, le linkEdit, writer strin
 		le.removed(&p.Tagging, "chats", removedChats.existing...)
 		le.allowed(&p.Tagging, "people", "chats")
 		p.Updated = now
+		if u.Summary != "" {
+			if writer == UserWriter {
+				p.SummaryOrigin = OriginHuman
+			} else {
+				p.SummaryOrigin = OriginAgent
+			}
+		}
 		replay.summary = u.Summary
 		if err := e.Store.putEntity(KindProject, p.Slug, p, &p.Tagging, true, replay); err != nil {
 			return "", err
@@ -830,6 +849,13 @@ func (e *Engine) apply(kind, id string, uu UserUpdate, le linkEdit, writer strin
 			}
 			if u.CommunicationStyle != nil {
 				c.CommunicationStyle = SanitizeCommunicationStyle(*u.CommunicationStyle)
+			}
+			if u.Summary != "" {
+				if writer == UserWriter {
+					c.SummaryOrigin = OriginHuman
+				} else {
+					c.SummaryOrigin = OriginAgent
+				}
 			}
 			for _, pr := range linked {
 				c.Projects = addUnique(c.Projects, pr.Slug)

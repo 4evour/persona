@@ -116,6 +116,7 @@ type managerInfo struct {
 	CapabilitiesCatalogV1    bool `json:"capabilities_catalog_v1,omitempty"`
 	FeedTail                 bool `json:"feed_tail,omitempty"`
 	// Report false explicitly so reconnects can withdraw a feature and clients can distinguish older hubs.
+	AssistantNewSegment     bool `json:"assistant_new_segment"`
 	AssistantSegments       bool `json:"assistant_segments"`
 	AssistantDirectionClear bool `json:"assistant_direction_clear"`
 	// UIPlacementsV1 is this manager's private placement read/write support on its current connection.
@@ -219,6 +220,7 @@ func (h *Hub) managerList(ctx context.Context) ([]managerInfo, error) {
 			m.TasksDecisionLaterV1 = p.offersTaskDecisionLater()
 			m.TasksSearchV1 = p.offersTaskSearch()
 			m.ExtensionInfoAccessScoped = slices.Contains(p.Capabilities, assistantwire.CapabilityExtensionInfoAccessScoped)
+			m.AssistantNewSegment = slices.Contains(p.Capabilities, assistantwire.CapabilityAssistantNewSegment)
 			m.AssistantSegments = slices.Contains(p.Capabilities, assistantwire.CapabilityAssistantSegments)
 			m.AssistantDirectionClear = slices.Contains(p.Capabilities, assistantwire.CapabilityAssistantDirectionClear)
 			m.UIPlacementsV1 = slices.Contains(p.Capabilities, assistantwire.CapabilityUIPlacementsV1)
@@ -966,7 +968,7 @@ func (h *Hub) installedManager(w http.ResponseWriter, r *http.Request, id string
 // source's limit, as a bad token does.
 func (h *Hub) managerJoinRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+bus.JoinPath, func(w http.ResponseWriter, r *http.Request) {
-		if h.sourceOf(r) == sourcePublic && r.TLS == nil && !h.cfg.Security.AllowPublicPlaintext {
+		if h.sourceOf(r) == sourcePublic && r.TLS == nil && !h.cfg.Security.AllowPublicPlaintext && !h.managerProxyHTTPS(r) {
 			// The token would cross the internet in the clear, and the code it would be traded for just did: refused,
 			// and the code voided.
 			var req struct {

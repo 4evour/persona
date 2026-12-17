@@ -230,10 +230,13 @@ func runtimeOrchestratorFrom(ctx context.Context) *proto.OrchestratorConfig {
 type runtimeInterjectKey struct{}
 
 func withRuntimeInterject(ctx context.Context, interject bool) context.Context {
-	if !interject {
-		return ctx
-	}
-	return context.WithValue(ctx, runtimeInterjectKey{}, true)
+	return context.WithValue(ctx, runtimeInterjectKey{}, interject)
+}
+
+// An explicit Queue forbids the legacy Codex steer fallback. The hub also
+// sets it when a pending card is visible there before it reaches the node.
+func explicitQueue(ctx context.Context) bool {
+	return ctx.Value(runtimeInterjectKey{}) == false
 }
 
 func runtimeInterjectFrom(ctx context.Context) bool {
@@ -642,7 +645,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		id = s.SessionID
 		bindCache(id)
 		if localAgy && id != "" {
-			defer n.typing.lock(id)()
+			defer n.execution().Writes().Take(id)()
 		}
 		if id == "" {
 			releaseEnv()
@@ -886,10 +889,15 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 			beforeSend = &row
 		}
 	}
-	if runtimeInterjectFrom(ctx) && !command && h.agent() == agyAgent && !isGuest && !isInbox && !originChanged {
-		// The runtime owns the active prompt. The node's cached row can still describe a settled reply.
-		params["steer"] = true
-		if beforeSend != nil && beforeSend.Status == proto.StatusWorking {
+	if runtimeInterjectFrom(ctx) && !command && !isGuest && !isInbox && !originChanged {
+		native, err := n.steerRuntime(ctx, h, id, true)
+		if err != nil {
+			return "", err
+		}
+		if native {
+			params["steer"] = true
+		}
+		if native && beforeSend != nil && beforeSend.Status == proto.StatusWorking {
 			wrappedNote := "<persona-context>\n" + strings.TrimSpace(prompts.RenderInterject(prompts.Interject{Background: false})) + "\n</persona-context>"
 			if existing, _ := params["context"].(string); existing != "" {
 				params["context"] = strings.TrimSpace(existing + "\n\n" + wrappedNote)
@@ -999,7 +1007,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 			n.ttft.disarm(id, sentAt)
 		}
 		if isRPCError(err) {
-			return "", n.localizeSupervisionRefusal(ctx, err)
+			return "", n.localizeSupervisionRefusal(ctx, n.runtimeBackgroundRefusal(ctx, id, err))
 		}
 		return "", fmt.Errorf("%s: %w", h.label(), err)
 	}
@@ -1114,6 +1122,9 @@ func (n *Node) assistantSendResult(id string, queued bool) map[string]any {
 		res["queued"] = true
 	}
 	if id != "" {
+		if n.codexAssistantTitle(id) != nil {
+			res["codex_title"] = true
+		}
 		if m := n.assistantModeOf(id); m != "" {
 			res["permission_mode"] = m
 		}
@@ -1143,19 +1154,27 @@ func (n *Node) assistantInterruptRuntime(ctx context.Context, id string) error {
 	if h == nil {
 		return errRuntimeAway(label)
 	}
+	_, err := n.interruptRuntimeTurn(ctx, h, id, false)
+	if err == nil {
+		n.runtimes.revokeOriginStartsForSession(h, id)
+		n.runtimes.revokeGuestStartsForSession(h, id)
+	}
+	return err
+}
+
+// interruptRuntimeTurn asks the current owner to stop just the turn. Only
+// an explicit Stop revokes the conversation's startup authorizations.
+func (n *Node) interruptRuntimeTurn(ctx context.Context, h *runtimeConn, id string, interactive bool) (bool, error) {
 	cctx, cancel := context.WithTimeout(ctx, runtimeCallTimeout)
 	defer cancel()
 	var out json.RawMessage
 	n.invalidateRuntimeReadFlights(id)
 	defer n.invalidateRuntimeReadFlights(id)
 	finishAgy := n.runtimes.agyWorkBegin(h, "session.interrupt", id)
-	err := h.peer.Call(cctx, "session.interrupt", map[string]any{"session_id": id}, &out)
-	finishAgy(err, runtimeAnswerFlag(out, "settled"))
-	if err == nil {
-		n.runtimes.revokeOriginStartsForSession(h, id)
-		n.runtimes.revokeGuestStartsForSession(h, id)
-	}
-	return err
+	err := h.peer.Call(cctx, "session.interrupt", nodekit.InterruptParams(id, interactive), &out)
+	settled := runtimeAnswerFlag(out, "settled")
+	finishAgy(err, settled)
+	return settled, err
 }
 
 // closeUnattestedRuntimeSession immediately terminates a runtime session that failed origin attestation or
@@ -1476,10 +1495,10 @@ const gateOutputNotice = "\n…（输出太长，后面的没有放进来；用 
 // (sleep 300 &) no longer keeps the call waiting past WaitDelay. On Unix the group is also stopped once the script has
 // exited, so what it left running does not outlive the call. Only the first gateOutputCap bytes are kept in memory.
 func runGateScript(ctx context.Context, name, script string, args []string, cwd string, env []string) proto.ToolResult {
-	cmd := exec.CommandContext(ctx, "bash", append([]string{script}, args...)...)
-	cmd.Dir = cwd
-	cmd.Env = append(withoutEnv(os.Environ(), []string{categoriesEnv}), env...)
+	cmd := osproc.BashCommand(ctx, append([]string{script}, args...)...) // Windows: Git Bash, never WSL's bash.exe
+	cmd.Dir, cmd.Env = cwd, append(withoutEnv(os.Environ(), []string{categoriesEnv}), env...)
 	killGroupOnCancel(cmd)
+	osproc.MSYSCmdLine(cmd) // after killGroupOnCancel replaced SysProcAttr: arguments as Git Bash splits them
 	out := &cappedBuffer{max: gateOutputCap}
 	cmd.Stdout, cmd.Stderr = out, out // the same comparable writer: exec calls it from one goroutine at a time
 	if err := cmd.Start(); err != nil {

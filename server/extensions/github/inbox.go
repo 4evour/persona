@@ -279,6 +279,9 @@ func (c *Poller) ApplyNotifications(ctx context.Context, ns []Notification, comp
 		}
 		// Unread on GitHub, whatever the inbox makes of it below (a reason it leaves out, a muted repository).
 		unread[thread] = true
+		if c.io.Include != nil && !c.io.Include(n.Repository.FullName, string(kind)) {
+			continue
+		}
 		if kind == "" || o.Muted(n.Repository.FullName) || kind == wire.InboxCIFailed && (!parsed || o.BranchExclusion(run.Branch()) != Included) {
 			continue
 		}
@@ -341,7 +344,7 @@ func (c *Poller) ApplyNotifications(ctx context.Context, ns []Notification, comp
 			if staged != nil {
 				last = staged.Last
 			}
-			thing, err = c.describe(ctx, n, me, last)
+			thing, err = c.describe(ctx, n, me, last, epoch)
 		}
 		if err != nil {
 			retry = true
@@ -353,6 +356,10 @@ func (c *Poller) ApplyNotifications(ctx context.Context, ns []Notification, comp
 			last = stamp
 		}
 		thing.Last = MarkLast(last, epoch)
+		if previous != nil && previous.Last != thing.Last {
+			// This Inbox has already observed the thread with the current program.
+			thing.LegacyLast = ""
+		}
 		thing.Tags = append(tagsOf(n, run, kind, thing.Sender), thing.Tags...)
 		seen[n.ID] = stamp
 		pending[thread] = &thing

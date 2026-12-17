@@ -571,7 +571,148 @@ func TestDistBudget(t *testing.T) {
 	// (c5fb8c92) measures 478,966 B, i.e. +247 B over the 478,719 ceiling once gzip-window reuse and archive ordering
 	// are shared; go1.27.1 (the pinned toolchain), go1.27.3 and go1.27.4 all report 478,966 B. Issue #32349 carries
 	// the accounting; this is the exact measured size, not a headroom raise.
-	const budget = 478_966
+	// Recognizing agy 1.5.31 unified OAuth token files (`antigravity-oauth-token-unified` +
+	// `antigravity-oauth-token-unified-session`) in `integrations/antigravity/{src/sign-in.ts,lib/sign-in.js,lib/inbox-policy.js}`
+	// (#32446) adds 137 B packed (478,966 B -> 479,103 B, measured on d7c198e301 with Go 1.27.1).
+	// Awaiting an in-flight update and waking the idle-wait timer in `createLoader().stop()`
+	// (`integrations/runtime-sdk/lib/loader.js`, #32543) adds 86 B packed (478,966 B on main 70ef752de1 to
+	// 479,052 B, measured with Go 1.27.1).
+	// The merge keeps both raises in separate packed parts: #32446 only repacks the antigravity directory part
+	// and #32543 only the runtime-sdk directory part, and `byDirectory`/`pack` writes each directory as its own
+	// gzip stream, so the two measured deltas add exactly (478,966 + 137 + 86 = 479,189 B); the fixed-length
+	// 16-char part hashes leave index.json the same size. This is the exact combined ceiling, not a headroom raise.
+	// Antigravity ACP failure diagnostics and bounded session recovery add 1,863 B on top of 479,189 B.
+	// The generated archives measure 481,052 B with the pinned toolchain.
+	// Extending `integrations/antigravity/{src,lib}/media-guard.js` to budget mixed inline media (QuickTime/MP4/WebM/
+	// audio/PDF alongside images), classifying `mediaresolve: request inline media budget exceeded` as non-transient
+	// `media_budget_exceeded` in `integrations/antigravity/{src,lib}/errors.js` and `lib/map.js`, and retaining
+	// completed live tool steps on failed turns in `integrations/antigravity/lib/runtime.js` (#32515) add 982 B
+	// packed over origin/main (481,052 B on ba6f25deb5 -> 482,034 B, exact measured size).
+	// A person's Stop acknowledged before the turn ends: the Antigravity runtime's two-phase interrupt, its cancelled
+	// settle fence, the zero-drain cancel path in prompt-session, and the runtime-sdk forwarding state "cancelling"
+	// add 62 B packed (482,034 B -> 482,096 B, measured with Go 1.27.4 rather than weakening the gate).
+	// Implementing OpenCode companion `driver.check` (`launchers.check`) and graceful ACP effort/variant fallback
+	// in `integrations/opencode/lib/companion.js` (#32795) adds 3,289 B packed (482,096 B -> 485,385 B, exact measured size).
+	// Persisting Antigravity turn completion after context compaction and starting fresh continuation turns
+	// (`integrations/antigravity/lib/{runtime,prompt-session,turn-lifecycle,work-progress}.js`) adds 517 B packed
+	// (485,352 B on current main -> 485,869 B, exact measured size; main had only 33 B of headroom). This is runtime
+	// code the bridge needs, so raise to the measured size rather than weakening the gate.
+	// Separating trailing Antigravity snapshot resources with a newline (`antigravity/src/prompt-session.ts`,
+	// `antigravity/lib/prompt-order.js`), O(n log n) paragraph-boundary and quote-aware linear-time tag/view-errors
+	// stripping with single-pass leading close-tag consumption, strict balanced compaction-recovery parsing, and
+	// faithful HEAD^ legacy migration (`runtime-sdk/lib/compat.js`, `antigravity/lib/map.js`,
+	// `antigravity/src/prompt-session.ts`), unified whole-step media verification (`resolveStepMedia`) with
+	// validated dual compact/full queue echo digests, textDigest/mediaDigests backfill, transient media read retry
+	// backoff, same-pass path signature conflict detection, receipt-preserving clear(), tracked-file cache
+	// invalidation, dedicated mediaProjectionHandoffs watched-session updates/unwatch cleanup, and receipt
+	// amendment (`runtime-sdk/lib/queue-journal.js`, `antigravity/src/{media,queued-inputs}.ts`,
+	// `antigravity/lib/runtime.js`), and `content-v4` history version bumps (`antigravity/lib/{runtime,desktop}.js`;
+	// #32429) bring the packed size on origin/main cae031f065 (including #32936, #32957, #32955, #33005, and #33049)
+	// to 498,636 B (+12,767 B over the 485,869 B ceiling, measured with go1.27.4; exact measured size).
+	// Keeping OpenCode companion live sessions on a monotonic seq and stable per-session live generation across
+	// multi-turn v2 SQLite updates and rotated chains (`integrations/opencode/lib/companion.js`, #33203) adds 683 B
+	// packed (498,636 B -> 499,319 B, exact measured size).
+	// Tracking a consistent chain-wide revert key across rotated native segments and preserving cached live items
+	// when a transient DB read fails on liveMode=false (`integrations/opencode/lib/companion.js`, #33217) adds 30 B
+	// packed (499,319 B -> 499,349 B, exact measured size).
+	// Handling `/compact` commands as compaction notices without skewing `userInputCount` and aligning OpenCode
+	// v1/v2 compaction records and ACP `opencode/compaction` updates to the standard divider contract
+	// (`integrations/opencode/lib/{companion,map}.js`, #33226) adds 710 B packed (499,349 B -> 500,059 B, exact
+	// measured size).
+	// Distinguishing transient SQLite read failures from legitimately missing unflushed non-root segments across
+	// rotated OpenCode session chains (`integrations/opencode/lib/companion.js`, #33283) adds 208 B packed
+	// (500,059 B -> 500,267 B, exact measured size).
+	// Distinguishing aborted SQLite chain reads and non-ENOENT DB open failures from genuine session absence on
+	// uncached OpenCode cold reads (`integrations/opencode/lib/companion.js`, #33315) adds 296 B packed
+	// (500,267 B -> 500,563 B, exact measured size).
+	// Persisting Antigravity stale-working step marks and crashed-turn owner PIDs, marking lagging non-idle native
+	// summaries when a turn settles, and recovering abandoned quiet native-working rows across companion restarts
+	// while keeping live owner/child turns protected (`integrations/antigravity/src/work-progress.ts`,
+	// `integrations/antigravity/lib/{work-progress,runtime}.js`) add 1,039 B packed over origin/main
+	// (500,563 B -> 501,602 B, exact measured size).
+	// Listing pinned assistant conversations on top of the agy companion's 14-day / 80-session window instead of
+	// inside it, so they cannot leave ordinary coding sessions no place (`integrations/antigravity/lib/runtime.js`,
+	// #33405), adds 28 B packed (501,602 B -> 501,630 B, exact measured size).
+	// Matching compact Antigravity replies without the marker's synthetic newlines (#33494) saves 2 B packed
+	// in integrations/antigravity/lib/turn-lifecycle.js (501,630 B on f14085cb8f -> 501,628 B, Go 1.27.3).
+	// Persisting Antigravity prompt failure notices to a bounded atomic receipt, reloading them across restarts, and
+	// emitting them at the tail of their turn (`integrations/antigravity/src/prompt-notice.ts`,
+	// `integrations/antigravity/lib/{prompt-notice,map,runtime}.js`) and mapping PLANNER_RESPONSE errors in map.js add
+	// 2,090 B packed (501,628 B -> 503,718 B, exact measured size with Go 1.27.4).
+	// Extracting ExitPlanMode plan text from edit_file Replacement/Edits, multi_replace_file_content
+	// ReplacementChunks, and ArtifactMetadata.Summary in `integrations/antigravity/lib/map.js` (#33608) adds 180 B
+	// packed (503,718 B -> 503,898 B, exact measured size with Go 1.27.4).
+	// Reconciling stale OpenCode 2.x running background shell jobs via DB settlement proof, framed opencode-pty pipe
+	// probing, cross-platform PID liveness, and ACP/server process lifecycle boundaries
+	// (`integrations/opencode/{index.js,lib/{acp,companion,db,map,opencode}.js}`, #33603) adds 3,820 B packed
+	// (503,718 B -> 507,538 B, exact measured size).
+	// Re-checking head() after expiring an incompatible queue head in `integrations/antigravity/src/prompt-session.ts`
+	// (`lib/prompt-session.js`, #33670) adds 2 B packed (507,718 B -> 507,720 B, exact measured size with Go 1.27.4).
+	// Bounding foreground latency: waiting a bounded native-error window in Antigravity prepareTranscript and
+	// preempting lower-priority huge transcript reads for foreground reads (`integrations/antigravity/lib/{runtime,map}.js`)
+	// add 401 B packed (507,720 B -> 508,121 B, exact measured size with Go 1.27.4).
+	// Normalizing CORTEX_STEP_STATUS_* failure/cancelled statuses in `integrations/antigravity/src/{live-tps,prompt-session,queued-inputs}.ts`
+	// (`lib/{live-tps,prompt-session,queued-inputs}.js`, #33696) adds 58 B packed (508,121 B -> 508,179 B, exact measured size with Go 1.27.4).
+	// Scanning column-0 multi-line JSON objects in `integrations/antigravity/src/usage.ts` (`lib/usage.js`, #33722)
+	// adds 235 B packed (508,179 B -> 508,414 B, exact measured size with Go 1.27.4).
+	// Flag a warm Antigravity worker whose reconnect receipt never confirms the Persona tools so the existing idle
+	// worker replacement path recycles it once busy work is clear (#33248): acp.js stale marker/hook plus the
+	// runtime.js staleReason branch add 166 B packed on top of the latest main tree
+	// (508,414 B -> 508,580 B, exact measured size).
+	// Keeping listedIncStates and live.listedExportCache O(delta) with compact bgSteps folding and
+	// settledTurns reclamation, routing background transcript scans at low priority with foreground queueCheck
+	// promotion, removing sync >16 MiB reads from reaper/poll timers while carrying rollingTails across turn
+	// starts, and scoping summary-db invalidation and dormant listDays lookups
+	// (`integrations/antigravity/src/{summary-db,work-progress,queued-inputs,turn-lifecycle}.ts`,
+	// `integrations/antigravity/lib/{runtime,summary-db,work-progress,queued-inputs,turn-lifecycle}.js`) adds
+	// 8,088 B packed over origin/main (508,580 B -> 516,668 B, exact measured size).
+	// Normalizing default_api: tool names, CORTEX_STEP_* enums, failed PLANNER_RESPONSE, and errored DONE
+	// GENERIC steps in `integrations/antigravity/src/background.js` (`lib/background.js`, #33869) adds
+	// 115 B packed (516,668 B -> 516,783 B, exact measured size).
+	// Aligning `integrations/antigravity/lib/runtime.js` `foldBgSteps`/`slimBgToolCall` with `background.js`
+	// (`default_api:` tool names, `CORTEX_STEP_TYPE_SYSTEM_MESSAGE`, failed `PLANNER_RESPONSE`, #33878) adds
+	// 61 B packed (516,783 B -> 516,844 B, exact measured size).
+	// Handling `CORTEX_STEP_STATUS_*` and `CORTEX_STEP_TYPE_SYSTEM_MESSAGE` in
+	// `integrations/antigravity/lib/{map,desktop}.js` (#33890) adds 49 B packed
+	// (516,844 B -> 516,893 B, exact measured size).
+	// Recognizing `default_api:swarm_wait`, `CORTEX_STEP_STATUS_*`, and `CORTEX_STEP_TYPE_SYSTEM_MESSAGE`
+	// in `integrations/antigravity/src/{work-progress,turn-lifecycle}.ts` (#33898) adds 77 B packed
+	// (516,893 B -> 516,970 B, exact measured size).
+	// Publishing silent AGY background completion during an open native prompt
+	// (#33980) adds 149 B packed (516,970 B -> 517,119 B, exact measured size).
+	// Persisting Antigravity automatic-retry markers to a bounded atomic receipt and reloading them in the runtime
+	// (`integrations/antigravity/src/{prompt-notice,prompt-session}.ts`, `lib/{prompt-notice,prompt-session,runtime}.js`)
+	// adds 753 B packed (517,119 B -> 517,872 B, exact measured size with Go 1.27.4).
+	// Completing the #33717 prompt-notice review fixes in the same files (#34004) adds 6 B packed on top of the
+	// merged tree (517,872 B -> 517,878 B, exact measured size with Go 1.27.4); the earlier raise left no headroom.
+	// Recovering terminal errors missing from AGY Desktop exports (#33960)
+	// adds 784 B packed (517,872 B -> 518,656 B, exact measured size).
+	// Reading a changed AGY export at the native error wait boundary (#33999)
+	// adds 12 B packed (518,656 B -> 518,668 B, exact measured size).
+	// The merged tree includes both increases, for a combined budget of 518,674 B.
+	// Keeping Antigravity segment history tokens stable across equivalent projection handoffs, normal appends
+	// and transient tail metadata, with structural rewrite tracking and structured rotation logging
+	// (`integrations/antigravity/lib/{runtime,map}.js`, #33784) adds 1,773 B packed on top of that tree
+	// (518,674 B -> 520,447 B, exact measured size with Go 1.27.4).
+	// Eliminating full 0..N stepsToItems remaps in Antigravity syncTranscriptAppend (bounded itemsStateCache with
+	// minSeq skip-emit, F===stepCount prefix reuse, oversized captureStepIds bypass, lazy renderedSeqMap, live-overlay
+	// and unwatched early exits, async huge-transcript yielded poll path) and replacing unbounded applyTranscriptLine
+	// argument spreads in integrations/antigravity/lib/{map,runtime}.js add 2,723 B packed
+	// (520,447 B -> 523,170 B, exact measured size with Go 1.27.1).
+	// Resolving managed-profile conversationDir in Antigravity work-progress (`quiet`, `activityAt`, `swarmProgress`)
+	// and stripping optional `default_api:` tool prefixes in `integrations/antigravity/lib/map.js` (#34272) add
+	// 171 B packed (523,170 B -> 523,341 B, exact measured size with Go 1.27.4).
+	// Forcing Antigravity meta-dirty removal pushes past the stale append guards and consulting the
+	// pending meta-dirty set in the rolling-tail append calculation (#34140 review;
+	// `integrations/antigravity/lib/runtime.js`) add 93 B packed (523,170 B -> 523,263 B, exact
+	// measured size with Go 1.27.4).
+	// Keeping the last OpenCode session list when a read of opencode.db fails, in the companion and the plugin host
+	// (`integrations/opencode/lib/{companion,db,opencode}.js`, #34549), adds 230 B packed (524,350 B -> 524,580 B,
+	// exact measured size with Go 1.27.1).
+	// Passing a per-process ANTIGRAVITY_SERVER_CSRF_TOKEN and X-Codeium-Csrf-Token header for agy 1.6.0 native RPCs
+	// (`integrations/antigravity/lib/acp.js`, #34579) adds 89 B packed on top of main after #34557
+	// (525,888 B -> 525,977 B, exact measured size).
+	const budget = 525_977
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

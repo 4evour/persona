@@ -464,6 +464,7 @@ export interface Contributes {
   web_surfaces?: WebSurfaceItem[];
   cloud_hosts?: CloudHostItem[];
   code_intelligence?: CodeIntelligenceItem[];
+  terminal_sessions?: TerminalSessionItem[];
   messaging?: MessagingItem[];
   /** Extra keys are opaque JSON; declared properties keep their own types. */
   [key: string]: unknown;
@@ -1025,6 +1026,29 @@ export function parseCloudSafety(raw: string): CloudSafety | UnknownCloudSafety 
  */
 export type DiskOffloadKind = "file" | "dir" | "app" | (string & {});
 export const DISK_OFFLOAD_KINDS = ["file", "dir", "app"] as const;
+
+/**
+ * Identifies one terminal_sessions provider within its extension.
+ */
+export type TerminalSessionContributionID = string & { readonly __brand: "TerminalSessionContributionID" };
+/** A TerminalSessionContributionID from its raw string. */
+export function terminalSessionContributionID(raw: string): TerminalSessionContributionID {
+  return raw as TerminalSessionContributionID;
+}
+
+/**
+ * An interactive PTY terminal session provider (terminal.open, terminal.input, terminal.resize, terminal.close;
+ * terminal.frame and terminal.closed events; terminal.schema.json). Isolated from real computer machines/herdr panes;
+ * only full devices may open or type after explicit owner confirmation.
+ */
+export interface TerminalSessionItem {
+  id: TerminalSessionContributionID;
+  /** Display label for the terminal provider. */
+  title?: string;
+  description?: string;
+  /** Optional concurrent session cap (default and hard limit 4 per extension). */
+  max_sessions?: number;
+}
 
 /**
  * The extension's memory, read by the manager one entry at a time (memory.entries; memory.schema.json) so the hub
@@ -4649,8 +4673,9 @@ export interface Action {
    */
   reply?: string;
   /**
-   * Assistant only, except that a full extension page may open persona://session/<machine>/<session> or
-   * persona://task/<id>: an https URL or a validated persona session, task, kb or file target, opened inside the app.
+   * Assistant only, except that a full extension page may open persona://session/<machine>/<session>,
+   * persona://task/<id>, persona://terminal/<machine_id>, or persona://ext-terminal/<ext_id>/<target_id>: an https
+   * URL or a validated persona session, task, terminal, ext-terminal, kb or file target, opened inside the app.
    */
   open?: string;
   /** Assistant only: return one page within the card. */
@@ -6593,6 +6618,12 @@ export function syncSubject(raw: string): SyncSubject {
  * Latest synchronization outcome for one stage of a source or one of its accounts or bindings.
  */
 export interface SyncHealth {
+  /** Stable channel slug without account information. */
+  channel?: string;
+  /** Fraction covered over the last fourteen days. */
+  coverage_14d?: number;
+  pending?: number;
+  livelock?: boolean;
   subject?: SyncSubject;
   stage: SyncStage;
   state: SyncState;
@@ -7236,11 +7267,22 @@ export interface ConnectorInboxThing {
    * short display line. Without it the hub matches against preview.
    */
   last_text?: string;
+  /**
+   * The thing's new messages @-mention the owner by the owner's own identity, which watch rules and source
+   * pre-filters match with the mention term "me". An @all alone, a mention of a bot, or a mention of someone with the
+   * owner's display name is not one. Optional: an older hub ignores it.
+   */
+  mentioned?: boolean;
   /** The thread as text, for triage, drafting and the AI twin. */
   context?: string;
   at?: string;
   /** Marks the newest move: a different last adds to the open item. */
   last?: string;
+  /**
+   * The previous connector program's cursor for this activity. An open item still holding it can take last without
+   * counting a move.
+   */
+  legacy_last?: string;
   url?: string;
   /** The observed lifecycle of a GitHub pull request: open, closed or merged. */
   thread_state?: string;
@@ -7268,6 +7310,8 @@ export interface ConnectorInboxThing {
    * sender mutes only; chat mutes and an already handled state still apply.
    */
   owner_assigned?: boolean;
+  oncall?: ConnectorOncallSignal;
+  oncall_candidate?: ConnectorOncallSourceCandidate;
   /** The user's own triage rules for this source or account; when set the model gets them instead of the hub's. */
   rules?: string;
   /** ConnectorDone: ends the open item. */
@@ -7435,6 +7479,66 @@ export type ConnectorLarkMessageID = string & { readonly __brand: "ConnectorLark
 /** A ConnectorLarkMessageID from its raw string. */
 export function connectorLarkMessageID(raw: string): ConnectorLarkMessageID {
   return raw as ConnectorLarkMessageID;
+}
+
+/**
+ * Structured severity of an oncall notice extracted from a verified built-in Feishu card.
+ */
+export type ConnectorOncallSeverity = "P0" | "P1";
+export const CONNECTOR_ONCALL_SEVERITIES: readonly ConnectorOncallSeverity[] = ["P0", "P1"];
+
+/** A ConnectorOncallSeverity this app does not know, kept as it came. */
+export interface UnknownConnectorOncallSeverity {
+  unknown: string;
+}
+
+/** A raw ConnectorOncallSeverity: one this app knows, or UnknownConnectorOncallSeverity with the raw value. */
+export function parseConnectorOncallSeverity(raw: string): ConnectorOncallSeverity | UnknownConnectorOncallSeverity {
+  const known = CONNECTOR_ONCALL_SEVERITIES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownConnectorOncallSeverity = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * Structured oncall alert attributes extracted from a verified built-in Feishu card. Only the built-in lark-cli
+ * source sends it; the hub ignores it from third-party extensions.
+ */
+export interface ConnectorOncallSignal {
+  severity: ConnectorOncallSeverity;
+  /** App identifier of the bot that sent the card. */
+  sender_app?: string;
+  /** Display name of the bot that sent the card. */
+  sender_name?: string;
+  /** The group chat the card was posted in. */
+  chat_id?: ConnectorLarkChatID;
+  /** Display name of the group chat. */
+  chat_name?: string;
+  /** Ticket or incident reference extracted from the card, when present. */
+  ticket_ref?: string;
+  /** Whether the card explicitly assigns the owner in a responsibility role. */
+  assigned?: boolean;
+  /** Whether the card directly mentions the owner. */
+  mentioned?: boolean;
+  /** When the alert card was sent, when known. */
+  sent_at?: string;
+}
+
+/**
+ * A Feishu bot that recently sent the owner a structured P0/P1 card, used only to pre-fill trusted source options in
+ * Settings without enabling calls automatically.
+ */
+export interface ConnectorOncallSourceCandidate {
+  /** App identifier of the candidate bot. */
+  sender_app: string;
+  /** Display name of the candidate bot. */
+  sender_name?: string;
+  /** The group chat where the candidate card was seen. */
+  chat_id?: ConnectorLarkChatID;
+  /** Display name of the group chat. */
+  chat_name?: string;
 }
 
 export interface ConnectorTag {
@@ -7735,6 +7839,41 @@ export interface ConnectorArchiveMessage {
   media?: string[];
   /** Raw identity clues; the hub keeps only their HMAC. */
   sender_handles?: KBHandle[];
+  /** Current emoji reactions on this message when reported by the source. */
+  reactions?: ConnectorMessageReaction[];
+  /**
+   * When true on an already-archived message ID, instructs the knowledge base to refresh the message's reaction
+   * continuation line in place.
+   */
+  reactions_updated?: boolean;
+}
+
+/**
+ * A person's user ID on the connector's own service, as reported on an emoji reaction.
+ */
+export type ConnectorReactionUserID = string & { readonly __brand: "ConnectorReactionUserID" };
+/** A ConnectorReactionUserID from its raw string. */
+export function connectorReactionUserID(raw: string): ConnectorReactionUserID {
+  return raw as ConnectorReactionUserID;
+}
+
+/**
+ * One person who placed an emoji reaction on an archived message.
+ */
+export interface ConnectorReactionOperator {
+  user_id?: ConnectorReactionUserID;
+  user_name?: string;
+  at?: string;
+}
+
+/**
+ * One emoji reaction type and its operators on an archived message.
+ */
+export interface ConnectorMessageReaction {
+  key: string;
+  label?: string;
+  count?: number;
+  operators?: ConnectorReactionOperator[];
 }
 
 /**
@@ -7815,6 +7954,11 @@ export interface ConnectorHistoryPage {
   newer?: string;
   more?: boolean;
   unreadable?: boolean;
+  /**
+   * On an unreadable page only, true certifies that no visibility or exclusion policy restricts reuse of cached
+   * search hits for this account and chat. Omit or return false when restricted or uncertain.
+   */
+  cached_anchors_allowed?: boolean;
   /**
    * The range cannot be read in the current history mode; the caller keeps its cursor and does not mark the
    * conversation done.
@@ -7930,6 +8074,10 @@ export interface ConnectorKBItem {
   aliases?: string[];
   /** Only grows: an item handed over with a lower revision than the stored one does not replace it. */
   revision?: number;
+  body_state?: string;
+  body_bytes?: number;
+  body_fetched_at?: string;
+  body_source_updated_at?: string;
   body_hash?: string;
   /** The item's text (a document as Markdown, a meeting's transcript), bounded by the source. */
   content?: string;
@@ -8454,6 +8602,11 @@ export interface ChannelMessage {
    * omitted is refused. Optional for an im channel's older messages.
    */
   owner?: boolean;
+  /**
+   * Opt-in private-DM visitor identity for larkx. The manager verifies it against saved policy; it grants no owner
+   * authority on the ordinary receive path.
+   */
+  guest?: ChannelGuestIdentity;
   /** At most 4 are kept. */
   images?: ChannelBlob[];
   files?: ChannelBlob[];
@@ -8491,6 +8644,18 @@ export interface ChannelMessage {
   candidate_machines?: string[];
   /** What it had that the channel cannot bring, for people (a voice message, a sticker). */
   unsupported?: string[];
+}
+
+/**
+ * An opt-in private-DM visitor identity reported by larkx. The manager verifies it against saved policy; it grants no
+ * owner authority on the ordinary receive path.
+ */
+export interface ChannelGuestIdentity {
+  version: number;
+  sender_id: string;
+  chat_id: string;
+  trigger: string;
+  request_id: string;
 }
 
 /**
@@ -8686,6 +8851,9 @@ export interface KBHandle {
  */
 export interface KBListParams {
   kind: KBKind;
+  /** Match any listed body state before pagination. An empty list allows all states. */
+  body_state?: string[];
+  include_untitled?: boolean;
   tag?: string;
   /** 0 is 30. */
   limit?: number;
@@ -8714,6 +8882,10 @@ export interface KBEntry {
   relevance: number;
   tags?: string[];
   updated: string;
+  body_state?: string;
+  body_bytes?: number;
+  body_fetched_at?: string;
+  body_source_updated_at?: string;
   /**
    * When the entity was last modified on disk (for recordings: meta.updated, advancing when minutes or summary are
    * rewritten; for controlled docs: last write time). Absent when unset or from an older hub.
@@ -11667,6 +11839,50 @@ export interface MachinesStatusResult {
 }
 
 /**
+ * A computer's hub machine id.
+ */
+export type HubMachineID = string & { readonly __brand: "HubMachineID" };
+/** A HubMachineID from its raw string. */
+export function hubMachineID(raw: string): HubMachineID {
+  return raw as HubMachineID;
+}
+
+/**
+ * machines.exec (machines.exec): run one command on a confirmed, online computer after the owner approves it on a
+ * confirmation card. Provide exactly one of argv (direct exec without shell) or command (run via /bin/sh -c).
+ */
+export interface MachinesExecParams {
+  machine_id: HubMachineID;
+  /**
+   * Direct executable and arguments without a shell (mutually exclusive with command; at most 64 items, total <= 4096
+   * bytes, no NUL bytes).
+   */
+  argv?: string[];
+  /** Shell command executed via /bin/sh -c (mutually exclusive with argv; at most 1024 characters, no NUL bytes). */
+  command?: string;
+  /** Optional working directory on the computer. */
+  cwd?: string;
+  /** Execution timeout in milliseconds (default 20000, max 60000). */
+  timeout_ms?: number;
+  /** Maximum combined stdout and stderr bytes to return (default 16384, max 65536). */
+  max_output_bytes?: number;
+  /** Optional human-readable explanation shown on the owner confirmation card. */
+  reason?: string;
+}
+
+export interface MachinesExecResult {
+  machine_id: HubMachineID;
+  exit_code: number;
+  /** Combined stdout and stderr, safely truncated to max_output_bytes when needed. */
+  output: string;
+  /** Whether output exceeded max_output_bytes and was truncated. */
+  truncated: boolean;
+  duration_ms: number;
+  timed_out?: boolean;
+  cancelled?: boolean;
+}
+
+/**
  * browser.machines (browser.run): list computers that have a browser backend enabled.
  */
 export interface BrowserMachinesParams {
@@ -12756,6 +12972,11 @@ export interface MemoryEntriesParams {
    * has_more and after, so the answer stays within 1 MB.
    */
   limit: number;
+  space?: string;
+  domain?: string;
+  query?: string;
+  projects?: string[];
+  layers?: string[];
   /** The previous page's after, to read on; empty for the first page. */
   after?: string;
 }
@@ -12778,10 +12999,9 @@ export interface MemoryEntriesResult {
   after?: string;
   /**
    * The bytes of standing entries' text the program wants a standing channel to carry (its own setting, say). The hub
-   * keeps this budget apart from its own memory ledger's and takes the largest any page states; it caps it at 8192,
-   * or at the owner's choice of 8192, 16384 or 32768 bytes when larger (assistant.memory_extension_standing_bytes:
-   * 4096 by default, 8192, 16384 or 32768); left out or 0: that choice, 4096 by default. Entries past it are left
-   * out, the most important kept.
+   * keeps this budget apart from its own memory ledger's and takes the largest any page states; the rendered standing
+   * section is limited to 4096 bytes, including when this field is omitted or zero. Entries past it are left out, the
+   * most important kept.
    */
   standing_bytes?: number;
 }
@@ -12831,6 +13051,13 @@ export interface MemoryEntry {
    * are matched with, besides its text.
    */
   subjects?: string[];
+  layer?: string;
+  domain?: string;
+  source_ref?: string;
+  /** RFC 3339 timestamp. */
+  updated_at?: string;
+  speaker_verified?: boolean;
+  topic?: string;
   /**
    * Optional applicability location (where the entry's rule or fact holds): the wide-to-narrow line of system, space,
    * project/workspace and task places, with the three-way mode limited / any / unstated. Left out: the extension
@@ -15070,6 +15297,80 @@ export interface AppointmentBooking {
   due_at?: string;
 }
 
+/**
+ * Manager-assigned opaque interactive PTY session id.
+ */
+export type TerminalSessionID = string & { readonly __brand: "TerminalSessionID" };
+/** A TerminalSessionID from its raw string. */
+export function terminalSessionID(raw: string): TerminalSessionID {
+  return raw as TerminalSessionID;
+}
+
+/**
+ * terminal.open: open an interactive PTY session for target at cols x rows.
+ */
+export interface TerminalOpenParams {
+  session_id: TerminalSessionID;
+  /** Extension-defined terminal target identifier. */
+  target: string;
+  /** Initial terminal width in columns. */
+  cols: number;
+  /** Initial terminal height in rows. */
+  rows: number;
+}
+
+/**
+ * terminal.open's answer: confirms the opened PTY session and optional display title.
+ */
+export interface TerminalOpenResult {
+  session_id: TerminalSessionID;
+  title?: string;
+}
+
+/**
+ * terminal.input: raw terminal input bytes (base64-encoded, at most 64 KiB decoded) typed by the user.
+ */
+export interface TerminalInputParams {
+  session_id: TerminalSessionID;
+  /** Base64-encoded raw bytes to write to the PTY master. */
+  data_b64: string;
+}
+
+/**
+ * terminal.resize: update the PTY window size.
+ */
+export interface TerminalResizeParams {
+  session_id: TerminalSessionID;
+  cols: number;
+  rows: number;
+}
+
+/**
+ * terminal.close: close the PTY session (user closed, last subscriber disconnected, or idle timeout).
+ */
+export interface TerminalCloseParams {
+  session_id: TerminalSessionID;
+  reason?: string;
+}
+
+/**
+ * terminal.frame (program -> hub): one ordered chunk of PTY output bytes (base64-encoded, at most 64 KiB decoded).
+ */
+export interface TerminalFrameEvent {
+  session_id: TerminalSessionID;
+  seq: number;
+  data_b64: string;
+}
+
+/**
+ * terminal.closed (program -> hub): the PTY session exited or closed.
+ */
+export interface TerminalClosedEvent {
+  session_id: TerminalSessionID;
+  exit_code?: number;
+  reason?: string;
+}
+
 /** One call or event of an extension point's protocol: who sends it, and the definitions its params and
  * its answer hold to (no result: any JSON; an event has no answer). */
 export interface Call {
@@ -15183,6 +15484,7 @@ export const CALLS: Record<string, Call> = {
   "machines.pair_link": { from: "program", params: "MachinesPairLinkParams", result: "MachinesPairLinkResult" },
   "machines.status": { from: "program", params: "MachinesStatusParams", result: "MachinesStatusResult" },
   "machines.usage_snapshot": { from: "program", params: "MachineUsageParams", result: "MachineUsageSnapshot" },
+  "machines.exec": { from: "program", params: "MachinesExecParams", result: "MachinesExecResult" },
   "browser.machines": { from: "program", params: "BrowserMachinesParams", result: "BrowserMachinesResult" },
   "browser.run": { from: "program", params: "BrowserRunParams", result: "BrowserRunResult" },
   "device.relay.devices": { from: "program", params: "DeviceRelayDevicesParams", result: "DeviceRelayDevicesResult" },
@@ -15246,6 +15548,12 @@ export const CALLS: Record<string, Call> = {
   "appointments.finish": { from: "program", params: "AppointmentOccurrence", result: "AppointmentBooking" },
   "appointments.ring": { from: "program", params: "AppointmentRingParams", result: "AppointmentRingResult" },
   "appointments.status": { from: "program", params: "AppointmentStatusParams", result: "AppointmentCallStatus" },
+  "terminal.open": { from: "hub", params: "TerminalOpenParams", result: "TerminalOpenResult" },
+  "terminal.input": { from: "hub", params: "TerminalInputParams", result: "Empty" },
+  "terminal.resize": { from: "hub", params: "TerminalResizeParams", result: "Empty" },
+  "terminal.close": { from: "hub", params: "TerminalCloseParams", result: "Empty" },
+  "terminal.frame": { from: "program", params: "TerminalFrameEvent", event: true },
+  "terminal.closed": { from: "program", params: "TerminalClosedEvent", event: true },
 };
 
 export const WEB_BUNDLE_FILE_BYTES_MOST = 2097152;

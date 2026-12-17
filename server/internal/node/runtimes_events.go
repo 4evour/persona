@@ -182,8 +182,18 @@ func normalizeRuntimeRows(h *runtimeConn, list []proto.Session, preview func(id,
 }
 
 func (n *Node) normalizeRuntimeRowsWithForkDenied(h *runtimeConn, list []proto.Session, preview func(id, text string) string, forkDenied map[string]bool) []proto.Session {
+	var prevUpdated map[string]time.Time
+	hasZeroUpdated := slices.ContainsFunc(list, func(s proto.Session) bool { return s.UpdatedAt.IsZero() })
 	h.mu.Lock()
 	rt, agent, label, caps, daemon := h.hello.Runtime, h.hello.Agent, h.hello.Name, h.hello.Caps, h.daemon != ""
+	if hasZeroUpdated && len(h.sessions) > 0 {
+		prevUpdated = make(map[string]time.Time, len(h.sessions))
+		for _, prev := range h.sessions {
+			if !prev.UpdatedAt.IsZero() {
+				prevUpdated[prev.SessionID] = prev.UpdatedAt
+			}
+		}
+	}
 	h.mu.Unlock()
 	if agent == "" {
 		agent = rt
@@ -227,6 +237,11 @@ func (n *Node) normalizeRuntimeRowsWithForkDenied(h *runtimeConn, list []proto.S
 			continue
 		}
 		seen[s.SessionID] = true
+		// Preserve a runtime's wait as a blocked turn before clearing the
+		// manager-owned state and count. A follow-up must not cancel its card.
+		if s.Status == proto.StatusWorking && (s.State == proto.StateNeedsYou || s.PendingInteractions > 0) {
+			s.Status = proto.StatusBlocked
+		}
 		s.MachineID, s.State, s.PendingInteractions = "", "", 0 // the hub's to fill
 		// Started from Persona is the runtime's word for a session the hub started through it (Paseo keeps it on the
 		// agent's label, #8130): it outlives a node restart in the middle of a start, which the manager then adopts
@@ -373,7 +388,11 @@ func (n *Node) normalizeRuntimeRowsWithForkDenied(h *runtimeConn, list []proto.S
 			s.Title = filepath.Base(s.Cwd)
 		}
 		if s.UpdatedAt.IsZero() {
-			s.UpdatedAt = time.Now().UTC()
+			if prev := prevUpdated[s.SessionID]; !prev.IsZero() {
+				s.UpdatedAt = prev
+			} else {
+				s.UpdatedAt = time.Now().UTC()
+			}
 		}
 		s.UpdatedAt = s.UpdatedAt.UTC()
 		if bd := s.ContextBreakdown().Sanitized(); bd != nil {
@@ -623,6 +642,7 @@ func (n *Node) runtimeAsk(ctx context.Context, h *runtimeConn, params json.RawMe
 	ix.MachineID, ix.Screen, ix.Dialog, ix.Secret, ix.OutwardWrite, ix.DecisionClass, ix.EditableText, ix.SenderOptions, ix.DefaultSender = "", "", nil, false, false, "", "", nil, ""
 	ix.LintReport, ix.DraftSHA256 = nil, ""
 	ix.GatedCommand, ix.ReadOnlyCommand, ix.MessagePreview = nil, false, nil
+	ix.LoopPathsVerified, ix.WorkspaceWriteVerified = false, false
 	ix.ContextView = nil
 	ix = ix.WithoutQuestionBodies()
 	if isAsstSession {

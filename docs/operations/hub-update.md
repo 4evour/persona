@@ -143,6 +143,8 @@ jq -r .notes "$DIST/latest.json"
   both languages with the staged version and inspect the text from an older app. Keep the official download
   available at the immutable tag. After **stable publication**, record online upgrades, service versions,
   reconnects, reads and writes with the actual signed-off artifacts, including an N-1 installation.
+- [ ] Before raising the client minimum, run the [retirement checks](../protocol/rolling-upgrade-compatibility.md#retirement-checks)
+  and review outstanding consumers and evidence. A forecast does not authorize removal.
 - [ ] **Open PR 10 separately only after Bridge Stable ships and passes online acceptance.** Repeat the
   N-1, split database and recovery checks for its specific step. Never ship it together with
   [#30273](https://github.com/nwverse/persona/issues/30273) PR B4 (`MinClientProtocol=2`).
@@ -1609,12 +1611,22 @@ scenario follows the Hub's rebuilt package index through a standalone Manager's 
 | --- | --- | --- |
 | GET | `/api/v1/hub/update` | `{version, build, channel, can_update, supports_preview, latest?{version, build, released, notes, bad}, state, progress, busy[]{machine, session, title}, error, auto, auto_update_nodes, auto_notice, hide_update_notice, last_check, update_url?, update_url_from?, update_proxy?, source_behind?, process}` (`update_url` to `source_behind`: "Update source"; `source_behind` only when true; `process`: "Running since and errors" below) |
 | GET | `/api/v1/hub/errors/summary` | Read-only error totals and redacted groups, with full credentials. See "Running since and errors" below. |
-| POST | `/api/v1/hub/update/check` | Check immediately. An optional `{"preview": true}` refreshes status without automatic installation. |
+| POST | `/api/v1/hub/update/check` | Check immediately. An optional `{"preview": true}` refreshes status without automatic installation. A client that can poll adds `?async=1`. |
+| GET | `/api/v1/hub/update/check/{id}` | Read the progress or final result of an asynchronous check. Requires the same full credentials as the check. |
 | POST | `/api/v1/hub/update` | Start an update or confirm a client warning. On Web development, `{"target": "latest"}` resolves the latest commit under reservation. `{"now": true}` skips only the idle wait. |
 | PUT | `/api/v1/hub/update/settings` | `{auto}`; `{auto_notice_seen: true}`; `{auto_update_nodes: true\|false}`; `{hide_update_notice: true\|false}` (changing `hide_update_notice` broadcasts `hub_update` to connected clients) |
 | GET | `/api/v1/hub/update/history` | Update history, newest first |
 | GET | `/api/v1/skills` | Skills on the machine running the assistant: `[{name, description, source: user\|builtin\|plugin}]` |
 | WS event | `hub_update` | Shared status with the public fields below, pushed to open clients when state or progress changes |
+
+An asynchronous check returns the usual update status when ready, or HTTP 202 with `check_id`, `check_stage`
+(`resolving`, `downloading`, `verifying`, or `preflight`) and `candidate_version` once known. Clients read the check
+by ID every two seconds while showing the existing checking indicator. The final reply uses the same body and HTTP
+status as a synchronous check, including findings that block installation. The Hub shares concurrent checks of the
+selected source. A successful result for the same caller and mode can be reused for up to 15 seconds. The installation
+path checks the candidate again before switching. Completed replies can be read for up to two minutes and are stored only in memory.
+Leaving the page stops the client's reads. The Hub continues the check within its own deadline. Older Hubs ignore
+`?async=1` and reply synchronously, and older clients keep their synchronous response.
 
 `state`: `idle` / `checking` / `resolving` / `available` / `downloading` / `waiting_idle` / `restarting` / `confirming` / `updated` / `rolled_back` / `failed`.
 

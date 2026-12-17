@@ -31,6 +31,7 @@ from urllib.request import ProxyHandler, Request as HTTPRequest, build_opener
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import mock_domains  # noqa: E402
+import mock_process  # noqa: E402
 
 LOOPBACK = "127.0.0.1"
 OPENER = build_opener(ProxyHandler({}))  # loopback, never through a proxy in the shell's environment
@@ -409,7 +410,7 @@ class RegistryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             for name, line in (("domain_one", "d.help('one')"), ("domain_two", "d.help('two')"), ("domain_bad", "x = 1")):
                 body = "def register(d):\n    " + line + "\n" if name != "domain_bad" else line + "\n"
-                Path(tmp, name + ".py").write_text(body)
+                Path(tmp, name + ".py").write_text(body, encoding="utf-8")
             sys.path.insert(0, tmp)
             try:
                 r = mock_domains.load({}, ["domain_two", "domain_one"])
@@ -417,7 +418,7 @@ class RegistryTests(unittest.TestCase):
                 with self.assertRaises(TypeError):
                     mock_domains.load({}, ["domain_bad"])
                 # A second load runs the module again, as a second run of mock_hub.py makes its globals anew (runpy).
-                Path(tmp, "domain_state.py").write_text("SEEN = []\n\ndef register(d):\n    SEEN.append(d.name)\n")
+                Path(tmp, "domain_state.py").write_text("SEEN = []\n\ndef register(d):\n    SEEN.append(d.name)\n", encoding="utf-8")
                 # Earlier imports may have cached this directory before the new module existed.
                 importlib.invalidate_caches()
                 mock_domains.load({}, ["domain_state"])
@@ -664,7 +665,7 @@ class MovedBlocksTests(unittest.TestCase):
         self.assertEqual([m for m in MOVED if m not in mock_domains.DOMAINS], [])
 
     def test_mock_hub_has_none_of_the_moved_blocks(self):
-        found = moved_back((HERE / "mock_hub.py").read_text())
+        found = moved_back((HERE / "mock_hub.py").read_text(encoding="utf-8"))
         if found:
             self.fail("\n" + moved_back_report(found))
 
@@ -774,9 +775,9 @@ class EndToEndTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
-        Path(cls.tmp.name, "probe_domain.py").write_text(PROBE)
+        Path(cls.tmp.name, "probe_domain.py").write_text(PROBE, encoding="utf-8")
         cls.launch = Path(cls.tmp.name, "launch.py")
-        cls.launch.write_text(LAUNCH)
+        cls.launch.write_text(LAUNCH, encoding="utf-8")
         cls.port = free_port()
         cls.base = "http://%s:%d" % (LOOPBACK, cls.port)
         cls.log = tempfile.TemporaryFile()
@@ -802,12 +803,7 @@ class EndToEndTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        cls.process.terminate()
-        try:
-            cls.process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            cls.process.kill()
-            cls.process.wait(timeout=5)
+        mock_process.stop(cls.process)
         cls.log.close()
         cls.tmp.cleanup()
         deadline = time.monotonic() + 5
@@ -918,7 +914,8 @@ class EndToEndTests(unittest.TestCase):
 
     def test_help_lists_the_domains(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith("MOCK_")}
-        out = subprocess.run(self.command("--help"), env=env, capture_output=True, text=True, timeout=120).stdout
+        out = subprocess.run(self.command("--help"), env=env, capture_output=True, text=True,
+                             encoding="utf-8", timeout=120).stdout
         self.assertIn("MOCK_PROBE=1  the test's probe domain", out)
         self.assertIn("MOCK_DESKTOPS=1  features list desktops", out)
         self.assertIn("MOCK_KB_SELECTION=missing|future|fail  Settings › Knowledge selection", out)

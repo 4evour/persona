@@ -20,7 +20,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/node/t3codevisit/t3codevisittest"
+	"github.com/nwverse/persona/server/internal/agentexec/t3code"
+	"github.com/nwverse/persona/server/internal/agentexec/t3code/visit/t3codevisittest"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -967,9 +968,11 @@ func useFakeT3Code(t *testing.T, f *fakeT3Code) {
 	t3codeRun = f.cli
 	t3codeAlive = func(int) bool { return true }
 	t3codeBridgePoll, t3codeBridgeRestart = 30*time.Millisecond, 30*time.Millisecond
+	syncT3Knobs()
 	t.Cleanup(func() {
 		t3codeBin, t3codeRun, t3codeAlive = oldBin, oldRun, oldAlive
 		t3codeBridgePoll, t3codeBridgeRestart = oldPoll, oldRestart
+		syncT3Knobs()
 	})
 }
 
@@ -977,7 +980,7 @@ func TestT3CodeEngineDetected(t *testing.T) {
 	n, _ := runtimeNode(t)
 	t.Setenv("T3CODE_HOME", t.TempDir())
 	oldBin := t3codeBin
-	t.Cleanup(func() { t3codeBin = oldBin })
+	t.Cleanup(func() { t3codeBin = oldBin; syncT3Knobs() })
 	t3codeBin = func() string { return "" }
 	if e := n.t3codeEngine(context.Background()); e.ID != proto.EngineT3Code || e.Name != "T3 Code" || e.Available {
 		t.Fatalf("without T3 Code: %+v", e)
@@ -1002,7 +1005,6 @@ func TestT3CodeEngineDetected(t *testing.T) {
 		t.Fatal("node.info's engines leave T3 Code out")
 	}
 }
-
 func TestT3CodeServerStateNeedsLoopbackAndALiveProcess(t *testing.T) {
 	home := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(home, "userdata"), 0o755); err != nil {
@@ -1014,9 +1016,9 @@ func TestT3CodeServerStateNeedsLoopbackAndALiveProcess(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	oldAlive := t3codeAlive
-	t.Cleanup(func() { t3codeAlive = oldAlive })
-	t3codeAlive = func(int) bool { return true }
+	oldAlive := t3code.Alive
+	t.Cleanup(func() { t3code.Alive = oldAlive })
+	t3code.Alive = func(int) bool { return true }
 	for origin, want := range map[string]bool{
 		"http://127.0.0.1:3773": true,
 		"http://localhost:3773": true,
@@ -1036,7 +1038,7 @@ func TestT3CodeServerStateNeedsLoopbackAndALiveProcess(t *testing.T) {
 		}
 	}
 	write("http://127.0.0.1:3773")
-	t3codeAlive = func(int) bool { return false }
+	t3code.Alive = func(int) bool { return false }
 	if _, ok := t3codeServerOf(home); ok {
 		t.Error("a server whose process is gone is still found")
 	}
@@ -1444,17 +1446,17 @@ func TestT3CodeStartsWithPictures(t *testing.T) {
 	f := newFakeT3Code(t)
 	useFakeT3Code(t, f)
 	m := newT3CodeMCP(f.srv.URL+"/mcp", f.token)
-	if err := m.initialize(context.Background()); err != nil {
+	if err := m.InitializeForTest(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	b := newT3CodeBridge(m, nil, t.Logf)
-	b.namesAtLaunch = m.toolTakes(context.Background(), "t3_thread_launch", "generateTitle") // as run
-	b.projects = map[string]t3codeProject{"proj-1": {ID: "proj-1", Title: "Demo App", WorkspaceRoot: "/code/demo"},
-		"proj-2": {ID: "proj-2", Title: "Demo App Docs", WorkspaceRoot: "/code/demo/docs"}}
+	b.SetNamesAtLaunchForTest(m.ToolTakesForTest(context.Background(), "t3_thread_launch", "generateTitle")) // as run
+	b.SetProjectsForTest(map[string]t3codeProject{"proj-1": {ID: "proj-1", Title: "Demo App", WorkspaceRoot: "/code/demo"},
+		"proj-2": {ID: "proj-2", Title: "Demo App Docs", WorkspaceRoot: "/code/demo/docs"}})
 	png := "\x89PNG\r\n\x1a\nred"
 	params, _ := json.Marshal(map[string]any{"cwd": "/code/demo/docs/guide", "prompt": "Read the chart\nthen fix the guide",
 		"images": []map[string]any{{"mime": "image/png", "data": base64.StdEncoding.EncodeToString([]byte(png))}}})
-	res, err := b.request(context.Background(), "session.start", params)
+	res, err := b.RequestForTest(context.Background(), "session.start", params)
 	if err != nil {
 		t.Fatalf("a start with a picture: %v", err)
 	}
@@ -1490,7 +1492,7 @@ func TestT3CodeRefusesPicturesItCannotTake(t *testing.T) {
 		for _, method := range []string{"session.send", "session.start"} {
 			params, _ := json.Marshal(map[string]any{"session_id": "t3code-thr-1", "text": "read this", "prompt": "read this",
 				"cwd": "/code/demo", "images": images})
-			_, err := b.request(context.Background(), method, params)
+			_, err := b.RequestForTest(context.Background(), method, params)
 			var rpcErr *rpc.Error
 			if !errors.As(err, &rpcErr) || rpcErr.Code != "image_input_unsupported" {
 				t.Errorf("%s, %s: %v, want image_input_unsupported", name, method, err)
@@ -1729,25 +1731,25 @@ func TestT3CodeFullAccessThreadAnsweredAndStoppedFromThePhone(t *testing.T) {
 	// The bridge's own session: T3 Code lists and reads the question for it, but refuses its answer and its stop.
 	own := newT3CodeMCP(f.srv.URL+"/mcp", f.token)
 	ctx := context.Background()
-	if err := own.initialize(ctx); err != nil {
+	if err := own.InitializeForTest(ctx); err != nil {
 		t.Fatal(err)
 	}
 	var listedReqs struct {
 		RequestIDs []string `json:"requestIds"`
 	}
-	if err := own.call(ctx, "t3_pending_request", map[string]any{"action": "list", "threadId": "thr-1"}, &listedReqs); err != nil ||
+	if err := own.CallForTest(ctx, "t3_pending_request", map[string]any{"action": "list", "threadId": "thr-1"}, &listedReqs); err != nil ||
 		!slices.Equal(listedReqs.RequestIDs, []string{"req-full"}) {
 		t.Fatalf("listing with the bridge's session: %v %q", err, listedReqs.RequestIDs)
 	}
-	err := own.call(ctx, "t3_pending_request", map[string]any{"action": "respond", "threadId": "thr-1", "requestId": "req-full",
+	err := own.CallForTest(ctx, "t3_pending_request", map[string]any{"action": "respond", "threadId": "thr-1", "requestId": "req-full",
 		"answers": map[string]any{"q1": "new"}}, nil)
 	if !t3codeEscalationDeniedForTest(err) {
 		t.Fatalf("answering with the bridge's session: %v, want runtime_mode_escalation_denied", err)
 	}
-	if err := own.call(ctx, "t3_thread_interrupt", map[string]any{"threadId": "thr-1", "stop": true}, nil); !t3codeEscalationDeniedForTest(err) {
+	if err := own.CallForTest(ctx, "t3_thread_interrupt", map[string]any{"threadId": "thr-1", "stop": true}, nil); !t3codeEscalationDeniedForTest(err) {
 		t.Fatalf("stopping with the bridge's session: %v, want runtime_mode_escalation_denied", err)
 	}
-	own.close()
+	own.CloseForTest()
 
 	n, hub := startT3CodeQuestions(t, f, func(ix proto.Interaction) proto.Resolution {
 		return proto.Resolution{Answers: map[string]string{"Which folder should it scan?": "Default", "Which kinds?": "Audio"}}
@@ -2341,50 +2343,33 @@ func TestT3CodeSteerWithPicturesUsesAttachmentPath(t *testing.T) {
 	}
 }
 
-// runtimes_calls forwards steer: true on session.send to runtimes that declare caps.steer (as well as agy),
-// and omits it for runtimes that declare neither.
+// A Codex runtime's capabilities decide whether it receives a native steer
+// or an interrupt followed by an ordinary message.
 func TestRuntimeSteerCapForwarding(t *testing.T) {
 	n, _ := runtimeNode(t)
-	var mu sync.Mutex
-	seen := map[string]bool{}
-	start := func(id string, steerCap bool) {
-		caps := map[string]any{"send": true}
-		if steerCap {
-			caps["steer"] = true
-		}
+	for _, id := range []string{"withsteer", "nosteer"} {
+		native := id == "withsteer"
+		caps := map[string]any{"send": true, "interrupt": true, "steer": native}
 		rt := dialRuntime(t, n, map[string]any{"runtime": id, "agent": "codex", "caps": caps})
-		rt.peer.OnRequest = func(_ context.Context, method string, params json.RawMessage) (any, error) {
-			if method == "session.send" {
-				var p struct {
-					Steer bool `json:"steer"`
-				}
-				_ = json.Unmarshal(params, &p)
-				mu.Lock()
-				seen[id] = p.Steer
-				mu.Unlock()
-			}
-			return map[string]any{"ok": true}, nil
+		rt.mu.Lock()
+		rt.answer = func(method string, _ json.RawMessage) (any, error) {
+			return map[string]bool{"ok": true, "settled": method == "session.interrupt"}, nil
 		}
+		rt.mu.Unlock()
 		if err := rt.peer.Notify("runtime.sessions", map[string]any{
 			"sessions": []map[string]any{{"session_id": id + "-s1", "title": id, "status": proto.StatusWorking}},
 		}); err != nil {
 			t.Fatal(err)
 		}
 		waitFor(t, id+" listed", func() bool { return listed(t, n)[id+"-s1"].SessionID != "" })
-	}
-	start("withsteer", true)
-	start("nosteer", false)
-
-	for _, id := range []string{"withsteer", "nosteer"} {
 		if _, err := nodeCall(t, n, "session.send", map[string]any{
 			"session_id": id + "-s1", "text": "hello", "steer": true, "client_msg_id": "m-" + id,
 		}); err != nil {
 			t.Fatalf("session.send %s: %v", id, err)
 		}
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if !seen["withsteer"] || seen["nosteer"] {
-		t.Fatalf("forwarded steer = %v, want withsteer=true nosteer=false", seen)
+		sent, stops := rt.got("session.send"), rt.got("session.interrupt")
+		if len(sent) != 1 || runtimeAnswerFlag(sent[0], "steer") != native || len(stops) > 1 || (len(stops) == 0) != native {
+			t.Fatalf("%s got sends %s, interrupts %s", id, sent, stops)
+		}
 	}
 }

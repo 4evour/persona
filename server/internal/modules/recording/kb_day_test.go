@@ -14,7 +14,7 @@ func TestDayRecordingNameUsesOwnerLanguage(t *testing.T) {
 		t.Fatal(err)
 	}
 	const day = "2026-11-11"
-	if got := e.DayRecordingName(day); got != i18n.T(s.Lang(t.Context()), "assistant-day-recap.name", i18n.Args{"date": day}) {
+	if got := e.hooks.DayRecordingName(day); got != i18n.T(s.Lang(t.Context()), "assistant-day-recap.name", i18n.Args{"date": day}) {
 		t.Fatalf("name %q", got)
 	}
 }
@@ -31,7 +31,7 @@ func TestDayRecapCountsOnlyKnownMeetings(t *testing.T) {
 		{Kind: recordingwire.RecapOutside, Title: "Writing the report"},
 		{Kind: recordingwire.RecapMeeting, Title: "Standup, after the break", Meeting: known},
 	}, Actions: []recordingwire.MinutesAction{{What: "send the notes"}}}
-	if meetings, actions := dayRecapCounts(nil, "2026-11-11", "r1", d); meetings != 1 || actions != 1 {
+	if meetings, actions := dayRecapCounts([]recordingwire.DayRecap{d}); meetings != 1 || actions != 1 {
 		t.Fatalf("meetings %d actions %d, want 1 and 1", meetings, actions)
 	}
 }

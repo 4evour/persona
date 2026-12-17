@@ -11,9 +11,9 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/durablehistory"
 	"github.com/nwverse/persona/server/internal/assistant/histguard"
 	"github.com/nwverse/persona/server/internal/assistant/ports"
-	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logread"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -21,8 +21,8 @@ import (
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
-func VisibleSegments(c *db.LogicalConversation) []conversationlog.Segment {
-	out := make([]conversationlog.Segment, 0, len(c.Segments))
+func VisibleSegments(c *db.LogicalConversation) []logwire.Segment {
+	out := make([]logwire.Segment, 0, len(c.Segments))
 	for _, seg := range c.Segments {
 		if seg.State == "active" || seg.State == "retired" {
 			out = append(out, seg)
@@ -31,7 +31,7 @@ func VisibleSegments(c *db.LogicalConversation) []conversationlog.Segment {
 	return out
 }
 
-func logicalSegmentContext(ctx context.Context, seg conversationlog.Segment, strict bool) context.Context {
+func logicalSegmentContext(ctx context.Context, seg logwire.Segment, strict bool) context.Context {
 	if seg.FrozenEnd != nil {
 		// Retired frozen segments cannot receive new sends or late native exports; keep durable history authoritative.
 		ctx = context.WithValue(histguard.WithoutLiveRead(ctx), histguard.InlineViewSourceKey{}, nil)
@@ -43,23 +43,47 @@ func logicalSegmentContext(ctx context.Context, seg conversationlog.Segment, str
 }
 
 // HistorySegments excludes pre-clear segments before any transcript or navigation source is read.
-func HistorySegments(c *db.LogicalConversation, includeBeforeClear bool) []conversationlog.Segment {
+func HistorySegments(c *db.LogicalConversation, includeBeforeClear bool) []logwire.Segment {
 	segs := VisibleSegments(c)
 	if c.ClearFloorOrdinal > 0 && !includeBeforeClear {
-		segs = slices.DeleteFunc(segs, func(seg conversationlog.Segment) bool { return seg.Ordinal < c.ClearFloorOrdinal })
+		segs = slices.DeleteFunc(segs, func(seg logwire.Segment) bool { return seg.Ordinal < c.ClearFloorOrdinal })
 	}
 	return segs
+}
+
+// equivalentSourceHistoryStore is the optional narrow hook a store may implement to record
+// an equivalent transport-only source history token without rotating the logical
+// conversation's history. Stores without it simply ignore the equivalent observation on
+// the read path; the authoritative sweep still updates the literal token later.
+type equivalentSourceHistoryStore interface {
+	ObserveConversationSourceEquivalent(ctx context.Context, machine, session, history string) error
 }
 
 // ObserveReadSource records a newly discovered source history generation during a read path.
 // Unchanged generations skip Postgres entirely to avoid needless transactions and NOWAIT locks;
 // transient ErrConversationSwitchBusy contention during read-path metadata updates is treated
 // as non-fatal because CheckRead enforces snapshot consistency at the end of the read.
-func (c *Component) ObserveReadSource(ctx context.Context, st ports.LogicalConversationStore, seg conversationlog.Segment, history string) error {
+// Equivalent transport-only suffix changes are recorded without rotating the conversation
+// history, and a retired frozen segment's pinned generation is never rewritten by a live
+// source observation.
+func (c *Component) ObserveReadSource(ctx context.Context, st ports.LogicalConversationStore, seg logwire.Segment, history string) error {
 	if history == "" {
 		return c.host.Refusal(ctx, "missing_generation")
 	}
 	if seg.SourceHistory == history {
+		return nil
+	}
+	if seg.FrozenEnd != nil && seg.State == "retired" && seg.SourceHistory != "" && db.EquivalentSourceHistory(seg.SourceHistory, history) {
+		return nil
+	}
+	if db.EquivalentSourceHistory(seg.SourceHistory, history) {
+		if narrow, ok := st.(equivalentSourceHistoryStore); ok {
+			err := narrow.ObserveConversationSourceEquivalent(ctx, seg.MachineID, seg.SessionID, history)
+			if errors.Is(err, db.ErrConversationSwitchBusy) {
+				return nil
+			}
+			return err
+		}
 		return nil
 	}
 	err := st.ObserveConversationSource(ctx, seg.MachineID, seg.SessionID, history)
@@ -162,7 +186,7 @@ func (s *Component) FullItem(ctx context.Context, c *db.LogicalConversation, met
 	}
 	seg, source := segs[0], p.ItemID
 	if id, item, ok := proto.ParseSegmentItemID(p.ItemID); ok {
-		i := slices.IndexFunc(segs, func(candidate conversationlog.Segment) bool { return candidate.Ordinal > 1 && candidate.ID == id })
+		i := slices.IndexFunc(segs, func(candidate logwire.Segment) bool { return candidate.Ordinal > 1 && candidate.ID == id })
 		if i < 0 {
 			return nil, s.host.Refusal(ctx, "private_segment")
 		}
@@ -193,7 +217,7 @@ func (s *Component) FullItem(ctx context.Context, c *db.LogicalConversation, met
 	if err := s.PhysicalCall(segCtx, seg.MachineID, "session.item", params, &it); err != nil {
 		return nil, err
 	}
-	projected, ok, err := seg.Project(it, c.MachineID, c.SessionID, c.History)
+	projected, ok, err := logread.Project(seg, it, c.MachineID, c.SessionID, c.History)
 	if err != nil {
 		return nil, err
 	}
@@ -222,14 +246,12 @@ func logicalPageLimit(p durablehistory.Params) int {
 	return histguard.LogicalPageLimit(p.Through != nil, p.After != nil, p.Turns, p.Limit)
 }
 
-func mergeLogicalSpan(coverage []conversationlog.Range, end int, seg conversationlog.Segment, from, to int) ([]conversationlog.Range, int, error) {
-	a, b, err := seg.Span(from, to)
+func mergeLogicalSpan(coverage []logwire.Range, end int, seg logwire.Segment, from, to int) ([]logwire.Range, int, error) {
+	a, b, err := logread.Span(seg, from, to)
 	if err != nil {
 		return coverage, end, err
 	}
-	var r conversationlog.Range
-	r.From, r.Through = a, b
-	return conversationlog.MergeRanges(coverage, r), max(end, b), nil
+	return logread.MergeRanges(coverage, logwire.Range{From: a, Through: b}), max(end, b), nil
 }
 
 // Physical line intervals, not normalized-item counts, compose the public cursor.
@@ -252,7 +274,7 @@ func (s *Component) Page(ctx context.Context, st ports.LogicalConversationStore,
 		}
 	}
 	limit := logicalPageLimit(p)
-	var coverage []conversationlog.Range
+	var coverage []logwire.Range
 	end := floor
 	moreSource, moreOlder := false, false
 	strictQueried := 0
@@ -372,7 +394,7 @@ func (s *Component) Page(ctx context.Context, st ports.LogicalConversationStore,
 				if !forward && inner > 0 && reqBefore > 0 && it.Seq >= reqBefore {
 					continue
 				}
-				projected, ok, err := seg.Project(it, c.MachineID, c.SessionID, c.History)
+				projected, ok, err := logread.Project(seg, it, c.MachineID, c.SessionID, c.History)
 				if err != nil {
 					return page, err
 				}
@@ -520,7 +542,7 @@ func (s *Component) Page(ctx context.Context, st ports.LogicalConversationStore,
 	if committedToSeq != nil && *committedToSeq < to {
 		page.CommittedToSeq = committedToSeq
 	}
-	logicalCoverageGap := !conversationlog.Covers(coverage, from, to)
+	logicalCoverageGap := !logread.Covers(coverage, from, to)
 	page.Partial = page.Partial || logicalCoverageGap
 	coveragePartial = coveragePartial || logicalCoverageGap
 	if forward {
@@ -551,7 +573,7 @@ func (s *Component) CheckRead(ctx context.Context, st ports.LogicalConversationS
 	}
 	// Preparing a switch freezes the active source before activation moves epoch or history.
 	if latest.Epoch != c.Epoch || latest.History != c.History ||
-		!slices.EqualFunc(VisibleSegments(c), VisibleSegments(latest), func(a, b conversationlog.Segment) bool {
+		!slices.EqualFunc(VisibleSegments(c), VisibleSegments(latest), func(a, b logwire.Segment) bool {
 			return a.ID == b.ID && a.Offset == b.Offset && (a.FrozenEnd == nil) == (b.FrozenEnd == nil) &&
 				intValue(a.FrozenEnd) == intValue(b.FrozenEnd)
 		}) {
@@ -559,6 +581,27 @@ func (s *Component) CheckRead(ctx context.Context, st ports.LogicalConversationS
 		return db.ErrConversationHistoryChanged
 	}
 	return nil
+}
+
+// segmentStarredItemIDs projects public stars onto one physical history. The first
+// segment accepts both legacy bare IDs and stars explicitly scoped to that segment.
+func segmentStarredItemIDs(seg logwire.Segment, starred []string) []string {
+	var out []string
+	for _, id := range starred {
+		if seg.Ordinal > 1 {
+			if source, ok := seg.SourceItemID(id); ok {
+				out = append(out, source)
+			}
+			continue
+		}
+		segment, source, scoped := proto.ParseSegmentItemID(id)
+		if !scoped {
+			out = append(out, id)
+		} else if segment == seg.ID {
+			out = append(out, source)
+		}
+	}
+	return out
 }
 
 func (s *Component) logicalUserInputs(ctx context.Context, st ports.LogicalConversationStore, c *db.LogicalConversation, p durablehistory.Params) (json.RawMessage, error) {
@@ -576,7 +619,7 @@ func (s *Component) logicalUserInputs(ctx context.Context, st ports.LogicalConve
 			if len(p.PendingToolUseIDs) > 0 {
 				params["pending_tool_use_ids"] = p.PendingToolUseIDs
 			}
-			if segStars := views.SegmentStarredItemIDs(seg, p.StarredItemIDs); len(segStars) > 0 {
+			if segStars := segmentStarredItemIDs(seg, p.StarredItemIDs); len(segStars) > 0 {
 				params["starred_item_ids"] = segStars
 			}
 		}
@@ -611,7 +654,7 @@ func (s *Component) logicalUserInputs(ctx context.Context, st ports.LogicalConve
 			if p.MetaOnly {
 				it = it.WithoutExcerpts()
 			}
-			seq, err := seg.Seq(it.Seq)
+			seq, err := logread.Seq(seg, it.Seq)
 			if err != nil {
 				return nil, err
 			}
@@ -628,7 +671,7 @@ func (s *Component) logicalUserInputs(ctx context.Context, st ports.LogicalConve
 
 // Execution controls may only refer to the active physical source. A retired
 // reference must never select an unrelated same-ID item in the new engine.
-func ActiveItemID(active conversationlog.Segment, ref string) (string, error) {
+func ActiveItemID(active logwire.Segment, ref string) (string, error) {
 	if id, source, ok := proto.ParseSegmentItemID(ref); ok {
 		if active.Ordinal > 1 && active.ID == id {
 			return source, nil

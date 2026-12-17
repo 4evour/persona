@@ -16,6 +16,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -517,12 +518,12 @@ func agyPresenceHeldWith(dir, conversation string, companionOwns func(writtenAt,
 // where no kernel lock table can be read, the companion's own turns and settling transcript exports are not mistaken
 // for an external terminal agy writing the transcript.
 type agyCompanionTurn struct {
-	inFlight    int
-	active      bool
-	sawWorking  bool
-	ownerSerial int
-	seq         uint64
-	endedAt     time.Time
+	inFlight              int
+	active                bool
+	sawWorking, cancelled bool // cancelled: an async stop is acknowledged and the companion is still unwinding
+	ownerSerial           int
+	seq                   uint64
+	endedAt               time.Time
 }
 
 func agyMethodWritesTranscript(method string) bool {
@@ -594,10 +595,11 @@ func (b *runtimeRegistry) agyWorkBegin(h *runtimeConn, method, id string) func(e
 				wasWorking := e.active && e.sawWorking && e.ownerSerial == h.serial
 				e.active = true
 				e.ownerSerial = h.serial
-				e.sawWorking = wasWorking || runtimeSessionWorkingLocked(h, id)
+				e.sawWorking, e.cancelled = wasWorking || runtimeSessionWorkingLocked(h, id), false
 				e.endedAt = now
 			case "session.interrupt":
 				e.endedAt = now
+				e.cancelled = callSeq != e.seq && e.cancelled || callSeq == e.seq && !settled
 				// Only clear active when the companion confirmed the turn settled and no newer call superseded it.
 				if settled && callSeq == e.seq {
 					e.active = false
@@ -605,8 +607,7 @@ func (b *runtimeRegistry) agyWorkBegin(h *runtimeConn, method, id string) func(e
 				}
 			case "session.close":
 				if callSeq == e.seq {
-					e.active = false
-					e.sawWorking = false
+					e.active, e.sawWorking, e.cancelled = false, false, false
 				}
 			default: // session.fork, session.rewind
 				e.endedAt = now
@@ -655,21 +656,22 @@ func (b *runtimeRegistry) agyWorkObserveSessionsLocked(h *runtimeConn, agent str
 		if !e.active || e.ownerSerial != h.serial {
 			continue
 		}
+		status, listed := statusByConv[conv]
 		// Expire an unconfirmed fast turn before inspecting StatusWorking so it can never later latch onto an external
-		// terminal agy's working status.
-		if !e.sawWorking && e.inFlight == 0 && now.Sub(e.endedAt) > agyExportSettleWindow {
-			e.active = false
+		// terminal agy's working status. An acknowledged cancel that still reports working is not expired, though.
+		if !e.sawWorking && e.inFlight == 0 && now.Sub(e.endedAt) > agyExportSettleWindow && !(e.cancelled && listed && (status == proto.StatusWorking || status == proto.StatusBlocked)) {
+			e.active, e.cancelled = false, false
 			continue
 		}
-		status, listed := statusByConv[conv]
 		if listed && (status == proto.StatusWorking || status == proto.StatusBlocked) {
 			e.sawWorking = true
 			e.endedAt = now
 			continue
 		}
-		if e.sawWorking || !listed {
-			e.active = false
-			e.sawWorking = false
+		// An acknowledged cancel ends on the first non-working status the companion pushes, even when StatusWorking
+		// was never seen and the export settle window has not passed.
+		if e.sawWorking || nodekit.CancelledTurnEnds(e.cancelled, listed && (status == proto.StatusWorking || status == proto.StatusBlocked)) || !listed {
+			e.active, e.sawWorking, e.cancelled = false, false, false
 			e.endedAt = now
 		}
 	}
@@ -680,8 +682,7 @@ func (b *runtimeRegistry) agyWorkObserveSessionsLocked(h *runtimeConn, agent str
 func (b *runtimeRegistry) agyWorkRemoveConnLocked(h *runtimeConn, now time.Time) {
 	for _, e := range b.agyWork {
 		if e.active && e.ownerSerial == h.serial {
-			e.active = false
-			e.sawWorking = false
+			e.active, e.sawWorking, e.cancelled = false, false, false
 			e.endedAt = now
 		}
 	}
@@ -694,7 +695,7 @@ func (b *runtimeRegistry) pruneAgyWorkLocked(now time.Time) {
 	cutoff := agyPresenceActiveWindow + agyExportSettleWindow
 	for conv, e := range b.agyWork {
 		if e.active && !e.sawWorking && e.inFlight == 0 && now.Sub(e.endedAt) > agyExportSettleWindow {
-			e.active = false
+			e.active, e.cancelled = false, false
 		}
 		if e.inFlight == 0 && !e.active && (e.endedAt.IsZero() || now.Sub(e.endedAt) > cutoff) {
 			delete(b.agyWork, conv)
@@ -721,7 +722,7 @@ func (b *runtimeRegistry) agyCompanionOwnsWrite(conversation string, writtenAt, 
 		if e.sawWorking || now.Sub(e.endedAt) <= agyExportSettleWindow {
 			return true
 		}
-		e.active = false
+		e.active, e.cancelled = false, false
 	}
 	return !e.endedAt.IsZero() && !writtenAt.After(e.endedAt.Add(agyExportSettleWindow))
 }
@@ -754,7 +755,7 @@ func (b *runtimeRegistry) agyTurnActive(h *runtimeConn, id string) bool {
 	if now.Sub(e.endedAt) <= agyExportSettleWindow {
 		return true
 	}
-	e.active = false
+	e.active, e.cancelled = false, false
 	return false
 }
 

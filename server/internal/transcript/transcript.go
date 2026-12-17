@@ -21,7 +21,7 @@ import (
 
 // Limits keep huge tool outputs and images from flooding the phone. Parsing keeps up to maxTextLen of any text, what
 // "View full text" shows; pages and pushes carry a light copy (light): a tool's output cut to pageOutputLen,
-// assistant replies to pageReplyLen (staying within conversationlog.MaxItemBytes when marshaled), other text to
+// assistant replies to pageReplyLen (staying within logwire.MaxItemBytes when marshaled), other text to
 // pageTextLen, images without their data.
 const (
 	maxTextLen    = 1 << 20
@@ -311,6 +311,13 @@ type Meta struct {
 	// CodexModelSwitchAt dates a native settings change to the current model. The
 	// initial choice and a turn reporting a different model are not switches.
 	CodexModelSwitchAt time.Time
+	// ClaudeModelSet / ClaudeModelSetAt: the model the latest main-thread `/model <id>` set once Claude Code confirmed
+	// it ("Set model to …"), as typed ("default" included), and when (ObserveClaudeModelSet). Zero At: none seen.
+	ClaudeModelSet   string
+	ClaudeModelSetAt time.Time
+	// claudeModelAsked / claudeModelArgs: a main-thread /model with an argument, waiting for its output line.
+	claudeModelAsked bool
+	claudeModelArgs  string
 	// LastTurnWake: the latest turn was started by a background task reporting back, not by a message (no
 	// "finished" push for it).
 	LastTurnWake bool
@@ -388,6 +395,13 @@ func (m *Meta) applyCodexSettings(s CodexThreadSettings, at time.Time) string {
 	return previous
 }
 
+// NamingMarkers are the byte substrings ObserveNamingMetadata looks for in a transcript line.
+var NamingMarkers = [][]byte{
+	[]byte(`"custom-title"`), []byte(`"ai-title"`), []byte(`"usage"`), []byte(`"turn_context"`),
+	[]byte(`"compact_boundary"`), []byte(`"compacted"`), []byte(`"context_compacted"`),
+	[]byte(`"token_count"`), []byte(`"thread_settings_applied"`),
+}
+
 // ObserveNamingMetadata reads title provenance, usage and Codex turn settings during an existing incremental scan.
 // It never decodes message content (which can contain large screenshots or tool output).
 func (m *Meta) ObserveNamingMetadata(line []byte) {
@@ -419,7 +433,7 @@ func (m *Meta) ObserveNamingMetadata(line []byte) {
 			ThreadSettings *CodexThreadSettings `json:"thread_settings"` // thread_settings_applied (codex.go)
 		} `json:"payload"`
 	}
-	if json.Unmarshal(line, &e) != nil {
+	if unmarshalLine(line, &e) != nil {
 		return
 	}
 	switch e.Type {
@@ -612,7 +626,7 @@ func ParseLine(seq int, line []byte, meta *Meta) []proto.Item {
 		}
 		meta.trackActivity(*it)
 		it.PlanSnapshot = meta.trackPlan(*it)
-		if it.Wake || it.Role == "user" && !it.Queued && (it.Kind == proto.KindText || it.Kind == proto.KindImage) {
+		if it.Wake || it.Role == "user" && !it.Queued && it.ToolUseID == "" && (it.Kind == proto.KindText || it.Kind == proto.KindImage) {
 			// A new turn's words start afresh (TurnAnswer): a photo with no caption and a command that runs the model
 			// start one too, though they do not reach ClaudeTurnStarted.
 			meta.turnParts = nil
@@ -1096,11 +1110,19 @@ func parseLine(seq int, line []byte, meta *Meta) []proto.Item {
 					}
 					continue
 				}
-				it := mk(i, "assistant", proto.KindText)
-				it.Text = clip(b.Text)
-				it.Narration = e.Message.StopReason == "tool_use" && !e.IsAPIErrorMessage
-				meta.said(b.Text, e.Timestamp)
-				out = append(out, it)
+				clean, vizRefs := SplitVisualizations(b.Text)
+				if clean != "" || len(vizRefs) == 0 {
+					it := mk(i, "assistant", proto.KindText)
+					it.Text = clip(clean)
+					it.Narration = e.Message.StopReason == "tool_use" && !e.IsAPIErrorMessage
+					meta.said(clean, e.Timestamp)
+					out = append(out, it)
+				}
+				for k, ref := range vizRefs {
+					v := mk(i*100+k+1, "assistant", proto.KindVisualization)
+					v.Visualization = &proto.Visualization{Path: ref.Path, Mode: ref.Mode, Title: ref.Title}
+					out = append(out, v)
+				}
 			case "thinking":
 				if strings.TrimSpace(b.Thinking) == "" {
 					continue

@@ -22,12 +22,13 @@ import (
 
 const (
 	ID          = "web-publishing"
+	publishTool = "webpublishing_publish"
 	listShares  = "review_shares_list"
 	getComments = "review_comments_get"
 )
 
 var names = map[string]string{
-	assistantwire.ArtifactToolName: "webpublishing_publish",
+	assistantwire.ArtifactToolName: publishTool,
 	listShares:                     "webpublishing_shares_list",
 	getComments:                    "webpublishing_comments_get",
 }
@@ -78,10 +79,6 @@ func HideNative(tools []proto.Tool) []proto.Tool {
 	return slices.DeleteFunc(tools, func(tool proto.Tool) bool { return Alias(tool.Name) != "" })
 }
 
-type installationHost interface {
-	BuiltinInstallation(context.Context, string) (extmgr.Installation, error)
-}
-
 func Bind(host Host, extensions func() any, appCall func(context.Context, string, string, any, any) error) *Port {
 	port := NewPort(host)
 	port.extensions, port.appCall = extensions, appCall
@@ -100,10 +97,7 @@ func (port *Port) installation(ctx context.Context) (extmgr.Installation, bool) 
 				return extmgr.Installation{}, false
 			}
 		}
-		if host, ok := extensions.(installationHost); ok {
-			slot, err := host.BuiltinInstallation(ctx, ID)
-			return slot, err == nil && slot.Enabled()
-		}
+		return extmgr.BindInstallation(ctx, extensions, ID)
 	}
 	return extmgr.Installation{}, false
 }
@@ -138,9 +132,6 @@ func prepare(ctx context.Context, slot extmgr.Installation, name string, args js
 	if result.IsError {
 		return errors.New(strings.TrimPrefix(text, native+": "))
 	}
-	if _, live := slot.ReadTool(ctx, native); !live {
-		return errors.New("publishing unavailable")
-	}
 	return json.Unmarshal([]byte(text), plan)
 }
 
@@ -156,6 +147,26 @@ func decodeArguments(args json.RawMessage, target any) error {
 	return nil
 }
 
+type publishInput struct {
+	assistantwire.WebPublishRequest
+	Enabled *bool `json:"enabled,omitempty"`
+}
+
+// The extension checks source presence. Only the host sees the content, path or view identity.
+func (input *publishInput) redactedPlanArgs() (json.RawMessage, error) {
+	shape := map[string]any{"action": input.Action, "enabled": input.Enabled, "suggested_expiry_days": input.SuggestedExpiryDays}
+	if strings.TrimSpace(input.HTML) != "" {
+		shape["html"] = "…"
+	}
+	if strings.TrimSpace(input.SourcePath) != "" {
+		shape["source_path"] = "…"
+	}
+	if input.FromView != nil {
+		shape["from_view"] = struct{}{}
+	}
+	return json.Marshal(shape)
+}
+
 func (port *Port) Call(ctx context.Context, machine, session, name string, args json.RawMessage) (string, error) {
 	slot, ok := port.installation(ctx)
 	if !ok || !IsTool(name) {
@@ -167,10 +178,7 @@ func (port *Port) Call(ctx context.Context, machine, session, name string, args 
 	if name != assistantwire.ArtifactToolName {
 		return port.review(ctx, slot, name, args)
 	}
-	var input struct {
-		assistantwire.WebPublishRequest
-		Enabled *bool `json:"enabled,omitempty"`
-	}
+	var input publishInput
 	if err := decodeArguments(args, &input); err != nil {
 		return "", err
 	}
@@ -179,17 +187,7 @@ func (port *Port) Call(ctx context.Context, machine, session, name string, args 
 	if err != nil {
 		return "", err
 	}
-	shape := map[string]any{"action": input.Action, "enabled": input.Enabled, "suggested_expiry_days": input.SuggestedExpiryDays}
-	if strings.TrimSpace(input.HTML) != "" {
-		shape["html"] = "…"
-	}
-	if strings.TrimSpace(input.SourcePath) != "" {
-		shape["source_path"] = "…"
-	}
-	if input.FromView != nil {
-		shape["from_view"] = struct{}{}
-	}
-	redacted, err := json.Marshal(shape)
+	redacted, err := input.redactedPlanArgs()
 	if err != nil {
 		return "", err
 	}
@@ -212,12 +210,7 @@ func (port *Port) Call(ctx context.Context, machine, session, name string, args 
 	return string(raw), err
 }
 
-var webPublishVisiblePolicy = visiblewrite.NewToolPolicy(
-	"webpublishing_publish",
-	visiblewrite.AudienceHumanExternal,
-	visiblewrite.WithFormat(visiblewrite.FormatPlain),
-	visiblewrite.WithVisibleTextFields([]string{"title", "summary", "html", "note"}),
-)
+var webPublishVisiblePolicy = visiblewrite.NewToolPolicy(publishTool, visiblewrite.AudienceHumanExternal)
 
 // SetObserveLogf overrides the logger used for strictly anonymous Layer 1 visiblewrite counters.
 func (port *Port) SetObserveLogf(fn func(string, ...any)) {
@@ -233,22 +226,9 @@ func (port *Port) observePublishVisibleWrite(req assistantwire.WebPublishRequest
 	if req.Action != "" && req.Action != assistantwire.WebPublishActionPublish {
 		return visiblewrite.Result{}
 	}
-	payload := struct {
-		Title   string `json:"title,omitempty"`
-		Summary string `json:"summary,omitempty"`
-		HTML    string `json:"html,omitempty"`
-		Note    string `json:"note,omitempty"`
-	}{
-		Title:   req.Title,
-		Summary: req.Summary,
-		HTML:    req.HTML,
-		Note:    req.Note,
-	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return visiblewrite.Result{}
-	}
-	res := visiblewrite.PrepareVisibleWrite(webPublishVisiblePolicy, visiblewrite.WithArgsJSON(raw))
+	res := visiblewrite.PrepareVisibleWrite(webPublishVisiblePolicy, visiblewrite.WithDeltaSegments([]string{
+		req.Title, req.Summary, visiblewrite.ExtractVisibleText(req.HTML, visiblewrite.FormatHTML), req.Note,
+	}))
 	if !res.HasFindings() {
 		return res
 	}
@@ -274,49 +254,51 @@ func (port *Port) review(ctx context.Context, slot extmgr.Installation, name str
 	if port.appCall == nil {
 		return "", errors.New("review shares unavailable")
 	}
-	var snapshot any
-	var path, kind string
+	// Keep the host's filters independent of the extension's proposed query.
+	prepareQuery := func(original, plan any) error {
+		if err := decodeArguments(args, original); err != nil {
+			return err
+		}
+		return prepare(ctx, slot, name, args, true, plan)
+	}
 	if name == listShares {
-		var original, params assistantwire.ReviewsListParams
-		if err := decodeArguments(args, &original); err != nil {
+		var query, plan assistantwire.ReviewsListParams
+		if err := prepareQuery(&query, &plan); err != nil {
 			return "", err
 		}
-		if err := prepare(ctx, slot, name, args, true, &params); err != nil {
-			return "", err
-		}
-		original.SourceMachine = strings.TrimSpace(original.SourceMachine)
-		original.SourceSession = strings.TrimSpace(original.SourceSession)
-		if params != original {
+		query.SourceMachine = strings.TrimSpace(query.SourceMachine)
+		query.SourceSession = strings.TrimSpace(query.SourceSession)
+		if plan != query {
 			return "", errors.New("review filters changed")
 		}
 		var shares assistantwire.ReviewsListResult
-		if err := port.appCall(ctx, assistantwire.AppReviews, assistantwire.ReviewsList, params, &shares); err != nil {
+		if err := port.appCall(ctx, assistantwire.AppReviews, assistantwire.ReviewsList, query, &shares); err != nil {
 			return "", err
 		}
-		snapshot, path, kind = shares, "/shares", "review_shares"
-	} else {
-		original := assistantwire.ReviewsGetParams{IncludeComments: true}
-		if err := decodeArguments(args, &original); err != nil {
-			return "", err
-		}
-		var params assistantwire.ReviewsGetParams
-		if err := prepare(ctx, slot, name, args, true, &params); err != nil {
-			return "", err
-		}
-		original.ID = assistantwire.ReviewShareID(strings.TrimSpace(string(original.ID)))
-		original.SectionKey = strings.TrimSpace(original.SectionKey)
-		if params.ID == "" || params != original {
-			return "", errors.New("review target changed")
-		}
-		var details assistantwire.ReviewsGetResult
-		if err := port.appCall(ctx, assistantwire.AppReviews, assistantwire.ReviewsGet, params, &details); err != nil {
-			return "", err
-		}
-		snapshot, path, kind = details, "/comments", "review_comments"
-		if !params.IncludeComments {
-			snapshot, path = assistantwire.ReviewsGetResult{Review: details.Review}, "/summary"
-		}
+		return renderReview(ctx, slot, "/shares", "review_shares", shares)
 	}
+
+	query := assistantwire.ReviewsGetParams{IncludeComments: true}
+	var plan assistantwire.ReviewsGetParams
+	if err := prepareQuery(&query, &plan); err != nil {
+		return "", err
+	}
+	query.ID = assistantwire.ReviewShareID(strings.TrimSpace(string(query.ID)))
+	query.SectionKey = strings.TrimSpace(query.SectionKey)
+	if query.ID == "" || plan != query {
+		return "", errors.New("review target changed")
+	}
+	var details assistantwire.ReviewsGetResult
+	if err := port.appCall(ctx, assistantwire.AppReviews, assistantwire.ReviewsGet, query, &details); err != nil {
+		return "", err
+	}
+	if !query.IncludeComments {
+		return renderReview(ctx, slot, "/summary", "review_comments", assistantwire.ReviewsGetResult{Review: details.Review})
+	}
+	return renderReview(ctx, slot, "/comments", "review_comments", details)
+}
+
+func renderReview(ctx context.Context, slot extmgr.Installation, path, kind string, snapshot any) (string, error) {
 	data, err := json.Marshal(snapshot)
 	if err != nil {
 		return "", err

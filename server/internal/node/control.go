@@ -16,9 +16,10 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
-	"github.com/nwverse/persona/server/internal/node/readonlyguard"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 func newUUID() string {
@@ -42,7 +43,7 @@ func newUUID() string {
 // the launcher runs.
 // startOnce is the single start implementation. Callers go through n.start, which wraps it with the #19711
 // herdr pane_not_found resync+recycle recovery and may invoke startOnce a second time on a recovered server.
-func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, workspaceID, mode, effort, tabName, newID, agentType string, options ...modelExecution) (_ *proto.Session, startErr error) {
+func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, workspaceID, mode, effort, tabName, newID, agentType string, options ...modelExecution) (started *proto.Session, startErr error) {
 	if id := cmp.Or(resume, newID); id != "" {
 		// Until its process is listed, a read of it is an empty page (startingSession): a Resume keeps the record's
 		// first start time, and its transcript may be gone (healClaudeRefusalTranscript) or never written (#11450).
@@ -54,6 +55,14 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 		}()
 	}
 	execution := executionOption(options)
+	if record := execution.startEcho; record != nil {
+		execution.startEcho = nil
+		defer func() {
+			if startErr == nil && started != nil {
+				record.recordStart(n, started.SessionID, prompt)
+			}
+		}()
+	}
 	if err := checkStartSpeedValue(execution.Speed, resume); err != nil {
 		return nil, err
 	}
@@ -185,7 +194,7 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 			if a, ok := n.agent(resume); ok {
 				return n.sessionFor(resume, a), nil // already running
 			}
-			// session.start holds n.recovery.lock(resume) (node.go), as a send to a stopped row does (ompcalls.go): a
+			// session.start holds n.execution().Recovery().Take(resume) (node.go), as a send to a stopped row does (ompcalls.go): a
 			// second start or send waits for this resume and finds the session running above, so no second omp runs.
 			// The guards a resume of any other agent passes (below): a session open elsewhere or owned by a runtime
 			// is not started again. And not on Orca: an omp is resumed only in herdr (ompresume.go, #13597).
@@ -233,8 +242,8 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 			return nil, err
 		}
 	}
-	if backend := backendLaunchFrom(ctx); backend != nil && codex && !codexModeIsReadOnly(mode) {
-		for _, repo := range backend.executor.journal.Repositories {
+	if backend := localws.LaunchFrom(ctx); backend != nil && codex && !codexModeIsReadOnly(mode) {
+		for _, repo := range backend.Repositories() {
 			argv = append(argv, "--add-dir", repo.CommonDir)
 		}
 	}
@@ -440,8 +449,8 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 	if spaceSettingsErr != nil {
 		return nil, spaceSettingsErr
 	}
-	if backend := backendLaunchFrom(ctx); backend != nil && mode != "plan" {
-		for _, repo := range backend.executor.journal.Repositories {
+	if backend := localws.LaunchFrom(ctx); backend != nil && mode != "plan" {
+		for _, repo := range backend.Repositories() {
 			spec.AdditionalDirs = append(spec.AdditionalDirs, repo.CommonDir)
 		}
 	}
@@ -469,9 +478,6 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 		effectiveMode = n.claudeGatewayDefaultMode(ctx, launcher, cwd, execution.ConfigDir, managed, managedHere)
 	}
 	planThen := planThenOf(effectiveMode, execution.PlanThen)
-	if effectiveMode == "plan" && !execution.EnforceReadonly {
-		readonlyguard.PrepareProjectPlansDirectory(cwd, n.logf)
-	}
 	lineSpec.Mode = effectiveMode
 	line := n.claudeCommandLine(lineSpec, args+modeFlags(effectiveMode, effort)+planThenFlags(effectiveMode, planThen), localShellQuote)
 	if execution.SecretTicket != "" {
@@ -555,14 +561,14 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 	if err != nil {
 		return nil, n.startTabFailed(ctx, launch, created, ws, id, err)
 	}
-	if b := backendLaunchFrom(ctx); b != nil && n.backendAgentCwd(ctx, *a, true) != b.executor.journal.Plan.RootPath {
+	if b := localws.LaunchFrom(ctx); b != nil && n.backendAgentCwd(ctx, *a, true) != b.Root() {
 		if resume == "" {
 			closed := n.closeRejectedBackendTab(ctx, launch, created, ws)
-			if err := b.executor.rejectLaunch(id, closed); err != nil {
+			if err := b.RejectLaunch(id, closed); err != nil {
 				return nil, err
 			}
 		}
-		return nil, b.cwdMismatch()
+		return nil, b.CwdMismatch()
 	}
 	n.bindPane(pane, id)
 	n.starts.recovered(id)
@@ -754,13 +760,13 @@ func (n *Node) startTabFailed(ctx context.Context, launch host.Launcher, created
 // workspace launch receipt so the next retry does not deadlock on
 // task_workspace_operation_unknown.
 func (n *Node) closeFailedStartTab(ctx context.Context, launch host.Launcher, created *host.Created, ws, id string) bool {
-	if b := backendLaunchFrom(ctx); b != nil && !b.pinned && b.executor.journal.Launch != nil {
+	if b := localws.LaunchFrom(ctx); b != nil && b.Fresh() {
 		if adoptedPane(ctx) != nil {
 			return false
 		}
 		closed := n.closeRejectedBackendTab(ctx, launch, created, ws)
 		if closed {
-			if err := b.clearConfirmedClosedLaunch(id); err != nil {
+			if err := b.ClearConfirmedClosedLaunch(id); err != nil {
 				n.logf("backend workspace launch clear failed: %v", err)
 			}
 		}
@@ -834,29 +840,7 @@ func (n *Node) tabLabels(ctx context.Context, launch host.Launcher, ws string) m
 	return taken
 }
 
-// tabLabel is the name a new tab gets: the given one (one line, at most 32 characters), else agent-<n>; a name the
-// workspace already has gets -2, -3….
-func tabLabel(name string, taken map[string]bool) string {
-	name = strings.Join(strings.Fields(name), " ")
-	if r := []rune(name); len(r) > 32 {
-		name = strings.TrimSpace(string(r[:32]))
-	}
-	if name == "" {
-		for i := 1; ; i++ {
-			if l := fmt.Sprintf("agent-%d", i); !taken[l] {
-				return l
-			}
-		}
-	}
-	if !taken[name] {
-		return name
-	}
-	for i := 2; ; i++ {
-		if l := fmt.Sprintf("%s-%d", name, i); !taken[l] {
-			return l
-		}
-	}
-}
+func tabLabel(name string, taken map[string]bool) string { return nodekit.TabLabel(name, taken) }
 
 // workspaceFor reuses the workspace named after the project directory (the user keeps one workspace per project).
 func (n *Node) workspaceFor(ctx context.Context, launch host.Launcher, cwd string) (string, error) {

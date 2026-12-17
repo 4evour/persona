@@ -253,8 +253,25 @@ public nonisolated struct TaskSummary: Codable, Hashable, Sendable {
     public var idle: CoreTaskIdle?
     /// The collaboration-role pipeline projection while that Labs switch is on; absent while it is off.
     public var rolePipeline: RolePipelineSummary?
+    /// When the task was created. Absent when the stored row does not carry a creation time.
+    public var createdAt: String?
+    /// When the task was completed; absent while it is open or its completion time is not stored.
+    public var doneAt: String?
+    /// When the task was cancelled; absent unless it was cancelled.
+    public var cancelledAt: String?
+    /// The task's due time; absent when no due time is set.
+    public var dueAt: String?
+    /// The slug of the project the task belongs to; absent when it belongs to no project.
+    public var project: String?
+    /// The effective direction id after the same explicit, supervisor, origin and parent-chain resolution as the
+    /// To-dos board; absent when the task resolves to no direction.
+    public var effectiveDirectionId: ConversationID?
+    /// The label of effective_direction_id from the owner's direction settings; absent when no label is known.
+    public var effectiveDirectionName: String?
+    /// Whether the task currently has an open ask awaiting the owner.
+    public var askPending: Bool?
 
-    public init(id: TaskID = TaskID(""), manager: TaskManagerID = TaskManagerID(""), title: TaskTitle = TaskTitle(""), phase: CoreTaskPhase = .unknown(""), updatedAt: String = "", wait: CoreTaskWait? = nil, idle: CoreTaskIdle? = nil, rolePipeline: RolePipelineSummary? = nil) {
+    public init(id: TaskID = TaskID(""), manager: TaskManagerID = TaskManagerID(""), title: TaskTitle = TaskTitle(""), phase: CoreTaskPhase = .unknown(""), updatedAt: String = "", wait: CoreTaskWait? = nil, idle: CoreTaskIdle? = nil, rolePipeline: RolePipelineSummary? = nil, createdAt: String? = nil, doneAt: String? = nil, cancelledAt: String? = nil, dueAt: String? = nil, project: String? = nil, effectiveDirectionId: ConversationID? = nil, effectiveDirectionName: String? = nil, askPending: Bool? = nil) {
         self.id = id
         self.manager = manager
         self.title = title
@@ -263,6 +280,14 @@ public nonisolated struct TaskSummary: Codable, Hashable, Sendable {
         self.wait = wait
         self.idle = idle
         self.rolePipeline = rolePipeline
+        self.createdAt = createdAt
+        self.doneAt = doneAt
+        self.cancelledAt = cancelledAt
+        self.dueAt = dueAt
+        self.project = project
+        self.effectiveDirectionId = effectiveDirectionId
+        self.effectiveDirectionName = effectiveDirectionName
+        self.askPending = askPending
     }
 
     enum CodingKeys: String, CodingKey {
@@ -274,6 +299,14 @@ public nonisolated struct TaskSummary: Codable, Hashable, Sendable {
         case wait
         case idle
         case rolePipeline = "role_pipeline"
+        case createdAt = "created_at"
+        case doneAt = "done_at"
+        case cancelledAt = "cancelled_at"
+        case dueAt = "due_at"
+        case project
+        case effectiveDirectionId = "effective_direction_id"
+        case effectiveDirectionName = "effective_direction_name"
+        case askPending = "ask_pending"
     }
 
     public init(from decoder: Decoder) throws {
@@ -286,6 +319,14 @@ public nonisolated struct TaskSummary: Codable, Hashable, Sendable {
         self.wait = try c.decodeIfPresent(CoreTaskWait.self, forKey: .wait)
         self.idle = try c.decodeIfPresent(CoreTaskIdle.self, forKey: .idle)
         self.rolePipeline = try c.decodeIfPresent(RolePipelineSummary.self, forKey: .rolePipeline)
+        self.createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
+        self.doneAt = try c.decodeIfPresent(String.self, forKey: .doneAt)
+        self.cancelledAt = try c.decodeIfPresent(String.self, forKey: .cancelledAt)
+        self.dueAt = try c.decodeIfPresent(String.self, forKey: .dueAt)
+        self.project = try c.decodeIfPresent(String.self, forKey: .project)
+        self.effectiveDirectionId = try c.decodeIfPresent(ConversationID.self, forKey: .effectiveDirectionId)
+        self.effectiveDirectionName = try c.decodeIfPresent(String.self, forKey: .effectiveDirectionName)
+        self.askPending = try c.decodeIfPresent(Bool.self, forKey: .askPending)
     }
 }
 
@@ -515,6 +556,76 @@ public nonisolated struct RolePipelineSummarySwap: Codable, Hashable, Sendable {
     }
 }
 
+/// One parallel verification seat's state: pending (not started), running (its read-only Agent works), passed,
+/// changes (blocking findings), or failed (could not start or timed out).
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum RolePipelineSeatState: Codable, Hashable, Sendable {
+    case pending
+    case running
+    case passed
+    case changes
+    case failed
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [RolePipelineSeatState] = [.pending, .running, .passed, .changes, .failed]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "pending": self = .pending
+        case "running": self = .running
+        case "passed": self = .passed
+        case "changes": self = .changes
+        case "failed": self = .failed
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .pending: "pending"
+        case .running: "running"
+        case .passed: "passed"
+        case .changes: "changes"
+        case .failed: "failed"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+        if case .unknown = self { TaskCoreWireDefects.unknownEnum?("RolePipelineSeatState", raw) }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// One read-only seat of a parallel verification group, projected compactly on the task list.
+public nonisolated struct RolePipelineSummarySeat: Codable, Hashable, Sendable {
+    public var role: CollaborationRoleSlug
+    public var state: RolePipelineSeatState
+
+    public init(role: CollaborationRoleSlug = CollaborationRoleSlug(""), state: RolePipelineSeatState = .unknown("")) {
+        self.role = role
+        self.state = state
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case role
+        case state
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.role = try c.decode(CollaborationRoleSlug.self, forKey: .role)
+        self.state = try c.decode(RolePipelineSeatState.self, forKey: .state)
+    }
+}
+
 public nonisolated struct RolePipelineSummaryStage: Codable, Hashable, Sendable {
     public var id: RolePipelineStageID
     public var kind: RolePipelineStageKind
@@ -523,8 +634,11 @@ public nonisolated struct RolePipelineSummaryStage: Codable, Hashable, Sendable 
     public var done: Bool?
     public var current: Bool?
     public var sentBack: Bool?
+    /// The parallel verification seats' roles and live states while the stage runs a verification group; absent on a
+    /// single-role stage.
+    public var verifySeats: [RolePipelineSummarySeat]?
 
-    public init(id: RolePipelineStageID = RolePipelineStageID(""), kind: RolePipelineStageKind = .unknown(""), role: CollaborationRoleSlug = CollaborationRoleSlug(""), runtime: String? = nil, done: Bool? = nil, current: Bool? = nil, sentBack: Bool? = nil) {
+    public init(id: RolePipelineStageID = RolePipelineStageID(""), kind: RolePipelineStageKind = .unknown(""), role: CollaborationRoleSlug = CollaborationRoleSlug(""), runtime: String? = nil, done: Bool? = nil, current: Bool? = nil, sentBack: Bool? = nil, verifySeats: [RolePipelineSummarySeat]? = nil) {
         self.id = id
         self.kind = kind
         self.role = role
@@ -532,6 +646,7 @@ public nonisolated struct RolePipelineSummaryStage: Codable, Hashable, Sendable 
         self.done = done
         self.current = current
         self.sentBack = sentBack
+        self.verifySeats = verifySeats
     }
 
     enum CodingKeys: String, CodingKey {
@@ -542,6 +657,7 @@ public nonisolated struct RolePipelineSummaryStage: Codable, Hashable, Sendable 
         case done
         case current
         case sentBack = "sent_back"
+        case verifySeats = "verify_seats"
     }
 
     public init(from decoder: Decoder) throws {
@@ -553,6 +669,7 @@ public nonisolated struct RolePipelineSummaryStage: Codable, Hashable, Sendable 
         self.done = try c.decodeIfPresent(Bool.self, forKey: .done)
         self.current = try c.decodeIfPresent(Bool.self, forKey: .current)
         self.sentBack = try c.decodeIfPresent(Bool.self, forKey: .sentBack)
+        self.verifySeats = try c.decodeIfPresent([RolePipelineSummarySeat].self, forKey: .verifySeats)
     }
 }
 

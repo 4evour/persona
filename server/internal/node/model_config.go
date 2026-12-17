@@ -21,6 +21,7 @@ import (
 
 // modelExecution is non-secret per-turn execution metadata supplied by the hub.
 type modelExecution struct {
+	startEcho     *echoRecord
 	ModelAliases  *proto.ModelAliases `json:"-"`
 	ExplicitModel string              `json:"-"`
 	Source        modelhttp.Source    `json:"ModelSource,omitzero"`
@@ -55,7 +56,7 @@ type modelExecution struct {
 	EnforceReadonly bool   `json:"-"` // hub-resolved readonly capability; enforced in PreToolUse regardless of mode
 	// Runtime preserves an external request's raw value for admission only. Ordinary conversations always use the CLI.
 	Runtime string `json:"-"`
-	// StartupContext belongs to the current external send only and is cleared before recording a process model.
+	// StartupContext belongs to the current send's startup only and is cleared before recording a process model.
 	StartupContext context.Context               `json:"-"`
 	CacheKeepalive *assistantwire.CacheKeepalive `json:",omitempty"`
 	IsMain         bool                          `json:",omitempty"`
@@ -95,7 +96,8 @@ type modelExecution struct {
 	Origin string `json:",omitempty"`
 	// OriginKnown distinguishes a manager's explicit ordinary (empty-origin) decision from a pre-upgrade record whose
 	// origin is unknown. It is likewise authorization metadata and never changes the execution fingerprint.
-	OriginKnown bool `json:"-"`
+	OriginKnown             bool `json:"-"`
+	TurnResumeToolsDisabled bool `json:"-"`
 	// InboxPermissionMode is the manager-only AI-twin choice, carried separately from caller-controlled mode. It is
 	// per-send authorization metadata, never a model fingerprint or a persisted process setting.
 	InboxPermissionMode string `json:"-"`
@@ -116,6 +118,10 @@ type modelExecution struct {
 	// assistant's claude_interactive setting. Part of the fingerprint, so a change resumes an idle conversation in a
 	// new process; omitted when off, so fingerprints from before it stay the same.
 	Interactive bool `json:",omitempty"`
+	// TUISubmitConfirm is the manager's tui_submit_confirm value for the
+	// interactive bridge; nil means the default (dual-evidence confirmation on),
+	// an explicit false rolls back to the legacy box-only check. Per send.
+	TUISubmitConfirm *bool `json:"-"`
 	// NewModelChoice classifies this request against the previous recovery chain. It is per-turn provenance, never
 	// persisted or included in the execution fingerprint, and is committed only when the input is delivered.
 	NewModelChoice bool `json:"-"`
@@ -476,11 +482,12 @@ func (n *Node) assistantModelDecision(ctx context.Context, id string) (string, m
 		DirectLeader            bool                           `json:"direct_leader"`
 		StyleInstructions       *string                        `json:"style_instructions"`
 		ClaudeInteractive       bool                           `json:"claude_interactive"` // #10058: a send's own flag, here for starts no send makes
+		TUISubmitConfirm        *bool                          `json:"tui_submit_confirm"`
 	}
 	if n.peer == nil || n.peer.Call(ctx, "assistant.model", map[string]any{"session_id": id}, &res) != nil {
 		return "", modelExecution{}, false
 	}
-	return res.Launcher, (modelExecution{Source: res.Source, Model: res.Model, Effort: res.Effort, UseEffort: res.ModelFingerprint != "", Fingerprint: res.ModelFingerprint, ProcFingerprint: res.ProcFingerprint, Runtime: n.externalRuntime(id, res.Launcher, res.Runtime), IsMain: res.IsMain, IsLeader: res.IsLeader, CacheKeepalive: res.CacheKeepalive, MainCompactWindow: res.MainCompact, External: res.External, Origin: res.Origin, OriginKnown: res.OriginKnown, InboxPermissionMode: res.InboxPermissionMode, DefaultPermissionMode: res.DefaultPermissionMode, PermissionModeExplicit: res.PermissionModeExplicit, Interactive: res.ClaudeInteractive}).withSupervision(res.SupervisionInstructions).withSupervisionRole(res.SupervisionRole).withDirectLeader(res.DirectLeader).withStyle(res.StyleInstructions), true
+	return res.Launcher, (modelExecution{Source: res.Source, Model: res.Model, Effort: res.Effort, UseEffort: res.ModelFingerprint != "", Fingerprint: res.ModelFingerprint, ProcFingerprint: res.ProcFingerprint, Runtime: n.externalRuntime(id, res.Launcher, res.Runtime), IsMain: res.IsMain, IsLeader: res.IsLeader, CacheKeepalive: res.CacheKeepalive, MainCompactWindow: res.MainCompact, External: res.External, Origin: res.Origin, OriginKnown: res.OriginKnown, InboxPermissionMode: res.InboxPermissionMode, DefaultPermissionMode: res.DefaultPermissionMode, PermissionModeExplicit: res.PermissionModeExplicit, Interactive: res.ClaudeInteractive, TUISubmitConfirm: res.TUISubmitConfirm}).withSupervision(res.SupervisionInstructions).withSupervisionRole(res.SupervisionRole).withDirectLeader(res.DirectLeader).withStyle(res.StyleInstructions), true
 }
 
 // strictProtectedExecution identifies owner-facing conversations without changing worker/task retry policy.

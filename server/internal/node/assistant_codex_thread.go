@@ -172,7 +172,7 @@ func (c *codexConn) start(ctx context.Context, id, cwd string, resume bool, star
 		params["excludeTurns"] = true
 	}
 	if err := c.openAssistantThread(ctx, method, params, &res); err != nil {
-		if resume && isCodexArchivedError(err) {
+		if resume && nodekit.IsCodexArchivedError(err) {
 			n.logger.Printf("assistant codex %s: thread is archived, unarchiving once and retrying resume", short(id))
 			if unarchiveErr := c.call(ctx, "thread/unarchive", map[string]any{"threadId": rawID}, nil); unarchiveErr != nil {
 				return fmt.Errorf("codex thread %s is archived and could not be unarchived: %w", short(id), unarchiveErr)
@@ -240,6 +240,15 @@ func (c *codexConn) start(ctx context.Context, id, cwd string, resume bool, star
 	}
 	c.mu.Lock()
 	c.threadID = res.Thread.ID
+	if !resume && c.p.agent == "codex" {
+		c.title = nodekit.NewCodexThreadTitle(c.threadID, c.call)
+	}
+	// A new mode needs thread/start or thread/resume to confirm it. Turn replies do not echo policy.
+	c.policy = nodekit.CodexPolicy{}
+	if !resume || rawID == res.Thread.ID {
+		spec := codexPolicySpec(mode)
+		c.policy = nodekit.ConfirmThread(sessionID, c.threadID, mode, spec.approval, spec.turnType, res.ApprovalPolicy, res.Sandbox.Type)
+	}
 	c.speedModel = res.Model
 	c.serviceTier = codexServiceTier(res.ServiceTier)
 	c.mu.Unlock()
@@ -271,41 +280,9 @@ func (c *codexConn) openAssistantThread(ctx context.Context, method string, para
 	if method != "thread/resume" || c.p.agent != "codex" {
 		return err
 	}
-	busy := codexWriterConflict(err)
-	if busy == nil {
-		return err
-	}
-	retry, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	for _, delay := range [...]time.Duration{100 * time.Millisecond, 200 * time.Millisecond} {
-		select {
-		case <-retry.Done():
-			return busy
-		case <-time.After(delay):
-		}
-		err = c.call(retry, method, params, out)
-		if busy = codexWriterConflict(err); busy == nil {
-			return err
-		}
-	}
-	return busy
-}
-
-// isCodexArchivedError reports whether err is a Codex app-server JSON-RPC error indicating that the target thread
-// is archived and must be unarchived before thread/resume can succeed.
-func isCodexArchivedError(err error) bool {
-	var ce *codexError
-	if !errors.As(err, &ce) {
-		return false
-	}
-	msg := strings.ToLower(ce.Message)
-	if !strings.Contains(msg, "archived") || strings.Contains(msg, "not archived") {
-		return false
-	}
-	return ce.Code == -32600 ||
-		strings.Contains(msg, "is archived") ||
-		strings.Contains(msg, "thread archived") ||
-		strings.Contains(msg, "session archived")
+	return nodekit.RetryCodexResume(ctx, err, codexWriterConflict, func(retry context.Context) error {
+		return c.call(retry, method, params, out)
+	})
 }
 
 // codexPermissionMode returns only a mode selected for this conversation, including a manager default.
@@ -340,8 +317,8 @@ func codexSandboxPolicy(mode, memDir string) map[string]any {
 	return codexPolicySpec(mode).sandboxPolicy(memDir)
 }
 
-// deliver hands a user message to the thread: a new turn when idle, steered into the running turn otherwise. live is
-// the <persona-context> block it starts with ("" for none; assistant_context.go).
+// deliver starts an idle thread or sends a follow-up to the active thread.
+// live is the optional <persona-context> block (assistant_context.go).
 func (c *codexConn) deliver(ctx context.Context, live, text string, images []proto.Image, skills ...assistantskills.Entry) error {
 	n := c.p.ownerOr(c.n)
 	input := []map[string]any{}
@@ -370,6 +347,7 @@ func (c *codexConn) deliver(ctx context.Context, live, text string, images []pro
 	c.p.mu.Unlock()
 	c.mu.Lock()
 	thread, turn := c.threadID, c.turnID
+	waiting := len(c.asks) != 0
 	c.mu.Unlock()
 	_, main := n.writeBoundaryMain(sessionID)
 	writeBoundary := c.p.agent == "codex" && (main || isMain) && c.p.origin != originInbox && n.codexBoundaryApplies(ctx, c.p.writeLaunchPolicy)
@@ -379,6 +357,10 @@ func (c *codexConn) deliver(ctx context.Context, live, text string, images []pro
 		}
 	}
 	if turn != "" {
+		// Older Assistant sends omit the choice and merge into the live turn.
+		if explicitQueue(ctx) || waiting || c.p.compactionInProgress() || n.steerBlocked(sessionID) {
+			return c.queueInput(ctx, thread, input)
+		}
 		err := c.call(ctx, "turn/steer", map[string]any{"threadId": thread, "input": input, "expectedTurnId": turn}, nil)
 		if err == nil {
 			if c.p != nil {
@@ -386,7 +368,9 @@ func (c *codexConn) deliver(ctx context.Context, live, text string, images []pro
 			}
 			return nil
 		}
-		n.logger.Printf("assistant codex %s: steer: %v; starting a turn instead", short(thread), err) // the turn just ended
+		if !codexNoActiveTurn(err) {
+			return codexSendError(err)
+		}
 	}
 	_, effort := n.modesOf(sessionID)
 	mode := n.codexPermissionMode(sessionID)
@@ -423,9 +407,14 @@ func (c *codexConn) deliver(ctx context.Context, live, text string, images []pro
 	}
 	var res struct {
 		Turn struct {
-			ID string `json:"id"`
+			ID     string `json:"id"`
+			Status string `json:"status"`
 		} `json:"turn"`
 	}
+	// No evidence from an earlier turn survives a failed or ambiguous start.
+	c.mu.Lock()
+	c.policy.EndTurn()
+	c.mu.Unlock()
 	sentAt := time.Now()
 	if err := c.call(ctx, "turn/start", params, &res); err != nil {
 		return err
@@ -437,6 +426,7 @@ func (c *codexConn) deliver(ctx context.Context, live, text string, images []pro
 	c.mu.Lock()
 	if res.Turn.ID != "" && c.endedTurnID != res.Turn.ID {
 		c.turnID = res.Turn.ID
+		c.policy.StartTurn(thread, res.Turn.ID, res.Turn.Status, mode, params)
 	}
 	c.mu.Unlock()
 	return nil
@@ -559,4 +549,17 @@ func (p *assistantProc) refreshIdleCodexTasks(ctx context.Context, requireObserv
 			p.cx.syncTasks(ctx)
 		}
 	}
+}
+
+// Only the creating connection of an adopted Codex thread owns its raw ID and last acknowledged name.
+func (n *Node) codexAssistantTitle(id string) *nodekit.CodexThreadTitle {
+	n.mu.Lock()
+	p := n.processes.Session(id)
+	n.mu.Unlock()
+	if p == nil || p.cx == nil || p.stopped.Load() {
+		return nil
+	}
+	p.cx.mu.Lock()
+	defer p.cx.mu.Unlock()
+	return p.cx.title
 }

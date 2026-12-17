@@ -43,9 +43,8 @@ function managed<const ID extends StableID>(
 }
 
 /**
- * The Web composition inventory, keyed by the region rows in scripts/ci/ui_placement_regions.json.
- * Pending regions describe the existing host's composition. Only migratedHosts identifies a live placements consumer.
- * A migrated region can declare pending entries ahead of their Web host bindings.
+ * Web regions grouped by area. Each migratedHosts path identifies a consumer of that region's binding.
+ * Keep entries awaiting a Web binding in pendingEntries.
  * Named entries represent controls or source families, such as conversation references. The host supplies the actual
  * resources, extension contributions and authorized views. Host-protected paths share one policy and stay reachable
  * through the host in both editable chrome and protected surfaces.
@@ -82,7 +81,7 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
     surface("core/agents.history-content"),
   ],
   "agents.launch-and-worktree-actions": [
-    surface("core/agents.launch-surface"),
+    { ...surface("core/agents.launch-surface"), entries: ["module/execution-pools/advanced.options"] },
     {
       ...items("core/agents.worktree-actions", "core/agents.worktree-open", "core/agents.worktree-new-agent",
         "core/agents.worktree-new-child", "core/agents.worktree-rename", "core/agents.worktree-copy-name",
@@ -129,7 +128,16 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
       "core/conversation.goal-bar",
       "core/conversation.running-status-bar",
       "core/conversation.queue-strip",
+      "core/conversation.leader-timeline",
     ),
+    {
+      ...items(
+        "core/conversation.checkpoint-fork",
+        "core/conversation.checkpoint-fork-adopt",
+        "core/conversation.checkpoint-fork-discard",
+      ),
+      migratedHosts: ["web/src/views/chat/CheckpointForkBar.tsx"],
+    },
     items(
       "core/conversation.task-tray",
       "core/conversation.task-tray-bar",
@@ -154,7 +162,8 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
   ],
   "conversation.attachments-menu": [
     items("core/composer.attachments-menu", "core/composer.reference-workspace",
-      "core/composer.reference-repository", "core/composer.reference-role"),
+      "core/composer.reference-repository", "core/composer.reference-role",
+      "core/composer.reference-direction"),
     surface("core/composer.attachment-tray"),
     items("core/composer.attachment-preview-tools", "core/composer.attachment-annotate-box",
       "core/composer.attachment-annotate-pen", "core/composer.attachment-crop", "core/composer.attachment-undo",
@@ -168,7 +177,7 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
           { category: "integrations", integrationSub: "builtin_module:voice", anchor: "voice-dictation" }, "source_manager"),
         "core/composer.context-meter", "core/composer.attach-local", "core/composer.attach-plan",
         "core/composer.reference-file", "core/composer.reference-session", "core/composer.reference-skill",
-        "core/composer.permission-mode"),
+        "core/composer.permission-mode", "core/composer.follow-up-mode"),
       migratedHosts: [
         "web/src/views/chat/Composer.tsx",
         "web/src/views/chat/ComposerPanel.tsx",
@@ -176,11 +185,19 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
         "web/src/views/chat/ContextMeter.tsx",
       ],
     },
+    items("core/composer.trailing-actions", "module/voice/call"),
+    {
+      ...items("core/model.agy-accounts", "core/model.agy-manage-accounts"),
+      migratedHosts: ["web/src/ui/model-panel/AgyAccountStrip.tsx"],
+    },
     protectedSurface("core/composer.input-and-delivery"),
   ],
   "conversation.header-actions": [
-    // Remaining host-owned header controls; the 24 core/conversation.header entries live in the migrated region below.
-    items("core/conversation.header-actions", "core/conversation.team", "core/conversation.screen", "core/conversation.open-spatial"),
+    // Fixed header controls are separate from the movable toolbar.
+    items("core/conversation.header-actions", "core/conversation.team", "core/conversation.screen", "core/conversation.open-spatial",
+      "core/conversation.terminal-switch", "core/conversation.takeover-button", "core/conversation.space-actions",
+      "core/conversation.module-actions", "core/conversation.panel-open-page", "core/conversation.panel-beside",
+      "core/conversation.panel-lead"),
     surface("core/conversation.header-title"),
   ],
   "conversation.header-overflow": [
@@ -198,7 +215,8 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
       "core/conversation.important-turns", "core/conversation.session-info",
       "core/conversation.rename-space",
       "core/conversation.copy-folder", "core/conversation.copy-resume-command",
-      "core/conversation.restore", "core/conversation.close"),
+      "core/conversation.restore", "core/conversation.close",
+      "core/conversation.project", "core/conversation.back-to-main", "core/conversation.mark-seen"),
   ],
   "conversation.header-tasks-placement": [
     {
@@ -214,10 +232,12 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
         managed("core/conversation.knowledge", "settings-v2.cat_knowledge", { category: "knowledge" }, "source_manager"),
         "core/conversation.ask-on-side",
         "core/conversation.rename",
+        "core/conversation.auto-rename",
         "core/conversation.export",
         "core/conversation.archive",
         "core/conversation.terminal",
         "core/conversation.compact",
+        "core/conversation.new-segment",
         "core/conversation.clear",
         "core/conversation.new-main",
         "core/conversation.pin",
@@ -228,6 +248,7 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
         "core/conversation.delete",
         "core/conversation.move-direction",
         "core/conversation.background-activity",
+        "core/conversation.direction-handoff",
         "core/conversation.chat-width",
       ),
       migratedHosts: ["web/src/views/chat/ChatHeaderActions.tsx"],
@@ -243,7 +264,7 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
         "core/message.share-image", "core/message.star", "core/message.save-as-prompt",
         "core/message.edit", "core/message.select-text", "core/message.scroll-to-top",
         "core/message.use-as-context", "core/message.rewind-conversation", "core/message.rewind-code",
-        "core/message.delete"),
+        "core/message.rewind-fork", "core/message.delete"),
       migratedHosts: [
         "web/src/views/chat/MessageActions.tsx",
         "web/src/views/chat/ReplyBar.tsx",
@@ -260,11 +281,13 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
       "core/message.turn-sources",
       "core/message.turn-changes",
     ),
-    items("core/message.more",
-      "core/message.send-to-parent", "core/message.promote-side-question", "core/message.read-side-threads",
-      "core/message.publish-review",
-      "core/message.pick-for-forward",
-      "core/message.edit-comment", "core/message.remove-comment", "core/message.jump-to-comment"),
+    {
+      ...items("core/message.more",
+        "core/message.read-side-threads", "core/message.send-to-parent", "core/message.promote-side-question",
+        "core/message.publish-review", "core/message.pick-for-forward"),
+      migratedHosts: ["web/src/views/chat/MessageActions.tsx"],
+      pendingEntries: ["core/message.edit-comment", "core/message.remove-comment", "core/message.jump-to-comment"],
+    },
   ],
   "conversation.message-selection": [
     {
@@ -462,12 +485,15 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
         "core/navigation.conversation-row-origin",
         "core/navigation.conversation-row-timestamp",
         "core/navigation.conversation-row-secondary-hints",
+        "core/navigation.conversation-row-direction-badge",
       ],
       migratedHosts: [
         "web/src/views/Sidebar.tsx",
         "web/src/views/SidebarDerived.tsx",
         "web/src/views/SidebarDisplayControls.tsx",
         "web/src/views/SidebarRail.tsx",
+        "web/src/views/SidebarRows.tsx",
+        "web/src/views/assistant/AllChatsPopover.tsx",
       ],
     },
     items(
@@ -490,6 +516,8 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
       "core/navigation.sidebar-agents-add",
       "core/navigation.sidebar-history",
       "core/navigation.sidebar-terminal",
+      "core/navigation.sidebar-agents-archives",
+      "core/navigation.sidebar-agents-mark-all-seen",
     ),
     items(
       "core/navigation.sidebar-footer",
@@ -599,7 +627,14 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
   "settings.directory-and-extension-placements": [
     protectedSurface("core/settings.directory"),
     surface("core/settings.extension-detail"),
-    surface("core/settings.web-shell"),
+    { ...surface("core/settings.web-shell"), entries: ["module/execution-pools/models.computers", "module/lark/connectors.lark"] },
+    {
+      ...items("core/settings.meeting-auto-join", "module/lark/meeting-auto-join"),
+      migratedHosts: [
+        "web/src/views/settings/integrations/FeishuBotSection.tsx",
+        "web/src/views/settings/integrations/MeetingRules.tsx",
+      ],
+    },
   ],
   "settings.navigation-and-layout-editors": [
     protectedSurface("core/settings.navigation-editor"),
@@ -653,8 +688,12 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
   ],
   "tasks.detail-toolbar-and-handoff": [
     {
-      ...items("core/tasks.detail-toolbar", "core/tasks.done-check", "core/tasks.quiet", "core/tasks.refresh",
-        "core/tasks.delete", "core/tasks.open-deliverables", "core/tasks.handoff", "core/tasks.watch-info"),
+      ...items("core/tasks.detail-toolbar",
+        "core/tasks.split", "core/tasks.merge", "core/tasks.parent", "core/tasks.subtask", "core/tasks.trace",
+        "core/tasks.add-gate", "core/tasks.add-decision", "core/tasks.external-run",
+        "core/tasks.done-check", "core/tasks.quiet", "core/tasks.refresh",
+        "core/tasks.delete", "core/tasks.open-deliverables", "core/tasks.handoff", "core/tasks.watch-info",
+        "core/tasks.role-pipeline"),
       migratedHosts: [
         "web/src/views/tasks/TaskDetailView.tsx",
         "web/src/views/tasks/TaskDetailHeaderContext.tsx",
@@ -664,7 +703,7 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
         "web/src/core/TasksSlots.tsx",
       ],
     },
-    surface("core/tasks.detail-content"),
+    { ...surface("core/tasks.detail-content"), entries: ["module/task-workspace/tasks.detail"] },
   ],
   "terminal.history-and-pane-actions": [
     {

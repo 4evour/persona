@@ -6,10 +6,14 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 
 import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 PR = ROOT / ".github/workflows/release-pr.yml"
@@ -82,11 +86,11 @@ class ReleaseWorkflowTests(unittest.TestCase):
         })
         for failed in ("failure", "skipped", "cancelled"):
             with self.subTest(platform_result=failed):
-                result = subprocess.run(["bash", "-c", gate["run"]],
+                result = subprocess.run([host_bash.bash(), "-c", gate["run"]],
                                         env=dict(os.environ, CLI_WEB=failed, ANDROID="success", APPLE="success", WINDOWS="success"),
                                         capture_output=True, text=True, timeout=10)
                 self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(subprocess.run(["bash", "-c", gate["run"]],
+        self.assertEqual(subprocess.run([host_bash.bash(), "-c", gate["run"]],
                                         env=dict(os.environ, CLI_WEB="success", ANDROID="success", APPLE="success", WINDOWS="success"),
                                         capture_output=True, text=True, timeout=10).returncode, 0)
         self.assertIn('test "$result" = success', verify_script)
@@ -123,7 +127,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 python.write_text('#!/bin/sh\nprintf called > bind-called\nexit "${BIND_EXIT:-0}"\n')
                 python.chmod(0o755)
                 env = dict(os.environ, PATH=str(commands) + os.pathsep + os.environ["PATH"])
-                result = subprocess.run(["bash", "-c", script], cwd=root, env=env,
+                result = subprocess.run([host_bash.bash(), "-c", script], cwd=root, env=env,
                                         capture_output=True, text=True, timeout=20)
                 if missing:
                     self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -132,7 +136,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual((root / "release/downloads/install.sh").read_text(), "rendered installer")
                 self.assertTrue((root / "bind-called").exists())
-                failed = subprocess.run(["bash", "-c", script], cwd=root, env=dict(env, BIND_EXIT="37"),
+                failed = subprocess.run([host_bash.bash(), "-c", script], cwd=root, env=dict(env, BIND_EXIT="37"),
                                         capture_output=True, text=True, timeout=20)
                 self.assertEqual(failed.returncode, 37)
                 self.assertIn("unverified artifacts are diagnostic only", failed.stderr)
@@ -341,7 +345,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
                                 "[ \"$1\" = ls-remote ] || exit 2\n"
                                 "case \"$REFS\" in *\"$4\"*) exit 0 ;; *) exit 1 ;; esac\n")
                 fake.chmod(0o755)
-                result = subprocess.run(["bash", "-c", fragment], cwd=fixture,
+                result = subprocess.run([host_bash.bash(), "-c", fragment], cwd=fixture,
                                         env=dict(os.environ, PATH=str(fixture) + os.pathsep + os.environ["PATH"],
                                                  branch="release/0.10.0", REFS=refs, REPOSITORY="nwverse/persona"), capture_output=True, text=True, timeout=20)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -372,7 +376,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 env = {"PATH": str(fixture) + os.pathsep + os.environ["PATH"], "PYTHON_ARGV_LOG": str(argv_log),
                        "REPOSITORY": "nwverse/persona", "CHANNEL": "beta", "stable": "v0.9.1",
                        "commit": "c" * 40, "previous": "d" * 40}
-                result = subprocess.run(["bash", "-c", "set -euo pipefail\n" + fragment], cwd=fixture, env=env,
+                result = subprocess.run([host_bash.bash(), "-c", "set -euo pipefail\n" + fragment], cwd=fixture, env=env,
                                         capture_output=True, text=True, timeout=20)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(argv_log.read_text().splitlines(), prefix + expected)
@@ -490,7 +494,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
                     **present_flags,
                 }
                 result = subprocess.run(
-                    ["bash", "-c", gate_step["run"]],
+                    [host_bash.bash(), "-c", gate_step["run"]],
                     cwd=ROOT,
                     env=env,
                     capture_output=True,
@@ -688,7 +692,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
                             "FAKE_XCODE_VERSION": fake_version,
                         }
                         result = subprocess.run(
-                            ["bash", "-c", script],
+                            [host_bash.bash(), "-c", script],
                             cwd=root,
                             env=env,
                             capture_output=True,
@@ -767,7 +771,7 @@ else:
                        GITHUB_OUTPUT=str(output), CHECK_RUN_ID="19", ARTIFACT_ID="73", DIGEST=digest)
             env.pop("TITLE", None)
             def execute(script, **values):
-                return subprocess.run(["bash", "-euo", "pipefail", "-c", script], cwd=root, text=True,
+                return subprocess.run([host_bash.bash(), "-euo", "pipefail", "-c", script], cwd=root, text=True,
                                       capture_output=True, env=dict(env, **values), timeout=15)
 
             directory = root / "release"
@@ -851,7 +855,7 @@ else:
         script = 'git() { echo v1.2.3; }\n' + script + '\necho "$VERSION"'
 
         def run(**env):
-            return subprocess.run(["bash", "-eu", "-c", script], text=True, capture_output=True,
+            return subprocess.run([host_bash.bash(), "-eu", "-c", script], text=True, capture_output=True,
                                   env=dict(PERSONA_RELEASE_BUILD="202612151001", **env))
 
         for env in (dict(VERSION="v1.2.3"), dict(VERSION="v1.2.3-beta.2"),
@@ -901,7 +905,7 @@ else:
                 lines = [line for line in source.splitlines()
                          if line.strip().startswith(('notes="$(', '"$host" release ', '"$host_bin" release '))
                          and "check-next" not in line]
-                result = subprocess.run(["bash", "-eu", "-c", "\n".join(lines)], cwd=root, env=env,
+                result = subprocess.run([host_bash.bash(), "-eu", "-c", "\n".join(lines)], cwd=root, env=env,
                                         text=True, capture_output=True, timeout=10)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 commands = [json.loads(line) for line in result.stdout.splitlines()]
@@ -912,6 +916,27 @@ else:
                         self.assertEqual(args[args.index("--notes")+1], "Updates\n\nSecond paragraph")
                     else:
                         self.assertEqual(args[1], "verify")
+
+    def test_ios_evidence_captures_upload_table_and_authoritative_checkout(self):
+        # The closure must not depend on re-downloading a full job log after
+        # the run: the upload output is teed into the evidence artifact and
+        # merged into ios-testflight.json (#34601).
+        steps = self.ios_release["jobs"]["ios-testflight-release"]["steps"]
+        upload = next(s for s in steps if s.get("name") == "Archive, export and upload the formal iPhone/Watch build to TestFlight")
+        self.assertIn("tee release-evidence/asc-upload.log", upload["run"])
+        self.assertIn("pipefail", upload["run"])
+        record = next(s for s in steps if s.get("name") == "Record the store verification evidence")
+        run = record["run"]
+        self.assertIn("ios_upload_evidence", run)
+        self.assertIn("merge_into_evidence", run)
+        # GITHUB_SHA is the dispatch-ref head and can be newer than the pinned
+        # source_ref; record the actual checkout HEAD as authoritative.
+        self.assertIn("git', 'rev-parse', 'HEAD'", run)
+        self.assertIn("checkout_sha", run)
+        artifact = next(s for s in steps if s.get("uses") == "actions/upload-artifact@v4"
+                        and "ios-testflight-evidence" in str(s.get("with", {}).get("name", "")))
+        paths = artifact["with"]["path"]
+        self.assertIn("release-evidence/asc-upload.log", paths)
 
     def test_workflows_lint(self):
         result = subprocess.run(["actionlint", str(PR), str(IOS_RELEASE), str(PUBLISH), str(SCHEDULE)], capture_output=True, text=True)

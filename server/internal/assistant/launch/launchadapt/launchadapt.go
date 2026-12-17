@@ -18,6 +18,7 @@ import (
 // live model catalogs from application state into a launch.LaunchFacts snapshot. Entries that do not parse are skipped.
 // The zero Facts holds nothing.
 type Facts struct {
+	signedInStandIn     *assistantwire.LaunchMachineFlagInput
 	runtimes            []launch.RuntimeDecl
 	channels            []launch.ChannelDecl
 	launchers           []launch.LauncherBinding
@@ -32,6 +33,7 @@ type Facts struct {
 	modelDefaults       launch.DefaultsLayer
 	caller              launch.CallerAuthority
 	hasCaller           bool
+	preferHealthy       bool
 }
 
 // AddRuntime adds one runtime capability declaration with default host/policy context.
@@ -200,6 +202,16 @@ func (f *Facts) AddMachinePool(machine, pool string) {
 // MarkUnhealthyPair records an actively failing (optional runtime, channel) pair on machine
 // from the same health source as machines_list failing_launchers.
 func (f *Facts) MarkUnhealthyPair(machine, runtime, channel string) {
+	f.markUnhealthyPair(machine, runtime, channel, false)
+}
+
+// MarkDeferrableUnhealthyPair records an actively failing pair that UnhealthyPolicyPrefer may
+// fall back to when pinned or when no healthy alternative exists on machine.
+func (f *Facts) MarkDeferrableUnhealthyPair(machine, runtime, channel string) {
+	f.markUnhealthyPair(machine, runtime, channel, true)
+}
+
+func (f *Facts) markUnhealthyPair(machine, runtime, channel string, deferrable bool) {
 	ch, cf := outcome.Unpack(launch.ParseChannelName(channel))
 	if cf != nil || strings.TrimSpace(machine) == "" {
 		return
@@ -215,6 +227,9 @@ func (f *Facts) MarkUnhealthyPair(machine, runtime, channel string) {
 	pair, pf := outcome.Unpack(launch.NewUnhealthyPair(rt, ch))
 	if pf != nil {
 		return
+	}
+	if deferrable {
+		pair = pair.Deferrable()
 	}
 	if f.unhealthy == nil {
 		f.unhealthy = map[string][]launch.UnhealthyPair{}
@@ -371,6 +386,11 @@ func (f *Facts) Build() outcome.Of[launch.LaunchFacts, launch.Fail] {
 		if offers := f.pairOffers[mr.Machine]; len(offers) > 0 {
 			b = b.WithPairOffers(launch.NewMachinePairOfferList(offers))
 		}
+		if pref := f.signedInStandIn; pref != nil && pref.Machine == mr.Machine {
+			if ch, err := outcome.Unpack(launch.ParseChannelName(pref.Channel)); err == nil {
+				b = b.WithSignedInStandIn(ch)
+			}
+		}
 		if unhealthy := f.unhealthy[mr.Machine]; len(unhealthy) > 0 {
 			b = b.WithUnhealthyPairs(launch.NewUnhealthyPairList(unhealthy))
 		}
@@ -390,6 +410,9 @@ func (f *Facts) Build() outcome.Of[launch.LaunchFacts, launch.Fail] {
 		WithDefaults(f.spaceDefaults, f.modelDefaults)
 	if f.hasCaller {
 		fb = fb.WithCaller(f.caller)
+	}
+	if f.preferHealthy {
+		fb = fb.WithUnhealthyPolicy(launch.UnhealthyPolicyPrefer())
 	}
 	return fb.Build()
 }
@@ -1005,6 +1028,7 @@ func (w *channelBlockWord) VisitChannelOutOfScope() { w.s = "out_of_scope" }
 
 func (w *channelBlockWord) VisitChannelNotReady() { w.s = "not_ready" }
 
+func (w *channelBlockWord) VisitChannelUnhealthy()    { w.s = "unhealthy" }
 func (w *channelBlockWord) VisitChannelIncompatible() { w.s = "incompatible" }
 
 func readChannelBlock(r launch.ChannelBlock) string {

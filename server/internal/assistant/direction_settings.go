@@ -9,6 +9,7 @@ import (
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
+	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -94,12 +95,6 @@ func directionPromptEdit(before string, raw json.RawMessage) (string, error) {
 	return settings.ApplyDirectionPromptEdit(before, raw, cleanDirectionNotes)
 }
 
-// directionPromptChanged returns the changed text with nearby context, so a late edit remains visible after the
-// card's display clip instead of showing the same unchanged prefix on both sides. Inputs are valid UTF-8.
-func directionPromptChanged(before, after string) (string, string) {
-	return changedExcerpt(before, after)
-}
-
 // setDirectionPromptSetting prepares a card against the exact notes_at read. Approval applies that same computed edit,
 // not a fresh edit against newer text, and setCurrentDirectionNotes serializes Leaders changes and checks the baseline
 // under the direction lock.
@@ -124,7 +119,7 @@ func (s *Service) setDirectionPromptSetting(ctx context.Context, id, name string
 	if name == settings.ShortApprovalID(id) {
 		name = s.directionApprovalNames(ctx, cfg, []string{id}, nil)[id]
 	}
-	shownBefore, shownAfter := directionPromptChanged(before, after)
+	shownBefore, shownAfter := settings.ChangedExcerpt(before, after)
 	applyFn := func(ctx context.Context) (string, error) {
 		_, _, err := s.setCurrentDirectionNotes(ctx, id, after, &notesFrom{At: beforeAt})
 		var changed *notesChanged
@@ -206,18 +201,7 @@ func (s *Service) setDirectionAutoReviewPolicySetting(ctx context.Context, id, n
 }
 
 func directionPolicyLabel(l i18n.Lang, p assistantwire.AutoReviewPolicy) string {
-	switch p {
-	case assistantwire.AutoReviewPolicyOff:
-		return settings.DiffLabel(l, "direction_review_off")
-	case assistantwire.AutoReviewPolicyOnDemand:
-		return settings.DiffLabel(l, "direction_review_on_demand")
-	case assistantwire.AutoReviewPolicyBeforeLeader:
-		return settings.DiffLabel(l, "direction_review_before_leader")
-	case assistantwire.AutoReviewPolicyInherit:
-		return settings.DiffLabel(l, "direction_review_inherit")
-	default:
-		return settings.DiffLabel(l, "unspecified")
-	}
+	return convpins.DirectionPolicyLabel(l, p)
 }
 
 func (s *Service) directionApprovalNames(ctx context.Context, cfg Settings, before, after []string) map[string]string {

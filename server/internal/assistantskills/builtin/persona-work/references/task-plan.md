@@ -12,8 +12,8 @@ When the matter is unclear, call `task_plan` with the proposed tasks and `previe
 
 ## Placement
 
-- Omit `machine` for automatic placement; `placement_constraints` then narrows it: `os` (linux, darwin, windows), `capabilities` (up to 16), `require_hub` (default false: the hub is excluded), `workload` (light, standard, heavy), `candidate_machines` (up to 32).
-- `pool` is a pool id or alias; it picks the computer. `machine_policy` is `fixed` (default) or `flexible` (health-based moves for portable work).
+- Omit `machine` for automatic placement unless a specific computer is required (explicit owner choice, local-only checkout, or backend/container workspace); `placement_constraints` then narrows it: `os` (linux, darwin, windows), `capabilities` (up to 16), `require_hub` (default false: the hub is excluded), `workload` (light, standard, heavy), `candidate_machines` (up to 32).
+- `pool` is a pool id or alias; it picks the computer. `machine_policy` is `fixed` (default) or `flexible` (overflow and health-based moves for portable work).
 - `cwd` is an absolute or `~/` directory; omit it for scratch, backend or container workspaces.
 - When `<persona-context>` lists collaboration roles, match the task to their descriptions and pass the best-matching handle in `tier`. If none fits, omit `tier` to use the configured dispatch fallback. Persona tries the role’s ordered fallback configurations on the selected computer. Set `model`, `effort`, or `speed` only if explicitly requested by the user, and pass a requested model name verbatim.
 - With collaboration roles off, `tier` is a profile preset shortcut. Omitting `tier` and a launcher, runtime, or channel uses the Coding default. Explicit fields still take precedence over preset values.
@@ -21,6 +21,10 @@ When the matter is unclear, call `task_plan` with the proposed tasks and `previe
 - `model` is a model id or alias (empty uses the selected role's model or the launcher default). `model_aliases` sets Claude Code IDs: `sonnet_model`, `haiku_model`, `opus_model`, `fable_model`, `subagent_model`. `effort` defaults to the role or purpose. `speed` applies to a new start: `standard` is the launcher default; Codex takes `fast`/`ultrafast`, Claude Code `fast`.
 - Pass a requested model verbatim in `model`. If the target cannot run it, fix the binding using the options in the error and retry with the same model and scope.
 - `permission` (`default`, `acceptEdits`, `plan`, `auto`, `bypassPermissions`); empty is the writable default; TRAE and omp take none.
+
+## Read access
+
+For a new worker, set `read_scopes` on its task only when needed. For example, use `{"sources":["connector:chat"],"tools":["chat_messages"],"chat_scope":{"allowed_chats":["example-group"]}}`. Tools narrow the selected sources. Omit sources to request individual names. Use `ext:id` for an extension or `group:id` for a connector family. The worker uses Persona MCP and never needs local scripts or credentials. Private chats and excluded groups stay blocked. A child can only narrow its parent's grant. Omission adds no reads.
 
 ## Leads and supervision
 
@@ -48,7 +52,7 @@ When the matter is unclear, call `task_plan` with the proposed tasks and `previe
 - `out_of_bounds`: optional forbidden actions or areas, one per entry (up to 6).
 - `completion_mode` (new task): `inherit` uses the assistant settings, `draft` is a draft artifact, `ready` is ready for review, `landed` is merged or published, `verified` is confirmed live.
 - `user_requested` is true only when the owner's latest message asked for it. `started_why` saves the reason for a start the owner did not request. `owner_step` is `money`, `outward` (speaking for the owner) or `irreversible` (including deletion).
-- `why`: one line on the machine, directory and model choice.
+- `why`: one line on the directory and model choice (and machine only when explicitly pinned).
 - `due`: a date, RFC 3339, or `2h`/`3d`; omit to keep or auto-set. `expect_minutes` overrides the expected minutes (0 or omitted: automatic or 60 minutes).
 - `attachments`: up to 8 absolute paths of chat files (Claude or app); they are copied and mentions updated.
 - `project`: an existing `kb_list` projects slug or name; never a near-duplicate. `audience`: `human` or `autonomous`. `direction_id`: the direction.

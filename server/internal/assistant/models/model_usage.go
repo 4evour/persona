@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
@@ -36,7 +37,9 @@ func (s *Component) CountedClient(purpose, operation, provider string, c ai.Conf
 		PurposeHealthKey{Purpose: purpose, Provider: provider, Model: c.Model}, false, 0, false, false, 0)
 }
 
-func (s *Component) countedClientWithHealth(purpose, operation, provider string, c ai.Config, healthKey PurposeHealthKey, isProbe bool, probeToken uint64, degradedPassthrough bool, terminalProbe bool, terminalToken uint64) *ai.Client {
+// countedClientWithHealth is CountedClient on circuit healthKey; shared are circuits the call counts in as well
+// (recordShared: Sorting's, for one of its operations), as their probe when it holds it.
+func (s *Component) countedClientWithHealth(purpose, operation, provider string, c ai.Config, healthKey PurposeHealthKey, isProbe bool, probeToken uint64, degradedPassthrough bool, terminalProbe bool, terminalToken uint64, shared ...sharedCircuit) *ai.Client {
 	route := "api"
 	if c.RunLauncher != "" {
 		route = "cli"
@@ -48,7 +51,7 @@ func (s *Component) countedClientWithHealth(purpose, operation, provider string,
 	if purpose != "" {
 		client = client.WithSpendSource("purpose:" + purpose)
 	}
-	if isProbe || terminalProbe {
+	if isProbe || terminalProbe || slices.ContainsFunc(shared, func(sh sharedCircuit) bool { return sh.probe }) {
 		client = client.WithPanicCleanup(func() {
 			if isProbe {
 				s.purposeHealth.ReleaseProbe(healthKey, probeToken)
@@ -56,6 +59,7 @@ func (s *Component) countedClientWithHealth(purpose, operation, provider string,
 			if terminalProbe {
 				s.terminalCooldown.ReleaseProbe(terminalKey, terminalToken)
 			}
+			s.purposeHealth.releaseShared(shared)
 		})
 	}
 	return client.WithCallResult(func(reply ai.Reply, err error, shortBudget bool) {
@@ -71,6 +75,7 @@ func (s *Component) countedClientWithHealth(purpose, operation, provider string,
 			if terminalProbe {
 				s.terminalCooldown.ReleaseProbe(terminalKey, terminalToken)
 			}
+			s.purposeHealth.releaseShared(shared)
 			return
 		}
 		// Best-effort calls with a short timeout budget (< ai.MinNormalTimeoutBudget) have a
@@ -84,8 +89,12 @@ func (s *Component) countedClientWithHealth(purpose, operation, provider string,
 			if terminalProbe {
 				s.terminalCooldown.ReleaseProbe(terminalKey, terminalToken)
 			}
+			s.purposeHealth.releaseShared(shared)
 		} else {
 			s.purposeHealth.Record(healthKey, err, isProbe, probeToken, degradedPassthrough, s.host.Logf)
+			for _, sh := range shared { // Sorting's window, for one of its operations' calls (triage_circuit.go)
+				s.purposeHealth.recordShared(sh, err, s.host.Logf)
+			}
 			s.recordTerminalOutcome(terminalKey, terminalProbe, terminalToken, err)
 		}
 		result := "ok"
@@ -141,9 +150,22 @@ func (s *Component) recordTerminalOutcome(key terminalCooldownKey, isProbe bool,
 	if ai.IsModelUnavailable(err) {
 		if isProbe {
 			s.terminalCooldown.RecordProbe(key, token, false)
-		} else {
-			s.terminalCooldown.Trip(key)
-			s.host.Logf("terminal_cooldown trip provider=%q model=%q cooldown=%s", key.Provider, key.Model, s.terminalCooldown.term())
+			return
+		}
+		cfg := s.terminalCooldownSnapshot(context.Background())
+		if !cfg.Enabled || !terminalCooldownTriggerAllowed(err, cfg.Match) {
+			// The switch is off or the wording is below the strict bar: keep the classifier result for every
+			// other caller but do not open the model-wide cooldown.
+			s.host.Logf("terminal_cooldown skip trigger provider=%q model=%q match=%s enabled=%t reason=%q",
+				key.Provider, key.Model, cfg.Match, cfg.Enabled, terminalCooldownReason(err))
+			return
+		}
+		startedPeriod := s.terminalCooldown.Trip(key)
+		s.host.Logf("terminal_cooldown trip provider=%q model=%q cooldown=%s match=%s", key.Provider, key.Model, cfg.Duration, cfg.Match)
+		if startedPeriod && cfg.Notify {
+			// The call-result hook has no request context; notifications are detached best-effort delivery and
+			// must not depend on the finished call's lifetime.
+			s.notifyTerminalCooldown(context.Background(), key, cfg.Duration, err)
 		}
 		return
 	}

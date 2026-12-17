@@ -77,7 +77,6 @@ import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
 import com.pico.spatial.ui.platform.ViewPoint
 import kotlinx.coroutines.delay
 import persona.core.contracts.Machine
-import persona.core.contracts.api.ConnectionState
 import persona.spacepro.R
 import persona.spacepro.hooks.PicoOsHooks
 import persona.spacepro.pairing.QrPairingScanActivity
@@ -155,7 +154,7 @@ private fun CockpitContent(
 
     // Keep the cockpit mounted, but exclude every spatial root until the switcher finishes fading out.
     val switcher = remember { MutableTransitionState(false) }
-    switcher.targetState = state.quickSwitcherOpen
+    switcher.targetState = state.quickSwitcherAvailable && state.quickSwitcherOpen
     val cockpitSemantics = if (switcher.currentState || !switcher.isIdle) {
         Modifier.clearAndSetSemantics { hideFromAccessibility() }
     } else {
@@ -217,11 +216,12 @@ private fun CockpitContent(
                 true
             },
     ) {
+        val reduceMotion = LocalSpatialReduceMotion.current
         Row(modifier = cockpitSemantics.fillMaxSize()) {
             AnimatedVisibility(
                 visible = state.workspaceMode != WorkspaceMode.Unpaired && !state.sidebarCollapsed,
-                enter = fadeIn(tween(180)) + expandHorizontally(tween(220)),
-                exit = fadeOut(tween(150)) + shrinkHorizontally(tween(200)),
+                enter = SpatialMotion.sidebarEnter(reduceMotion),
+                exit = SpatialMotion.sidebarExit(reduceMotion),
             ) {
                 CockpitContextPane(
                     state = state,
@@ -256,10 +256,28 @@ private fun CockpitContent(
                 val photoNoticeText = state.photoNotice?.let { stringResource(photoFailureTextRes(it)) }
                 val receiptNoticeText = state.approvalReceipt?.let { formatApprovalReceipt(it) }
                 val notice = state.bannerNotice?.let { localizedNotice(it) } ?: photoNoticeText ?: receiptNoticeText
-                AnimatedVisibility(visible = notice != null) {
+                AnimatedVisibility(
+                    visible = notice != null,
+                    enter = SpatialMotion.revealEnter(reduceMotion),
+                    exit = SpatialMotion.revealExit(reduceMotion),
+                ) {
                     notice?.let {
                         NoticeStrip(notice = it, onDismiss = controller::dismissBannerNotice)
                     }
+                }
+
+                val liveCompat = (state.workspaceMode as? WorkspaceMode.Live)
+                    ?.connectionState
+                    ?.spatialPresentation()
+                    ?.takeIf { it.isCompatibilityBlocked }
+                if (liveCompat != null &&
+                    activeSlot != MainContentSlot.Settings &&
+                    activeSlot != MainContentSlot.Agents
+                ) {
+                    SpatialConnectionWarningBanner(
+                        presentation = liveCompat,
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp),
+                    )
                 }
 
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -353,6 +371,21 @@ private fun CockpitContent(
                                         onStartQuickAgentOnMachine = { machineId ->
                                             controller.openHubWebDestination(null)
                                             controller.startQuickAgentSession(machineId = machineId)
+                                        },
+                                        onSelectKnowledgeKind = controller::selectKnowledgeKind,
+                                        onRefreshKnowledge = controller::refreshKnowledge,
+                                        onKnowledgeSearchChange = controller::updateKnowledgeSearch,
+                                        onOpenKnowledgeEntry = controller::openKnowledgeEntry,
+                                        onCloseKnowledgeEntry = controller::closeKnowledgeEntry,
+                                        onLoadInboxThread = controller::loadInboxThread,
+                                        onReplyInboxItem = controller::replyToInboxItem,
+                                        onLoadInboxDoneHistory = controller::loadInboxDoneHistory,
+                                        onAnswerTodoAsk = controller::answerTodoAsk,
+                                        onStartTodoPlan = controller::startTodoPlan,
+                                        onDismissTodoPlan = controller::dismissTodoPlan,
+                                        onAcceptTodoDelivery = controller::acceptTodoDelivery,
+                                        onRequestSecondOpinion = { targetKey, req ->
+                                            controller.requestSecondOpinion(targetKey, req)
                                         },
                                     )
                                 } else {
@@ -477,13 +510,14 @@ private fun CockpitContent(
 
         AnimatedVisibility(
             visibleState = switcher,
-            enter = fadeIn(tween(150)),
-            exit = fadeOut(tween(120)),
+            enter = SpatialMotion.fadeEnter(reduceMotion, durationMillis = 150),
+            exit = SpatialMotion.fadeExit(reduceMotion, durationMillis = 120),
         ) {
             SpatialQuickSwitcherOverlay(
                 state = state,
                 savedWorkspace = state.savedWorkspace,
                 onDismiss = controller::closeQuickSwitcher,
+                onSearchChats = controller::searchAssistantChats,
                 onSelect = { target ->
                     controller.closeQuickSwitcher()
                     when (target) {
@@ -493,6 +527,13 @@ private fun CockpitContent(
                         is QuickSwitchTarget.AssistantChat -> {
                             controller.selectPrimaryDestination(PrimaryDestination.Assistant)
                             controller.selectAssistantSession(target.session.key)
+                        }
+                        is QuickSwitchTarget.RemoteChatHit -> {
+                            controller.openAssistantSearchResult(
+                                sessionKey = target.sessionKey,
+                                title = target.title,
+                                updatedAt = target.updatedAt,
+                            )
                         }
                         is QuickSwitchTarget.AgentSession -> {
                             controller.openAgentInSubwindow(target.session.key, SubwindowTab.Chat)
@@ -548,6 +589,8 @@ private fun CockpitDetail(
         onRefreshSessionReview = controller::refreshSessionReview,
         onStartSessionReview = controller::startSessionReview,
         onCloseSessionReviewPicker = controller::closeSessionReviewPicker,
+        onRefreshSessionFiles = controller::refreshSessionFiles,
+        onToggleSessionFileDiff = controller::toggleSessionFileDiff,
     )
 }
 
@@ -559,17 +602,6 @@ private fun CockpitContextPane(
 ) {
     val palette = LocalSpatialPalette.current
     var workspaceExpanded by rememberSaveable { mutableStateOf(false) }
-    val workspaceItems = remember {
-        listOf(
-            HubWebDestination.Inbox,
-            HubWebDestination.Todos,
-            HubWebDestination.Knowledge,
-            HubWebDestination.TokenUsage,
-            HubWebDestination.Machines,
-            HubWebDestination.Extensions,
-        )
-    }
-
     Column(
         modifier = Modifier
             .fillMaxHeight()
@@ -684,7 +716,7 @@ private fun CockpitContextPane(
                     )
                 }
 
-                if (workspaceExpanded) items(workspaceItems, key = { "ws-${it.name}" }) { dest ->
+                if (workspaceExpanded) items(SpatialEntries.workbenches, key = { "ws-${it.name}" }) { dest ->
                     val badgeMeta = workspaceBadgeMeta(state, dest)
                     val isSelected = !state.settingsOpen && state.activeWebDestination == dest
                     ContextPaneRow(
@@ -798,21 +830,23 @@ private fun BrandStatusHeader(
     onCollapseSidebar: () -> Unit,
 ) {
     val palette = LocalSpatialPalette.current
-    val (statusRes, dotColor) = when (val mode = state.workspaceMode) {
+    val (statusRes, dotColor, labelColor) = when (val mode = state.workspaceMode) {
         WorkspaceMode.Unpaired -> when {
-            state.autoPairingInProgress -> Pair(R.string.spacepro_connecting_badge, palette.accent)
-            state.localHubProbe.detected -> Pair(R.string.spacepro_local_hub_detected_title, palette.unreadDot)
-            state.localHubProbe.probing -> Pair(R.string.spacepro_connecting_badge, palette.accent)
-            else -> Pair(R.string.spacepro_offline_badge, PicoTheme.colorScheme.labelTertiary)
+            state.autoPairingInProgress -> Triple(R.string.spacepro_connecting_badge, palette.accent, PicoTheme.colorScheme.labelSecondary)
+            state.localHubProbe.detected -> Triple(R.string.spacepro_local_hub_detected_title, palette.unreadDot, palette.positiveText)
+            state.localHubProbe.probing -> Triple(R.string.spacepro_connecting_badge, palette.accent, PicoTheme.colorScheme.labelSecondary)
+            else -> Triple(R.string.spacepro_offline_badge, PicoTheme.colorScheme.labelTertiary, PicoTheme.colorScheme.labelSecondary)
         }
-        WorkspaceMode.Demo -> Pair(R.string.spacepro_demo_badge, palette.accent)
-        is WorkspaceMode.Live -> when (mode.connectionState) {
-            ConnectionState.Online -> Pair(R.string.spacepro_hub_live_connected, palette.unreadDot)
-            ConnectionState.Connecting -> Pair(R.string.spacepro_connecting_badge, palette.accent)
-            else -> Pair(R.string.spacepro_offline_badge, PicoTheme.colorScheme.labelTertiary)
+        WorkspaceMode.Demo -> Triple(R.string.spacepro_demo_badge, palette.accent, PicoTheme.colorScheme.labelSecondary)
+        is WorkspaceMode.Live -> {
+            val presentation = mode.connectionState.spatialPresentation()
+            Triple(
+                presentation.badgeRes,
+                presentation.tone.dotColor(palette, PicoTheme.colorScheme),
+                presentation.tone.labelColor(palette, PicoTheme.colorScheme),
+            )
         }
     }
-    val labelColor = if (dotColor == palette.unreadDot) palette.positiveText else PicoTheme.colorScheme.labelSecondary
 
     Row(
         modifier = Modifier.fillMaxWidth().padding(start = 8.dp, top = 2.dp, bottom = 2.dp),
@@ -838,6 +872,7 @@ private fun BrandStatusHeader(
                     style = spatialMetaStyle(),
                     color = labelColor,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -1129,12 +1164,13 @@ private fun VisionNeedsYouOrnament(
 
     if (!mounted) return
 
+    val reduceMotion = LocalSpatialReduceMotion.current
     Toolbar(followViewpoints = followPoints) {
         AnimatedVisibility(
             modifier = modifier,
             visible = visible,
-            enter = SpatialMotion.OrnamentEnter,
-            exit = SpatialMotion.OrnamentExit,
+            enter = SpatialMotion.ornamentEnter(reduceMotion),
+            exit = SpatialMotion.ornamentExit(reduceMotion),
         ) {
             Row(
                 modifier = Modifier

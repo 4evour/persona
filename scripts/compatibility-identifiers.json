@@ -49,6 +49,8 @@
         "jarvis-update-",
         "jarvis.hub-data.master",
         "jarvis.phone.confirm",
+        "jarvis.token",
+        "jarvis.tokenId",
         "jarvis_settings",
         "split.jarvis",
         "started_by_jarvis"
@@ -675,6 +677,24 @@
       "reason": "Exact regression fixture for absent daemon candidates and isolated model state.",
       "tokens": [
         "jarvisdBin"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "integrations/kiro/lib/assistant.js": {
+      "reason": "Legacy daemon binary and home directory fallback in personadBinary discovery.",
+      "tokens": [
+        ".jarvis",
+        "jarvisd"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "integrations/kiro/test/assistant.test.js": {
+      "reason": "Exact regression fixture asserting legacy assistant environment keys are passed to personad mcp.",
+      "tokens": [
+        "JARVIS_ASSISTANT",
+        "JARVIS_SESSION_ID"
       ],
       "path_tokens": [],
       "external_refs": []
@@ -1746,6 +1766,23 @@
       "reason": "The recently-notified context delta test uses the previous product runtime context tag as a hostile title fixture and asserts the block keeps one opening and closing tag.",
       "tokens": [
         "jarvis-context"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "android/core/domain/src/test/kotlin/persona/core/domain/ShareRedactTest.kt": {
+      "reason": "Regression fixture proving legacy pairing URLs survive default plain-text redaction.",
+      "tokens": [
+        "jarvis"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "android/core/hub/src/test/kotlin/persona/core/hub/HubWebViewAuthTest.kt": {
+      "reason": "Regression fixture verifying WebView bootstrap writes both canonical and legacy localStorage auth keys.",
+      "tokens": [
+        "jarvis.token",
+        "jarvis.tokenId"
       ],
       "path_tokens": [],
       "external_refs": []

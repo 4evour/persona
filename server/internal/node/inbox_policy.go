@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/shellcmd"
 )
 
 const (
@@ -64,16 +65,16 @@ func (n *Node) assistantOriginCwd(id string) (string, string) {
 		defer p.mu.Unlock()
 		return p.origin, p.cwd
 	}
-	if p := n.procs[id]; p != nil {
+	if p := n.processes.Session(id); p != nil {
 		return read(p)
 	}
-	if p := n.akeys[id]; p != nil {
+	if p := n.processes.Provisional(id); p != nil {
 		return read(p)
 	}
 	if p := n.spare; p != nil && p.id == id {
 		return read(p)
 	}
-	for _, p := range n.akeys {
+	for _, p := range n.processes.Keys() {
 		if p != nil && (p.id == id || p.cx != nil && p.cx.key == id) {
 			return read(p)
 		}
@@ -151,7 +152,9 @@ type inboxSecretEntry struct {
 // agySecretNames are the credential/configuration files inside an Antigravity CLI data directory that must never be
 // read or modified by an Inbox conversation.
 var agySecretNames = []string{
-	"antigravity-oauth-token",
+	agyLegacyTokenFile,
+	agyUnifiedTokenFile,
+	agyUnifiedSessionFile,
 	"settings.json",
 	"mcp_config.json",
 	"hooks.json",
@@ -691,14 +694,14 @@ func inboxUncleanedCandidates(rawPath, baseCwd, home string) ([]string, bool) {
 			}
 			continue
 		}
-		if resolveBase == "" {
+		if resolveBase == "" && !shellcmd.HostMisreads(exp) {
 			if wd, err := os.Getwd(); err == nil && filepath.IsAbs(wd) {
 				resolveBase = wd
 			} else {
 				anyBad = true
 				continue
 			}
-		} else if !filepath.IsAbs(resolveBase) {
+		} else if !filepath.IsAbs(resolveBase) || shellcmd.HostMisreads(exp) { // Windows: /proc, /c/Users are not under it
 			anyBad = true
 			continue
 		}
@@ -1208,17 +1211,17 @@ func inboxReadDenyRule(path string, directory bool) string {
 // inboxLarkOutbound says whether a parsed command can make a Lark change or is too opaque to prove read-only. It runs
 // before configured allows, bypass-safe bot send/reply, and phone confirmation: none of those is an Inbox confirmation.
 func inboxLarkOutbound(cfg proto.AssistantLark, v larkVerdict, command string) bool {
-	for _, c := range v.calls {
+	for _, c := range v.Calls {
 		if !larkCallRead(cfg.Gates, c) {
 			return true
 		}
 	}
-	if v.cliWrite || v.unknown {
+	if v.CliWrite || v.Unknown {
 		return true
 	}
 	if _, write := gateWrite(cfg.Gates, command); write {
 		return true
 	}
 	// A command substitution or unparsed fragment associated with a gated call cannot be shown to be read-only.
-	return (v.unsure || v.unparsed) && (len(v.calls) > 0 || larkCLIRe.MatchString(command))
+	return (v.Unsure || v.Unparsed) && (len(v.Calls) > 0 || larkCLIRe.MatchString(command))
 }

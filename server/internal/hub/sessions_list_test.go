@@ -481,7 +481,9 @@ func TestRuntimeListSubscriberOnlyReceivesRevision(t *testing.T) {
 	m.sessions = []proto.Session{{MachineID: "demo", SessionID: "s", State: "idle", Title: "Old"}}
 	h.sessionListIndex()
 	c := &client{hub: h, listMode: true, delta: true, out: make(chan []byte, 4), role: roleFull}
+	cHave := &client{hub: h, listMode: true, delta: true, have: map[string]map[string][]byte{"demo": {"s": []byte("kept")}}, out: make(chan []byte, 4), role: roleFull}
 	addTestClient(h, c)
+	addTestClient(h, cHave)
 	h.sessionListNotice(c)
 	assertNotice := func() {
 		t.Helper()
@@ -503,8 +505,8 @@ func TestRuntimeListSubscriberOnlyReceivesRevision(t *testing.T) {
 	h.sessionsChanged(m)
 	assertNotice()
 	h.sessionsChanged(m)
-	if len(c.out) != 0 {
-		t.Fatal("unchanged list sent a notice")
+	if len(c.out) != 0 || string(cHave.have["demo"]["s"]) != "kept" {
+		t.Fatalf("unchanged list sent a notice or altered list-mode delta state: out=%d have=%v", len(c.out), cHave.have)
 	}
 }
 
@@ -891,7 +893,7 @@ func TestSessionsOfOneManager(t *testing.T) {
 	get := func(path string, header map[string]string) (int, string) {
 		t.Helper()
 		req, _ := http.NewRequest("GET", url+path, nil)
-		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+		req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		for k, v := range header {
 			req.Header.Set(k, v)
 		}

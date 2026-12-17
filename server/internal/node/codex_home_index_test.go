@@ -18,7 +18,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/sessionhistory"
+	"github.com/nwverse/persona/server/internal/sessionhistory/historywire"
 )
 
 func TestCodexIndexListsHealthyHomeWhileAnotherScanIsBlocked(t *testing.T) {
@@ -925,7 +925,7 @@ func TestCodexBlockedHomeDoesNotStallDesktopWorkspaces(t *testing.T) {
 			t.Fatal(err)
 		}
 		desktopCatalogJSON(t, filepath.Join(n.codexHome(), codexGlobalStateJSONName), map[string]any{
-			"local-projects": map[string]codexAppProject{"p1": {Name: "Healthy Project", RootPaths: []string{projectRoot}}},
+			"local-projects": map[string]codexAppProject{"p1": newCodexAppProject("Healthy Project", []string{projectRoot})},
 		})
 		slowRoot := t.TempDir()
 		slowHome := canonicalCodexHome(filepath.Join(slowRoot, ".codex"), n.home)
@@ -1005,7 +1005,7 @@ func TestCodexBlockedHomeDoesNotStallOldTranscriptAndHistory(t *testing.T) {
 			t.Fatalf("oldCodexTranscript(slow while blocked) = %q, want empty", got)
 		}
 
-		var query sessionhistory.Query
+		var query historywire.Query
 		query.Since = time.Now().Add(-time.Hour)
 		query.Until = time.Now().Add(time.Hour)
 		if rows := n.codexHistory(query, false); len(rows) == 0 {

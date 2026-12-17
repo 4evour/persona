@@ -26,6 +26,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import persona.core.moduleapi.SecondaryAction
 import persona.core.contracts.Session
 import persona.core.contracts.UndeliveredMessage
 import persona.core.contracts.UndeliveredReason
@@ -208,7 +209,10 @@ private fun DeliveryBannerBackgroundBlockedSection(
             style = PersonaTheme.type.caption,
             color = PersonaTheme.palette.cautionText,
         )
-        if (onAction != null && DeliveryAction.StopBackgroundAndSend.available(canSend)) {
+        val placement = currentConversationShell().delivery
+        if (onAction != null && DeliveryAction.StopBackgroundAndSend.available(canSend) &&
+            placement.pinned(SecondaryAction.StopBackgroundAndSend)
+        ) {
             JButton(
                 kind = JButtonKind.Secondary,
                 size = JButtonSize.Small,

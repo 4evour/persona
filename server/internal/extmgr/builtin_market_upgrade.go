@@ -178,7 +178,8 @@ func (ps *extensions) voiceStaysBuiltin(ctx context.Context, old *extension.Exte
 	if !ps.isVoice(old) {
 		return false
 	}
-	return ps.voiceGatewayState(ctx) != nil || ps.voiceVolcSpec(ctx, false) != nil || voiceArchiveSet(ps.reg.SavedConfig(old))
+	return ps.voiceGatewayState(ctx) != nil || ps.voiceVolcSpec(ctx, false) != nil || ps.voiceDeepSeekSpec(ctx, false) != nil ||
+		voiceArchiveSet(ps.reg.SavedConfig(old))
 }
 
 // The connector id owns the historical sealed login, even on a build
@@ -207,12 +208,13 @@ func (h *Manager) trustedGitHub(rec extension.Record, m *extension.Manifest) boo
 	if rec.Source == extension.SourceBuiltin {
 		return rec.UsesPublicRuntime()
 	}
-	return officialPackage(rec, func(id string) (string, bool) {
-		ctx, cancel := context.WithTimeout(context.Background(), moduleMarketWait)
-		defer cancel()
-		market, ok := h.moduleMarket(ctx, id)
-		return market.Spec, ok && market.ID == id && market.HasTrustedSignature()
-	})
+	return h.signedOfficialPackage(rec)
+}
+
+func (h *Manager) signedOfficialPackage(rec extension.Record) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), moduleMarketWait)
+	defer cancel()
+	return officialPackage(rec, h.signedMarketSpec(ctx))
 }
 
 // Reserve both the installation and connector names, including in a build
@@ -265,8 +267,5 @@ func (h *Manager) trustedMail(ctx context.Context, p *extension.Extension) bool 
 	if p.Record.Source == extension.SourceBuiltin {
 		return p.Record.UsesPublicRuntime()
 	}
-	return officialPackage(p.Record, func(id string) (string, bool) {
-		market, ok := h.moduleMarket(ctx, id)
-		return market.Spec, ok && market.ID == id && market.HasTrustedSignature()
-	})
+	return officialPackage(p.Record, h.signedMarketSpec(ctx))
 }

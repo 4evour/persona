@@ -47,15 +47,76 @@ export function latestPlan(segs: Segment[]): LatestPlan | undefined {
   return unlisted && { ...unlisted, todos: [], done: 0, total: 0, session: true };
 }
 
+/** Reports whether `segs` contains any authoritative plan snapshot or TodoWrite list (including an explicit clear
+ *  to fewer than two items), so `withSessionPlan` never resurrects an explicitly cleared plan from `Session.plan`. */
+export function hasPlanCallInSegments(segs: Segment[]): boolean {
+  for (let i = segs.length - 1; i >= 0; i--) {
+    for (let k = segs[i].steps.length - 1; k >= 0; k--) {
+      const st = segs[i].steps[k];
+      if (st.kind === "fold") {
+        const fold = st.item.fold;
+        if (fold?.plan_snapshot || fold?.tasks?.some((t) => t.replace === "todo")) return true;
+        continue;
+      }
+      if (hubPlan(st) || stepPlan(st)) return true;
+    }
+  }
+  return false;
+}
+
+export interface SessionPlanFallbackOptions {
+  /** Loaded chat segments, checked to prevent resurrecting an explicitly cleared plan and to detect user boundaries. */
+  segs?: Segment[];
+  /** True when earlier unloaded transcript history exists (the latest plan call may have scrolled off the tail window). */
+  hasMore?: boolean;
+  /** True when the turn is actively working (a live `Session.plan` can arrive before its transcript item). */
+  working?: boolean;
+}
+
+function sessionPlanTodos(info: PlanInfo): Todo[] {
+  return (info.items ?? []).map((it): Todo => ({
+    content: it.text,
+    status: it.status === "done" ? "completed" : it.status === "in_progress" ? "in_progress" : "pending",
+  }));
+}
+
+function activeDuringFollowUp(plan: LatestPlan, working: boolean): LatestPlan {
+  if (!working || !plan.superseded || plan.done >= plan.total) return plan;
+  if (plan.todos.some((todo) => todo.status === "in_progress") || plan.done > 0) {
+    return { ...plan, superseded: false };
+  }
+  return plan;
+}
+
 /** `plan` with the session's own plan (Session.plan, which the sidebar and the progress tray show) where an older node
- *  sent no list (`session`); none when the session has no plan of two or more items. Its items are the hub's window of
- *  at most twelve around the step in progress, so the step comes from the counts. */
-export function withSessionPlan(plan: LatestPlan | undefined, info: PlanInfo | undefined): LatestPlan | undefined {
-  if (!plan?.session) return plan;
+ *  sent no list (`session`), or where no plan call appears in the loaded tail window while earlier history exists or
+ *  the turn is actively working; none when the session has no plan of two or more items or when the loaded segments
+ *  explicitly cleared the plan. Its items are the hub's window of at most twelve around the step in progress, so the
+ *  step comes from the counts. While a follow-up turn is actively working, an unfinished plan with progress or an
+ *  in-progress step stays un-superseded so the floating pill does not disappear mid-task. */
+export function withSessionPlan(
+  plan: LatestPlan | undefined,
+  info: PlanInfo | undefined,
+  opts?: SessionPlanFallbackOptions,
+): LatestPlan | undefined {
+  const working = Boolean(opts?.working);
+  if (plan && !plan.session) return activeDuringFollowUp(plan, working);
+  if (!plan) {
+    if (!info || !opts || !(opts.hasMore || working)) return undefined;
+    if (opts.segs && hasPlanCallInSegments(opts.segs)) return undefined;
+    if (info.done >= info.total) return undefined;
+    const todos = sessionPlanTodos(info);
+    const list = { todos, done: info.done, total: info.total, step: Math.min(info.done + 1, info.total) };
+    if (!isPlanOfTwo(list)) return undefined;
+    // If earlier unloaded turns exist and the loaded tail includes a user turn, treat the fallback plan as belonging
+    // to an earlier turn so it stays visible only while actively executing, not when idle/abandoned.
+    const superseded = Boolean(opts.hasMore && opts.segs?.some(startsTurn));
+    return activeDuringFollowUp({ id: "session-plan", ...list, superseded, session: true }, working);
+  }
   if (!info) return undefined;
-  const todos = (info.items ?? []).map((it): Todo => ({ content: it.text, status: it.status === "done" ? "completed" : it.status === "in_progress" ? "in_progress" : "pending" }));
+  const todos = sessionPlanTodos(info);
   const list = { todos, done: info.done, total: info.total, step: Math.min(info.done + 1, info.total) };
-  return isPlanOfTwo(list) ? { ...plan, ...list } : undefined;
+  return isPlanOfTwo(list) ? activeDuringFollowUp({ ...plan, ...list }, working) : undefined;
 }
 
 /** A message the user wrote starts a turn of their own; what Persona typed in, another session sent, a supervision round
@@ -104,7 +165,7 @@ function watchBody(sc: Element, changed: () => void): () => void {
 }
 
 /** The browser says when the card enters or leaves the view, so a scroll or a growing chat queries nothing and reads no
- *  layout (reading the rect of a card in an exchange that content-visibility skips lays that exchange out once the chat's
+ *  layout (reading the rect of a card in an unmounted exchange would lay that exchange out once the chat's
  *  width changed, #2485). Edge-adjacent counts as intersecting, the same rule as the measuring fallback. The card is
  *  looked for again only once the one watched left the DOM, or while none is drawn: the body's ResizeObserver sees a card
  *  that came or went; a card redrawn at the same size in view sends its last report as it leaves; one redrawn at the same

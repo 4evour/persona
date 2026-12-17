@@ -2,6 +2,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { t } from "../../i18n";
+import { ApiError } from "../../lib/api";
 import type { Session } from "../../lib/types";
 import type { Outgoing } from "./Composer";
 
@@ -87,6 +89,8 @@ vi.mock("../assistant/Tasks", () => ({
 }));
 
 const { ChatView } = await import("./ChatView");
+const { keepFailed, outboxKey } = await import("../../lib/outbox");
+const { getState, setOutbox } = await import("../../lib/store");
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 describe("ChatView direction clear error banner", () => {
@@ -196,8 +200,11 @@ describe("ChatView direction clear error banner", () => {
     await act(async () => { await vi.dynamicImportSettled(); });
     await flush();
 
-    const menuItems = [...document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
-    const clearItem = menuItems.find((item) => item.textContent?.includes("清理上下文") || item.textContent?.includes("Clear context"));
+    const menuItem = (label: string) => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      .find((item) => item.textContent === label);
+    expect(menuItem(t("assistant-assistantchat.clear"))).toBeUndefined();
+    await act(async () => menuItem(t("assistant-assistantchat.context_menu"))!.click());
+    const clearItem = menuItem(t("assistant-assistantchat.clear"));
     expect(clearItem).toBeDefined();
     await act(async () => { clearItem!.click(); });
     await act(async () => { await vi.dynamicImportSettled(); });
@@ -206,5 +213,29 @@ describe("ChatView direction clear error banner", () => {
     const alert = host.querySelector('[role="alert"]');
     expect(alert).not.toBeNull();
     expect(alert?.textContent).toContain(refusal409);
+  });
+
+  it("prunes failed outbox entries older than a completed direction clear floor", async () => {
+    const floor = Date.now() - 60_000;
+    const clearFloorAt = new Date(floor).toISOString();
+    const key = outboxKey("hub", "dir-1");
+    for (const chat of Object.keys(getState().outbox)) setOutbox(chat, []);
+    const refusal = () => new ApiError(409, "refused", { error: "refused", delivered: "none" });
+    keepFailed("hub", "dir-1", { id: "before-clear", text: "Before clear", images: [], at: floor - 60_000 }, refusal());
+    keepFailed("hub", "dir-1", { id: "after-clear", text: "After clear", images: [], at: floor + 60_000 }, refusal());
+    clearReplies = [{ status: 200, body: { phase: "accepted", epoch: 3, history: "after", clear_floor_seq: 9, clear_floor_at: clearFloorAt } }];
+    try {
+      await act(async () => { root.render(<ChatView mid="hub" sid="dir-1" assistant />); });
+      await flush();
+      await act(async () => { expect(await captured.onSend!({ text: "/clear", images: [] })).toBe(true); });
+      await flush();
+      expect(getState().outbox[key]?.map((e) => e.id)).toEqual(["after-clear"]);
+      expect(localStorage.getItem(`outbox-msg:${key}/before-clear`)).toBeNull();
+      expect(localStorage.getItem(`outbox-msg:${key}/after-clear`)).not.toBeNull();
+    } finally {
+      setOutbox(key, []);
+      localStorage.removeItem(`outbox-msg:${key}/before-clear`);
+      localStorage.removeItem(`outbox-msg:${key}/after-clear`);
+    }
   });
 });

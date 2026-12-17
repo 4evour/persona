@@ -1,9 +1,15 @@
 // ── the rail: the sidebar folded to its icons on a wide screen (#2524) ──
-// Imports only SidebarParts among the sidebar's files.
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { t } from "../i18n";
 import { conversationDirections, hasConversationHomes, secretaryDirection, useDirectionTree } from "../lib/direction-tree";
 import { useSidebarConversationTreeEnabled } from "../lib/sidebar-conversation-tree";
+import { sidebarConversations } from "../lib/direction-conversations";
+import { useFolded } from "../lib/use-folded";
+import { useTagGroupFolds } from "../lib/use-tag-group-folds";
+import { useGroupPreview } from "../lib/conversation-groups";
+import { useRecentCount } from "../lib/sidebar-recent";
+import { useShownManager } from "../lib/manager-choice";
+import { personaChatOrder } from "./sidebar-persona-order";
 import { activityOf } from "../lib/format";
 import { href, type Route } from "../lib/router";
 import { pickMainChat } from "../lib/handoff";
@@ -19,7 +25,7 @@ import { NavPageIcon } from "./extensions/NavPageIcon";
 import { arrangePageList, railPageRuns } from "./SidebarPageList";
 import { requestDirectWaiting } from "../lib/direct-waiting";
 import { needsYouAutoOpen } from "../lib/needs-you-auto-open";
-import { mainDirectionCounts, useMainWaiting } from "./assistant/use-main-waiting";
+import { mainDirectionCounts, sidebarHomes, useMainWaiting } from "./assistant/use-main-waiting";
 import type { UIColor } from "../lib/extension-ui-v6";
 import { ShellLive } from "../core/ShellSlots";
 import { usePublicUIPlacements } from "../lib/ui-placements-client";
@@ -38,7 +44,7 @@ export function CollapseButton({ collapsed, chord, size = "md", onToggle }: { co
     if (el && !el.closest("[inert]") && takeFocusHandoff()) el.focus({ preventScroll: true });
   });
   return (
-    // ui-placement-ok: keeps sidebar collapse and reopen reachable
+    // keeps sidebar collapse and reopen reachable
     <button
       ref={self}
       type="button"
@@ -84,10 +90,12 @@ export function SidebarRail({ route, onSearch, onNewAgent, hideCollapse = false,
   // open sidebar's groups, a line between groups (P-D4); a folded group's pages and More wait behind the rail's More
   const list = arrangePageList(sections, allMore);
   const { runs, tucked: more } = railPageRuns(list);
-  const hasAssistant = useStore((s) => Boolean(s.assistant));
+  const assistant = useStore((s) => s.assistant);
+  const hasAssistant = Boolean(assistant);
+  const recentCount = useRecentCount();
   const publicPlacements = usePublicUIPlacements();
   const headerPlacement = useMemo(() => projectSidebarHeader(publicPlacements, "regular"), [publicPlacements]);
-  const convPlacement = useMemo(() => projectSidebarConversations(publicPlacements, "regular"), [publicPlacements]);
+  const convPlacement = useMemo(() => projectSidebarConversations(publicPlacements, "regular", recentCount), [publicPlacements, recentCount]);
   const agentsPlacement = useMemo(() => projectSidebarAgents(publicPlacements, "regular"), [publicPlacements]);
   const [moreMenu, setMoreMenu] = useState<HTMLElement | null>(null);
   const bindings = useBindings();
@@ -97,11 +105,31 @@ export function SidebarRail({ route, onSearch, onNewAgent, hideCollapse = false,
   const mainWaiting = useMainWaiting(main);
   const tree = useDirectionTree();
   const conversationTreeEnabled = useSidebarConversationTreeEnabled();
-  const background = conversationTreeEnabled && hasConversationHomes(tree)
-    ? mainDirectionCounts(secretaryDirection(tree, main?.session_id), mainWaiting, conversationDirections(tree))
-    : undefined;
-  const pending = background?.needs_you ?? mainWaiting.count;
-  const status = conversationTreeEnabled && (st === "working" || background?.running)
+  const unifiedTree = conversationTreeEnabled && hasConversationHomes(tree) ? tree : undefined;
+  const conversations = conversationDirections(unifiedTree);
+  const manager = useShownManager();
+  const live = useStore((s) => assistant && s.sessions[assistant.machine_id]);
+  const mutes = useStore((s) => s.mutes);
+  const preview = useGroupPreview(assistant);
+  const order = useMemo(() => personaChatOrder({
+    assistant, conversations: sidebarConversations(assistant?.conversations ?? [], live ?? [], manager),
+    preview, mutes, recentCount: convPlacement.recentLimit, sections: convPlacement,
+    treeRunningIds: new Set(conversations.filter((c) => c.running).map((c) => c.id)),
+    treeNeedsYouIds: new Set(tree?.directions.filter((d) => d.counts.needs_you).map((d) => d.id)),
+  }), [assistant, live, manager, preview, mutes, convPlacement, conversations, tree]);
+  const { isFolded } = useTagGroupFolds(order.tagGroups, activeKey);
+  const [recentFolded] = useFolded("recent-chats", false, { holds: order.plan.recent.some((c) => activeKey === `j:${c.session_id}`) });
+  const visible = new Set([
+    ...(convPlacement.showPinnedSection ? order.directions.filter((d) => !order.orthogonal || !d.conversation).map((d) => d.id) : []),
+    ...order.displayedPins.map((c) => c.session_id),
+    ...order.tagGroups.flatMap((g) => isFolded(g.tag) ? [] : g.items.map((c) => c.session_id)),
+    ...order.plan.waiting.map((c) => c.session_id),
+    ...(convPlacement.showRecentSection && !recentFolded ? order.plan.recent.map((c) => c.session_id) : []),
+  ]);
+  const homes = sidebarHomes(tree, conversations, visible, assistant?.background_supervisor);
+  const background = mainDirectionCounts(secretaryDirection(unifiedTree, main?.session_id), mainWaiting, homes);
+  const pending = background.needs_you;
+  const status = conversationTreeEnabled && (st === "working" || background.running)
     ? "working"
     : pending === 0 && (st === "working" || st === "needs_you" || st === "unread") ? st : undefined;
   // `color`: a page's icon color (NavPage.color, #10822), kept under the pointer as well
@@ -134,7 +162,7 @@ export function SidebarRail({ route, onSearch, onNewAgent, hideCollapse = false,
       <div className="mt-1 flex flex-col items-center gap-0.5">
         <AssistantSwitcher compact phase={phase} online={online} total={total} route={route} settingsInSidebar={list.top.some((p) => p.k === "settings")} />
         {!hideCollapse && headerPlacement.showSearch && (
-          // ui-placement-ok: projected search on the collapsed sidebar
+          // projected search on the collapsed sidebar
           <button type="button" data-ui-placement={NAV_SEARCH_CHATS} onClick={onSearch} aria-label={t("sidebar.search_sessions")} title={`${t("sidebar.search_sessions")} (${jumpHint(bindings)})`} className={cx(RAIL_ITEM, "mt-1 text-ink-3 hover:bg-hover hover:text-ink")}>
             <Icon name="search" size={15} stroke={1.8} />
           </button>
@@ -173,7 +201,7 @@ export function SidebarRail({ route, onSearch, onNewAgent, hideCollapse = false,
         )),
         ])}
         {more.length > 0 && (
-          // ui-placement-ok: keeps tucked pages reachable on the collapsed sidebar
+          // keeps tucked pages reachable on the collapsed sidebar
           <button
             type="button"
             onClick={(e) => setMoreMenu(moreMenu ? null : e.currentTarget)}
@@ -188,14 +216,14 @@ export function SidebarRail({ route, onSearch, onNewAgent, hideCollapse = false,
           </button>
         )}
         {moreMenu &&
-          // ui-placement-ok: lists the tucked pages on the collapsed sidebar
+          // lists the tucked pages on the collapsed sidebar
           <Menu anchor={moreMenu} onClose={() => setMoreMenu(null)} width={220} header={t("sidebar.more_pages")} items={morePagesMenu(more, activeKey)} />}
       </nav>
       {/* what a module keeps live away from its page (a voice call, #20622) */}
       <ShellLive place="rail" />
       {/* a new Agent at the foot; the connection is the assistant's mark at the top, as in the open sidebar */}
       {agentsPlacement.showAdd && (
-        // ui-placement-ok: starts an Agent from the rail footer
+        // starts an Agent from the rail footer
         <button type="button" data-ui-placement={NAV_SIDEBAR_AGENTS_ADD} onClick={onNewAgent} aria-label={t("sidebar.new_agent")} title={t("sidebar.new_agent")} className={cx(RAIL_ITEM, "mt-2 text-ink-3 hover:bg-hover hover:text-ink")}>
           <Icon name="plus" size={15} stroke={1.8} />
         </button>

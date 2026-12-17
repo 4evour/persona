@@ -19,6 +19,8 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/node"
+	"github.com/nwverse/persona/server/internal/node/modelrunreg"
+	"github.com/nwverse/persona/server/internal/node/tailcatnode"
 	"github.com/nwverse/persona/server/internal/nodeupdate"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/runtimepkg"
@@ -207,7 +209,7 @@ func runResident(ctx context.Context, b Build, supervised, macService bool) erro
 	node.StartClaudePlugin(ctx, logger) // keeps the Persona plugin for Claude Code installed (node/claudeplugin.go)
 	tctx, tstop := context.WithCancel(context.Background())
 	defer tstop()
-	conns, stopped, err := node.ServeTailcat(tctx, logger, askTailcatRestart)
+	conns, stopped, err := tailcatnode.ServeTailcat(tctx, logger, askTailcatRestart)
 	if err != nil {
 		logger.Printf("tailcat: %v (serving relays over ssh only)", err)
 	}
@@ -257,14 +259,20 @@ func runResident(ctx context.Context, b Build, supervised, macService bool) erro
 			return
 		}
 	}()
+	// Process-level capability registry: register the claude/codex/agy model.run
+	// adapters once, before any connection is served. It is read-only afterwards and
+	// shared by every connection's Node; the adapters stay stateless and receive the
+	// per-connection Node on each request.
+	driverRegistry := modelrunreg.NewRegistry()
 	runtimeHost := node.NewRuntimeHost(b.Version, dataDir, local.RuntimePath)
 	configureResidentRuntimeHost(runtimeHost, handoverPipe)
 	runtimeHost.EnableAutoCompanions()
 	err = node.AttachWithTransport(ctx, func() (*node.Node, error) {
-		n, err := node.New(b.Version)
+		n, err := node.New(b.Version, bindMachineProbes)
 		if err == nil {
 			n.SetUpdater(updater)
 			n.SetResidentReload(reload)
+			n.SetDriverRegistry(driverRegistry)
 			n.Program = b.Program
 			n.Edition = b.Edition
 		}
@@ -456,7 +464,7 @@ func runNodeTailcat(ctx context.Context, args []string) error {
 		if err := noExtraArgs("tailcat addr", args[1:]); err != nil {
 			exitNodeUsage(err)
 		}
-		addr, err := node.TailcatAddr()
+		addr, err := tailcatnode.TailcatAddr()
 		if err != nil {
 			return err
 		}

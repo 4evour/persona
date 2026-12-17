@@ -2,8 +2,6 @@ package readonlyguard
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"testing"
 )
 
@@ -39,39 +37,6 @@ func TestShouldDenyMatrix(t *testing.T) {
 	check("Read", "", false)
 }
 
-func TestProjectPlansSettingsMergesWithoutTouchingUserFile(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "settings.json")
-	original := []byte(`{"model":"keep","hooks":{"PreToolUse":[]}}`)
-	if err := os.WriteFile(path, original, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	merged := MergeProjectPlansSettings(path, nil)
-	var got map[string]any
-	if err := json.Unmarshal([]byte(merged), &got); err != nil {
-		t.Fatalf("merged settings are not JSON: %v", err)
-	}
-	if got["plansDirectory"] != ".persona/plans" || got["model"] != "keep" {
-		t.Fatalf("merged = %#v", got)
-	}
-	if raw, err := os.ReadFile(path); err != nil || string(raw) != string(original) {
-		t.Fatalf("source settings file changed: %q %v", raw, err)
-	}
-	inline := MergeProjectPlansSettings(`{"model":"inline"}`, nil)
-	if err := json.Unmarshal([]byte(inline), &got); err != nil || got["plansDirectory"] != ".persona/plans" || got["model"] != "inline" {
-		t.Fatalf("inline merge = %q, %v", inline, err)
-	}
-}
-
-func TestPrepareProjectPlansDirectoryIgnoresPlanFiles(t *testing.T) {
-	cwd := t.TempDir()
-	PrepareProjectPlansDirectory(cwd, nil)
-	raw, err := os.ReadFile(filepath.Join(cwd, ".persona", "plans", ".gitignore"))
-	if err != nil || string(raw) != "*\n" {
-		t.Fatalf("plans .gitignore = %q, %v", raw, err)
-	}
-}
-
 func TestCapabilityPlanThenIsANodePermissionMode(t *testing.T) {
 	allowed := []string{"default", "acceptEdits", "plan", "auto", "bypassPermissions"}
 	for _, mode := range []string{"default", "acceptEdits", "auto"} {
@@ -84,5 +49,27 @@ func TestCapabilityPlanThenIsANodePermissionMode(t *testing.T) {
 	}
 	if got := PlanThenFlags("plan", "bypassPermissions", allowed); got != " --allow-dangerously-skip-permissions" {
 		t.Fatalf("PlanThenFlags(plan, bypassPermissions) = %q", got)
+	}
+}
+
+func TestWorkspaceWriteMode(t *testing.T) {
+	cwd := t.TempDir()
+	for mode, want := range map[string]bool{"": false, "plan": false, "readonly": false, "acceptEdits": true, "default": true} {
+		if WorkspaceWrite(mode, "Edit", json.RawMessage(`{"file_path":"note"}`), cwd) != want {
+			t.Errorf("unexpected edit decision for %q", mode)
+		}
+	}
+}
+
+func TestLoopPaths(t *testing.T) {
+	cwd := t.TempDir()
+	if !LoopPaths("Bash", json.RawMessage(`{"command":"for f in a b; do cat $f; done"}`), cwd) || LoopPaths("Bash", json.RawMessage(`{"command":"for f in a; do cat $f > out; done"}`), cwd) {
+		t.Fatal("unexpected loop path proof")
+	}
+}
+
+func TestLoopWithLeadingCommentAndTab(t *testing.T) {
+	if !LoopPaths("Bash", json.RawMessage(`{"command":"# inspect\nfor\tf in a b; do head -n 2 $f; done"}`), t.TempDir()) {
+		t.Fatal("fixed loop not recognized")
 	}
 }

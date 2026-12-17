@@ -1,5 +1,12 @@
 # Lessons: Android
 
+## A pane that fits has no priority on a smaller screen (#32644)
+
+The Tasks workspace saved both fold flags as false on first use and after reopening a conversation. Those flags
+alone cannot tell which pane the user wants beside the list when only one fits. Keep detail visible for that old
+default. Remember a request to show the conversation when the user makes it, and never write a choice on resize.
+Test both directions across the width boundary and restore the saved state after each explicit choice.
+
 ## A responsive widget knows its page size at the point of the tap
 
 The launcher picks a RemoteViews variant from the size map. Passing the widget ID alone makes it easy to advance
@@ -115,6 +122,10 @@ and make one harmless call (a `delete` of a file that is not there) so it takes 
 nothing creates another one later. `Robolectric.setupContentProvider(FileProvider::class.java, authority)` is not that: it builds a bare `ProviderInfo`
 and `FileProvider.attachInfo` throws `Provider must grant uri permissions`. And before choosing a wait for a file a page deletes, read where it deletes:
 the camera's cancel callback does it at once on the main thread, while `discard` runs on `Dispatchers.IO`.
+
+A test that only shares a file needs the same setup (`useChatFileProvider` in `:feature:chat`): `getUriForFile` reads `sCache`, so after any
+earlier test in the same JVM had used the provider, `MediaShare.shareImageFiles` found no root for `ChatExportTest`'s PNGs and returned false. It
+showed only on Windows, where the test classes run in name order and `ChatComposerStateTest` comes first (#32440).
 
 ## Selecting a message's words in place: what `SelectionContainer` leaves to you (#4210 T5)
 
@@ -234,6 +245,51 @@ ran into these:
 - **Check the other hosts with stubs**: a change made for Windows should leave the macOS and Linux commands as they were.
   Running origin/main's script and the changed one with stub `cargo`, `rustup`, NDK tools and Python helpers that record
   their arguments and environment, then diffing the two records, shows that without an NDK or Rust installed.
+
+## Robolectric tests on a Windows host (#32440)
+
+Robolectric runs Android and androidx code on the host's `java.io.File`, whose paths use `\` on Windows, while code
+written for a device may assume `/`:
+
+- **androidx `FileProvider` counts a file as inside a root only when its path starts with the root plus `/`**
+  (`SimplePathStrategy.belongsToRoot`). On Windows `getUriForFile` finds no root ("Failed to find configured root that
+  contains") and every open or delete through the provider throws "Resolved path jumped beyond configured root": 48
+  `:feature:chat` tests failed. `ShadowFileProviderPathStrategy` hands androidx's own check both paths with `\` written
+  as `/`, and passes them unchanged where the separator already is `/`. It was first registered for `:feature:chat`
+  alone, and 23 tests in `:feature:agents`, `:feature:files`, `:feature:assistant` and `:app` kept failing on Windows
+  the same way (#33144); it now sits with the shared shadows described next, so every module's tests have it.
+- **The framework's `AtomicFile` cannot replace its file on Windows** (#32501): `finishWrite` moves `<name>.new` over the
+  file with `File.renameTo`, which on Windows refuses an existing target, and only logs `E/AtomicFile: Failed to rename …`.
+  So under Robolectric every write after the first was dropped and the file kept its first contents (`AdaptiveProbeTest`
+  failed 5 of 9, `ChatComposerAdaptiveProbeTest` timed out waiting for its evidence). A device, Linux and macOS replace
+  the file, so product code is fine. `ShadowAtomicFile` moves the file over the target on Windows and calls the
+  framework's own `rename` everywhere else. It lives in `android/build-logic/robolectric-shadows`, which the Android
+  conventions compile into every module's tests and register for every `persona.*` test (`persona/robolectric.properties`;
+  Robolectric adds up the shadows of every package level). Put a host shadow there, for framework and androidx classes
+  alike: a shadow kept in one module is missed by the next module whose tests reach the same class.
+- **Compare a host path as a `File`, not as text**: a `file:` URI of a Windows path reads `file:///C:%5C…%5CDownload/name`,
+  so `endsWith("/Download/name")` never matches; `File(URI(uri.toString()))` is the file on every host.
+- **SQLite cannot open a database whose path is over 260 characters on Windows** (#33147), even with long paths switched
+  on: Room fails with `SQLiteCantOpenDatabaseException` (code 14, `SQLITE_CANTOPEN`), though `java.io.File` made its
+  folders without complaint. Robolectric's per-test folder, `robolectric-<class>_<method><19 digits>`, plus
+  `org.robolectric.default-dataDir\cache` already take 150 characters or more, so a database nested under `cacheDir` gets
+  there quickly. Give such a test's files a root of their own (`TemporaryFolder`, directly under `java.io.tmpdir`).
+- **Robolectric cannot load its native runtime from a Maven repository path with a space**, the default under
+  `C:\Users\<first last>`: graphics tests fail with "Unable to load Robolectric native runtime library", caused by a
+  `NoSuchFileException` for the android-all jar under `…\<first>%20<last>\.m2\…`. Give the test JVM the same repository by
+  its 8.3 short path, for example `JAVA_TOOL_OPTIONS=-Dmaven.repo.local=<short path of %USERPROFILE%\.m2\repository>`.
+- **Windows cannot delete a file that is open through `FileOutputStream`** (#33149), which opens it without
+  `FILE_SHARE_DELETE`; Linux and Android unlink it and the writer goes on. So `deleteRecursively()` of a folder holding a
+  download's `.part` file returns false there, and the folders above the file stay. `InboxMailAttachmentsTest` deletes a
+  pairing while a download writes: on a host that keeps the open file it checks that only that file and its folders are
+  left, and deletes the rest once the download has closed and removed it.
+- **A Glass page costs about a second per draw** (#32514): its floating bars use Haze's Liquid glass, a `RuntimeShader`
+  that Robolectric's native graphics renders on the CPU. On a Windows host one capture of the export preview window took
+  0.8–1.5 s (Frosted about 0.15 s, Solid 0.03 s, Brief 0.01 s); Linux CI runs the same tests 3–6 times faster, so it is
+  not Windows-only, only larger there. A `waitUntil` that captures on every poll multiplies it: `ChatExportUiAndShotsTest`
+  drew the window on each of the 3–12 polls an export takes, and its Glass previews took 10–16 s against a 15 s wait.
+  Capture only when something new needs drawing: Robolectric draws nothing by itself, so the export's staging layout
+  still needs one capture to record its layers, and one records all of them.
 
 ## Reusing an onboarding checklist for ordinary settings (#5233)
 
@@ -1195,6 +1251,13 @@ buttons' `getUnclippedBoundsInRoot()`, in every style and with a one-button stat
 (`softWrap = false`), cut or not. Draw each language at each text size (`LocalDensity` with the font scale, not the configuration). To
 draw `main` for a side-by-side, run a shots test that does not name the new token in a worktree of `main`: the same file draws both
 sides, and `android_shots_diff.py` shows a phone's pictures identical and the difference on a wide one only inside the bar.
+
+## Preserve menu visibility on the first reorder (#28869)
+
+Adopting a binding with no previous visibility copies the recommendation into the saved layout. For
+an existing Android menu tool whose new binding recommends hidden, a reorder can therefore remove
+the tool or a visible neighbor. Include the native visibility in the same edit for newly adopted,
+visible peers only. Test both window sizes and a menu with an unranked navigation action between tools.
 
 ## PICO Space Pro: engine classes are on the headset, optional hardware stays optional, and API 37 builds (#21529)
 

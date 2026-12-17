@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/actionbatchhost"
 	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -83,7 +84,11 @@ func (s *Service) fleetHandler(next http.Handler) http.Handler {
 				}
 			}
 		}
-		if err := s.resolveApprovedAt(db.WithEndedBy(r.Context(), by), id, res, approver, expected); err != nil {
+		ctx := r.Context()
+		if !cardanswer.NotOwner(r.Header) {
+			ctx = actionbatchhost.FromApp(ctx)
+		}
+		if err := s.resolveApprovedAt(db.WithEndedBy(ctx, by), id, res, approver, expected); err != nil {
 			switch {
 			case errors.Is(err, errCodexAnswerQueued):
 				cardanswer.Record(s.store(), id, occurrence, answerer, s.logf) // taken: its delivery to Codex is on its way
@@ -436,12 +441,11 @@ func (s *Service) channelResolveAt(ctx context.Context, ch, id string, r proto.R
 		return map[string]any{"ok": false, "status": "stale"}, nil
 	}
 	if len(ix.Fields) > 0 {
-		// What the card asks for (a password) is typed in the app, never in a channel: there it can only be declined.
-		// Refused before the press is used up, so the card stays as it was.
-		if r.Allow == nil || *r.Allow {
+		if r.Allow != nil && !*r.Allow {
+			r.Values = nil
+		} else if r.Allow == nil || r.Always || !channel.CanSubmitPermissionFields(ch, ix) {
 			return nil, i18n.Err("assistant-channels_plugin.fill_in_app")
 		}
-		r.Values = nil
 	}
 	if !editedAnswerAllowed(ix, r) {
 		return nil, errInvalidEditedAnswer

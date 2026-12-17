@@ -192,6 +192,39 @@ data class TaskSummary(
      * The collaboration-role pipeline projection while that Labs switch is on; absent while it is off.
      */
     @SerialName("role_pipeline") val rolePipeline: RolePipelineSummary? = null,
+    /**
+     * When the task was created. Absent when the stored row does not carry a creation time.
+     */
+    @SerialName("created_at") val createdAt: String? = null,
+    /**
+     * When the task was completed; absent while it is open or its completion time is not stored.
+     */
+    @SerialName("done_at") val doneAt: String? = null,
+    /**
+     * When the task was cancelled; absent unless it was cancelled.
+     */
+    @SerialName("cancelled_at") val cancelledAt: String? = null,
+    /**
+     * The task's due time; absent when no due time is set.
+     */
+    @SerialName("due_at") val dueAt: String? = null,
+    /**
+     * The slug of the project the task belongs to; absent when it belongs to no project.
+     */
+    val project: String? = null,
+    /**
+     * The effective direction id after the same explicit, supervisor, origin and parent-chain resolution as the
+     * To-dos board; absent when the task resolves to no direction.
+     */
+    @SerialName("effective_direction_id") val effectiveDirectionId: ConversationID? = null,
+    /**
+     * The label of effective_direction_id from the owner's direction settings; absent when no label is known.
+     */
+    @SerialName("effective_direction_name") val effectiveDirectionName: String? = null,
+    /**
+     * Whether the task currently has an open ask awaiting the owner.
+     */
+    @SerialName("ask_pending") val askPending: Boolean? = null,
 )
 
 /**
@@ -336,6 +369,62 @@ data class RolePipelineSummarySwap(
     @SerialName("to_role") val toRole: CollaborationRoleSlug,
 )
 
+/**
+ * One parallel verification seat's state: pending (not started), running (its read-only Agent works), passed, changes
+ * (blocking findings), or failed (could not start or timed out). A value this app does not know decodes to Unknown
+ * with the raw value, and encodes back as it came.
+ */
+@Serializable(with = RolePipelineSeatStateSerializer::class)
+sealed interface RolePipelineSeatState {
+    val raw: String
+
+    data object Pending : RolePipelineSeatState { override val raw: String = "pending" }
+    data object Running : RolePipelineSeatState { override val raw: String = "running" }
+    data object Passed : RolePipelineSeatState { override val raw: String = "passed" }
+    data object Changes : RolePipelineSeatState { override val raw: String = "changes" }
+    data object Failed : RolePipelineSeatState { override val raw: String = "failed" }
+
+    /** A value this app does not know, kept as it came. */
+    data class Unknown(override val raw: String) : RolePipelineSeatState
+
+    companion object {
+        val ALL: List<RolePipelineSeatState> = listOf(RolePipelineSeatState.Pending, RolePipelineSeatState.Running, RolePipelineSeatState.Passed, RolePipelineSeatState.Changes, RolePipelineSeatState.Failed)
+
+        fun of(raw: String): RolePipelineSeatState = when (raw) {
+            "pending" -> RolePipelineSeatState.Pending
+            "running" -> RolePipelineSeatState.Running
+            "passed" -> RolePipelineSeatState.Passed
+            "changes" -> RolePipelineSeatState.Changes
+            "failed" -> RolePipelineSeatState.Failed
+            else -> RolePipelineSeatState.Unknown(raw)
+        }
+    }
+}
+
+object RolePipelineSeatStateSerializer : KSerializer<RolePipelineSeatState> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("persona.core.contracts.generated.RolePipelineSeatState", PrimitiveKind.STRING)
+
+    override fun deserialize(decoder: Decoder): RolePipelineSeatState {
+        val raw = decoder.decodeString()
+        val value = RolePipelineSeatState.of(raw)
+        if (value is RolePipelineSeatState.Unknown) TaskCoreWireDefects.unknownEnum?.invoke("RolePipelineSeatState", raw)
+        return value
+    }
+
+    override fun serialize(encoder: Encoder, value: RolePipelineSeatState) {
+        encoder.encodeString(value.raw)
+    }
+}
+
+/**
+ * One read-only seat of a parallel verification group, projected compactly on the task list.
+ */
+@Serializable
+data class RolePipelineSummarySeat(
+    val role: CollaborationRoleSlug,
+    val state: RolePipelineSeatState,
+)
+
 @Serializable
 data class RolePipelineSummaryStage(
     val id: RolePipelineStageID,
@@ -345,6 +434,11 @@ data class RolePipelineSummaryStage(
     val done: Boolean? = null,
     val current: Boolean? = null,
     @SerialName("sent_back") val sentBack: Boolean? = null,
+    /**
+     * The parallel verification seats' roles and live states while the stage runs a verification group; absent on a
+     * single-role stage.
+     */
+    @SerialName("verify_seats") val verifySeats: List<RolePipelineSummarySeat>? = null,
 )
 
 @Serializable

@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
 	"github.com/nwverse/persona/server/internal/assistant/custody"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
+	"github.com/nwverse/persona/server/internal/assistant/matter/gate"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/assistant/supervisors/supervisionstore"
@@ -472,10 +473,7 @@ func (s *Service) toolAgentSupervise(ctx context.Context, self string, args json
 		return fmt.Sprintf("%s already works for your task %s (%q): you supervise it, done_when %s.", agentLabel(c), todo.ID, todo.Title,
 			criteriaWords(nil, todo.Supervision)), nil
 	}
-	sup := self
-	if todo.Supervision != nil && todo.Supervision.Supervisor != "" {
-		sup = todo.Supervision.Supervisor
-	}
+	sup := cmp.Or(supervisorOf(todo), self)
 	return fmt.Sprintf("%s on %s is now your task %s (%q, its card is in the conversation): %s. done_when %s. The agent was not told: "+
 		"if it should work to these criteria or report to its supervisor (report_to_supervisor), tell it with agent_send.",
 		agentLabel(c), am.Name, todo.ID, todo.Title, s.followUpWords(ctx, self, sup), criteriaWords(nil, todo.Supervision)), nil
@@ -1109,16 +1107,7 @@ func criteriaWords(list []string, v *Supervision) string {
 	return strconv.Quote(strings.Join(list, "; "))
 }
 
-// reportBody is a report feed item's body (feedReport).
-type reportBody struct {
-	Kind     string   `json:"kind"`
-	Text     string   `json:"text"`
-	Evidence []string `json:"evidence,omitempty"`
-	Step     int      `json:"step,omitempty"`
-	Steps    int      `json:"steps,omitempty"`
-	// Later: a question deferred without waking the supervisor (the main briefing queue or a reporting conversation's feed).
-	Later bool `json:"later,omitempty"`
-}
+type reportBody = assistantwire.FeedReportBody
 
 // ---- report_to_supervisor ----
 
@@ -1326,7 +1315,8 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		return "", err
 	}
 	t, ok := s.taskOf(ctx, machine, session)
-	if !ok || t.Supervision == nil || t.Supervision.Supervisor == "" {
+	supervised := ok && t.Supervision != nil && t.Supervision.Supervisor != ""
+	if !supervised {
 		// Any open todo's agent has a receiver while agent tasks are on (#3617, agent_tasks.go).
 		t, ok = s.superviseOpenTodoOf(ctx, machine, session)
 	}
@@ -1363,12 +1353,21 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 			}
 		}
 	}
+	if a.Kind == upReportDone {
+		readonly, err := s.readonlyStage(ctx, t.ID)
+		if err != nil {
+			return "", err
+		}
+		if err := gate.RequireReport(readonly && supervised, t.Supervision != nil && t.Supervision.Investigation != nil, a.Findings != nil); err != nil {
+			return "", err
+		}
+	}
 	if s.rolePipelineOn(ctx) && (a.Kind == upReportDone || a.Kind == upReportBlocked) {
 		// A collaboration pipeline's stage receipt (role_pipeline.go). The stage's contract decides whether this
 		// report advances the pipeline, sends it back for rework, or is refused; the report itself goes on. Every
 		// done/blocked report must pass here even without contract fields, so a Summary stage advances and a
 		// Commit/Artifact/Verdict stage refuses the missing field instead of waking the supervisor.
-		out := s.rolePipelineReport(ctx, t, a.Kind, a.Head, a.ArtifactRef, a.Verdict, text, a.Evidence, nil, now)
+		out := s.rolePipelineReport(ctx, t, machine, session, a.Kind, a.Head, a.ArtifactRef, a.Verdict, text, a.Evidence, nil, now)
 		if out.Handled {
 			if out.Refused {
 				return out.Note, nil
@@ -1413,12 +1412,13 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		return "", supervisequeue.NewReportRateLimitError(reportLimit, reportWindow, supervisequeue.RetryAfterSeconds(retryAfter))
 	}
 	reserved = true
-	if a.Findings != nil {
+	// A blocked update may add findings, but cannot declare a clean completion.
+	if a.Findings != nil && (a.Kind == upReportDone || len(findings) != 0) {
 		version, err := s.recordInvestigationFindings(ctx, t, SessionRef{MachineID: machine, SessionID: session}, findings, now)
 		if err != nil {
 			return "", err
 		}
-		if version > 0 {
+		if version > 0 && (len(findings) > 0 || t.Supervision != nil && t.Supervision.Investigation != nil && len(t.Supervision.Investigation.Items) > 0) {
 			fullReport = fmt.Sprintf("Investigation findings version %d; review the list on the to-do before parking or closing.\n%s", version, fullReport)
 			text = clip(fullReport, 2000)
 		}
@@ -1445,7 +1445,7 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 			signalText = a.Wait.Reason + "\n" + a.Wait.Target.Ref + "\n\n" + fullReport
 			phase, a.Wait = assistantwire.TaskPhaseDone, nil
 		}
-	} else if a.Wait == nil && !supervisorWait && (a.Kind == upReportBlocked || a.Kind == upReportDone && reportedWaitIntent(text)) {
+	} else if a.Wait == nil && !supervisorWait && (a.Kind == upReportBlocked || a.Kind == upReportDone && reportedWaitIntent(text)) && !taskHasActiveBoundWake(t, now) {
 		signalText = prompts.RenderAgentWaitUnscheduled(prompts.AgentWaitUnscheduled{Lang: string(s.botLang(ctx)), Text: fullReport})
 	}
 	blocked := a.Kind == upReportBlocked && !supervisorWait && (phase == assistantwire.TaskPhaseWaiting || phase == "")

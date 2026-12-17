@@ -8,12 +8,15 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+
+	"github.com/nwverse/persona/server/internal/node/agygeminidir"
+	"github.com/nwverse/persona/server/internal/osproc"
 )
 
 var agyProfileSharedHome = []string{".ssh", ".gitconfig", ".config", ".local", ".agents", ".claude"}
 var agyProfileSharedData = []string{"mcp", "persona-supervision", "builtin", "bin", "plugin_data", "plugin_cli_shims", "settings.json", "brain"}
 var agyProfilePrivateData = []string{
-	"antigravity-oauth-token", "cache", "jetski_state.pbtxt", "installation_id", "conversations",
+	agyLegacyTokenFile, agyUnifiedTokenFile, agyUnifiedSessionFile, "cache", "jetski_state.pbtxt", "installation_id", "conversations",
 	"annotations", "daemon", "presence", "log", "crashes", "updater",
 }
 
@@ -31,7 +34,7 @@ func openAgyPrivateDir(parent *os.Root, name string, create bool) (*os.Root, err
 		return nil, err
 	}
 	info, err := dir.Stat(".")
-	if err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o700) {
+	if err != nil || (osproc.PosixFileMode && info.Mode().Perm() != 0o700) {
 		dir.Close()
 		return nil, errors.New("agy-profile: private directory must have mode 0700")
 	}
@@ -158,6 +161,19 @@ func agyProfileProcessEnv(base []string, env map[string]string) []string {
 		out = append(out, name+"="+value)
 	}
 	return out
+}
+
+// agyProfileIsolatedEnv is an account's environment for a model.run in iso: its file sign-in in iso's data directory,
+// HOME replaced only when agy does not take the folder flag.
+func agyProfileIsolatedEnv(base []string, iso agygeminidir.Isolation, id string) []string {
+	if !iso.ByFlag() {
+		return agyProfileRunEnv(base, iso.Home(), id)
+	}
+	env := agyProfileEnv("", id)
+	delete(env, "HOME")
+	delete(env, "USERPROFILE")
+	env["ANTIGRAVITY_CLI_CONFIG_DIR"], env["AGY_CLI_DISABLE_AUTO_UPDATE"] = iso.DataDir(), "true"
+	return agyProfileProcessEnv(base, env)
 }
 
 func agyProfileRunEnv(base []string, home, id string) []string {

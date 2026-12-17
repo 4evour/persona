@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/durablehistory"
+	"github.com/nwverse/persona/server/internal/assistant/memorycontrols"
+	"github.com/nwverse/persona/server/internal/assistant/memoryquality"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -128,7 +130,7 @@ func (c *Component) memoryDream(ctx context.Context) {
 		}
 		return
 	}
-	PreferencesOn(st, dreamHost{c, b}).Run(ctx, machine, b.main, cwd, c.host.ManagerID())
+	preferencesWithEvidenceGate(st, dreamHost{c, b}).Run(ctx, machine, b.main, cwd, c.host.ManagerID())
 }
 
 type dreamHost struct {
@@ -148,12 +150,30 @@ func (h dreamHost) Memory(ctx context.Context, machine, cwd string) (Snapshot, e
 	return snapshot, err
 }
 
+type memoryDreamJSONModel interface {
+	JSONMax(context.Context, string, string, int, any) error
+}
+
 func (h dreamHost) Generate(ctx context.Context, input string) (string, error) {
+	return generateMemoryDream(ctx, h.c.host.Models().PurposeModel("kb"), input)
+}
+
+func generateMemoryDream(ctx context.Context, model memoryDreamJSONModel, input string) (string, error) {
 	var result struct {
 		Body string `json:"body"`
 	}
-	err := h.c.host.Models().PurposeModel("kb").JSONMax(ctx, prompts.RenderMemoryDream(), input, 1800, &result)
+	err := model.JSONMax(ctx, prompts.RenderMemoryDream(), input, 1800, &result)
 	return result.Body, err
+}
+
+func (h dreamHost) GenerateEvidence(ctx context.Context, input string) (preferenceEvidenceResult, error) {
+	return generatePreferenceEvidence(ctx, h.c.host.Models().PurposeModel("kb"), input)
+}
+
+func generatePreferenceEvidence(ctx context.Context, model memoryDreamJSONModel, input string) (preferenceEvidenceResult, error) {
+	var result preferenceEvidenceResult
+	err := model.JSONMax(ctx, prompts.RenderMemoryDreamEvidence(), input, 1800, &result)
+	return result, err
 }
 
 func (h dreamHost) CanWrite(ctx context.Context, machine, session string) bool {
@@ -242,6 +262,8 @@ func (c *Component) memoryDreamOutcome(ctx context.Context, run Run) (memoryDrea
 // Routes registers the memory dreaming's review routes: the runs' status and undo, and the proposals' list, approval
 // and rejection.
 func (c *Component) Routes() {
+	memorycontrols.Serve(c.host)
+	memoryquality.Serve(c.host.Handle)
 	Serve(c.host.Handle, requestrole.Full, c.writeMemoryDreamStatus, func(ctx context.Context, id string) (assistantwire.MemoryDreamUndo, error) {
 		if c.host.Hello(ctx).Assistant.Standby {
 			return "", ErrUnavailable

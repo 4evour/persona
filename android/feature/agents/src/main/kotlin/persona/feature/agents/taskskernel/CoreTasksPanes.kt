@@ -506,6 +506,7 @@ fun CoreTasksWorkspace(
     onBack: (() -> Unit)?,
     modifier: Modifier = Modifier,
     onOpenPersonalTodos: (() -> Unit)? = null,
+    onOpenTaskWorkspace: (() -> Unit)? = null,
     initialCreateOpen: Boolean = false,
     initialSelectedTask: TaskAddress? = null,
     machines: List<Machine> = emptyList(),
@@ -527,10 +528,13 @@ fun CoreTasksWorkspace(
     }
     var detailFoldedPref by rememberSaveable { mutableStateOf(false) }
     var sessionFoldedPref by rememberSaveable { mutableStateOf(false) }
-    val prefs = CoreTasksPanePrefs(detailFolded = detailFoldedPref, sessionFolded = sessionFoldedPref)
+    // The original two flags are both false for untouched windows and for a reopened session.
+    var preferSession by rememberSaveable { mutableStateOf(false) }
+    val prefs = CoreTasksPanePrefs(detailFoldedPref, sessionFoldedPref, preferSession)
     fun updatePrefs(next: CoreTasksPanePrefs) {
         detailFoldedPref = next.detailFolded
         sessionFoldedPref = next.sessionFolded
+        preferSession = next.preferSession
     }
 
     var pickedAgentKey by remember(selectedTask) { mutableStateOf<SessionKey?>(null) }
@@ -550,6 +554,7 @@ fun CoreTasksWorkspace(
                 onOpenTask = onOpenTaskSinglePane,
                 onBack = onBack,
                 onOpenPersonalTodos = onOpenPersonalTodos,
+                onOpenTaskWorkspace = onOpenTaskWorkspace,
                 initialCreateOpen = initialCreateOpen,
             )
             return@BoxWithConstraints
@@ -604,6 +609,7 @@ fun CoreTasksWorkspace(
                     onOpenTask = selectTask,
                     onBack = onBack,
                     onOpenPersonalTodos = onOpenPersonalTodos,
+                    onOpenTaskWorkspace = onOpenTaskWorkspace,
                     initialCreateOpen = initialCreateOpen,
                     selectedTask = selectedTask,
                 )

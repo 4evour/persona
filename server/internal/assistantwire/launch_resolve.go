@@ -92,7 +92,9 @@ const (
 	LaunchNoticeCapabilityClamped      LaunchNoticeKind = "capability_clamped"
 	LaunchNoticeBridgedExperimental    LaunchNoticeKind = "bridged_experimental"
 	LaunchNoticePairSwitchedReadonly   LaunchNoticeKind = "pair_switched_readonly"
+	LaunchNoticePairSwitchedSignedOut  LaunchNoticeKind = "pair_switched_signed_out"
 	LaunchNoticePairSwitchedUnhealthy  LaunchNoticeKind = "pair_switched_unhealthy"
+	LaunchNoticePairUsedUnhealthy      LaunchNoticeKind = "pair_used_unhealthy"
 	LaunchNoticeLauncherSwapped        LaunchNoticeKind = "launcher_swapped"
 	LaunchNoticeNote                   LaunchNoticeKind = "note"
 )
@@ -120,35 +122,36 @@ type LaunchSourcesWire struct {
 
 // ResolvedLaunchWire is the single persisted and preflight-reused snapshot of launch.ResolvedLaunch.
 type ResolvedLaunchWire struct {
-	Machine           wireids.MachineID  `json:"machine_id"`
-	Runtime           string             `json:"runtime"`
-	Agent             string             `json:"agent,omitempty"`
-	Channel           string             `json:"channel"`
-	Model             string             `json:"model,omitempty"`
-	Effort            string             `json:"effort,omitempty"`
-	WireModel         string             `json:"wire_model,omitempty"`
-	WireEffort        string             `json:"wire_effort,omitempty"`
-	Folded            bool               `json:"folded,omitempty"`
-	Tier              proto.EdgeTier     `json:"tier,omitempty"`
-	Speed             string             `json:"speed,omitempty"`
-	Host              string             `json:"host,omitempty"`
-	Workdir           string             `json:"workdir,omitempty"`
-	Branch            string             `json:"branch,omitempty"`
-	Capability        string             `json:"capability"`
-	Outbound          string             `json:"outbound"`
-	PlanThen          string             `json:"plan_then,omitempty"`
-	LegacyLauncher    string             `json:"legacy_launcher,omitempty"`
-	LegacyMode        string             `json:"legacy_mode"`
-	ConfiguredMode    string             `json:"configured_mode,omitempty"`
-	ParentMachine     wireids.MachineID  `json:"parent_machine,omitempty"`
-	ParentSession     wireids.SessionID  `json:"parent_session,omitempty"`
-	Todo              string             `json:"todo_id,omitempty"`
-	Preset            string             `json:"preset,omitempty"`
-	RequestedPreset   string             `json:"requested_preset,omitempty"`
-	PresetDisplayName string             `json:"preset_display_name,omitempty"`
-	ActualModel       string             `json:"actual_model,omitempty"`
-	Sources           LaunchSourcesWire  `json:"sources"`
-	Notices           []LaunchNoticeWire `json:"notices,omitempty"`
+	DelegatedReadScopes *DelegatedReadScopes `json:"delegated_read_scopes,omitempty"`
+	Machine             wireids.MachineID    `json:"machine_id"`
+	Runtime             string               `json:"runtime"`
+	Agent               string               `json:"agent,omitempty"`
+	Channel             string               `json:"channel"`
+	Model               string               `json:"model,omitempty"`
+	Effort              string               `json:"effort,omitempty"`
+	WireModel           string               `json:"wire_model,omitempty"`
+	WireEffort          string               `json:"wire_effort,omitempty"`
+	Folded              bool                 `json:"folded,omitempty"`
+	Tier                proto.EdgeTier       `json:"tier,omitempty"`
+	Speed               string               `json:"speed,omitempty"`
+	Host                string               `json:"host,omitempty"`
+	Workdir             string               `json:"workdir,omitempty"`
+	Branch              string               `json:"branch,omitempty"`
+	Capability          string               `json:"capability"`
+	Outbound            string               `json:"outbound"`
+	PlanThen            string               `json:"plan_then,omitempty"`
+	LegacyLauncher      string               `json:"legacy_launcher,omitempty"`
+	LegacyMode          string               `json:"legacy_mode"`
+	ConfiguredMode      string               `json:"configured_mode,omitempty"`
+	ParentMachine       wireids.MachineID    `json:"parent_machine,omitempty"`
+	ParentSession       wireids.SessionID    `json:"parent_session,omitempty"`
+	Todo                string               `json:"todo_id,omitempty"`
+	Preset              string               `json:"preset,omitempty"`
+	RequestedPreset     string               `json:"requested_preset,omitempty"`
+	PresetDisplayName   string               `json:"preset_display_name,omitempty"`
+	ActualModel         string               `json:"actual_model,omitempty"`
+	Sources             LaunchSourcesWire    `json:"sources"`
+	Notices             []LaunchNoticeWire   `json:"notices,omitempty"`
 }
 
 // TaskCardBody carries a task wake or the launch binding recorded before its session exists.
@@ -174,7 +177,7 @@ func (r ResolvedLaunchWire) TaskCardBody() TaskCardBody {
 func (r ResolvedLaunchWire) SwappedLauncher() bool {
 	return slices.ContainsFunc(r.Notices, func(n LaunchNoticeWire) bool {
 		return n.Kind == LaunchNoticeLauncherSwapped || n.Kind == LaunchNoticeNote ||
-			n.Kind == LaunchNoticePairSwitchedReadonly || n.Kind == LaunchNoticePairSwitchedUnhealthy
+			n.Kind == LaunchNoticePairSwitchedReadonly || n.Kind == LaunchNoticePairSwitchedUnhealthy || n.Kind == LaunchNoticePairSwitchedSignedOut
 	})
 }
 
@@ -402,13 +405,15 @@ type LaunchSwapNoteInput struct {
 
 // LaunchFailureContext provides caller context for formatting a launch.Fail into a wire/RPC error.
 type LaunchFailureContext struct {
-	Lang                string   `json:"lang,omitempty"`
-	Asked               string   `json:"asked,omitempty"`
-	RawModel            string   `json:"raw_model,omitempty"`
-	AgentLabel          string   `json:"agent_label,omitempty"`
-	ReadonlyLaunchers   []string `json:"readonly_launchers,omitempty"`
-	CallerCeilingSource string   `json:"caller_ceiling_source,omitempty"`
-	EntryPoint          string   `json:"entry_point,omitempty"`
+	CollaborationRoles   bool     `json:"collaboration_roles,omitempty"`
+	ReadonlyAliasBlocked bool     `json:"readonly_alias_blocked,omitempty"`
+	Lang                 string   `json:"lang,omitempty"`
+	Asked                string   `json:"asked,omitempty"`
+	RawModel             string   `json:"raw_model,omitempty"`
+	AgentLabel           string   `json:"agent_label,omitempty"`
+	ReadonlyLaunchers    []string `json:"readonly_launchers,omitempty"`
+	CallerCeilingSource  string   `json:"caller_ceiling_source,omitempty"`
+	EntryPoint           string   `json:"entry_point,omitempty"`
 }
 
 // LaunchPairCatalogInput carries one machine's hydrated (runtime, channel) supply into launchadapt.
@@ -427,13 +432,15 @@ type LaunchPairCatalogInput struct {
 
 // LaunchMachineFlagInput carries a per-machine channel or pair health flag into launchadapt.
 type LaunchMachineFlagInput struct {
-	Machine string `json:"machine"`
-	Runtime string `json:"runtime,omitempty"`
-	Channel string `json:"channel"`
+	Machine    string `json:"machine"`
+	Runtime    string `json:"runtime,omitempty"`
+	Channel    string `json:"channel"`
+	Deferrable bool   `json:"deferrable,omitempty"`
 }
 
 // LaunchFactsSnapshot carries all hub-gathered execution declarations and health facts into launchadapt.
 type LaunchFactsSnapshot struct {
+	SignedInStandIn           *LaunchMachineFlagInput   `json:"-"`
 	Runtimes                  []proto.RuntimeCapability `json:"runtimes,omitempty"`
 	Channels                  []proto.ChannelSupply     `json:"channels,omitempty"`
 	Aliases                   []proto.LauncherAlias     `json:"aliases,omitempty"`
@@ -449,6 +456,7 @@ type LaunchFactsSnapshot struct {
 	EffectiveHost             string                    `json:"effective_host,omitempty"`
 	DeferNoModeExplicitEffort bool                      `json:"defer_no_mode_explicit_effort,omitempty"`
 	RequireCompatibleEffort   bool                      `json:"require_compatible_effort,omitempty"`
+	DeferUnhealthyRefusal     bool                      `json:"defer_unhealthy_refusal,omitempty"`
 }
 
 // LaunchResolveInput carries everything launchadapt.ResolveDraft needs to run launch.Resolve and wire the result.

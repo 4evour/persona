@@ -14,10 +14,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec"
 	"github.com/nwverse/persona/server/internal/aiwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/modelhttp"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -153,7 +155,8 @@ func (n *Node) launcherCheckRun(ctx context.Context, name string, o launcherChec
 	}
 	// The flag that keeps the run off the disk goes between before and after: a transcript per check, a hundred a day on
 	// each computer, filled the newest offline sessions the list keeps and pushed the user's own Agents out (#2959).
-	before, noSave, after := checkArgs(agent, prompt)
+	argv := agentexec.CheckArgs(agentexec.Family(agent), prompt, localShellQuote)
+	before, noSave, after := argv.Before, argv.NoSave, argv.After
 	if agent == "claude" {
 		model = n.claudeModelArg(name, model) // what a start of it passes (#10365)
 	}
@@ -201,7 +204,7 @@ func (n *Node) launcherCheckRun(ctx context.Context, name string, o launcherChec
 	run := func(flag string) (string, error) {
 		line := script(name, dir, before+flag+after)
 		if agent == "codex" && os.Getenv(modelhttp.SourceHostsEnv) != "" {
-			line = codexShellWith(line, "")
+			line = nodekit.CodexShell(line, "")
 		}
 		cmd := loginShell(ctx, line)
 		cmd.Env = turn.env
@@ -296,10 +299,7 @@ var agyRuntimeGOOS = runtime.GOOS
 // request. It only short-circuits when local credentials are definitely absent; unknown/ambiguous states fail open to
 // the normal check.
 func (n *Node) nativeLoginPrecheck(ctx context.Context, name string, o launcherCheckOpts) (proto.LauncherCheck, bool) {
-	if o.assistantTurn {
-		return proto.LauncherCheck{}, false
-	}
-	if _, managed := n.managedLauncher(name); managed {
+	if _, managed := n.managedLauncher(name); o.assistantTurn || managed {
 		return proto.LauncherCheck{}, false
 	}
 	switch name {
@@ -309,6 +309,15 @@ func (n *Node) nativeLoginPrecheck(ctx context.Context, name string, o launcherC
 			return proto.LauncherCheck{OK: false, Agent: "claude", NotLoggedIn: true, Error: "not logged in"}, true
 		}
 	case "codex":
+		// `codex login status` knows only OpenAI sign-ins (auth.json, the keyring): on a model provider of the config's
+		// own that asks for none (no requires_openai_auth), whose key env_key or an auth command gives per request, it
+		// says "Not logged in" all the same (Codex 0.177, #32720). A config this cannot read fails open too.
+		config, err := codexSourceConfig([]string{"codex"}, []string{"HOME=" + n.home, "CODEX_HOME=" + n.codexHome()}, n.home, n.home)
+		provider, _ := config["model_provider"].(string)
+		providers, _ := config["model_providers"].(map[string]any)
+		if selected, _ := providers[provider].(map[string]any); err != nil || provider != "" && provider != "openai" && selected["requires_openai_auth"] != true {
+			break
+		}
 		st, missing := codexLoginStatusDetail(ctx, proto.OwnServiceState{Agent: "codex"})
 		if st.Known && !st.Own && !missing {
 			return proto.LauncherCheck{OK: false, Agent: "codex", NotLoggedIn: true, Error: "not logged in"}, true
@@ -459,7 +468,7 @@ func (n *Node) agyNativeNotLoggedIn() bool {
 		}
 		agyDir = filepath.Join(n.home, ".gemini", "antigravity-cli")
 	}
-	info, err := os.Stat(filepath.Join(agyDir, "antigravity-oauth-token"))
+	info, err := os.Stat(agyActiveTokenPath(agyDir))
 	if err == nil && info.Size() > 0 {
 		return false
 	}
@@ -510,7 +519,7 @@ func (n *Node) agyModelRunCheck(ctx context.Context, name, model, prompt string)
 		Message: fmt.Sprintf("no answer in %s", launcherCheckTimeout.Round(time.Second)),
 	}
 	start := time.Now()
-	ans, err := n.modelRunAgy(ctx, proto.ModelRunParams{
+	ans, err := n.RunAgyModel(ctx, proto.ModelRunParams{
 		Launcher: name,
 		Model:    model,
 		Prompt:   prompt,
@@ -543,27 +552,6 @@ func (n *Node) agyModelRunCheck(ctx context.Context, name, model, prompt string)
 	return res
 }
 
-// launcherAgent is the CLI launcher name runs: a managed one's type, a runtime's word for it, what a probe saw, else
-// claude.
-// checkArgs is the one-turn, non-interactive run a check gives agent's CLI: the arguments before and after the flag that
-// keeps the run off the disk, and that flag ("" for none). Codex's (exec … --skip-git-repo-check) go only to Codex and
-// its variants: pi took them before (#8194), and every check of a pi launcher failed with "Unknown option
-// '--skip-git-repo-check'", which the health check reads as a CLI too old. pi has -p and --no-session; another agent
-// (Antigravity, Oh My Pi, one the node does not know) gets -p alone.
-func checkArgs(agent, prompt string) (before, noSave, after string) {
-	switch agent {
-	case "claude":
-		return ` -p ` + localShellQuote(prompt) + ` --output-format json --max-turns 1`, "--no-session-persistence", ""
-	case "codex", traexAgent: // one non-interactive turn
-		return ` exec`, "--ephemeral", ` --skip-git-repo-check ` + localShellQuote(prompt)
-	case piAgent:
-		return ` -p ` + localShellQuote(prompt), "--no-session", ""
-	case cursorAgent:
-		return ` -p ` + localShellQuote(prompt) + ` --trust`, "", ""
-	}
-	return ` -p ` + localShellQuote(prompt), "", ""
-}
-
 // agyRemoteWrapperCheck checks a wrapper or alias that runs agy on remote agents by asking it for its models: agy
 // 1.5.22 refuses `--remote-agent` with -p ("does not support --print yet"), and its model list needs the same
 // sign-in. The built-in agy-remote-cli row is checked as plain agy (launcherCommandQ), like its model list.
@@ -582,29 +570,76 @@ func (n *Node) agyRemoteWrapperCheck(ctx context.Context, name string) proto.Lau
 	return check
 }
 
+// launcherAgent is the CLI launcher name runs: a managed one's type, a runtime's word for it, what a probe saw, else
+// claude. The read-only precedence runs through agentexec.Rules (deterministic Lookup, cached-probe Probe); only the
+// family is consumed in W5-6a, the transport is W5-6b. A resolution miss keeps the historical name fallback.
 func (n *Node) launcherAgent(ctx context.Context, name string) string {
-	if strings.HasPrefix(name, agyProfilePrefix) {
-		return agyAgent
+	plan, err := n.resolveLauncherPlan(ctx, name, launcherPurpose(ctx))
+	if err != nil {
+		return string(agentexec.FamilyForName(name))
 	}
-	if m, managed := n.managedLauncher(name); managed {
-		return m.AgentType()
+	return string(plan.Adapter.Family)
+}
+
+// resolveLauncherPlan supplies the node's discovery evidence (managed rows,
+// runtime advertisements, the cached probe) and resolves one launcher to its
+// read-only adapter plan; agentexec owns purpose selection and the typed miss.
+func (n *Node) resolveLauncherPlan(ctx context.Context, name string, purpose agentexec.LaunchPurpose) (agentexec.LaunchPlan, error) {
+	if purpose == 0 {
+		purpose = agentexec.HealthProbe
 	}
-	if n.launcherRemoteAgent(name) {
-		// agy on remote agents, by its own row: the built-in agy-remote-cli is no command a probe could find, and it
-		// must reach modelRunAgy's pane-only refusal rather than be run as Claude.
-		return agyAgent
+	rules := agentexec.Rules{
+		Lookup: func(_ agentexec.LaunchPurpose, l proto.Launcher) (agentexec.AdapterKey, bool) {
+			return n.launcherFamilyLookup(l.Name)
+		},
+		Probe: func(ctx context.Context, _ agentexec.LaunchPurpose, l proto.Launcher) (agentexec.AdapterKey, error) {
+			return n.launcherFamilyProbe(ctx, l.Name)
+		},
 	}
-	if name != "claude" {
-		if res, ok := n.runtimeLauncherModels(name); ok && res.Agent != "" {
-			return res.Agent
-		} else if d := n.launcherProbeCached(ctx, name); d.Agent != "" {
-			return d.Agent
+	return rules.Resolve(ctx, agentexec.LaunchRequest{Purpose: purpose, Launcher: proto.Launcher{Name: name}})
+}
+
+// launcherFamilyLookup is the deterministic precedence: an agy profile, a
+// managed row's type, the built-in remote-agent row, the plain claude name,
+// then a runtime advertisement. A miss sends the name to the cached probe.
+func (n *Node) launcherFamilyLookup(name string) (agentexec.AdapterKey, bool) {
+	var family string
+	switch {
+	case strings.HasPrefix(name, agyProfilePrefix):
+		family = agyAgent
+	default:
+		switch m, ok := n.managedLauncher(name); {
+		case ok:
+			family = m.AgentType()
+		case n.launcherRemoteAgent(name):
+			// The built-in agy-remote-cli is no command a probe could find; it must reach
+			// RunAgyModel's pane-only refusal rather than be run as Claude.
+			family = agyAgent
+		case name == "claude":
+			family = "claude"
+		default:
+			if res, ok := n.runtimeLauncherModels(name); ok && res.Agent != "" {
+				family = res.Agent
+			}
 		}
-		if launcherAgentType(name) == cursorAgent {
-			return cursorAgent
-		}
 	}
-	return "claude"
+	if family == "" {
+		return agentexec.AdapterKey{}, false
+	}
+	return agentexec.AsAdapterKey(agentexec.Family(family)), true
+}
+
+// launcherFamilyProbe is the discovery half: the cached probe's agent, then the
+// name rule's cursor special case and the Claude-compatible default.
+func (n *Node) launcherFamilyProbe(ctx context.Context, name string) (agentexec.AdapterKey, error) {
+	family := n.launcherProbeCached(ctx, name).Agent
+	if family == "" && launcherAgentType(name) == cursorAgent {
+		family = cursorAgent
+	}
+	if family == "" {
+		family = "claude"
+	}
+	return agentexec.AsAdapterKey(agentexec.Family(family)), nil
 }
 
 // checkOutput is what a check printed, as its error says it: terminal escapes and the shell's startup noise gone, keys,

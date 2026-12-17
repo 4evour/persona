@@ -4,15 +4,18 @@
 // the page stays. The asks and Agents come from the item's manager (#19151), with a fallback for older hubs.
 import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { errorText } from "../../lib/api";
-import { storedConversationPath } from "../../lib/handoff-memory";
 import { itemKey, type InboxItem } from "../../lib/inbox";
-import { agentChoices, conversationChoices, conversationChoicesInMenu, handOffPresets, sessionTargetPath, setTypedAsk, startTarget, storedHandOffTarget, useTypedAsk, type AgentChoice, type ConversationChoice, type HandOffJob, type HandOffPreset, type HandOffTarget } from "../../lib/inbox-handoff";
+import { handOffPresets, sessionTargetPath, setTypedAsk, storedHandOffTarget, useTypedAsk, type HandOffJob, type HandOffPreset, type HandOffTarget } from "../../lib/inbox-handoff";
 import { browserStartKeys } from "../../lib/new-agent";
 import { t } from "../../i18n";
 import { cx, EASE, Menu, Spinner, toast, useMenu, type MenuItem } from "../../ui/atoms";
 import { Icon, type IconName } from "../../ui/icons";
-import { hasConversationOverflow, otherConversationChoices, readHandoffConversations, useRememberedConversation } from "./handoff-conversations";
-import { handOffs, handOffToNewAgent, ownAgents, queueHandOff, recallInboxHandOff, targetName } from "./handoff-send";
+import { PHONE, useMedia } from "../../lib/viewport";
+import { HandoffSheet, destinationField } from "./HandoffSheet";
+import { HandoffSearch } from "./HandoffSearch";
+import type { PickerAgent } from "./handoff-agents";
+import { useHandoffPicker, type PickerChat } from "./handoff-conversations";
+import { handOffs, handOffToNewAgent, queueHandOff, recallInboxHandOff, targetName } from "./handoff-send";
 
 const PRESET_ICONS: Record<string, IconName> = { summarize: "list", background: "search", handle: "agent" };
 
@@ -64,22 +67,23 @@ export function InboxHandOffBar({ item, page, handOff, draft, field, control }: 
   const box = useRef<HTMLDivElement>(null);
   const presets = useMemo(() => handOffPresets(page?.handoff), [page?.handoff]);
   // This source's last target is preselected once the item's manager has said where it can go.
-  const [picked, setPicked] = useState<{ target: HandOffTarget; lastTime: boolean; gone: boolean } | null>(null);
+  const [picked, setPicked] = useState<HandOffTarget>();
   const [remembered] = useState(() => recallInboxHandOff(item));
-  const lastConversation = useRememberedConversation(item, page, handOff && !picked ? remembered : null);
-  const start = useMemo(() => {
-    const own = ownAgents();
-    const { first, more } = agentChoices(page?.handoff, own);
-    const { target, resolved } = startTarget(remembered, [...first, ...more, ...own], lastConversation.choice ? [lastConversation.choice] : []);
-    return { target, lastTime: Boolean(resolved?.lastTime), gone: Boolean(resolved?.gone) };
-  }, [remembered, page?.handoff, lastConversation.choice]);
-  const at = picked ?? start;
-  const target = at.target;
-  const destination = lastConversation.checking ? t("common.loading") : targetName(target);
+  const phone = useMedia(PHONE);
+  const menu = useMenu();
+  const picker = useHandoffPicker(item, page, Boolean(menu.anchor), handOff && !picked ? remembered : null);
+  const target = picked ?? picker.start.target;
+  const lastTime = !picked && picker.start.resolved?.lastTime;
+  const lookupError = !picked && picker.lookupError;
+  const choices = destinationField(picker, phone, lookupError || picker.checking ? undefined : target);
+  const closeMenu = () => {
+    picker.close();
+    menu.close();
+  };
+  const destination = lookupError ? t("inbox-quick.choose_target") : picker.checking ? t("common.loading") : targetName(target);
   const text = useTypedAsk(key);
   const pending = useSyncExternalStore(handOffs.subscribe, () => handOffs.pending(key)?.phase, () => handOffs.pending(key)?.phase);
-  const blocked = pending === "sending" || lastConversation.checking;
-  const menu = useMenu();
+  const blocked = pending === "sending" || picker.checking || Boolean(lookupError);
   const keys = useMemo(() => browserStartKeys(), []);
 
   // the toasts sit above the bar: its height, as it changes (the field grows, the gone line comes and goes)
@@ -120,72 +124,73 @@ export function InboxHandOffBar({ item, page, handOff, draft, field, control }: 
       control.current = null;
     };
   });
-  const choose = (to: HandOffTarget) => setPicked({ target: to, lastTime: false, gone: false });
   const newAgent = () => {
     const ask = text.trim() || presets[0]?.ask || "";
     handOffToNewAgent(item, ask, (agent) => {
       setTypedAsk(key, "");
-      choose(agent);
+      setPicked(agent);
     }).catch((e) => toast(errorText(e), "error"));
   };
 
+  const choose = (to: HandOffTarget) => setPicked(to);
   const menuItems = (): MenuItem[] => {
-    const { first, more } = agentChoices(page?.handoff, ownAgents());
-    const conversations = conversationChoices(page?.handoff);
-    const named = conversationChoicesInMenu(conversations, target);
-    const remaining = otherConversationChoices(conversations, named);
-    const on = (to: HandOffTarget) => storedHandOffTarget(target) === storedHandOffTarget(to);
-    const last = (to: HandOffTarget) => (at.lastTime && on(to) ? t("inbox-inboxdialogs.last_time") : undefined);
+    const on = (to: HandOffTarget) => !lookupError && !picker.checking && storedHandOffTarget(target) === storedHandOffTarget(to);
+    const last = (to: HandOffTarget) => (lastTime && on(to) ? t("inbox-inboxdialogs.last_time") : undefined);
     const row = (to: HandOffTarget, key: string, label: string, icon: IconName, detail?: string): MenuItem =>
       ({ key, label, detail, icon, radio: true, checked: on(to), tag: last(to), onSelect: () => choose(to) });
-    const agentRow = (a: AgentChoice) => row({ kind: "agent", ...a }, `agent:${sessionTargetPath(a)}`, a.title || t("inbox-quick.agent"), "agent", a.machine);
-    const conversationRow = (c: ConversationChoice) => {
+    const agentRow = ({ choice: a, pinned, disabledReason }: PickerAgent) => {
+      const agent = row({ kind: "agent", ...a }, `agent:${sessionTargetPath(a)}`, a.title || t("inbox-quick.agent"), pinned ? "pin" : "agent", a.machine);
+      return disabledReason ? { ...agent, checked: false, disabled: true, tag: undefined, hint: disabledReason } : agent;
+    };
+    const conversationRow = ({ pinned, snippet, disabledReason, ...c }: PickerChat) => {
       const to = { ...c, kind: "conversation" as const };
-      return row(to, storedHandOffTarget(to), targetName(to), "chat");
+      const chat = row(to, storedHandOffTarget(to), targetName(to), pinned ? "pin" : "chat", snippet);
+      return disabledReason ? { ...chat, checked: false, disabled: true, tag: undefined, hint: disabledReason } : chat;
     };
-    const conversationOverflow = async () => {
-      const rest = otherConversationChoices(await readHandoffConversations(item, page), named);
-      return rest.length ? rest.map(conversationRow) : [
-        // ui-placement-ok: empty-state note inside the hand-off conversation target menu
-        { key: "empty", label: t("inbox-quick.no_more_conversations"), note: true, onSelect: () => {} },
-      ];
-    };
+    const { chatOverflow, agentOverflow } = picker;
+    if (picker.group) return [...picker.named.map(conversationRow), ...picker.agents.map(agentRow)];
     return [
-      row({ kind: "main" }, "main", t("inbox-quick.target_main"), "spark"),
-      row({ kind: "new" }, "new", t("inbox-quick.target_new"), "compose"),
-      ...named.map(conversationRow),
-      ...(remaining.length || hasConversationOverflow(page)
-        ? [
-            // ui-placement-ok: expands additional hand-off conversation targets
-            { key: "more-conversations", label: t("inbox-quick.more_conversations"), icon: "more" as const,
-              children: hasConversationOverflow(page) ? conversationOverflow : remaining.map(conversationRow), onSelect: () => {} },
-          ]
-        : []),
-      // ui-placement-ok: starts a new Agent as the hand-off target
-      { key: "new-agent", label: t("inbox-inboxdialogs.target_new_agent"), icon: "plus", divider: true, onSelect: newAgent },
-      ...first.map(agentRow),
-      ...(more.length ? [
-        // ui-placement-ok: expands additional hand-off Agent targets
-        { key: "more", label: t("inbox-quick.more_agents"), icon: "more" as const, children: more.map(agentRow), onSelect: () => {} },
+      ...(choices.chats ? [
+        row({ kind: "main" }, "main", t("inbox-quick.target_main"), "spark"),
+        row({ kind: "new" }, "new", t("inbox-quick.target_new"), "compose"),
+        ...picker.named.map(conversationRow),
+        { key: "more-conversations", label: t("inbox-quick.more_conversations"), icon: "more" as const,
+          submenu: true, expanded: chatOverflow.expanded, onSelect: chatOverflow.expand },
+      ] : []),
+      ...(choices.agents ? [
+        { key: "new-agent", label: t("inbox-inboxdialogs.target_new_agent"), icon: "plus" as const, divider: !phone, onSelect: newAgent },
+        ...picker.agents.map(agentRow),
+        { key: "more", label: t("inbox-quick.more_agents"), icon: "more" as const,
+          submenu: true, expanded: agentOverflow.expanded, onSelect: agentOverflow.expand },
       ] : []),
     ];
   };
 
   if (!handOff && !draft) return null;
+  const destinations = menu.anchor &&
+    <Menu key={picker.group ?? "root"} anchor={menu.anchor} onClose={closeMenu} side="top" width={320} items={menuItems()}
+      embedded={phone ? t(choices.chats ? "inbox-quick.chats" : "inbox-quick.agent") : undefined} header={phone ? undefined : choices.note || undefined}
+      search={!phone && picker.group && <HandoffSearch picker={picker} />} />;
   return (
     <div ref={box} data-handoff-bar className="shrink-0 border-t border-line px-4 pt-3 pb-4 sm:px-6">
       <div className="mx-auto flex max-w-[760px] flex-col gap-2">
-        {handOff && at.gone && !lastConversation.checking && <p className="text-label text-orange" data-testid="handoff-last-gone">{t(storedConversationPath(remembered) ? "inbox-inboxdialogs.last_conversation_gone" : "inbox-inboxdialogs.last_gone")}</p>}
+        {handOff && lookupError && <p role="alert" className="text-label text-orange">{lookupError}</p>}
         {handOff && (
           <div data-handoff-composer className="min-w-0 rounded-control border border-line bg-surface focus-within:border-accent">
             <div className="flex p-1">
-              {/* ui-placement-ok: selects the destination conversation or Agent for the hand-off composer */}
-              <button type="button" onClick={menu.open} aria-haspopup="menu" aria-expanded={Boolean(menu.anchor)} data-handoff-target
-                aria-label={t("inbox-quick.target_label", { target: destination })}
+              {/* selects the destination conversation or Agent for the hand-off composer */}
+              <button type="button" onClick={(e) => {
+                if (phone) {
+                  e.currentTarget.focus({ preventScroll: true });
+                  picker.expand(choices.group);
+                }
+                menu.open(e);
+              }} aria-haspopup={phone ? "dialog" : "menu"} aria-expanded={Boolean(menu.anchor)} data-handoff-target
+                title={destination} aria-label={t("inbox-quick.target_label", { target: destination })}
                 className="inline-flex min-h-8 min-w-11 max-w-full items-center gap-1.5 rounded-control px-2 text-meta font-medium whitespace-nowrap text-ink transition-colors duration-150 hover:bg-hover pointer-coarse:min-h-11">
                 <Icon name={target.kind === "main" ? "spark" : target.kind === "new" ? "compose" : target.kind === "conversation" ? "chat" : "agent"} size={13} className="shrink-0 text-ink-2" />
                 <span className="min-w-0 truncate">{t("inbox-quick.hand_to", { target: destination })}</span>
-                {at.lastTime && <span className="shrink-0 rounded-full bg-field px-1.5 text-submeta leading-5 font-medium text-ink-2">{t("inbox-inboxdialogs.last_time")}</span>}
+                {lastTime && <span className="shrink-0 rounded-full bg-field px-1.5 text-submeta leading-5 font-medium text-ink-2">{t("inbox-inboxdialogs.last_time")}</span>}
                 <Icon name="chevron" size={11} className="shrink-0 text-ink-2" />
               </button>
             </div>
@@ -207,7 +212,7 @@ export function InboxHandOffBar({ item, page, handOff, draft, field, control }: 
                 aria-label={t("inbox-quick.field_label")}
                 className="block max-h-[120px] min-h-11 min-w-0 flex-1 resize-none bg-transparent px-3 py-3 text-meta leading-5 text-ink outline-none placeholder:text-ink-3" />
               {text.trim() ? (
-                // ui-placement-ok: host-protected Inbox hand-off composer send path (core/inbox.reply-delivery)
+                // host-protected Inbox hand-off composer send path (core/inbox.reply-delivery)
                 <button type="button" onClick={sendTyped} disabled={blocked} aria-label={t("inbox-inboxdialogs.send")} title={keys ? withKey(t("inbox-inboxdialogs.send"), keys) : t("inbox-inboxdialogs.send")}
                   className="flex size-11 shrink-0 items-center justify-center transition-[filter] duration-150 enabled:hover:brightness-105 disabled:opacity-45">
                   <span className="flex size-7 items-center justify-center rounded-full bg-accent-ink text-surface">
@@ -225,7 +230,7 @@ export function InboxHandOffBar({ item, page, handOff, draft, field, control }: 
             {handOff && presets.length > 0 && (
               <div role="group" aria-label={t("inbox-quick.quick_actions")} className="flex min-w-0 max-w-full flex-wrap gap-1.5">
                 {presets.map((p) => (
-                  // ui-placement-ok: sends a quick hand-off preset from the host-owned hand-off bar
+                  // sends a quick hand-off preset from the host-owned hand-off bar
                   <button key={p.id} type="button" disabled={blocked} data-handoff-chip={p.id} onClick={() => send({ preset: p })}
                     title={PRESET_KEYS[p.id] ? withKey(p.ask, PRESET_KEYS[p.id]) : p.ask} aria-keyshortcuts={PRESET_KEYS[p.id]}
                     className="inline-flex min-h-8 min-w-11 max-w-full items-center gap-1.5 rounded-full bg-surface px-3 text-tree-row font-medium whitespace-nowrap text-ink shadow-btn transition-colors duration-150 enabled:hover:bg-hover disabled:opacity-45 pointer-coarse:min-h-11">
@@ -236,7 +241,7 @@ export function InboxHandOffBar({ item, page, handOff, draft, field, control }: 
               </div>
             )}
             {draft && (
-              // ui-placement-ok: opens the host-protected reply draft dialog (core/inbox.reply-delivery)
+              // opens the host-protected reply draft dialog (core/inbox.reply-delivery)
               <button type="button" data-handoff-chip="draft" onClick={draft.open} title={withKey(draft.label, "R")} aria-keyshortcuts="R"
                 className="inline-flex min-h-8 min-w-11 max-w-full items-center gap-1.5 rounded-control border border-line px-2.5 text-tree-row font-medium whitespace-nowrap text-ink-2 transition-colors duration-150 hover:bg-hover hover:text-ink pointer-coarse:min-h-11">
                 <Icon name="pencil" size={12} stroke={2.1} className="shrink-0" />
@@ -246,9 +251,9 @@ export function InboxHandOffBar({ item, page, handOff, draft, field, control }: 
           </div>
         )}
       </div>
-      {menu.anchor &&
-        // ui-placement-ok: lists hand-off destination choices for the hand-off bar
-        <Menu anchor={menu.anchor} onClose={menu.close} side="top" width={256} items={menuItems()} />}
+      {phone && destinations
+        ? <HandoffSheet field={choices} onClose={closeMenu}>{destinations}</HandoffSheet>
+        : destinations}
     </div>
   );
 }
@@ -272,7 +277,7 @@ function toastText(job: HandOffJob<InboxItem>): string {
 /** A word on a toast that does something. */
 function ToastButton({ children, onClick }: { children: React.ReactNode; onClick: () => void }) {
   return (
-    // ui-placement-ok: performs Undo, View, or Retry on an active hand-off toast
+    // performs Undo, View, or Retry on an active hand-off toast
     <button type="button" onClick={onClick} className="touch-hit ml-1 shrink-0 font-semibold whitespace-nowrap text-accent hover:underline">
       {children}
     </button>
@@ -302,7 +307,7 @@ export function HandOffToasts({ className }: { className?: string }) {
           {(job.phase === "queued" || job.phase === "sent") && <ToastButton onClick={() => handOffs.view(job.id)}>{t("inbox-quick.view")}</ToastButton>}
           {job.phase === "failed" && <ToastButton onClick={() => handOffs.retry(job.id)}>{t("inbox-quick.retry")}</ToastButton>}
           {(job.phase === "sent" || job.phase === "failed") && (
-            // ui-placement-ok: dismisses a settled hand-off toast
+            // dismisses a settled hand-off toast
             <button type="button" aria-label={t("ui-atoms.close")} title={t("ui-atoms.close")} onClick={() => handOffs.dismiss(job.id)}
               className="touch-hit -mr-1.5 ml-0.5 flex size-5 shrink-0 items-center justify-center rounded-[5px] text-tooltip-muted transition-colors duration-150 hover:bg-tooltip-border hover:text-tooltip-fg">
               <Icon name="x" size={12} stroke={2.2} />

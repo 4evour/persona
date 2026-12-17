@@ -142,6 +142,7 @@ internal fun ChatAppBindings.inGroup(names: GroupNames): ChatAppBindings {
         agentShares = agentShares?.inGroup(names),
         review = review?.inGroup(names),
         skillCatalog = skillCatalog?.inGroup(names),
+        swarmBoard = swarmBoard?.inGroup(names),
         artifacts = artifacts?.inGroup(names),
     )
 }
@@ -182,6 +183,55 @@ internal fun SkillCatalogApi.inGroup(names: GroupNames): SkillCatalogApi {
             manager: String?,
         ): SkillCatalogResponse? =
             source.assistantSkills(names.rawMachine(machineId), sessionId, launcher, manager)
+    }
+}
+
+internal fun SwarmBoardApi.inGroup(names: GroupNames): SwarmBoardApi {
+    if (names.plain) return this
+    val source = this
+    fun translateResult(result: SwarmBoardReadResult): SwarmBoardReadResult = when (result) {
+        is SwarmBoardReadResult.Loaded -> {
+            val board = result.board
+            SwarmBoardReadResult.Loaded(
+                board.copy(
+                    machineId = board.machineId?.takeIf(String::isNotBlank)?.let(names::machineId),
+                    members = board.members.map { member ->
+                        member.copy(
+                            machineId = member.machineId?.takeIf(String::isNotBlank)?.let(names::machineId),
+                        )
+                    },
+                ),
+            )
+        }
+        else -> result
+    }
+    return object : SwarmBoardApi {
+        override suspend fun sessionSwarm(
+            session: SessionKey,
+            sinceSeq: Long,
+            limit: Int?,
+            summary: Boolean,
+        ): SwarmBoardReadResult =
+            translateResult(source.sessionSwarm(names.raw(session), sinceSeq, limit, summary))
+
+        override suspend fun assistantSwarm(
+            conversationId: String,
+            machineId: String?,
+            manager: String?,
+            sinceSeq: Long,
+            limit: Int?,
+            summary: Boolean,
+        ): SwarmBoardReadResult =
+            translateResult(
+                source.assistantSwarm(
+                    conversationId = conversationId,
+                    machineId = machineId?.takeIf(String::isNotBlank)?.let(names::rawMachine),
+                    manager = manager,
+                    sinceSeq = sinceSeq,
+                    limit = limit,
+                    summary = summary,
+                ),
+            )
     }
 }
 
@@ -601,6 +651,8 @@ internal fun AssistantManagement.inGroup(names: GroupNames): AssistantManagement
         override suspend fun pinConversation(session: SessionKey) = source.pinConversation(names.raw(session))
         override suspend fun unpinConversation(session: SessionKey) = source.unpinConversation(names.raw(session))
         override suspend fun endDirectionAndPin(session: SessionKey) = source.endDirectionAndPin(names.raw(session))
+        override suspend fun fileSessionToDirection(session: SessionKey, direction: String?) =
+            source.fileSessionToDirection(names.raw(session), direction)
         override suspend fun newMainConversation(carrySummary: Boolean, expect: String?) =
             source.newMainConversation(carrySummary, expect)
         override suspend fun clearMainConversation(expect: String?) = source.clearMainConversation(expect)

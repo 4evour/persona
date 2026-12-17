@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
@@ -412,7 +413,7 @@ func (n *Node) startWorkAgentWithConfig(ctx context.Context, launch host.Launche
 	if adoptedPane(ctx) == nil {
 		// Keep another start from taking this pane while its command or cleanup is still in flight. The adopted caller
 		// holds the same lock (runAgentInPane); acquiring it again here would deadlock.
-		unlock := n.typing.lock(workAgentPaneLockPrefix + pane)
+		unlock := n.execution().Writes().Take(workAgentPaneLockPrefix + pane)
 		defer unlock()
 		// The tab may have been claimed or adopted before the lock was acquired. Recheck instead of typing over its agent,
 		// using only this pane's host: a successful answer from another host cannot prove this pane is empty.
@@ -796,7 +797,7 @@ func (n *Node) workAgentCalls(ctx context.Context, method, id string, a host.Age
 	case "session.send":
 		// After the check of a start's first message (workAgentFirst): a message typed meanwhile could meet the first
 		// one typed again.
-		unlock := n.typing.lock(id)
+		unlock := n.execution().Writes().Take(id)
 		defer unlock()
 		var opts sendOpts
 		_ = json.Unmarshal(params, &opts)
@@ -819,6 +820,11 @@ func (n *Node) workAgentCalls(ctx context.Context, method, id string, a host.Age
 				}
 				text = strings.TrimSpace(attachImages(text, paths))
 			}
+			if opts.Steer {
+				if err := n.steerPane(ctx, id, a.PaneID, a.Agent); err != nil {
+					return err
+				}
+			}
 			typedAt := time.Now()
 			var delivery *agySendWatch
 			beforeQueued := -1
@@ -828,7 +834,7 @@ func (n *Node) workAgentCalls(ctx context.Context, method, id string, a host.Age
 				if a.AgentStatus == proto.StatusWorking || a.AgentStatus == proto.StatusBlocked || n.workSent.recent(a.PaneID, typedAt) {
 					if screen, err := n.readPane(ctx, a.PaneID, "visible", 80); err == nil {
 						beforeScreen = screen
-						beforeQueued = len(parseAgyQueuedLines(screen))
+						beforeQueued = len(nodekit.ParseAgyQueuedLines(screen))
 					}
 				}
 			}

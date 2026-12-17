@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -54,7 +55,9 @@ const (
 )
 
 var (
-	ErrKBOff = errors.New("the knowledge base is off (manager.json kb.enabled)")
+	// ErrKBOff is the kbwire sentinel under the knowledge package's old name: the same object, so errors.Is keeps
+	// working across the two names.
+	ErrKBOff = kbwire.ErrKBOff
 	// ErrKBNotOpen: it is on but not open yet (no word from the hub yet, the user's time zone not readable, the data
 	// directory another process's).
 	ErrKBNotOpen = errors.New("the knowledge base is not open yet; try again in a moment")
@@ -220,7 +223,7 @@ func (c *Component) kbOpenLocked(ctx context.Context, set assistantwire.KBSettin
 	c.kbRezone(k.store, loc)
 	// The models are counted per lane run (kb_lanes.go: kbCounted, through the run's context).
 	// Retries: the steps' backoffs carry over to the engine after this one (the hub's settings changed; #4247).
-	e := &kb.Engine{Store: k.store, Retries: &k.retries, Model: kbCounted("inbox.triage", c.kbModel("inbox.triage")), ModelFor: func(id string) kb.Model { return kbCounted(id, c.kbModel(id)) },
+	e := &kb.Engine{Store: k.store, Retries: &k.retries, Model: kbCounted("kb", c.kbModel("kb")), ModelFor: func(id string) kb.Model { return kbCounted(id, c.kbModel(id)) },
 		Owner: c.host.Owner(ctx), Logf: c.host.Logf, TextDays: set.TextDays, AttachmentDays: set.AttachmentDays, TrashDays: set.TrashDays, SelectDays: set.SelectDays, AttachmentDaysBySource: set.AttachmentDaysBySource, HandleKey: k.key, Index: c.kbIndexEntity, Unindex: c.kbUnindex, RecordingDaysFunc: c.host.RecordingTextDaysNow, AudioDaysFunc: c.host.RecordingAudioDaysNow, MinutesDaysFunc: c.host.MinutesDaysNow, TranscriptionReady: c.host.TranscriptionReadyCached, EarlierMeetingsInAnswers: true, Changed: c.kbChanged, MineObserved: c.kbObserveOwner,
 		Selection: c.kbSelectionNow, TopicsOn: c.host.TopicsNow,
 		ProjectsExistingOnly: func() bool { return set.ProjectsExistingOnly },

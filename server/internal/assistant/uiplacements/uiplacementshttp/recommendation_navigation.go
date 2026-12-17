@@ -51,6 +51,7 @@ func globalNavigationBuckets() []assistantwire.UIPlacementBucket {
 				web("core/navigation.conversation-row-origin", pinned),
 				web("core/navigation.conversation-row-timestamp", pinned),
 				web("core/navigation.conversation-row-secondary-hints", pinned),
+				hostedPlacement("core/navigation.conversation-row-direction-badge", hidden, "web", "android", "harmony", "ios", "macos"),
 			},
 		},
 		{
@@ -91,6 +92,8 @@ func globalNavigationBuckets() []assistantwire.UIPlacementBucket {
 				web("core/navigation.sidebar-agents-add", pinned),
 				web("core/navigation.sidebar-history", pinned),
 				web("core/navigation.sidebar-terminal", pinned),
+				web("core/navigation.sidebar-agents-archives", hidden),
+				web("core/navigation.sidebar-agents-mark-all-seen", hidden),
 			},
 		},
 		{

@@ -112,9 +112,9 @@ func TestSendCodexDesktopUnavailableNeverHoldsSilently(t *testing.T) {
 	}
 }
 
-func TestCodexDesktopWindowsQueueRequiresFollowerPipe(t *testing.T) {
+func TestCodexDesktopWindowsRejectsUnmatchedProfile(t *testing.T) {
 	if runtime.GOOS != "windows" {
-		t.Skip("Windows uses a follower pipe")
+		t.Skip("Windows profile check")
 	}
 	noFakeCodexBus(t)
 	home := t.TempDir()
@@ -122,21 +122,7 @@ func TestCodexDesktopWindowsQueueRequiresFollowerPipe(t *testing.T) {
 		t.Fatal(err)
 	}
 	if newCodexListPass().desktopAvailable(home) || codexDesktopAvailable(home) {
-		t.Fatal("listing or sending advertised desktop delivery without the follower pipe")
-	}
-}
-
-func TestCodexDesktopQueueAppBundleLayouts(t *testing.T) {
-	for _, tc := range []struct{ cli, app string }{
-		{"/Applications/Codex.app/Contents/Resources/codex", "/Applications/Codex.app"},
-		{"/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex", "/Applications/Codex.app"},
-		{"/Applications/ChatGPT.app/Contents/Resources/codex", "/Applications/ChatGPT.app"},
-		{"/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex", "/Applications/ChatGPT.app"},
-		{"/usr/local/bin/codex", ""},
-	} {
-		if got := codexQueueApp(filepath.FromSlash(tc.cli)); got != filepath.FromSlash(tc.app) {
-			t.Fatalf("bundle for %s = %q, want %q", tc.cli, got, tc.app)
-		}
+		t.Fatal("listing or sending advertised desktop delivery for an unmatched profile")
 	}
 }
 
@@ -198,9 +184,9 @@ func TestSendCodexDesktopWhileWorkingReadsTheHistoryDatabase(t *testing.T) {
 	home, bus := startFakeCodexBus(t, "thread-db")
 	status := make(chan string, 1)
 	status <- "inProgress"
-	defer func(f func(codexSource) (string, string, bool)) { codexHistoryLastTurn = f }(codexHistoryLastTurn)
+	defer func(f func(context.Context, codexSource) (string, string, bool)) { codexHistoryLastTurn = f }(codexHistoryLastTurn)
 	current := "inProgress"
-	codexHistoryLastTurn = func(src codexSource) (string, string, bool) {
+	codexHistoryLastTurn = func(_ context.Context, src codexSource) (string, string, bool) {
 		select {
 		case current = <-status:
 		default:
@@ -245,4 +231,32 @@ func TestSessionSendToAWorkingCodexAppChatAnswersQueuedAndDeliversOnce(t *testin
 		t.Fatalf("turn text = %q", got)
 	}
 	noTurn(t, bus, 300*time.Millisecond)
+}
+
+func TestSteerCodexDesktopWaitsForTurnEnd(t *testing.T) {
+	home, bus := startFakeCodexBus(t, "thread-steer")
+	path, write := appRollout(t, turnStarted)
+	n := remoteTestNode(t)
+	src := codexSource{home: home, thread: "thread-steer", path: path}
+	ctx, queued := withSendQueued(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		done <- n.sendCodexDesktopFollowup(ctx, "session-steer", src, "next", nil, true)
+	}()
+	select {
+	case <-bus.stops:
+	case err := <-done:
+		t.Fatalf("send returned before interrupt: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no interrupt")
+	}
+	noTurn(t, bus, 50*time.Millisecond)
+	write(turnComplete)
+	if err := <-done; err != nil || *queued {
+		t.Fatalf("err %v, queued %v", err, *queued)
+	}
+	if text := oneTurn(t, bus); text != "next" {
+		t.Fatalf("turn text %q", text)
+	}
+	noTurn(t, bus, 50*time.Millisecond)
 }

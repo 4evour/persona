@@ -19,6 +19,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/nwverse/persona/server/internal/assistant/kbtools"
 	"github.com/nwverse/persona/server/internal/assistant/meetingtools"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -407,22 +408,20 @@ func TestMinutesPastMeetingTools(t *testing.T) {
 	}
 
 	clock := start.Format("2006-01-02 15:04")
-	if out, err := runTool(s, "c1", "kb_list", map[string]any{"kind": "meetings"}); err != nil ||
-		out != "- m1 · Design review [- 相关0]  "+clock+" https://meet.example.com/m1\n" {
-		t.Fatalf("kb_list meetings: %q %v", out, err)
+	list, err := runTool(s, "c1", "kb_list", map[string]any{"kind": "meetings"})
+	line, info, _ := strings.Cut(list, " {")
+	if err != nil || line != "- m1 · Design review [- 相关0]  "+clock+" https://meet.example.com/m1" || !json.Valid([]byte("{"+info)) || !strings.Contains(info, `"metadata_only":true`) {
+		t.Fatalf("kb_list meetings: %q %v", list, err)
 	}
-	if out, err := runTool(s, "c1", "kb_get", map[string]any{"kind": "meetings", "id": "m1"}); err != nil ||
-		!strings.HasSuffix(out, "\nRecorded at it (kb_get kind=recordings for the minutes and the transcript):\n- "+id+" · Design review "+clock+" 0min phone minutes\n") {
-		t.Fatalf("kb_get meeting:\n%s (%v)", out, err)
+	get, err := runTool(s, "c1", "kb_get", map[string]any{"kind": "meetings", "id": "m1"})
+	_, info, _ = strings.Cut(get, "\nRecorded at it (kb_get kind=recordings for the minutes and the transcript):\n- "+id+" · Design review "+clock+" 0min phone minutes ")
+	if err != nil || !json.Valid([]byte(info)) || !strings.Contains(info, `"minutes":{"body_state":"complete"}`) {
+		t.Fatalf("kb_get meeting:\n%s (%v)", get, err)
 	}
 	out, err := runTool(s, "c1", "kb_search", map[string]any{"query": "design REVIEW", "kind": "recordings"})
-	if err != nil || !strings.HasPrefix(out, "recordings/"+id+"/") {
+	header, hits, _ := strings.Cut(out, "\n")
+	if err != nil || !json.Valid([]byte(header)) || !strings.HasPrefix(hits, "recordings/"+id+"/") || strings.Count(hits, "\nrecordings/")+1 != strings.Count(hits, "\n") {
 		t.Fatalf("kb_search kind=recordings: %q %v", out, err)
-	}
-	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
-		if !strings.HasPrefix(l, "recordings/") {
-			t.Fatalf("kb_search kind=recordings found %q", l)
-		}
 	}
 	if _, err := runTool(s, "c1", "kb_search", map[string]any{"query": "design review", "kind": "minutes"}); err == nil ||
 		!strings.Contains(err.Error(), "one of projects, chats") {
@@ -1004,7 +1003,7 @@ func TestMeetingRoomTools(t *testing.T) {
 	earlierRec.Meeting = &recordingwire.MeetingRef{Kind: kb.KindMeeting, ID: "lark-minutes-probe1"}
 	metaRaw, _ := json.Marshal(earlierRec)
 	_ = os.WriteFile(e.Store.Path(kb.KindRecording, earlier, "meta.json"), metaRaw, 0o600)
-	if !strings.Contains(r.s.recordingsAt(ctx, e, kb.KindMeeting, "lark-minutes-probe1"), earlier) || strings.Contains(r.s.recordingsAt(meetingtools.WithRoomScope(ctx), e, kb.KindMeeting, "lark-minutes-probe1"), earlier) {
+	if !strings.Contains(kbtools.New(kbToolsHost{r.s}).RecordingsAtForTest(ctx, e, kb.KindMeeting, "lark-minutes-probe1"), earlier) || strings.Contains(kbtools.New(kbToolsHost{r.s}).RecordingsAtForTest(meetingtools.WithRoomScope(ctx), e, kb.KindMeeting, "lark-minutes-probe1"), earlier) {
 		t.Fatal("recordingsAt must include the recording for owner scope and drop the private recording under room scope")
 	}
 	// R2-B4 & Q3: calendar reads return busy/free times only (iPhone payload); autonomy grants main-sess but refuses the room.

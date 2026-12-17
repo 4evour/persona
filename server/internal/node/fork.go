@@ -172,7 +172,7 @@ func (n *Node) forkWith(ctx context.Context, id, at string, o forkOptions) (newI
 	desktop := m.surface == transcript.SurfaceDesktop || desktopEntrypoint(outside.Entrypoint)
 	var desktopCwd string
 	if desktop && outside.Cwd == "" && n.sessionScope == nil {
-		desktopCwd = readClaudeDesktopIndex(n.home).about[id].cwd
+		desktopCwd = readClaudeDesktopIndex(n.home).About[id].Cwd
 	}
 	cwd := claudeTranscriptCwd(src, st.Cwd, outside.Cwd, m.start, m.cwd, desktopCwd)
 	if isGuest, _, _, _, _ := n.guestSessionInfo(id, cwd); isGuest || n.isGuestTranscriptPath(src) {
@@ -692,7 +692,7 @@ func claudeForkTurnClosed(e map[string]json.RawMessage) bool {
 // assistantBusy: id is an assistant conversation answering right now.
 func (n *Node) assistantBusy(id string) bool {
 	n.mu.Lock()
-	p := n.procs[id]
+	p := n.processes.Session(id)
 	n.mu.Unlock()
 	if p == nil || !p.alive() {
 		return false

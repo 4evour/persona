@@ -2,9 +2,7 @@ package node
 
 import (
 	"bufio"
-	"bytes"
 	"context"
-	"encoding/json"
 	"io"
 	"net/url"
 	"os"
@@ -16,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/usagezst"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/tokenuse"
 )
@@ -123,74 +122,11 @@ func usageTempDir(path string) bool {
 }
 
 // headCwd is the first directory a transcript's head names ("cwd": Claude Code's lines, a Codex rollout's
-// session_meta, a pi or omp session's header): where its session started. Only the head is read (usageDirHeadMost):
-// the key comes before a line's message in all of them, so a first prompt with a picture in it does not hide it.
-func headCwd(path string) string {
-	f, err := os.Open(path)
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-	if strings.HasSuffix(path, ".zst") {
-		reader, closeReader, err := codexRolloutReader(f)
-		if err != nil {
-			return ""
-		}
-		defer closeReader()
-		var buf []byte
-		for target := 16 << 10; ; target *= 4 {
-			if target > usageDirHeadMost {
-				target = usageDirHeadMost
-			}
-			chunk := make([]byte, target-len(buf))
-			n, rerr := io.ReadFull(reader, chunk)
-			if n > 0 {
-				buf = append(buf, chunk[:n]...)
-				if cwd := firstCwd(buf); cwd != "" {
-					return cwd
-				}
-			}
-			if rerr != nil || len(buf) >= usageDirHeadMost {
-				return ""
-			}
-		}
-	}
-	// Usually in the first few kilobytes (a Claude Code transcript's first lines are short records, a rollout's
-	// session_meta names it early): read more only while it has not turned up.
-	for size := 16 << 10; ; size *= 4 {
-		buf := make([]byte, min(size, usageDirHeadMost))
-		nr, _ := f.ReadAt(buf, 0)
-		if cwd := firstCwd(buf[:nr]); cwd != "" || nr < len(buf) || len(buf) >= usageDirHeadMost {
-			return cwd
-		}
-	}
-}
+// session_meta, a pi or omp session's header): where its session started.
+func headCwd(path string) string { return usagezst.HeadCwd(path, usageOpen, usageDirHeadMost) }
 
-// firstCwd is the value of the first `"cwd":"…"` in b; "" when there is none (or it is cut off). A "cwd" inside a
-// message is escaped there (\"cwd\"), so it does not match.
-func firstCwd(b []byte) string {
-	key := []byte(`"cwd":"`)
-	i := bytes.Index(b, key)
-	if i < 0 {
-		return ""
-	}
-	start := i + len(key) - 1 // the opening quote
-	for j := start + 1; j < len(b); j++ {
-		switch b[j] {
-		case '\\':
-			j++
-		case '"':
-			var s string
-			if err := json.Unmarshal(b[start:j+1], &s); err != nil {
-				return ""
-			}
-			return s
-		case '\n':
-			return ""
-		}
-	}
-	return ""
-}
+// firstCwd is the value of the first `"cwd":"…"` in b; "" when there is none (or it is cut off).
+func firstCwd(b []byte) string { return usagezst.FirstCwd(b) }
 
 // usageRemote is a remote URL's host and repository path as the project key takes them: the SSH (scp-like or
 // ssh://), HTTPS and git:// spellings of one repository give the same, the user, password or token and the port are
@@ -585,7 +521,7 @@ func (n *Node) meterDirs(m *usageMeter, dirs *usageDirs) {
 // newFile is newUsageFile with the start directory of the file's session, when m keeps directories.
 func (m *usageMeter) newFile(f usagePath, off int64) *usageFile {
 	uf := newUsageFile(f, off)
-	if m.legacyCodex != "" && f.ad.agent() == tokenuse.Codex {
+	if m.legacyCodex != "" && f.ad.Agent() == tokenuse.Codex {
 		uf.session = codexUsageSource(f.path, m.legacyCodex)
 	}
 	if m.fileDir != nil {
@@ -609,12 +545,12 @@ func (m *usageMeter) dirOfRecord(q usageQuery, r tokenuse.Record) string {
 func (n *Node) usageFileDirs(temps bool) func(usagePath) string {
 	sessions := map[string]string{}
 	return func(f usagePath) string {
-		session := f.ad.session(f.path)
-		key := f.ad.agent() + "\x00" + session
+		session := f.ad.Session(f.path)
+		key := f.ad.Agent() + "\x00" + session
 		if dir, ok := sessions[key]; ok && session != "" {
 			return dir
 		}
-		dir := n.usageSessionDir(session, f.ad.startDir(f.path), temps)
+		dir := n.usageSessionDir(session, f.ad.StartDir(f.path, headCwd), temps)
 		sessions[key] = dir
 		return dir
 	}

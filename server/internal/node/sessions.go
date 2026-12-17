@@ -9,15 +9,15 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
-	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/closeout"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/dialogwire"
+	"github.com/nwverse/persona/server/internal/hooks"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/agyplan"
+	"github.com/nwverse/persona/server/internal/node/agysubagent"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -151,7 +151,7 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 			continue
 		}
 		if !onList[id] { // a pane on Claude's agents list stays idle: the transcript is its parked session's (claudebg.go)
-			a.AgentStatus = n.liveStatus(id, a, now)
+			a.AgentStatus = n.liveStatusIn(id, a, now, pass)
 		}
 		s := proto.Session{
 			SessionID: id, Cwd: cwd, Status: a.AgentStatus, PaneID: a.PaneID, TabID: a.TabID,
@@ -448,9 +448,7 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 							s.TurnErrorResumes = runtimeRow.TurnErrorResumes
 						}
 					}
-					if s.Plan == nil && runtimeRow.Plan != nil {
-						s.Plan = runtimeRow.Plan.Clone()
-					}
+					s.Plan = agyplan.Fresher(s.Plan, runtimeRow.Plan)
 					// The companion has already applied the native rewind cut.
 					agyBackgroundTasks{running: runtimeRow.Background, ended: runtimeRow.BackgroundEnded()}.apply(&s)
 					n.agyRuntimeTaskLogs(&s, agyConversations[id], pass)
@@ -467,25 +465,32 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 				if readable {
 					// A turn that ended with nothing after its input: the error agy showed only on its screen
 					// (agyscreenerror.go), read once for that input.
-					n.agyReadScreenError(id, a.PaneID, conversation, s.Status, u.turn, u.completeRead, now)
+					turn := u.Turn()
+					n.agyReadScreenError(id, a.PaneID, conversation, s.Status, turn, u.completeRead, now)
 					var screenErrs int64
-					u.turn, screenErrs = n.agyTurnScreenError(conversation, u.turn)
+					turn, screenErrs = n.agyTurnScreenError(conversation, turn)
+					u.SetTurn(turn)
 					// Rev changes whenever the transcript does (its size): the apps pull new items from the light revs event, which
 					// carries only changed rows (proto.Session.Rev, revsChanged). A pane whose transcript is not on this computer
 					// yet keeps Rev 0 until the file appears; an error read off the screen adds one.
-					if s.Rev == 0 && u.size > 0 {
-						s.Rev = u.size + screenErrs
+					if s.Rev == 0 && u.Size() > 0 {
+						s.Rev = u.Size() + screenErrs
 					}
-					transcriptAt := u.turn.lastTextAt
+					transcriptAt := turn.LastTextAt()
 					if transcriptAt.IsZero() {
-						transcriptAt = u.modTime
+						transcriptAt = u.ModTime()
 					}
-					if u.turn.lastText != "" && companionPreview.text != "" && companionPreview.at.After(transcriptAt) {
-						u.turn.lastText = companionPreview.text
+					if turn.LastText() != "" && companionPreview.Text() != "" && companionPreview.At().After(transcriptAt) {
+						turn.SetLastText(companionPreview.Text())
+						u.SetTurn(turn)
 					}
-					n.applyAgyTurnEvidence(&s, conversation, u.turn)
-				} else if s.LastText == "" && companionPreview.text != "" && n.agyConversation(id, a.PaneID) == conversation {
-					s.LastText = companionPreview.text
+					n.applyAgyTurnEvidence(&s, conversation, turn)
+					if len(u.subagents) > 0 {
+						s.Subagents = agysubagent.Apply(s.SessionID, agyStopped(s.Status), u.subagents, now)
+					}
+					s.Plan = agyplan.Fresher(s.Plan, u.Plan())
+				} else if s.LastText == "" && companionPreview.Text() != "" && n.agyConversation(id, a.PaneID) == conversation {
+					s.LastText = companionPreview.Text()
 				}
 				if hasRuntimeRow {
 					n.resolveAgyContextIn(&s, conversation, pass)
@@ -533,6 +538,9 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 				model := rollout.model
 				s.RequestedModel = &model
 			}
+		}
+		if a.Agent == "claude" {
+			n.adoptClaudeTerminalModel(&s, rollout, pass) // a /model confirmed in it (#34074)
 		}
 		if a.Agent == "codex" && !isCodexWaitID(id) && pass != nil && !pass.unavailable[id] {
 			if pass.liveRows == nil {
@@ -631,8 +639,13 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 					// The companion streams a reply; its landed steps are still what the row shows as activity (#26900).
 					// The switch suppresses only this transcript-derived step overlay, never activity supplied by the
 					// companion itself. With no step to show, that companion activity stays as it was.
-					if u, readable := n.agyTranscriptMetaForList(conversation, pass); readable && u.turn.activity != "" && !n.live.agyOff.Load() {
-						n.applyAgyActivity(s, u.turn)
+					if u, readable := n.agyTranscriptMetaForList(conversation, pass); readable {
+						if u.Turn().Activity() != "" && !n.live.agyOff.Load() {
+							n.applyAgyActivity(s, u.Turn())
+						}
+						if len(s.Subagents) == 0 && len(u.subagents) > 0 {
+							s.Subagents = agysubagent.Apply(s.SessionID, agyStopped(s.Status), u.subagents, now)
+						}
 					}
 				}
 			}
@@ -814,7 +827,7 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 	}
 	n.attachSessionRoutes(out, agents)
 	if probe := n.foregroundStall.observe(out, now, func(s *proto.Session) bool {
-		return pass != nil && pass.unavailable[s.SessionID] || n.foregroundStallWaitsForInput(s.SessionID)
+		return pass != nil && pass.unavailable[s.SessionID] || n.waitsForInput(s.SessionID)
 	}); probe != nil {
 		go n.captureForegroundStall(probe)
 	}
@@ -841,7 +854,9 @@ func sortNewestFirst(list []proto.Session) {
 	for i := range order {
 		order[i] = int32(i)
 	}
-	slices.SortStableFunc(order, func(a, b int32) int { return list[b].UpdatedAt.Compare(list[a].UpdatedAt) })
+	slices.SortStableFunc(order, func(a, b int32) int {
+		return cmp.Or(list[b].UpdatedAt.Compare(list[a].UpdatedAt), cmp.Compare(list[a].SessionID, list[b].SessionID))
+	})
 	// Row i takes the row at order[i]: each cycle of the permutation is followed once, its first row held aside.
 	for i := range order {
 		if order[i] < 0 || int(order[i]) == i {
@@ -899,7 +914,7 @@ func (n *Node) decorateIn(s *proto.Session, pass *codexListPass) {
 	if (s.Agent == "" || s.Agent == "claude") && s.Status != proto.StatusOffline && s.Status != proto.StatusInterrupted {
 		s.BypassAvailable, _ = n.canBypassKnownIn(nil, s.SessionID, pass) // modes.go claudeCanBypass
 	} else {
-		s.BypassAvailable = n.hooks.canBypass(s.SessionID)
+		s.BypassAvailable = n.hooks.CanBypass(s.SessionID)
 	}
 	if !s.AgentIntroduced() && s.IsAgentIntroduced() {
 		s.SetAgentIntroduced(true)
@@ -1041,44 +1056,7 @@ func approvalContextText(last string) string {
 
 const approvalContextMaxRunes = 1200
 
-func snippetLimit(s string, most int) string {
-	s = wire.AssistantCardText(s)
-	// One pass instead of strings.Fields, Join and []rune over the whole reply: runs of white space become one space,
-	// leading and trailing space go, and the walk stops once there is more than most runes to show.
-	var out strings.Builder
-	out.Grow(min(len(s), most*utf8.UTFMax))
-	runes, space := 0, false
-	for i, r := range s {
-		if unicode.IsSpace(r) {
-			space = out.Len() > 0
-			continue
-		}
-		if space {
-			if runes == most {
-				return truncatedSnippet(out.String())
-			}
-			out.WriteByte(' ')
-			runes++
-			space = false
-		}
-		if runes == most {
-			return truncatedSnippet(out.String())
-		}
-		_, n := utf8.DecodeRuneInString(s[i:])
-		out.WriteString(s[i : i+n])
-		runes++
-	}
-	return out.String()
-}
-
-// truncatedSnippet ends a cut snippet with "…". Like the string([]rune) it replaces, a cut snippet has each
-// invalid UTF-8 byte as U+FFFD; an uncut one keeps the bytes it had.
-func truncatedSnippet(s string) string {
-	if !utf8.ValidString(s) {
-		s = string([]rune(s))
-	}
-	return s + "…"
-}
+func snippetLimit(s string, most int) string { return hooks.Snippet(s, most) }
 
 const (
 	pollFailBackoffFirst = 2 * time.Second
@@ -1386,6 +1364,9 @@ func (n *Node) codexPaneControls(s *proto.Session, rollout quickMeta) {
 		if q := n.codexQueuedTexts(ownerThread.id); len(q) > 0 {
 			s.Queued = q
 		}
+	}
+	if withdrawn := n.withdrawnQueuedIDs(id); len(withdrawn) > 0 {
+		s.SetWithdrawnQueuedIDs(withdrawn)
 	}
 	if c, thread, driven := n.codexEffortThread(id); driven {
 		s.Model = n.codexModelNow(id, c, thread, s.Model)

@@ -42,6 +42,44 @@ struct HubUpdateTests {
         func release() { response.continuation.finish() }
     }
 
+    @Test func readsBackgroundCheckAndKeepsTheCandidateBlock() async throws {
+        let hub = FakeHub()
+        let id = String(repeating: "a", count: 32)
+        let pending = #"{"check_id":"\#(id)","check_stage":"downloading","candidate_version":"v2"}"#
+        let block = #"{"state":"available","can_update":false,"why_not":"Update requires attention","error":"Update requires attention","upgrade":{"epoch":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","revision":3,"risk":"hard_block"}}"#
+        let path = "/api/v1/hub/update/check"
+        hub.on("POST", path, json: pending)
+        hub.on("GET", "\(path)/\(id)", json: block)
+        let m = model(hub)
+        await m.check()
+        #expect(!m.checking && m.status?.isHardBlocked == true)
+        #expect(m.status?.error == "Update requires attention")
+        #expect(hub.sent("POST", path).map(\.query) == [["async": "1"]])
+        #expect(hub.sent("GET", "\(path)/\(id)").count == 1)
+    }
+
+    @Test func cancellingACheckStopsThePollWithoutReportingAnError() async {
+        let hub = FakeHub()
+        let id = String(repeating: "a", count: 32)
+        let path = "/api/v1/hub/update/check"
+        let firstPoll = HeldReply()
+        defer { firstPoll.release() }
+        hub.on("POST", path, json: #"{"check_id":"\#(id)","check_stage":"downloading"}"#)
+        hub.onAsync("GET", "\(path)/\(id)") { _ in
+            await firstPoll.hold()
+            return Data(Self.available.utf8)
+        }
+        let m = model(hub, report: { Issue.record("Unexpected error: \($0)") })
+        let check = Task { await m.check() }
+        await firstPoll.waitForRequest()
+        #expect(m.checking)
+        check.cancel()
+        firstPoll.release()
+        await check.value
+        #expect(!m.checking && m.status == nil)
+        #expect(hub.sent("GET", "\(path)/\(id)").count == 1)
+    }
+
     @Test func decodesTheStatus() throws {
         let s = try JSON.decoder.decode(HubUpdateStatus.self, from: Data(Self.available.utf8))
         #expect(s.installable && s.latest?.version == "v2-202611021700" && s.lastCheck != nil && s.channelTitle == "发布版")
@@ -783,11 +821,94 @@ struct HubUpdateTests {
         #expect(upgrade.checks.first?.code == "client_incompatible" && upgrade.checks.first?.nextStep == "update_client")
         #expect(try JSON.decoder.decode(HubUpdateStatus.self, from: JSON.encoder.encode(decoded)) == decoded)
 
-        // N-1 legacy payload omits upgrade/confirm_client_compat; future unknown risk decodes without failing.
+        // N-1 legacy payload omits upgrade/confirm_client_compat; future non-empty unknown risk decodes and fails closed.
         let legacy = try status(Self.available)
         #expect(legacy.upgrade == nil && legacy.confirmClientCompat == nil && !legacy.isHardBlocked && !legacy.hasClientCompatWarning)
-        let futureRisk = try status(#"{"version":"v1","build":1,"channel":"release","can_update":true,"state":"available","upgrade":{"epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","revision":2,"risk":"future_notice"}}"#)
-        #expect(futureRisk.upgrade?.risk == .unknown("future_notice") && !futureRisk.isHardBlocked && !futureRisk.hasClientCompatWarning)
+        let futureRisk = try status(#"{"version":"v1","build":1,"channel":"release","can_update":true,"state":"available","latest":{"version":"v2","build":2,"newer":true,"bad":false},"upgrade":{"epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","revision":2,"risk":"future_notice"}}"#)
+        #expect(futureRisk.upgrade?.risk == .unknown("future_notice") && futureRisk.isHardBlocked && !futureRisk.hasClientCompatWarning && !futureRisk.installable)
+    }
+
+    @Test func unknownUpgradeRiskFailsClosedWhileBlankAndMissingStayCompatible() async throws {
+        // Non-empty unknown risk fails closed as a hard block even when can_update is true and no checks are present.
+        let futureGate = try status(#"""
+        {
+          "version":"v1","build":100,"channel":"release","can_update":true,"state":"available",
+          "latest":{"version":"v2","build":200,"newer":true,"bad":false},
+          "upgrade":{"epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","revision":2,"risk":"future_gate"}
+        }
+        """#)
+        #expect(futureGate.upgrade?.risk == .unknown("future_gate"))
+        #expect(futureGate.isHardBlocked && !futureGate.hasClientCompatWarning && !futureGate.installable)
+        #expect(HubUpdatePresentation.isUpdateDisabled(futureGate, savingSource: false))
+        #expect(HubNotice.of(futureGate, compat: .ok, dismissed: []) == nil)
+        let gateBanner = try #require(HubUpdatePresentation.upgradeRiskBanner(for: futureGate))
+        #expect(gateBanner.kind == .hardBlock)
+        #expect(gateBanner.title == String(localized: "Update Blocked"))
+        #expect(gateBanner.autoPausedMessage == nil)
+
+        // Updating while hard-blocked by an unknown risk does not send a start request.
+        let hub = FakeHub()
+        let m = model(hub)
+        m.apply(futureGate)
+        #expect(m.riskBanner?.kind == .hardBlock)
+        #expect(await m.update(now: false) == false)
+        #expect(hub.sent("POST", "/api/v1/hub/update").isEmpty)
+
+        // Padded warning strings are not exact `client_compat_warning` and fail closed too.
+        let paddedWarning = try status(#"""
+        {
+          "version":"v1","build":100,"channel":"release","can_update":true,"state":"available",
+          "latest":{"version":"v2","build":200,"newer":true,"bad":false},
+          "upgrade":{"epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","revision":2,"risk":" client_compat_warning "}
+        }
+        """#)
+        #expect(paddedWarning.isHardBlocked && !paddedWarning.hasClientCompatWarning && !paddedWarning.installable)
+        #expect(HubUpdatePresentation.upgradeRiskBanner(for: paddedWarning)?.kind == .hardBlock)
+
+        // Empty, whitespace-only, and omitted risk values remain N-1 compatible (not hard-blocked).
+        for payload in [
+            #"{"version":"v1","build":100,"channel":"release","can_update":true,"state":"available","latest":{"version":"v2","build":200,"newer":true,"bad":false},"upgrade":{"epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","revision":1,"risk":""}}"#,
+            #"{"version":"v1","build":100,"channel":"release","can_update":true,"state":"available","latest":{"version":"v2","build":200,"newer":true,"bad":false},"upgrade":{"epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","revision":1,"risk":"  \t\n "}}"#,
+            #"{"version":"v1","build":100,"channel":"release","can_update":true,"state":"available","latest":{"version":"v2","build":200,"newer":true,"bad":false},"upgrade":{"epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","revision":1}}"#,
+            Self.available,
+        ] {
+            let compatible = try status(payload)
+            #expect(!compatible.isHardBlocked && !compatible.hasClientCompatWarning && compatible.installable)
+            #expect(!HubUpdatePresentation.isUpdateDisabled(compatible, savingSource: false))
+            #expect(HubUpdatePresentation.upgradeRiskBanner(for: compatible) == nil)
+        }
+
+        // Known client_compat_warning remains confirmable; hard_block and recovery_blocked stay hard-blocked.
+        let warning = try status(#"""
+        {
+          "version":"v1","build":100,"channel":"release","can_update":true,"state":"available",
+          "latest":{"version":"v2","build":200,"newer":true,"bad":false},
+          "upgrade":{"epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","revision":2,"risk":"client_compat_warning","newly_incompatible_count":1}
+        }
+        """#)
+        #expect(!warning.isHardBlocked && warning.hasClientCompatWarning && warning.installable)
+        #expect(HubUpdatePresentation.upgradeRiskBanner(for: warning)?.kind == .clientCompatWarning)
+
+        let hardBlock = try status(#"""
+        {
+          "version":"v1","build":100,"channel":"release","can_update":true,"state":"available",
+          "latest":{"version":"v2","build":200,"newer":true,"bad":false},
+          "upgrade":{"epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","revision":3,"risk":"hard_block"}
+        }
+        """#)
+        #expect(hardBlock.isHardBlocked && !hardBlock.hasClientCompatWarning && !hardBlock.installable)
+        #expect(HubUpdatePresentation.upgradeRiskBanner(for: hardBlock)?.kind == .hardBlock)
+
+        let recovery = try status(#"""
+        {
+          "version":"v1","build":100,"channel":"release","can_update":true,"state":"available",
+          "latest":{"version":"v2","build":200,"newer":true,"bad":false},
+          "upgrade":{"epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","revision":4,"risk":"client_compat_warning","attempt":{"phase":"recovery_blocked"}}
+        }
+        """#)
+        #expect(recovery.isHardBlocked && !recovery.hasClientCompatWarning && !recovery.installable)
+        let recoveryBanner = try #require(HubUpdatePresentation.upgradeRiskBanner(for: recovery))
+        #expect(recoveryBanner.kind == .hardBlock && recoveryBanner.title == String(localized: "Hub Needs Recovery"))
     }
 
     @Test func hubCompatChecksMinClientProtocolBuildAndHubFloor() {

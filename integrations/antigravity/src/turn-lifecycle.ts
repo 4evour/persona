@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { capturePendingInput } from "./prompt-session.js";
 import { completedReply, modelWork } from "./map.js";
 
 export const BG_WAIT_GRACE_MS = 5_000;
@@ -34,6 +35,8 @@ interface TurnActivity {
   failed?: boolean;
   cancelled?: boolean;
   pendingDetach?: boolean;
+  compaction?: unknown;
+  latestPromptEndedAt?: number;
 }
 
 export function explicitInput(step: TurnStep | null | undefined): boolean {
@@ -52,14 +55,48 @@ export function explicitInputs(steps: readonly TurnStep[]): number {
   return steps.filter(explicitInput).length;
 }
 
-export function captureTurnInputCursor(base: ExportedTurn, pending: readonly TurnStep[], exported: ExportedTurn, max: number) {
+export function captureTurnInputCursor(exported: ExportedTurn, max: number, pendingCount = 0) {
+  // An overlay can still display inputs already skipped by agy. Carry the
+  // reconciled count instead of counting those inputs again on the next send.
+  const exportBaseInputs = explicitInputs(exported.steps);
+  const initialInputOrdinal = Math.max(exportBaseInputs, pendingCount) + 1;
   return {
     exportedBaseMax: max,
     exportBranch: exported.branch,
     wakeCheckedMax: max,
-    inputCount: explicitInputs(base.steps) + explicitInputs(pending) + 1,
-    exportBaseInputs: explicitInputs(exported.steps),
+    inputCount: initialInputOrdinal,
+    initialInputOrdinal,
+    exportBaseInputs,
   };
+}
+
+// A delayed predecessor can have exactly the same reply. Only an explicit
+// input in the new part of this export can move the prompt's ordinal back.
+export function reconcileExportedInputOrdinal(cursor: NonNullable<ReturnType<typeof capturePendingInput>>,
+  steps: readonly TurnStep[], replyText: string, now: number, baseInputs = 0): number {
+  const { expectedOrdinal, exportBaseInputs, exportedBaseMax } = cursor;
+  let ordinal = baseInputs;
+  let found = expectedOrdinal;
+  const reply = replyText.trim();
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i]!;
+    if (!explicitInput(step)) continue;
+    if (++ordinal > expectedOrdinal) break;
+    if (ordinal <= exportBaseInputs || step.step_index === undefined || step.step_index <= exportedBaseMax) continue;
+    const ms = Date.parse(step.created_at ?? "");
+    if (!cursor.matches(step, ms)) continue;
+    // Prefer the original slot when both identical inputs have arrived.
+    if (ordinal === expectedOrdinal) return expectedOrdinal;
+    if (!cursor.repeated || ms > cursor.priorLastInputMs + 1_000 || now >= cursor.priorExpiresAt) {
+      found = ordinal;
+    } else if (reply && !cursor.priorReplies.has(reply)) {
+      for (let j = i + 1; j < steps.length && !explicitInput(steps[j]); j++) {
+        const next = steps[j]!;
+        if (completedReply(next) && replyMatchesStep(next, reply)) found = ordinal;
+      }
+    }
+  }
+  return found;
 }
 
 export function isRelevantTurnStep(step: TurnStep | undefined): boolean {
@@ -78,12 +115,12 @@ export function lastRelevantStep(steps: readonly TurnStep[], after = -Infinity):
 
 function truncatedReply(step: TurnStep, content: string, displayOnly = false) {
   if (!step.truncated_fields?.includes("content")) return;
-  const [before = "", omitted, after, extra] = content.split(/<truncated (\d+) bytes>/);
-  if (after === undefined || extra !== undefined) return;
-  const head = before.trimEnd(), tail = after.trimStart();
+  // agy wraps the marker in one newline on each side. Any further newlines belong to the reply.
+  const [head = "", , omitted, tail, extra] = content.split(/(\n?)<truncated (\d+) bytes>\1/);
+  if (tail === undefined || extra !== undefined) return;
   if (displayOnly) return { head, tail };
-  if (head.length < 8 || tail.length < 8) return;
-  return { bytes: Buffer.byteLength(before) + Number(omitted) + Buffer.byteLength(after), head: head.slice(0, 8), tail: tail.slice(-8) };
+  if (head.trim().length < 8 || tail.trim().length < 8) return;
+  return { bytes: Buffer.byteLength(head) + Number(omitted) + Buffer.byteLength(tail), head, tail };
 }
 
 export function replyMatchesStep(step: TurnStep, reply: string, displayOnly = false): boolean {
@@ -97,17 +134,27 @@ export function replyMatchesStep(step: TurnStep, reply: string, displayOnly = fa
   return (displayOnly || bytes === Buffer.byteLength(reply)) && reply.startsWith(head) && reply.endsWith(tail);
 }
 
-function hasForegroundWork(turn: TurnActivity): boolean {
+function normalizeStepStatus(status: string | undefined): string {
+  return typeof status === "string" ? status.trim().toUpperCase().replace(/^CORTEX_STEP_STATUS_/, "") : "";
+}
+
+function isDoneStepStatus(status: string | undefined): boolean {
+  const norm = normalizeStepStatus(status);
+  return norm === "DONE" || norm === "FINISHED";
+}
+
+function hasForegroundWork(turn: Pick<TurnActivity, "activeThoughtStep" | "pendingThought" | "liveSteps">): boolean {
   return turn.activeThoughtStep != null || !!turn.pendingThought.trim() ||
-    turn.liveSteps.some((step) => step.status === "RUNNING" && !!step.tool_calls?.length);
+    turn.liveSteps.some((step) => normalizeStepStatus(step.status) === "RUNNING" && !!step.tool_calls?.length);
 }
 
 function canSettle(turn: TurnActivity): boolean {
-  return turn.bgSettledIndex === undefined && !turn.failed && !turn.cancelled && !turn.pendingDetach;
+  return turn.bgSettledIndex === undefined && !turn.failed && !turn.cancelled && !turn.pendingDetach && !turn.compaction;
 }
 
 export function completionDue(turn: TurnActivity, elapsed: number, grace: number, quiet: number) {
-  return canSettle(turn) && (quiet > 0 && elapsed >= quiet || elapsed >= grace && !!turn.streamingText.trim()) &&
+  return canSettle(turn) &&
+    (turn.latestPromptEndedAt !== undefined || quiet > 0 && elapsed >= quiet || elapsed >= grace && !!turn.streamingText.trim()) &&
     !hasForegroundWork(turn);
 }
 
@@ -140,15 +187,17 @@ export function selectForegroundCompletion(turn: TurnActivity & { inputCount: nu
   forceAfter?: number;
   since: number;
   tasks: () => BackgroundTasks;
+  nativeIdle?: (stepIndex: number) => boolean;
 }): ForegroundCompletion | undefined {
   const { now = Date.now(), graceMs, quietMs, since } = options;
   const base = turn.exportedBaseMax;
   if (base === undefined || !canSettle(turn)) return undefined;
   const stream = turn.streamingText.trim();
   const silence = now - turn.foregroundAt;
+  const latestEnded = turn.latestPromptEndedAt !== undefined;
   const fastDue = !!stream && silence >= graceMs;
   const quietDue = options.forceAfter !== undefined || quietMs > 0 && silence >= quietMs;
-  if (!fastDue && !quietDue) return undefined;
+  if (!latestEnded && !fastDue && !quietDue) return undefined;
 
   const cursor = {
     baseMaxIndex: Math.max(base, turn.wakeCheckedMax ?? base, turn.lastBgReplyIndex ?? base),
@@ -161,9 +210,10 @@ export function selectForegroundCompletion(turn: TurnActivity & { inputCount: nu
       !alignedStep(last, exported, cursor)) return undefined;
 
   const streamMatches = !!stream && replyMatchesStep(last, stream);
-  if (!quietDue) {
+  if (!quietDue && !latestEnded) {
     if (!streamMatches) return undefined;
-    if (!options.tasks().runningAll.some(task => Date.parse(task.started_at ?? "") >= since)) return undefined;
+    if (!options.tasks().runningAll.some(task => Date.parse(task.started_at ?? "") >= since) &&
+        !options.nativeIdle?.(last.step_index)) return undefined;
   }
 
   // Keep a complete stream that the truncated export proves. A complete export already has the authoritative text.
@@ -195,6 +245,7 @@ export function scanLiveWakes(turn: {
   wakeCheckedMax: number;
   inputCount: number;
   priorPending: readonly TurnStep[];
+  initialInputOrdinal?: number;
   deferredSteers?: readonly { ordinal: number }[];
   wakeScan?: WakeScan;
 }, steps: readonly TurnStep[], isPrompt: boolean, baseInputs = 0): LiveWake[] {
@@ -221,8 +272,8 @@ export function scanLiveWakes(turn: {
     }
     if (index <= turn.exportedBaseMax) continue;
     if (isPrompt && inputs > turn.inputCount) break;
-    if (isPrompt && turn.priorPending.length && inputs !== turn.inputCount) continue;
-    if (step.type === "SYSTEM_MESSAGE") {
+    if (isPrompt && turn.priorPending.length && inputs < (turn.initialInputOrdinal ?? turn.inputCount)) continue;
+    if (step.type === "SYSTEM_MESSAGE" || step.type === "CORTEX_STEP_TYPE_SYSTEM_MESSAGE") {
       if (delivered && index > turn.wakeCheckedMax) {
         lastWake = { reply: delivered, sys: step, idx: index, hasWork: false };
         wakes.push(lastWake);
@@ -246,7 +297,7 @@ function replyHash(history: string, index: number | undefined, reply: string): s
 }
 
 function edgeHash(history: string, index: number | undefined, bytes: number, prefix: string, suffix: string): string {
-  return textHash([history, index, "edges", bytes, prefix, suffix].join("|"));
+  return textHash([history, index, "edges", bytes, prefix.slice(0, 8), suffix.slice(-8)].join("|"));
 }
 
 function idleHash(history: string, step: TurnStep): string {
@@ -259,7 +310,7 @@ type CompletionEvidence = { idle: string; full?: never; edges?: never } | { idle
 export function turnCompletionEvidence(history: string, last: TurnStep | undefined): CompletionEvidence | null {
   if (!last) return null;
   const index = last.step_index;
-  if (last.type === "GENERIC" && last.status === "DONE" && Number.isInteger(index)) {
+  if (last.type === "GENERIC" && isDoneStepStatus(last.status) && Number.isInteger(index)) {
     return { idle: idleHash(history, last) };
   }
   if (!completedReply(last)) return null;
@@ -281,7 +332,10 @@ function countGenericAfter(steps: readonly TurnStep[], floor: number): number {
 }
 
 type SettledTurn = CompletionCursor & { persistedKey: string } &
-  ({ kind: "idle"; toolResults: number } | { kind: "done"; replyText: string; index?: number });
+  ({ kind: "idle"; toolResults: number } | { kind: "done"; replyText: string; index?: number } |
+  // A turn the person stopped: it left no reply to prove, but its cursor is still the boundary that says the turn
+  // whose summary lags behind is over rather than unknown.
+  { kind: "cancelled" });
 type CompletionStatus = "done" | "idle" | "";
 
 interface MarkerAccess {
@@ -294,7 +348,7 @@ export function createTurnCompletions(markers: MarkerAccess) {
 
   function writeSettledMarker(rawId: string, history: string, index: number, reply: string) {
     const full = replyHash(history, index, reply);
-    const edges = edgeHash(history, index, Buffer.byteLength(reply), reply.slice(0, 8), reply.slice(-8));
+    const edges = edgeHash(history, index, Buffer.byteLength(reply), reply, reply);
     markers.write(rawId, `${full}:${edges}`);
   }
 
@@ -311,6 +365,8 @@ export function createTurnCompletions(markers: MarkerAccess) {
   function rememberSettledTurn(rawId: string, turn: {
     base: ExportedTurn;
     streamingText: string;
+    activeThoughtStep: TurnStep | null;
+    pendingThought: string;
     bgSettledIndex?: number;
     exportedBaseMax: number;
     inputCount: number;
@@ -326,21 +382,24 @@ export function createTurnCompletions(markers: MarkerAccess) {
       branch: exported?.branch ?? turn.base.branch ?? "",
       persistedKey: "",
     };
-    const replyText = turn.streamingText.trim();
+    const last = exported && lastRelevantStep(exported.steps);
+    const exportedReply = !hasForegroundWork(turn) &&
+      exported && last && completedReply(last) && alignedStep(last, exported, receipt) ? last : undefined;
+    const replyText = turn.streamingText.trim() || exportedReply?.content.trim() || "";
     if (replyText) {
       const history = exported?.history ?? turn.base.history;
-      if (index !== undefined && Number.isInteger(index)) {
-        writeSettledMarker(rawId, history, index, replyText);
-        if (exported) receipt.persistedKey = `${history}|${index}`;
+      const replyIndex = index !== undefined && Number.isInteger(index) ? index : exportedReply?.step_index;
+      if (replyIndex !== undefined && Number.isInteger(replyIndex)) {
+        writeSettledMarker(rawId, history, replyIndex, replyText);
+        if (exported) receipt.persistedKey = `${history}|${replyIndex}`;
       }
       settledTurns.set(rawId, { ...receipt, kind: "done", replyText });
       return;
     }
     if (!turn.toolActivity) return;
-    const toolResults = turn.liveSteps.filter((step) => step.type === "GENERIC" && step.status === "DONE").length;
+    const toolResults = turn.liveSteps.filter((step) => step.type === "GENERIC" && isDoneStepStatus(step.status)).length;
     if (toolResults === 0 || toolResults < turn.liveToolsById.size) return;
-    const last = exported && lastRelevantStep(exported.steps);
-    if (exported && last?.type === "GENERIC" && last.status === "DONE" && alignedStep(last, exported, receipt) &&
+    if (exported && last?.type === "GENERIC" && isDoneStepStatus(last.status) && alignedStep(last, exported, receipt) &&
         countGenericAfter(exported.steps, receipt.baseMaxIndex) === toolResults) {
       markers.write(rawId, `idle:${idleHash(exported.history, last)}`);
       receipt.persistedKey = `${exported.history}|${last.step_index}`;
@@ -354,6 +413,21 @@ export function createTurnCompletions(markers: MarkerAccess) {
     settledTurns.set(rawId, { ...cursor, kind: "done", index, replyText, persistedKey: `${history}|${index}` });
   }
 
+  function rememberCancelledTurn(rawId: string, turn: {
+    base: ExportedTurn;
+    exportBranch?: string;
+    exportedBaseMax: number;
+    inputCount: number;
+  }, exported: ExportedTurn | null) {
+    settledTurns.set(rawId, {
+      baseMaxIndex: turn.exportedBaseMax,
+      inputCount: turn.inputCount,
+      branch: turn.exportBranch || exported?.branch || turn.base.branch || "",
+      persistedKey: "",
+      kind: "cancelled",
+    });
+  }
+
   function matchesSettledTurn(rawId: string, transcript: ExportedTurn): CompletionStatus {
     const settled = settledTurns.get(rawId);
     if (!settled) {
@@ -362,6 +436,7 @@ export function createTurnCompletions(markers: MarkerAccess) {
     const last = lastRelevantStep(transcript.steps);
     if (alignedStep(last, transcript, settled)) {
       const key = `${transcript.history}|${last.step_index}`;
+      if (settled.kind === "cancelled") return "idle";
       if (settled.kind === "done" && (settled.index === undefined || settled.index === last.step_index) &&
           completedReply(last) && replyMatchesStep(last, settled.replyText)) {
         if (settled.persistedKey !== key) {
@@ -370,7 +445,7 @@ export function createTurnCompletions(markers: MarkerAccess) {
         }
         return "done";
       }
-      if (settled.kind === "idle" && last.type === "GENERIC" && last.status === "DONE" &&
+      if (settled.kind === "idle" && last.type === "GENERIC" && isDoneStepStatus(last.status) &&
           countGenericAfter(transcript.steps, settled.baseMaxIndex) === settled.toolResults &&
           (!settled.persistedKey || settled.persistedKey === key)) {
         if (!settled.persistedKey) {
@@ -383,5 +458,40 @@ export function createTurnCompletions(markers: MarkerAccess) {
     return readTurnCompletion(rawId, () => turnCompletionEvidence(transcript.history, last));
   }
 
-  return { settledTurns, readTurnCompletion, rememberSettledTurn, rememberForeground, matchesSettledTurn };
+  function matchesSettledMeta(rawId: string, meta: {
+    history: string;
+    branch: string;
+    lastRelevant: TurnStep | undefined;
+    explicitInputCount: number;
+    genericAfterBase?: (baseMaxIndex: number) => number | undefined;
+  }): CompletionStatus {
+    const settled = settledTurns.get(rawId);
+    const last = meta.lastRelevant;
+    if (settled && last?.step_index !== undefined && Number.isInteger(last.step_index) &&
+        last.step_index > settled.baseMaxIndex && meta.branch === settled.branch &&
+        meta.explicitInputCount === settled.inputCount) {
+      const key = `${meta.history}|${last.step_index}`;
+      if (settled.kind === "cancelled") return "idle";
+      if (settled.kind === "done" && (settled.index === undefined || settled.index === last.step_index) &&
+          completedReply(last) && replyMatchesStep(last, settled.replyText)) {
+        if (settled.persistedKey !== key) {
+          writeSettledMarker(rawId, meta.history, last.step_index, settled.replyText);
+          settled.persistedKey = key;
+        }
+        return "done";
+      }
+      if (settled.kind === "idle" && last.type === "GENERIC" && isDoneStepStatus(last.status) &&
+          meta.genericAfterBase?.(settled.baseMaxIndex) === settled.toolResults &&
+          (!settled.persistedKey || settled.persistedKey === key)) {
+        if (!settled.persistedKey) {
+          markers.write(rawId, `idle:${idleHash(meta.history, last)}`);
+          settled.persistedKey = key;
+        }
+        return "idle";
+      }
+    }
+    return readTurnCompletion(rawId, () => turnCompletionEvidence(meta.history, last));
+  }
+
+  return { settledTurns, readTurnCompletion, rememberSettledTurn, rememberForeground, rememberCancelledTurn, matchesSettledTurn, matchesSettledMeta };
 }

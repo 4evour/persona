@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
 	"github.com/nwverse/persona/server/internal/assistant/reworkescalation"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"github.com/nwverse/persona/server/internal/assistant/toolscope"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -271,6 +272,7 @@ type leaderScope struct {
 // leaderTaskIn is a worker task as a task leader may plan it: nothing else (no todo_id, attachments, project,
 // user_requested…) is read, an unknown field is refused. Every new worker declares role "worker".
 type leaderTaskIn struct {
+	ReadScopes       json.RawMessage    `json:"read_scopes"`
 	Title            string             `json:"title"`
 	Prompt           string             `json:"prompt"`
 	AgentNotes       []string           `json:"agent_notes,omitempty"`
@@ -297,7 +299,8 @@ type leaderTaskIn struct {
 // workerTasks reads a leader's task_plan arguments as worker tasks beneath its task.
 func (l *leaderScope) workerTasks(args json.RawMessage) ([]PlanTask, error) {
 	var in struct {
-		Tasks []leaderTaskIn `json:"tasks"`
+		Tasks      []leaderTaskIn  `json:"tasks"`
+		ReadScopes json.RawMessage `json:"read_scopes"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(args))
 	dec.DisallowUnknownFields()
@@ -310,7 +313,7 @@ func (l *leaderScope) workerTasks(args json.RawMessage) ([]PlanTask, error) {
 		pt := PlanTask{Title: t.Title, Prompt: t.Prompt, Role: t.Role, Machine: t.Machine, MachinePolicy: t.MachinePolicy, Cwd: t.Cwd,
 			Launcher: t.Launcher, Host: strings.TrimSpace(t.Host), Model: t.Model, Tier: t.Tier, Effort: t.Effort, Speed: t.Speed, Permission: t.Permission, Readonly: t.Readonly, MultiIssueReport: t.MultiIssueReport,
 			DoneWhen: t.DoneWhen, Goal: t.Goal, ExpectMinutes: t.ExpectMinutes, Why: t.Why, Parent: l.task.ID, Project: l.task.Project,
-			DistinctFrom: t.DistinctFrom, AgentNotes: t.AgentNotes}
+			DistinctFrom: t.DistinctFrom, AgentNotes: t.AgentNotes, readSelector: toolscope.Select(in.ReadScopes, t.ReadScopes)}
 		if strings.TrimSpace(pt.Machine) == "" {
 			pt.Machine = l.agent.MachineID
 			if strings.TrimSpace(pt.Cwd) == "" {
@@ -769,14 +772,15 @@ func (s *Service) leaderTaskReview(ctx context.Context, machine, session string,
 // and no other task is reachable: it is the leader's direct worker (its ledger names this leader) or nothing.
 func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.RawMessage) (string, error) {
 	var a struct {
-		TodoID     string         `json:"todo_id"`
-		Verdict    string         `json:"verdict"`
-		ReworkKind string         `json:"rework_kind"`
-		Checks     []ReviewCheck  `json:"checks"`
-		Note       string         `json:"note"`
-		Reason     string         `json:"reason"`
-		Recommend  string         `json:"recommend"`
-		Findings   *findingReview `json:"findings_review"`
+		TodoID        string         `json:"todo_id"`
+		Verdict       string         `json:"verdict"`
+		ReworkKind    string         `json:"rework_kind"`
+		QualityDefect bool           `json:"quality_defect"`
+		Checks        []ReviewCheck  `json:"checks"`
+		Note          string         `json:"note"`
+		Reason        string         `json:"reason"`
+		Recommend     string         `json:"recommend"`
+		Findings      *findingReview `json:"findings_review"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(args))
 	dec.DisallowUnknownFields()
@@ -790,11 +794,8 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 	default:
 		return "", errors.New("verdict must be accepted, rework, needs_user, cancelled or findings")
 	}
-	if a.ReworkKind != "" && a.Verdict != reviewRework {
-		return "", errors.New("rework_kind applies to rework only")
-	}
-	if !validReworkKind(a.ReworkKind) {
-		return "", errors.New("rework_kind must be external_input, substantive_new, repeated_error or low_roi_edge")
+	if err := taskapp.ValidateReworkClassification(a.Verdict, a.ReworkKind, a.QualityDefect); err != nil {
+		return "", err
 	}
 	if a.Verdict == reviewRework && a.Note == "" && !slices.ContainsFunc(a.Checks, func(c ReviewCheck) bool { return !c.Met }) {
 		return "", errors.New("rework: say what is missing (a check that is not met, or note)")
@@ -831,8 +832,8 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 			return "", err
 		}
 	}
-	if a.Verdict == reviewAccepted && t.Supervision != nil {
-		if err := taskapp.StaleAcceptRefusal(t.ID, a.Verdict, t.DoneAt == nil, false, t.Supervision.ResumedAt); err != nil {
+	if a.Verdict == reviewAccepted && t.Supervision != nil && t.DoneAt == nil && t.Supervision.ResumedAt != nil {
+		if err := s.staleAcceptRefusalWithDetail(t.ID, a.Verdict, true, false, t.Supervision.ResumedAt, s.resumedAcceptWaitDetail(ctx, t)); err != nil {
 			return "", err
 		}
 	}
@@ -864,8 +865,12 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 	over, overSafetyCap, overCount := false, false, 0
 	var criteriaErr, findingErr, autoReviewErr, resumedErr error
 	var delivery *reviewDelivery
+	var readonly bool
 	if verdict == reviewAccepted {
 		var err error
+		if readonly, err = s.readonlyStage(ctx, t.ID); err != nil {
+			return "", err
+		}
 		if delivery, err = s.qualifyDelivery(ctx, t); err != nil {
 			return "", err
 		}
@@ -893,6 +898,14 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 	if verdict == reviewAccepted || verdict == reviewCancelled {
 		guard = func(cur Todo) bool {
 			curOpen = cur.DoneAt == nil
+			if curOpen && verdict == reviewAccepted {
+				if findingErr = cur.requireMatterReport(readonly); findingErr != nil {
+					return false
+				}
+				if findingErr = s.acceptMatterStep(ctx, cur, acceptanceGapDisposition{}, false, true); findingErr != nil {
+					return false
+				}
+			}
 			if !(verdict == reviewCancelled && staleInvestigationCancelAllowed(cur, cancelCheckedAgents, cancelWorkersGone)) {
 				findingErr = s.investigationTransitionErrorWithProbe(ctx, cur, cur.Supervision, nil, staleCheckedAgents, staleWorkersGone)
 			}
@@ -908,14 +921,20 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 	}
 	modelLed := s.modelLedOrchestration(ctx)
 	reworkCap := s.maxReworkRounds(ctx)
+	// The round view is re-read inside the write closure under completionMu:
+	// a turn start after the pre-check must invalidate the accept (#33827 P1).
 	v, _, err := s.updateSupervisionGuardedWithClose(ctx, t.ID, guard, func(v *Supervision) bool {
 		if verdict == reviewAccepted && v.AutoReview != nil {
 			if autoReviewErr = codereview.RunningAcceptRefusal(v.AutoReview.viewInput(t.ID, time.Now().UTC()), reviewFallback); autoReviewErr != nil {
 				return false
 			}
 		}
-		if resumedErr = taskapp.StaleAcceptRefusal(t.ID, verdict, t.DoneAt == nil, curOpen, v.ResumedAt); resumedErr != nil {
-			return false
+		if verdict == reviewAccepted && v.ResumedAt != nil {
+			// Re-read under the serialized write boundary's completionMu (#33827 P1).
+			resumedErr = s.staleAcceptRefusalAtWork(t.ID, verdict, t.DoneAt == nil, curOpen, v.ResumedAt)
+			if resumedErr != nil {
+				return false
+			}
 		}
 		if verdict == reviewAccepted {
 			if modelLed {
@@ -938,7 +957,7 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 		}
 		if verdict == reviewRework {
 			round, stalled := v.applyReworkAccounting(a.ReworkKind)
-			r.Round, r.ReworkKind, r.StalledReworkRounds = round, a.ReworkKind, stalled
+			r.Round, r.ReworkKind, r.StalledReworkRounds, r.QualityDefect = round, a.ReworkKind, stalled, a.QualityDefect
 		}
 		if verdict == reviewAccepted && len(s.investigationReceivedFindings(t.ID)) > 0 {
 			v.applyChecks(checks, r.At, "supervisor:"+lead.SessionID)
@@ -963,7 +982,10 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 		return "", autoReviewErr
 	}
 	if resumedErr != nil {
-		return "", resumedErr
+		if cur, ok := s.todoNow(t.ID); ok {
+			t = cur
+		}
+		return "", taskapp.ResumedWorkErrorWithDetail(t.ID, s.resumedAcceptWaitDetail(ctx, t))
 	}
 	if criteriaErr != nil {
 		return "", criteriaErr
@@ -1035,7 +1057,7 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 		displayMax = reworkCap
 	}
 	text := prompts.RenderSuperviseRework(prompts.SuperviseRework{Round: v.Round, Max: displayMax, Checks: taskapp.ReworkChecks(checks), Note: note})
-	if s.reworkEscalate(ctx, t, v, a.ReworkKind, text) {
+	if s.reworkEscalate(ctx, t, v, reworkescalation.LadderKind(a.ReworkKind, a.QualityDefect), text) {
 		stalled := v.stalledReworkRounds()
 		return reworkescalation.LeaderReply(v.Round, reworkCap, maxTotalReworkRounds, "started on the next model candidate", a.ReworkKind, stalled, modelLed), nil
 	}

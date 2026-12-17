@@ -83,3 +83,29 @@ func TestRuleReadsWhoseToolItIs(t *testing.T) {
 		}
 	}
 }
+
+func TestVerifiedWorkspaceWrite(t *testing.T) {
+	for _, tool := range []string{"Edit", "MultiEdit", "Write", "NotebookEdit", "Bash"} {
+		for level, want := range map[string]string{"readonly": "deny", "workspace": "allow", "full": "defer", "plan": "defer"} {
+			if r := capabilityadapt.VerifiedRule(level, "permission", tool, false, false, true); r.Verdict != want {
+				t.Errorf("%s %s: %+v", level, tool, r)
+			}
+		}
+	}
+	for _, tool := range []string{"Edit", "ExitPlanMode", "send"} {
+		if r := capabilityadapt.VerifiedRule("workspace", "permission", tool, true, false, true); r.Verdict != "defer" {
+			t.Errorf("foreign tool %s: %+v", tool, r)
+		}
+	}
+}
+
+func TestDelegatedInspection(t *testing.T) {
+	for _, level := range []string{"readonly", "workspace", "full"} {
+		for _, v := range []struct{ persona, grant bool }{{true, true}, {true, false}, {false, true}} {
+			got := capabilityadapt.ScopedRule(level, "permission", "docs_find", v.persona, false, false, v.grant)
+			if (got.Verdict == "allow") != (v.persona && v.grant) {
+				t.Fatalf("%s %+v: %+v", level, v, got)
+			}
+		}
+	}
+}

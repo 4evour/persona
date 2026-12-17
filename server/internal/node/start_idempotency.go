@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -24,8 +25,8 @@ const (
 	maxStartReceiptBytes = 128 << 10
 )
 
-// The disk record is authoritative across node restarts. The in-memory entry
-// lets duplicates on a live node wait for the original RPC's result.
+// The disk record is authoritative across node restarts. The resident in-memory
+// entry (switchShare.starts) lets duplicates on a live node wait for the original RPC's result.
 type startRequests struct {
 	mu      sync.Mutex
 	running map[proto.StartIdempotencyKey]chan struct{}
@@ -50,7 +51,7 @@ func (n *Node) beginStartRequest(ctx context.Context, key proto.StartIdempotency
 	}
 	dir := filepath.Join(n.dir, startRequestsDir)
 	path := filepath.Join(dir, string(key))
-	b := &n.startRequests
+	b := &n.switches().starts
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
@@ -114,9 +115,10 @@ func (n *Node) startRequestStatus(ctx context.Context, key proto.StartIdempotenc
 		return proto.StartStatus{}, &rpc.Error{Code: "invalid_params", Message: err.Error()}
 	}
 	expired := time.Since(issued) >= proto.StartIdempotencyKeep
-	n.startRequests.mu.Lock()
-	running := n.startRequests.running[key] != nil
-	n.startRequests.mu.Unlock()
+	b := &n.switches().starts
+	b.mu.Lock()
+	running := b.running[key] != nil
+	b.mu.Unlock()
 	if running {
 		return proto.StartStatus{State: proto.StartStatusPending}, nil
 	}
@@ -193,7 +195,7 @@ func (n *Node) reserveStartRequest(dir, path string, now time.Time) error {
 	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
-	if err := workspaceSyncDir(n.dir); err != nil {
+	if err := localws.SyncDir(n.dir); err != nil {
 		return err
 	}
 	entries, err := os.ReadDir(dir)
@@ -217,7 +219,7 @@ func (n *Node) reserveStartRequest(dir, path string, now time.Time) error {
 	if err := errors.Join(f.Sync(), f.Close()); err != nil {
 		return err
 	}
-	return workspaceSyncDir(dir)
+	return localws.SyncDir(dir)
 }
 
 func (n *Node) pruneStartRequests(dir string, entries []os.DirEntry, now time.Time) (int, error) {
@@ -239,7 +241,7 @@ func (n *Node) pruneStartRequests(dir string, entries []os.DirEntry, now time.Ti
 				key = proto.StartIdempotencyKey(base)
 			}
 		}
-		if issued, err := key.IssuedAt(); err == nil && now.Sub(issued) >= proto.StartIdempotencyKeep && n.startRequests.running[key] == nil {
+		if issued, err := key.IssuedAt(); err == nil && now.Sub(issued) >= proto.StartIdempotencyKeep && n.switches().starts.running[key] == nil {
 			newestExpired = max(newestExpired, issued.Unix())
 			expired = append(expired, name)
 		} else {
@@ -260,7 +262,7 @@ func (n *Node) pruneStartRequests(dir string, entries []os.DirEntry, now time.Ti
 		boundary = newestExpired
 	}
 	if len(expired) != 0 || len(markers) > 1 {
-		if err := workspaceSyncDir(dir); err != nil {
+		if err := localws.SyncDir(dir); err != nil {
 			return 0, err
 		}
 	}
@@ -289,7 +291,7 @@ func (n *Node) finishStartRequest(path string, result any, startErr *error) erro
 				if err := os.Remove(path); err != nil {
 					return err
 				}
-				return workspaceSyncDir(filepath.Dir(path))
+				return localws.SyncDir(filepath.Dir(path))
 			case proto.CodeAgyCompanionOffline:
 				// The explicit host=agy refusal happens before any tab is opened and deletes the receipt so the
 				// manager can adjust and resend. The post-dispatch registration timeout (#24107) uses its own
@@ -297,7 +299,7 @@ func (n *Node) finishStartRequest(path string, result any, startErr *error) erro
 				if err := os.Remove(path); err != nil {
 					return err
 				}
-				return workspaceSyncDir(filepath.Dir(path))
+				return localws.SyncDir(filepath.Dir(path))
 			}
 			copyError := *coded
 			r.Error = &copyError
@@ -346,7 +348,7 @@ func (n *Node) finishStartRequest(path string, result any, startErr *error) erro
 	if err := os.Rename(f.Name(), path); err != nil {
 		return err
 	}
-	if err := workspaceSyncDir(dir); err != nil {
+	if err := localws.SyncDir(dir); err != nil {
 		return err
 	}
 	if r.Error != nil {

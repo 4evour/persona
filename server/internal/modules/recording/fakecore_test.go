@@ -5,11 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/nwverse/persona/server/internal/recordingwire"
 	"maps"
 	"net/http"
 	"os"
-	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
@@ -21,18 +19,16 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 	"github.com/nwverse/persona/server/internal/transcribejob"
 )
 
-// The core as the module's own tests stand it in: Service is a fake Host (what internal/recordinghost.Host asks of
-// the assistant) around the module's state, with an in-memory store of settings rows, origins and guests, a fake hub
-// for the calls to the computers (fakeHub: what they answer, what was called), a real knowledge base on the test's
-// directory, and the transcription contributions a test scripts (fakeTranscriber). The core's own integration tests
-// of the module run it inside the assistant (internal/assistant, recording_integration_test.go and the meeting
-// tests there).
+// Service stands in for the manager with settings, a fake hub, the recording
+// storage contract and scripted transcription. The real knowledge base is
+// exercised through the registered recording layer in modules/all.
 
 // Settings are the assistant's settings the module reads (Host.MainSession, Host.MeetingGlossary and the meeting
 // transcription's choice).
@@ -67,37 +63,34 @@ type Service struct {
 	f   *fakeHub
 	mux *http.ServeMux
 
-	mu                 sync.Mutex
-	set                Settings
-	st                 *memStore             // the settings rows (Host.Setting)
-	titles             map[string]string     // TitleFixed's kinds, by session id
-	origins            map[string]Origin     // by session id
-	guests             map[string]*guestConv // guest conversations, by session id
-	cards              []string              // NoteCard's sources
-	todos              map[string]string     // ActionTodos' to-dos: id → title
-	channelsPushedCnt  int
-	channelPushToCnt   int
-	timings            map[string]time.Duration
-	lists              map[string][]time.Duration
-	now                func() time.Time
-	after              func(time.Duration, func()) func() bool
-	readOnly           bool
-	speakerTurnsImport bool
-	inSpace            map[string]bool
+	mu                sync.Mutex
+	set               Settings
+	st                *memStore             // the settings rows (Host.Setting)
+	titles            map[string]string     // TitleFixed's kinds, by session id
+	origins           map[string]Origin     // by session id
+	guests            map[string]*guestConv // guest conversations, by session id
+	cards             []string              // NoteCard's sources
+	todos             map[string]string     // ActionTodos' to-dos: id → title
+	channelsPushedCnt int
+	channelPushToCnt  int
+	timings           map[string]time.Duration
+	lists             map[string][]time.Duration
+	now               func() time.Time
+	after             func(time.Duration, func()) func() bool
 
 	trans        transcribers
-	meetingModel kb.Model
+	meetingModel recordingwire.Model
+	minutesModel recordingwire.Model
 	kbDir        string
 	kbOff        bool
-	eng          *kb.Engine
+	data         memoryData
+	eng          *memoryKB
 	ctx          context.Context
 	stop         context.CancelFunc
 	logs         []string
 }
 
-var errKBOff = errors.New("the knowledge base is off")
-
-// newCore is the fake core with the module in it, its knowledge base in a temporary directory (none with noKB).
+// newCore installs the module on a fresh host with scratch space for the writers.
 func newCore(t testing.TB, f *fakeHub) *Service {
 	t.Helper()
 	return newServiceOn(t, f, &memStore{rows: map[string]json.RawMessage{}})
@@ -122,7 +115,8 @@ func newServiceOn(t testing.TB, f *fakeHub, st *memStore) *Service {
 	t.Helper()
 	ctx, stop := context.WithCancel(context.Background())
 	s := &Service{t: t, f: f, mux: http.NewServeMux(), st: st, origins: map[string]Origin{}, titles: map[string]string{},
-		guests: map[string]*guestConv{}, todos: map[string]string{}, kbDir: t.TempDir(), ctx: ctx, stop: stop}
+		guests: map[string]*guestConv{}, todos: map[string]string{}, kbDir: t.TempDir(), ctx: ctx, stop: stop,
+		data: memoryData{bytes: make(map[string][]byte), ids: make(map[recordingwire.ID]bool)}}
 	s.set.MachineID = "server"
 	f.mu.Lock()
 	if f.settings != nil {
@@ -149,11 +143,12 @@ func (s *Service) corePhotoList(w http.ResponseWriter, r *http.Request) {
 	if !meetingCaller(w, r) {
 		return
 	}
-	e := s.meetingEngine(w, r)
-	if e == nil {
+	e, err := s.KB(r.Context())
+	if err != nil {
+		s.writeMeetingOpenError(w, err)
 		return
 	}
-	photos, _, err := e.PhotosRead(r.PathValue("id"))
+	photos, _, err := writersOf(e).Photos(r.PathValue("id"))
 	if err != nil {
 		writeMeetingError(w, err)
 		return
@@ -172,7 +167,7 @@ func (s *Service) ServeSocket(w http.ResponseWriter, r *http.Request) {
 }
 
 // engineFor is the knowledge base for a route: 503 while it is off or cannot open.
-func (s *Service) engineFor(w http.ResponseWriter, r *http.Request) *kb.Engine {
+func (s *Service) engineFor(w http.ResponseWriter, r *http.Request) recordingwire.SyncStore {
 	e, err := s.KB(r.Context())
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
@@ -205,13 +200,17 @@ func recTimings(s *Service, one map[string]time.Duration, lists map[string][]tim
 func (s *Service) transcriptionReadinessChanged() { s.Recordings.TranscriptionChanged() }
 
 // engine is the knowledge base, open.
-func (s *Service) engine() *kb.Engine {
+func (s *Service) engine() *memoryKB {
 	s.t.Helper()
 	e, err := s.KB(context.Background())
 	if err != nil {
 		s.t.Fatalf("the knowledge base did not open: %v", err)
 	}
 	return e
+}
+
+func (s *Service) recordingLookup() recordingwire.RecordingLookup {
+	return s.engine()
 }
 
 // ---- the Host ----
@@ -302,56 +301,40 @@ func (s *Service) MeetingGlossary(context.Context) []string {
 	return slices.Clone(*s.set.MeetingGlossary)
 }
 
-// KB opens the knowledge base once, with the module's callbacks (Hook), as the core's kbOpenLocked does.
-func (s *Service) KB(context.Context) (*kb.Engine, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	h := s.Hello(context.Background())
-	if s.kbOff || h.KB != nil && h.KB.Off {
-		return nil, errKBOff
-	}
-	ro := h.KB != nil && h.KB.ReadOnly
-	if s.eng != nil && s.eng.Store.ReadOnly() == ro {
-		return s.eng, nil
-	}
-	if ro { // the settings made it read-only: opened so, as the core's kbOpenLocked does
-		st, err := kb.OpenReadOnly(s.kbDir)
-		if err != nil {
-			return nil, err
-		}
-		s.eng = &kb.Engine{Store: st}
-		return s.eng, nil
-	}
-	if err := os.MkdirAll(filepath.Join(s.kbDir), 0o700); err != nil {
-		return nil, err
-	}
-	st, err := kb.NewStore(s.kbDir)
+func (s *Service) MeetingStore(ctx context.Context) (recordingwire.MeetingStore, error) {
+	e, err := s.KB(ctx)
 	if err != nil {
 		return nil, err
 	}
-	e := &kb.Engine{Store: st, Logf: func(string, ...any) {}, TranscriptionReady: s.transcriptionReady,
-		ModelFor: func(string) kb.Model { return s.Model(recordingwire.PurposeMeetingMinutes) }}
-	s.Recordings.Hook(e, kb.RecordingCore(e))
-	e.ObserveChanges()
-	s.eng = e
 	return e, nil
 }
-func (s *Service) KBOff(err error) bool { return errors.Is(err, errKBOff) }
-func (s *Service) KBWake()              {}
-func (s *Service) KBReadOnly(ctx context.Context) bool {
-	if h := s.Hello(ctx); h.KB != nil && h.KB.ReadOnly {
-		return true
+
+// Reopening changes the provider, while the test's data survives the switch.
+func (s *Service) KB(ctx context.Context) (*memoryKB, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h := s.Hello(ctx)
+	if s.kbOff || h.KB != nil && h.KB.Off {
+		return nil, kbwire.ErrKBOff
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.readOnly
+	ro := h.KB != nil && h.KB.ReadOnly
+	if s.eng == nil || s.eng.ReadOnly() != ro {
+		e := &memoryKB{s: s, ro: ro, hooks: recordingwire.Hooks{Provider: recordingwire.NoProvider{}}}
+		if !ro {
+			e.hooks = s.Recordings.Hook(e, nil, nil)
+		}
+		s.eng = e
+	}
+	return s.eng, nil
 }
-func (s *Service) KBConnected() bool { return true }
-func (s *Service) SpeakerTurnsImport() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.speakerTurnsImport
+
+func (s *Service) KBWake() {}
+func (s *Service) KBReadOnly(ctx context.Context) bool {
+	h := s.Hello(ctx)
+	return h.KB != nil && h.KB.ReadOnly
 }
+func (s *Service) KBConnected() bool        { return true }
+func (s *Service) SpeakerTurnsImport() bool { return false }
 
 func (s *Service) Setting(_ context.Context, key string, out any) (bool, error) {
 	s.st.mu.Lock()
@@ -382,8 +365,6 @@ func (s *Service) NoteCard(_ context.Context, source string, _ assistantwire.Not
 	s.cards = append(s.cards, source)
 	s.mu.Unlock()
 }
-func (s *Service) Answered(error) bool    { return false }
-func (s *Service) PushRefused(error) bool { return false }
 func (s *Service) ChannelsPushed(machine, session, title, body string) {
 	s.mu.Lock()
 	s.channelsPushedCnt++
@@ -430,18 +411,14 @@ func (s *Service) ActionTodo(_ context.Context, todoID string) string {
 	return ""
 }
 
-func (s *Service) Model(purpose string) kb.Model {
+func (s *Service) MeetingAnswerModel() recordingwire.Model {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.meetingModel
 }
-func (s *Service) ModelUnavailable(err error) bool { return errors.Is(err, errModelUnavailable) }
 func (s *Service) ApplyModel(context.Context, string, map[string]any) error {
 	return nil
 }
-
-// errModelUnavailable is a model that is not configured or paused (the core's ai errors).
-var errModelUnavailable = errors.New("no model configured")
 
 // Call is a call to a computer, through the fake hub (the core's call, without its conversation guards).
 func (s *Service) Call(ctx context.Context, device, method string, params, out any) error {
@@ -593,9 +570,6 @@ func (s *Service) LastSeq(context.Context, string, string) int {
 	}
 	return n
 }
-func (s *Service) TurnErrorTransient(sess proto.Session) bool {
-	return sess.TurnErrorKind == proto.TurnErrorTransient
-}
 
 func (s *Service) GuestOf(_ context.Context, _, session string) ([]string, bool, error) {
 	s.mu.Lock()
@@ -714,20 +688,13 @@ func (s *Service) transcriptionReady() bool {
 }
 func (s *Service) TranscriptionReadyAwait() bool { return s.transcriptionReady() }
 
-func (s *Service) InSpaceRecording(_ context.Context, id string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.inSpace[id]
-}
+func (s *Service) InSpaceRecording(context.Context, string) bool { return false }
 func (s *Service) PutSpaceRecordingRoute(w http.ResponseWriter, _ *http.Request, _ recordingwire.RecordingUpload, _ recordingwire.UploadCleaner) {
 	http.Error(w, "no tracks in the module's tests", http.StatusBadRequest)
 }
 func (s *Service) DeleteSpaceRecording(http.ResponseWriter, *http.Request, string) bool { return false }
 func (s *Service) SpaceRecordingStates(context.Context) ([]recordingwire.RecordingState, []string) {
 	return nil, nil
-}
-func (s *Service) DecodeLargeBody(w http.ResponseWriter, r *http.Request, v any, limit int64) error {
-	return json.NewDecoder(http.MaxBytesReader(w, r.Body, limit)).Decode(v)
 }
 
 var _ Host = (*Service)(nil)

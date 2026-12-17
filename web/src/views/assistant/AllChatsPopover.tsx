@@ -5,8 +5,9 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../../i18n";
 import { useCloseOnBack } from "../../lib/back-close";
-import { autoOrigin, matchesOrigin, PRIMARY_ORIGIN_FILTERS, primaryOriginLabel, type OriginFilter } from "../../lib/conversation-origins";
-import { resolveSidebarPinnedConversations } from "../../lib/assistant-conversation-pins";
+import { autoOrigin, matchesOrigin, PRIMARY_ORIGIN_FILTERS, primaryOriginLabel, type OriginFilter, type TaskChatFallback } from "../../lib/conversation-origins";
+import { useTaskChatFallback } from "../../lib/task-chat-origins";
+import { conversationPinsOrthogonal, resolveSidebarPinnedConversations } from "../../lib/assistant-conversation-pins";
 import { conversationTitle, groupByDay } from "../../lib/conversations";
 import { sidebarLeaders } from "../sidebar-persona-order";
 import { activityOf, shortTime } from "../../lib/format";
@@ -19,6 +20,7 @@ import { cx, IconButton, useExit } from "../../ui/atoms";
 import { OriginMark } from "../../ui/ChannelMark";
 import { Icon } from "../../ui/icons";
 import { Chip } from "../inbox/InboxParts";
+import { conversationMachineProps, renderConversationRowDecorations, useConversationRowDisplay } from "../ConversationRowDecorations";
 import { useEscapeClose } from "../../ui/overlay";
 import { SEARCH_FOCUS } from "../../ui/SearchField";
 import { StatusMark } from "../../ui/StatusMark";
@@ -26,19 +28,22 @@ import { usePopoverPointerLeave } from "./usePopoverPointerLeave";
 
 const WIDTH = 340;
 const GAP = 6;
+const NO_CHATS: Session[] = [];
 /** It grows out from beside the row it opens from, as a menu grows from its button (pop-in, styles.css), on a curve
  *  that does not overshoot; it goes back the same way, a little quicker. */
 const ENTER = "pop-in 180ms var(--ease-out-strong) both";
 const OUT_MS = 140;
 const OUT: Keyframe[] = [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(-2px) scale(0.96)" }];
 
-export function AllChatsPopover({ open, onClose, anchor, chats, background, activeKey, routeOf, originFilters = false, closeOnPointerLeave = false, openedByKeyboard = false, initialPointerOutside = false }: {
+export function AllChatsPopover({ open, onClose, anchor, chats, background, taskChats, activeKey, routeOf, originFilters = false, closeOnPointerLeave = false, openedByKeyboard = false, initialPointerOutside = false }: {
   open: boolean;
   onClose: () => void;
   /** The sidebar row it opens from: the panel sits right of the sidebar, level with it. */
   anchor: HTMLElement | null;
   chats: Session[];
   background?: string;
+  /** Older-hub scheduled-task fallback when `Session.origin` is absent (#25038). */
+  taskChats?: TaskChatFallback;
   /** The sidebar's open row (`j:<session id>` for a chat), drawn lit. */
   activeKey: string;
   routeOf: (s: Session) => Route;
@@ -55,11 +60,20 @@ export function AllChatsPopover({ open, onClose, anchor, chats, background, acti
   const machines = useStore((st) => st.machines);
   const assistant = useStore((st) => st.assistant);
   const assistantMachine = assistant?.machine_id;
+  const effectiveBackground = background ?? assistant?.background_supervisor;
+  const fallbackTaskChats = useTaskChatFallback(open && !taskChats ? chats : NO_CHATS, assistant?.main, effectiveBackground);
+  const resolvedTaskChats = taskChats ?? fallbackTaskChats;
   const [query, setQuery] = useState("");
   const [composingSearch, setComposingSearch] = useState(false);
   const [filter, setFilter] = useState<OriginFilter>("all");
+  const [directionsOnly, setDirectionsOnly] = useState(false);
   const [at, setAt] = useState(0);
   const [place, setPlace] = useState<{ left: number; top: number; maxHeight: number; origin: string } | null>(null);
+  const orthogonal = conversationPinsOrthogonal(assistant);
+  const rowDisplay = useConversationRowDisplay();
+  const leaderIds = useMemo(() => sidebarLeaders(assistant), [assistant]);
+  const leaderSet = useMemo(() => new Set(leaderIds), [leaderIds]);
+  const hasDirections = useMemo(() => chats.some((s) => leaderSet.has(s.session_id)), [chats, leaderSet]);
   useCloseOnBack(open, onClose);
   // closed, it stays on screen while it goes back toward its row (useExit), then leaves the page
   const { mounted, leaving } = useExit(open, OUT_MS, () => [panel.current?.animate(OUT, { duration: OUT_MS, easing: "cubic-bezier(0.4, 0, 1, 1)", fill: "forwards" })]);
@@ -71,25 +85,28 @@ export function AllChatsPopover({ open, onClose, anchor, chats, background, acti
     opener.current?.focus({ preventScroll: true });
   });
 
-  // Filter first, then separate Directions and server-backed Pinned chats ahead of date groups.
+  // Filter first, then separate Pinned (and legacy Directions) ahead of date groups.
   const groups = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const shown = chats.filter((s) => (!originFilters || matchesOrigin(s, filter, background))
+    const shown = chats.filter((s) => (!originFilters || matchesOrigin(s, filter, effectiveBackground, resolvedTaskChats))
+      && (!orthogonal || !directionsOnly || leaderSet.has(s.session_id))
       && (!q || `${conversationTitle(s)}\n${s.last_text ?? ""}`.toLowerCase().includes(q)));
     const byId = new Map(shown.map((s) => [s.session_id, s]));
-    const leaderIds = sidebarLeaders(assistant);
-    const directions = leaderIds.flatMap((id) => {
-      const chat = byId.get(id);
-      if (!chat) return [];
-      byId.delete(id);
-      return [chat];
-    });
+    const directions = orthogonal
+      ? []
+      : leaderIds.flatMap((id) => {
+          const chat = byId.get(id);
+          if (!chat) return [];
+          byId.delete(id);
+          return [chat];
+        });
     const pinned = resolveSidebarPinnedConversations({
       pins: assistant?.pinned_conversations,
       main: assistant?.main,
       backgroundSupervisor: assistant?.background_supervisor,
       leaders: leaderIds,
       conversations: [...byId.values()],
+      orthogonal,
     });
     for (const chat of pinned) byId.delete(chat.session_id);
     const days = groupByDay([...byId.values()], new Date());
@@ -98,7 +115,7 @@ export function AllChatsPopover({ open, onClose, anchor, chats, background, acti
     if (pinned.length) out.push({ title: t("sidebar.pinned_section"), items: pinned });
     out.push(...days);
     return out;
-  }, [chats, query, originFilters, filter, background, assistant]);
+  }, [chats, query, originFilters, filter, effectiveBackground, resolvedTaskChats, assistant, orthogonal, directionsOnly, leaderIds, leaderSet]);
   const flat = useMemo(() => groups.flatMap((g) => g.items), [groups]);
 
   useLayoutEffect(() => {
@@ -112,6 +129,7 @@ export function AllChatsPopover({ open, onClose, anchor, chats, background, acti
     setPlace({ left: Math.min(side.right + GAP, innerWidth - WIDTH - 8), top, maxHeight: innerHeight - top - 8, origin });
     setQuery("");
     setComposingSearch(false);
+    setDirectionsOnly(false);
     setAt(0);
   }, [open, anchor]);
   // the search field takes the keys once the panel is there: on its first open it is drawn only after `place` is set
@@ -206,9 +224,20 @@ export function AllChatsPopover({ open, onClose, anchor, chats, background, acti
           )}
         </label>
       </div>
-      {originFilters && (
+      {(originFilters || (orthogonal && hasDirections)) && (
         <div role="group" aria-label={t("assistant-conversations.origin_filter")} className="flex flex-wrap gap-1.5 px-2 pb-1">
-          {PRIMARY_ORIGIN_FILTERS.map((f) => <Chip key={f} on={f === filter} onClick={() => { setFilter(f); setAt(0); }}>{primaryOriginLabel(f)}</Chip>)}
+          {originFilters && PRIMARY_ORIGIN_FILTERS.map((f) => <Chip key={f} on={f === filter} onClick={() => { setFilter(f); setAt(0); }}>{primaryOriginLabel(f)}</Chip>)}
+          {orthogonal && hasDirections && (
+            <Chip
+              on={directionsOnly}
+              onClick={() => { setDirectionsOnly((v) => !v); setAt(0); }}
+            >
+              <span data-all-chats-directions-filter="" className="inline-flex items-center gap-1">
+                <Icon name="target" size={11} stroke={2} />
+                {t("assistant-history.directions_only")}
+              </span>
+            </Chip>
+          )}
         </div>
       )}
       <div role="listbox" aria-label={t("sidebar.all_chats")} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-1.5 pb-1.5">
@@ -222,7 +251,8 @@ export function AllChatsPopover({ open, onClose, anchor, chats, background, acti
               // the same marks the sidebar row beside it carries (#25035): its state, and what opened it. The row stays
               // one line, so a scheduled task's clock mark and the time say what the phone's second line says.
               const st = activityOf(s);
-              const origin = autoOrigin(s);
+              const origin = autoOrigin(s, effectiveBackground, resolvedTaskChats);
+              const computer = isSwitchedMachine(s, assistantMachine) ? machineWithHub(executionMachineId(s), machines) : undefined;
               return (
                 <a
                   key={s.session_id}
@@ -244,16 +274,9 @@ export function AllChatsPopover({ open, onClose, anchor, chats, background, acti
                     <StatusMark state={st === "working" || st === "unread" || st === "needs_you" ? st : "idle"} />
                   </span>
                   <span className={cx("min-w-0 flex-1 truncate", st === "needs_you" || st === "unread" ? "font-medium" : undefined)}>{conversationTitle(s)}</span>
+                  {renderConversationRowDecorations({ rowDisplay, isDirection: orthogonal && leaderSet.has(s.session_id) })}
                   {origin && <OriginMark origin={origin} size={16} session={s} />}
-                  {isSwitchedMachine(s, assistantMachine) && (
-                    <span
-                      data-execution-machine={s.execution_machine_id}
-                      title={t("chat-chatview.running_on_computer", { computer: machineWithHub(executionMachineId(s), machines) })}
-                      className="max-w-24 shrink-0 truncate rounded-full bg-field px-1.5 py-0.5 text-label text-ink-3"
-                    >
-                      {machineWithHub(executionMachineId(s), machines)}
-                    </span>
-                  )}
+                  {computer !== undefined && <span {...conversationMachineProps(s, computer)}>{computer}</span>}
                   <span className="shrink-0 text-submeta text-ink-3 tabular-nums">{shortTime(s.updated_at)}</span>
                 </a>
               );

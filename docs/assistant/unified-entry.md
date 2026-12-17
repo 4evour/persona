@@ -302,6 +302,16 @@ line's rule (at most 30 characters, 60 outside Chinese and Japanese; no subject 
 or `todo_…` ids, while PR and issue numbers stay), from the whole report, off the Agent's tool call, and keeps it as
 `supervision.progress.line`. It is written only while the progress is still that report: a newer report wins and a late
 answer is dropped. With no model, an error or an empty answer there is no line, and the row shows `text` as before.
+The paraphrase is paced per task (`server/internal/assistant/reportline`, setting `assistant.report_lines`): a task's
+first report gets its line at once, and the reports of the next 60 seconds (`debounce_seconds`, 0 to 3600; 0 writes
+every report's line at once) share one call when that window ends, the newest report getting the line. A changed setting
+applies from the task's next report: a shorter window then brings the waiting call forward. With `enabled: false` no line
+is written at all, a line still waiting for its window's end included, and a report while it is off drops the waiting
+line, so the first report once it is back on gets its line at once. Each report reads the setting once, and gives the
+read up after 5 seconds (the defaults apply then), so a database that does not answer holds the Agent's tool call no
+longer; a line that waited reads it again when its window ends. Shutting the service down drops the waiting lines.
+Either way each report is kept and shown as it arrives: only the line waits or is left out, and the row shows `text`
+meanwhile.
 `text` keeps the Agent's words in one line; `detail` keeps the whole report (Markdown, at most 2000 characters) when it
 differs from `text`. Tapping the row opens the task's details, which show the report as written (`detail ?? text`) with
 Markdown rendered (web: over the Agent's chat in the task's side panel, folding to its title line, and on the to-do's page; Android:
@@ -1431,7 +1441,7 @@ to-do with an origin, a piece nothing touches for 48 h is shelved by the To-dos 
 started is never reported stuck (it has nothing to be stuck on) unless it waits on the owner.
 The main chat and other conversations still create the owner's own to-dos.
 
-**Ordinary pins and directions (#31269).** Pinning keeps a chat easy to find across devices. Making it a direction
+**Ordinary pins and directions (#31269, #32533).** Pinning keeps a chat easy to find across devices. Making it a direction
 lets it supervise work. Filing a chat under a direction or in a tag group is independent of both choices.
 Show a pinned chat once in the sidebar, but keep it in direction details and tag filters. Unpinning returns
 it to its current place under the usual grouping, ordering and visibility rules, not necessarily to Recent.
@@ -1443,13 +1453,13 @@ make and end a direction (#4331); upgrading leaves those directions and their su
 | Owner action | Endpoint | Result |
 | --- | --- | --- |
 | Pin or unpin | `POST` or `DELETE /api/v1/assistant/conversations/{id}/pin` | Changes navigation and explicit node retention only. Tasks, tags, conversation order and direction filings do not move. |
-| Make a direction | `POST /api/v1/assistant/directions/{id}/make` | Makes an eligible side conversation a leader and removes its pin. Accepts an optional `project` and `title`. |
-| End a direction | `POST /api/v1/assistant/directions/{id}/end` | Removes the leader and starts the usual handback of open tasks. The chat is not pinned. |
-| End and pin | `POST /api/v1/assistant/directions/{id}/end-and-pin` | Replaces a conversation-backed direction with an ordinary pin. A full list leaves the direction and its tasks intact. |
+| Make a direction | `POST /api/v1/assistant/directions/{id}/make` | Makes an eligible side conversation a leader. With `conversation_pins_orthogonal`, it keeps an existing pin or adds one if space permits. Accepts an optional `project` and `title`. |
+| End a direction | `POST /api/v1/assistant/directions/{id}/end` | Removes the leader and starts the usual handback of open tasks. The chat keeps its pin state. |
+| End and pin | `POST /api/v1/assistant/directions/{id}/end-and-pin` | Ends supervision and ensures a pin for older clients. A full list blocks conversion only when the chat needs a new pin. |
 
 The last action commits both identities before preserving the title and handing back tasks. These follow-up
 steps are not part of the identity transaction. If a transfer fails, that task keeps its supervisor and can be
-moved separately. Repeating the action on an already pinned chat does not run the handback again.
+moved separately. Repeating the action on a pinned former direction leaves tasks alone.
 
 The direction records the owner's choice as `by: "user"`. The owner's filing stays in effect and changes emit
 `leader.changed`. A direction created without a project stays that way until the owner chooses one.

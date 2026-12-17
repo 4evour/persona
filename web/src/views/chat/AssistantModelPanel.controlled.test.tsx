@@ -374,7 +374,7 @@ describe("AssistantModelPanel with controlled props", () => {
     expect(onPickServiceTier).toHaveBeenCalledWith("ultrafast");
 
     await expect(mocks.panelProps!.onApplyCurrent?.({ speed: "standard" })).resolves.toBe(true);
-    expect(onPickServiceTier).toHaveBeenLastCalledWith(undefined);
+    expect(onPickServiceTier).toHaveBeenLastCalledWith("default");
 
     const backBtn = host.querySelector<HTMLButtonElement>("[data-pick-strip] button")!;
     act(() => backBtn.click());
@@ -1005,6 +1005,38 @@ describe("AssistantModelPanel default fallback compatibility", () => {
     expect(onSubmitSwitch).toHaveBeenCalledWith(session, request);
     expect(onRefreshAssistant).toHaveBeenCalledTimes(1);
     expectNoDefaultSingletons();
+  });
+
+  it.each([true, false])("requires an explicit target account and checks the target catalog before retaining an AGY model (listed=%s)", async listed => {
+    const session = makeSession({ agent: "agy", launcher: "agy@work", model: "gemini", model_pick: { launcher: "agy@work", model: "gemini" } });
+    const prepare = vi.fn().mockResolvedValue({ operation_id: "move" });
+    const accounts = [{ name: "agy@work", agent: "agy", assistant: true }];
+    mocks.api.mockImplementation(async (path: string) => path.includes("/models")
+      ? { agent: "agy", models: [{ id: listed ? "gemini" : "alternative" }] }
+      : { launchers: accounts });
+    await mount({
+      chat: makeChat({ session }), canSwitch: true, typed: true, startServiceTier: false,
+      launchersInfo: { launchers: accounts, unavailable: [] }, getModelList: controlledListOf,
+      setup: { provider: "agy@work", model: "gemini", source: "own" },
+      supervisionRequired: false, quotas: {}, getLatestSession: () => session,
+      machines: [{ id: "example-machine", name: "Main Mac", online: true }, { id: "second-machine", name: "Studio Mac", online: true }],
+      onPrepareSwitch: prepare, onSubmitSwitch: vi.fn(), onRefreshAssistant: vi.fn(), onNotice: vi.fn(),
+    });
+    await chooseComputer(host.querySelector<HTMLButtonElement>("[data-testid=panel-computer-select]")!, "Studio Mac");
+    const submit = () => dialogButton(t("chat-modelpanel.switch_confirm"));
+    expect(submit().disabled).toBe(true);
+    const choose = async (selector: string, value: string) => {
+      const input = document.querySelector<HTMLSelectElement>(selector)!;
+      await act(async () => {
+        input.value = value;
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    };
+    await choose("[data-target-account]", "agy@work");
+    expect(submit().disabled).toBe(!listed);
+    if (!listed) await choose("[data-target-model]", "alternative");
+    await act(async () => submit().click());
+    expect(prepare).toHaveBeenCalledWith(session, { launcher: "agy@work", model: listed ? "gemini" : "alternative" }, "second-machine");
   });
 
   it("shows execution_machine_id as the current computer and lets a switched conversation move back to its logical machine", async () => {

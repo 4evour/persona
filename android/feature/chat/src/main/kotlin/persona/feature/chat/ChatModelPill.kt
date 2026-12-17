@@ -49,6 +49,7 @@ import persona.core.designsystem.R as DesignR
 import persona.core.domain.models.AgentModelPanel
 import persona.core.domain.models.ModeStep
 import persona.core.domain.models.ModelList
+import persona.core.domain.models.ModelVariantGroups
 import persona.core.domain.models.PanelConfig
 import persona.core.domain.models.PanelFavorite
 import persona.core.domain.models.PanelNote
@@ -207,17 +208,22 @@ internal fun rememberPanelPrefs(scope: PanelScope): MutableState<PanelPrefs> {
 }
 
 /**
- * An engine's mark (claude, codex…) as the pill and the rows draw it: the design system's own mark where it has one
- * ([knownAgentMark]), else the letter of [name], the name the chat knows the engine by (a Paseo provider's,
- * [AgentModelPanel.engineNames]), or of the engine's id.
+ * An engine's mark (claude, codex, api…) as the pill and the rows draw it: direct API providers receive the neutral
+ * direct API icon instead of an Agent brand mark; known engines draw their design-system mark; others draw the letter
+ * of [name] (a Paseo provider's, [AgentModelPanel.engineNames]), or of the engine's id.
  */
-internal fun engineMark(engine: String, name: String? = null): AgentMarkSpec {
+internal fun engineMark(engine: String, name: String? = null, directApiLabel: String? = null): AgentMarkSpec {
+    if (AgentModelPanel.isDirectApiEngine(engine)) {
+        val title = directApiLabel?.takeIf(String::isNotBlank) ?: name?.takeIf(String::isNotBlank) ?: "Direct API"
+        return AgentMarkSpec(kind = null, name = title, surface = null, directApi = true)
+    }
     val kind = knownAgentMark(engine)
     val title = when {
         isTraeCliId(engine) -> unknownAgentName(PaseoAgent, name, engine)
         kind == AgentMarkKind.Claude -> "Claude Code"
         kind == AgentMarkKind.Codex -> "Codex"
         kind == AgentMarkKind.Trae -> "TRAE"
+        kind == AgentMarkKind.OpenCode -> name?.takeIf(String::isNotBlank) ?: "OpenCode"
         else -> name?.takeIf(String::isNotBlank) ?: engine
     }
     return AgentMarkSpec(kind, title, null)
@@ -249,7 +255,8 @@ internal fun speedNote(engine: String, option: SpeedOption, res: Resources): Str
  * what the chat calls the engines that are a provider of their own ([AgentModelPanel.engineNames]).
  */
 internal fun panelWords(res: Resources, names: Map<String, String> = emptyMap()): ModelPanelWords {
-    fun mark(engine: String) = engineMark(engine, names[engine])
+    val directApiName = res.getString(DesignR.string.designsystem_modelpanel_direct_api)
+    fun mark(engine: String) = engineMark(engine, names[engine], directApiName)
     return ModelPanelWords(
         reason = { reason ->
             when (reason) {
@@ -287,12 +294,12 @@ internal fun pillContent(view: PillView, pending: PillSetup?, ultracode: Boolean
     names: Map<String, String> = emptyMap(), runtime: Boolean = false): Pair<ModelPillContent, String> {
     val shown = pending ?: view.setup
     val runtimeName = shown.provider.takeIf { runtime && it.isNotBlank() }
-    val model = shown.model
-    val mark = engineMark(shown.engine, names[shown.engine])
+    val normalizedEffort = persona.core.domain.models.ModelPanel.normalizeEffort(shown.effort)
+    val model = ModelVariantGroups.pillDisplayName(shown.model, normalizedEffort, shown.engine)
+    val mark = engineMark(shown.engine, names[shown.engine], res.getString(DesignR.string.designsystem_modelpanel_direct_api))
     val handoff = pending != null && pending.engine != view.setup.engine
     val provider = if (handoff) mark.name else shown.provider
     val activeSpeed = shown.speed?.takeIf { pending == null }
-    val normalizedEffort = persona.core.domain.models.ModelPanel.normalizeEffort(shown.effort)
     val content = ModelPillContent(provider, model, mark, normalizedEffort?.let { pillEffort(it, res) },
         ultracode = ultracode && pending == null, pending = pending != null, pendingEngine = handoff,
         loading = res.getString(R.string.chat_modelpill_loading).takeIf { view.loading && pending == null },
@@ -477,7 +484,17 @@ internal fun AgentModelPill(
             }
         },
         onApplyCurrent = if (effort && editable) ({ e ->
-            if (e.isNotEmpty()) state.run(session, ChatAction.Modes(effort = e))
+            if (e.isNotEmpty()) {
+                val resolvedVariant = if (AgentModelPanel.engine(session) == "agy") {
+                    ModelVariantGroups.resolveAgyEffortVariant(panel.state.current?.model, e)
+                } else null
+                val ownModels = listFor(own).list?.models.orEmpty()
+                if (resolvedVariant != null && (ownModels.isEmpty() || ownModels.any { it.id.equals(resolvedVariant, ignoreCase = true) })) {
+                    state.run(session, ChatAction.Modes(model = resolvedVariant))
+                } else {
+                    state.run(session, ChatAction.Modes(effort = e))
+                }
+            }
         }) else null,
         onApplySpeed = if (canSpeed && editable) ({ chosen ->
             if (!speedApplying) {
@@ -763,9 +780,17 @@ fun PersonaModelPill(
         session = shownSession,
         starting = starterSpeedAllowed,
     )
-    val named = listOfNotNull(info?.launchers?.firstOrNull { it.name == setup.provider }?.title ?: setup.provider,
-        panel.providers.firstOrNull { it.id == setup.provider }?.models?.firstOrNull { it.id == panel.state.current?.model }?.name ?: view.setup.model)
-        .joinToString(" · ")
+    val currentRowName = panel.providers.firstOrNull { it.id == setup.provider }?.models
+        ?.firstOrNull { it.id == panel.state.current?.model }
+        ?.let { m ->
+            if (ModelVariantGroups.effortVariantBase(m.id, m.defaultEffort) != null) {
+                ModelVariantGroups.withoutEffortQualifier(m.name)
+            } else m.name
+        }
+    val named = listOfNotNull(
+        info?.launchers?.firstOrNull { it.name == setup.provider }?.title ?: setup.provider,
+        currentRowName ?: view.setup.model,
+    ).joinToString(" · ")
     // Pin the chat's own pick (feature assistant_model_pick_pin): Switch all models then leaves it on this model.
     val canPin = PersonaModelPanel.PICK_PIN in features && kept && shownSession?.modelPick != null
     val pinComposable: @Composable () -> Unit = {
@@ -858,10 +883,14 @@ fun PersonaModelPill(
             catalog = executionCatalog,
             picks = recommended,
             machine = machineId,
-            current = shownSession?.modelPick ?: ModelPick(
+            current = shownSession?.modelPick?.let { pick ->
+                if (pick.launcher == setup.provider && ModelVariantGroups.splitAgyEffortVariant(setup.model) != null) {
+                    pick.copy(model = panel.state.current?.model ?: setup.model, effort = panel.state.current?.effort ?: setup.effort)
+                } else pick
+            } ?: ModelPick(
                 launcher = setup.provider,
                 model = panel.state.current?.model ?: setup.model,
-                effort = panel.state.current?.effort ?: setup.effort ?: shownSession?.effort,
+                effort = panel.state.current?.effort ?: setup.effort,
             ),
             keptSession = if (kept) session else null,
             management = management,
@@ -956,11 +985,14 @@ fun PersonaModelPill(
             val nextEffort = persona.core.domain.models.ModelPanel.normalizeEffort(effort)
             PersonaModelPanel.pickOf(now.copy(effort = nextEffort), lists.list(machineId, now.provider).list, null)?.let { pick ->
                 if (needsExplicitSwitch(pick)) {
-                    queueSwitch(pick, now.copy(effort = nextEffort))
+                    queueSwitch(pick, now.copy(model = pick.model ?: now.model, effort = pick.effort))
                 } else if (session != null && kept) {
                     keep(pick)
                 } else {
-                    onPagePick(pick); onEffort?.invoke(nextEffort.orEmpty())
+                    onPagePick(pick)
+                    if (pick.model == null || pick.model == now.model || !pick.effort.isNullOrEmpty()) {
+                        onEffort?.invoke(pick.effort.orEmpty())
+                    }
                 }
             }
         } },

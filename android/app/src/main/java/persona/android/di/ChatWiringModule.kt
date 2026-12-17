@@ -77,7 +77,8 @@ object ChatWiringModule {
             }
             val host = AssistantHostBindings(active.scope.path, active.assistantManagement, active.drafts,
                 active.coroutineScope, available, machines, conversations, active.mainSender, hello = active.connection.currentHello,
-                connection = active.connection, agentShares = active.agentShares, knowledge = session?.knowledge, chatContent = { key, options ->
+                connection = active.connection, agentShares = active.agentShares, knowledge = session?.knowledge,
+                swarmBoard = active.swarmBoard, chatContent = { key, options ->
                 ChatDestination(ChatRoute(key.machineId, key.sessionId,
                     kind = if (options.assistant) ConversationKind.Assistant else ConversationKind.Agent), navigator,
                     renderStyle = if (options.assistant) ChatRenderStyle.Assistant else ChatRenderStyle.Agent,
@@ -148,6 +149,7 @@ internal suspend fun createChatWiring(
         translation = HttpTranslationTransport(connection),
         translationSettings = translationSettings,
         skillCatalog = HttpSkillCatalogApi(connection, ::current),
+        swarmBoard = HttpSwarmBoardApi(connection, ::current),
         artifacts = HttpArtifactsApi(connection, ::current),
         artifactsHubOrigins = {
             buildSet {
@@ -238,6 +240,7 @@ private class RoutedAssistantManagement(
     override suspend fun pinConversation(session: SessionKey) = api().pinConversation(session)
     override suspend fun unpinConversation(session: SessionKey) = api().unpinConversation(session)
     override suspend fun endDirectionAndPin(session: SessionKey) = api().endDirectionAndPin(session)
+    override suspend fun fileSessionToDirection(session: SessionKey, direction: String?) = api().fileSessionToDirection(session, direction)
     override suspend fun newMainConversation(carrySummary: Boolean, expect: String?) =
         api().newMainConversation(carrySummary, expect)
     override suspend fun clearMainConversation(expect: String?) = api().clearMainConversation(expect)

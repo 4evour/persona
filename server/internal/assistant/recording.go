@@ -14,7 +14,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/recordinghost"
 )
@@ -84,10 +83,10 @@ func (s *Service) recordingOn() bool { return s.rec != nil }
 
 // Model purposes of meetings (models.go lists them).
 const (
-	purposeMeetingAnswer  = kb.PurposeMeetingAnswer
-	purposeMeetingMinutes = kb.PurposeMeetingMinutes
+	purposeMeetingAnswer  = recordingwire.PurposeMeetingAnswer
+	purposeMeetingMinutes = recordingwire.PurposeMeetingMinutes
 	purposeMeetingTitle   = recordingwire.PurposeMeetingTitle
-	purposeMeetingRoom    = kb.PurposeMeetingRoom
+	purposeMeetingRoom    = recordingwire.PurposeMeetingRoom
 )
 
 // Origins of a meeting's conversations (proto.Session.Origin): the room, and the follow-up made after the meeting.
@@ -116,12 +115,6 @@ func meetingSource(p map[string]any) bool {
 	return src != nil && src.Kind == proto.SourceMeeting
 }
 
-func (s *Service) recordingRoutes(engine func(http.ResponseWriter, *http.Request) *kb.Engine) {
-	if s.rec != nil {
-		s.rec.Routes(engine)
-	}
-}
-
 // recordingAudioSocket is the phone's audio socket; 404 without the module, as an unknown route.
 func (s *Service) recordingAudioSocket(w http.ResponseWriter, r *http.Request) {
 	if s.rec == nil {
@@ -139,33 +132,9 @@ func (s *Service) RecordingCapture() recordinghost.Capture {
 	return recordinghost.CaptureOf(s.rec)
 }
 
-func (s *Service) recordingHook(e *kb.Engine) {
-	if s.rec != nil {
-		s.rec.Hook(e, kb.RecordingCore(e))
-	}
-}
-
-func (s *Service) attendResume(e *kb.Engine) {
-	if s.rec != nil {
-		s.rec.AttendResume(e)
-	}
-}
-
 func (s *Service) finalPasses(ctx context.Context) {
 	if s.rec != nil {
 		s.rec.FinalPasses(ctx)
-	}
-}
-
-func (s *Service) meetingRoomsSweep(ctx context.Context, e *kb.Engine) {
-	if s.rec != nil {
-		s.rec.RoomsSweep(ctx, e)
-	}
-}
-
-func (s *Service) hubSweep(e *kb.Engine) {
-	if s.rec != nil {
-		s.rec.HubSweep(e)
 	}
 }
 

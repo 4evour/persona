@@ -47,10 +47,9 @@ The merge hook runs the same gate as part of the full changed ratchets; `pr_watc
 python3 -I -B scripts/ci/changed_ratchets.py --ui-only --base origin/main --head HEAD
 ```
 
-The [five incremental checks](../architecture/core-ui-governance.md#incremental-enforcement) cover Web Core
-exemption fingerprints and migrated raw actions; placement parity and hidden defaults across nine device scopes;
-the 495 top-level IDs and Core Web page, Settings category and Labs declarations; Web header mounts and caller
-actions; and Apple, Android and HarmonyOS host controls. Existing debt is not credit for another entry. Register new
+The [incremental checks](../architecture/core-ui-governance.md#incremental-enforcement) cover shared shell and
+action slots, placement parity and hidden defaults across nine device scopes, legacy default exposure, top-level
+Settings categories and navigation ownership. Existing debt is not credit for another entry. Register new
 optional entries as `hidden` in each supported scope. Moving from `hidden` to `more` or `pinned`, or from `more` to
 `pinned`, fails even if client and server agree. Preserve protected defaults. For changes to existing entries, keep
 their identities and bindings, and follow the [maintenance steps](../architecture/core-ui-governance.md#maintaining-a-change).
@@ -66,6 +65,21 @@ neither start Node nor download dependencies. Native checks read only affected b
 Guard edits are named in the log, must preserve the guard files, and trigger parity under the trusted rules. Python edits
 are syntax-checked, not executed. Exit 1 means a violation; exit 2 means verification was impossible. Resolve merge
 conflicts, restore missing tools or inputs, or fix invalid host syntax and retry. Neither result is approval.
+
+**Android release compile** (`.github/workflows/android-release-compile.yml`, #27133) runs the release APK's Kotlin
+compile on PRs that change Android. Before it, that compile first ran in the release workflow's signed build: #26488
+merged a break that `android-release.yml` hit about two hours later. A selection job reads the synthetic merge's diff
+against its first parent, as Git objects only. When `android/`, `scripts/ci/android.sh`, the `scripts/ci/common.sh` it
+sources or the workflow changed, the compile job runs `scripts/ci/android.sh --lane compile-release`:
+`:app:compileReleaseKotlin`, the Kotlin `:app:assembleRelease` compiles,
+with the CI lanes' placeholder application id. It installs no NDK or Rust targets and runs no native build, lint, tests or
+signing, and it only restores Gradle caches. `native/app-core` is not an input: the Rust core's Kotlin binding and its
+generated codecs live under `android/`. The workflow runs on every PR so that `Android release Kotlin compile` can be a
+required check (branch protection is an administrator's setting): GitHub counts a job its condition skipped as passed,
+whereas a path filter on the trigger would leave the check pending on other PRs. Only an explicit "no Android change"
+skips it; a selection that fails or finds no two-parent merge compiles. Reproduce it locally with the same command
+(JDK 21 and the SDK platform and build tools only); on Windows it runs in Git Bash from a `subst` drive
+(`docs/android/android.md`, "Windows host").
 
 Before merging a PR, run the relevant
 commands in `docs/operations/development-workflow.md` ("Build and verify") locally, inspect required screenshots and run `scripts/privacy_check.py`. The `CI required` check is
@@ -167,7 +181,9 @@ The Web suite's default file-worker count is `min(8, max(availableParallelism() 
 
 Each Web test file runs in a fresh worker process that loads jsdom, React and Vitest's own runtime again. The workers run with Node's compile cache (`NODE_COMPILE_CACHE`, set by `testCompileCacheEnv` in `web/test-scheduling.ts` to `node-compile-cache` in the web package's `node_modules/.cache` unless the caller chose a directory), so a file reuses the bytecode V8 compiled for those files in an earlier one instead of compiling it again. Node writes the cache when a process exits, but Vitest stops each worker with `SIGTERM`, so `web/src/test-compile-cache.ts` (a setup file) writes it as each file's tests end. The cache changes no code that runs, only how it is compiled; `NODE_DISABLE_COMPILE_CACHE=1` turns it off. Importing jsdom, which every jsdom file does, took about 370 ms in a fresh process and about 260 ms from the cache (#23131).
 
-`npm test` and check-fast's `vitest related` path run through `web/scripts/process-group.mjs`, which gives the test command a new process group on POSIX (an owned process tree on Windows) and starts an independent watchdog outside that group. The watchdog reaps the group after normal completion, on a deadline, or if the supervising parent disconnects, including after the parent's `SIGKILL`; the session also kills its own group if its watchdog disappears. The default deadline is 600,000 ms, and `PERSONA_WEB_TEST_TIMEOUT_MS` or `--timeout-ms` changes it (zero disables only the deadline, not exit cleanup). Cleanup escalates from `SIGTERM` to `SIGKILL` after 250 ms and reports failure unless the owned group is empty. `web/scripts/process-group.node-test.mjs` creates its own worker and control fixtures for normal exit, timeout and abrupt parent death; it never selects processes by command name or by an existing terminal, bot or Agent session.
+`npm test` and check-fast's `vitest related` path run through `web/scripts/process-group.mjs`, which gives the test command a new process group on POSIX (an owned process tree on Windows) and starts an independent watchdog outside that group. The watchdog reaps the group after normal completion, on a deadline, or if the supervising parent disconnects, including after the parent's `SIGKILL`; the session also kills its own group if its watchdog disappears. The default deadline is 600,000 ms, 1,800,000 ms on Windows, and `PERSONA_WEB_TEST_TIMEOUT_MS` or `--timeout-ms` changes it (zero disables only the deadline, not exit cleanup); a run that reaches it says so and names the variable. Cleanup escalates from `SIGTERM` to `SIGKILL` after 250 ms and reports failure unless the owned group is empty. `web/scripts/process-group.node-test.mjs` creates its own worker and control fixtures for normal exit, timeout and abrupt parent death; it never selects processes by command name or by an existing terminal, bot or Agent session.
+
+The deadline only reclaims a run that hangs, so it has to outlast a whole normal run. On Windows each file's worker costs several times what it does on Linux (#32596): on a 16-thread Windows 11 machine with Node 24.11.1 and the default eight workers, all 2,827 files at main 6d3b97926f took 1,155 s (`environment 4435.25s`, about 1.6 s of jsdom setup per file), and `npm test` stopped at the 600 s deadline; one Linux CI shard ran 1,413 files in 745 s with `environment 416.00s` (about 0.3 s per file). The gap is the cost of each file's fresh worker on Windows, measured with the same Node 24.11.1 on Windows and on Linux (WSL2): starting `node` takes 90 ms against 19 ms, reading each of the 837 files that importing jsdom loads 0.5–1.1 ms against 0.015 ms, importing jsdom 1.4–2.3 s against 0.17–0.2 s, and a zero-delay `setTimeout` waits 15.2 ms (the system timer tick) against 1.1 ms. Turning the compile cache off on Windows made importing jsdom alone about 0.4 s faster, but a single-worker A/B of 30 jsdom files showed no difference in wall or setup time beyond the noise, and one file timed out without the cache, so the cache stays on. Real-time antivirus scanning of `node_modules` may add to the file-access cost; checking whether the working tree is excluded needs administrator rights, so this was not measured.
 
 **Why tests stay uncached.** check-fast, the CI shards, `scripts/test/test-server.sh` and the bounded runner's
 commands below all pass `-count=1`, so no Go test result comes from Go's test cache; the build cache still serves
@@ -247,7 +263,7 @@ and `ios-build` (`scripts/ci/apple.sh ios-build`, 60-minute limit: the unsigned 
 app and extensions, and the no-CallKit, stack-frame and AppleDomain checks on it, #11828). The `ios` lane itself no longer
 runs the device build; the local `all` lane runs everything. `gh workflow run apple-test.yml -f lane=ios-core-only` or
 `-f lane=ios-build` runs one of them on its own. The offline unit-test build passes CI-only settings (no debug info, no
-index store, `-driver-batch-size-limit 150`) that `apple/project.yml`, local and release builds do not use.
+index store, `-driver-batch-size-limit 100`) that `apple/project.yml`, local and release builds do not use.
 The compatibility job uses the runner's installed iOS 18.6 image, or requests that exact version from Xcode.
 Each dispatch resolves packages, builds the ad-hoc test host, and runs the offline suites with the regular iOS fixture exclusions.
 The About version comparisons use their English visual configuration and disposable screenshot directories. The compact suite
@@ -264,11 +280,14 @@ when the case, allocator diagnostic, restart and xcresult signal agree. An asser
 the job. Failure artifacts include the batch logs and xcresults.
 
 Local prerequisites: Go from `server/go.mod`, Node from `web/.nvmrc`, Python 3.9+ (CI uses 3.11), Docker/Compose for server/image,
-`pip install -r scripts/ci/requirements.txt` and `go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12` for scripts, Bun 1.4.2 for
+`pip install -r scripts/ci/requirements.txt` and `go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12` for scripts (on Windows
+`tzdata` there gives the mock hub its IANA time zones; install it into the Python the mock suites start as `python3 -I`, not with `--user`), Bun 1.4.2 for
 TypeScript SDK. Android needs JDK 21 and SDK `platforms;android-37.0` / `build-tools;37.0.0` plus GNU timeout.
 Both Apple lanes need XcodeGen and rsync. The regular lane needs macOS 26 and Xcode 26.0.1. For the iOS 18.6 lane use
 Xcode 26.3 on macOS 15, or set `DEVELOPER_DIR` to a newer local Xcode with the same 18.6 simulator image.
 Local scripts fail on missing required tools rather than claim success. They do not deploy or publish.
+Python suites write a fake tool with `scripts/test/fake_exe.py`'s `write()`, not as a `#!` file and a chmod: on Windows it makes a program that Python and Git Bash both start (a launcher built once with the .NET Framework's `csc.exe`, part of Windows), elsewhere the same script as before (#32687).
+Go tests write one with `fakeexe.Write` (`server/internal/testkit/fakeexe`): on Windows a program that Go, PowerShell and Git Bash start (a Go launcher built once with the go tool, running the script in Git Bash's `sh`), so no test hands PowerShell an extensionless script, which opens Windows' "Choose an app" dialog (#32726); elsewhere the script itself.
 Android also needs NDK `29.0.14206865` and the pinned Rust `aarch64-linux-android` / `x86_64-linux-android` targets to package
 `:core:rustcore-android` (its setup, ABI/size report and owned-device fixture replay: `android/core/rustcore-android/README.md`).
 The retired native-Mac offline-test entitlement preparation was removed with that target. iOS keeps its shipping entitlements and local ad-hoc test signing; no legacy profile-stripping helper is run.
@@ -421,7 +440,7 @@ repair worker may not edit baselines (`docs/operations/main-verification.md`), s
 | --- | --- | --- | --- | --- |
 | Fixed sleeps | `time.Sleep` calls per Go test file under `server/` and `sdk/go/` | `scripts/ci/sleep_baseline.json` | `scripts/ci/sleep_ratchet.py` (guards, check-fast, merge) | `--update` |
 | Web font sizes | hard-coded px font sizes per `web/src` file | `scripts/ci/web_font_baseline.json` | `scripts/ci/web_font_ratchet.py` (guards, merge) | `--update` |
-| Core UI placements | Raw actions in migrated Web hosts, legacy defaults, and inline exemptions in all Web Core production sources | `scripts/ci/ui_placement_baseline.json`, `spec/ui-governance/legacy_exemptions.json` | `scripts/ci/ui_placement_ratchet.py` (guards, merge) | `--update` |
+| Core UI placements | Legacy sidebar, Overview and manifest defaults | `scripts/ci/ui_placement_baseline.json` | `scripts/ci/ui_placement_ratchet.py` (guards, merge) | `--update` |
 | Web design tokens | per `web/src` file and kind (token files exempt): hex colors, `rounded-[…]`, `shadow-[…]`, `duration-` / `delay-` / `ease-` / `animate-[…]`, and `sticky` beside `overflow-hidden` in one class list | `scripts/ci/web_token_baseline.json` | `scripts/ci/web_token_ratchet.py` (guards) | `--update` |
 | Web e2e waits | `networkidle` per browser end-to-end script (`scripts/test/*_e2e.py`, `web/e2e/`) | `scripts/ci/web_e2e_wait_baseline.json` | `scripts/ci/web_e2e_wait_ratchet.py` (guards) | `--update` |
 | Prompt language | CJK prompt templates without language handling | `scripts/ci/prompt_language_baseline.json` | `scripts/ci/prompt_language_ratchet.py` (guards) | `--update` |
@@ -1111,7 +1130,7 @@ DOCKER=<docker client> python3 scripts/ci/module-e2e.py --core-only [--no-build-
   makes it a failure.
 - **What the user already has stays** (#13430, `docs/architecture/core-and-modules.md` "A module that is off keeps
   what the user has"): for `recording`, two recordings written by the knowledge base and the recording module's writers
-  (`TestWriteRecordingFixture` in `server/internal/modules/recording/writers`, run with `PERSONA_RECORDING_FIXTURE_DIR`) are in the temporary
+  (`TestWriteRecordingFixture` in `server/internal/modules/all`, run with `PERSONA_RECORDING_FIXTURE_DIR`) are in the temporary
   home's knowledge base before the hub first starts: a meeting with its transcript and minutes, and one whose minutes
   were still to be written. In every phase they are listed, opened and found by search through the knowledge base's
   own routes; while off, the opened recording's detail equals the `on` phase's, the one in flight says
@@ -2722,7 +2741,7 @@ iOS shell and regular-width card inputs retain their original tree: single-line�
 
 ### Performance UI tests for every page (the previous tracker's #5730)
 
-`./scripts/app/perf-test.sh [launch|agents|assistant|composer|inbox|settings|machines|sidebar …]` runs with an optimized Debug build, an independent mock per suite and a shared simulator lock. Point `PERF_SIM` at an existing dedicated simulator; `PERF_ONLY=PerfMachinesTests/testMachineDetailScroll` runs a single case; use `PERF_SKIP_BUILD=1` only after confirming DerivedData matches the current source. Both compilation and execution go through `xcode-slot`; the script refuses to overwrite an existing output directory.
+`./scripts/app/perf-test.sh [launch|agents|assistant|composer|inbox|settings|machines|quotas|sidebar …]` runs with an optimized Debug build, an independent mock per suite and a shared simulator lock. Point `PERF_SIM` at an existing dedicated simulator; `PERF_ONLY=PerfMachinesTests/testMachineDetailScroll` runs a single case; use `PERF_SKIP_BUILD=1` only after confirming DerivedData matches the current source. Both compilation and execution go through `xcode-slot`; the script refuses to overwrite an existing output directory.
 
 | Test file (`apple/PersonaUITests/`) | Entry points and main navigation |
 | --- | --- |
@@ -2732,6 +2751,7 @@ iOS shell and regular-width card inputs retain their original tree: single-line�
 | `PerfInboxTests.swift` | Inbox scroll/search/idle under live pushes, Lark and mail detail round trips, group chat/topic/thread/message pages |
 | `PerfSettingsTests.swift` | Settings scroll and push/pop, extensions/market/details/search, scheduled tasks and run history |
 | `PerfMachinesTests.swift` | Machines grid, detail push/pop, full-history scroll, point scrubbing and range switching, idle under live pushes on both pages and metric polling |
+| `PerfQuotasTests.swift` | Resources › Subscription Quotas with `MOCK_USAGE=pool MOCK_USAGE_ACCOUNTS=300`, idle across countdown ticks and a verified scroll glide |
 
 `PerfTestCase.swift` centralizes `launchPinned()`, pairing, handling simulator system prompts, raw frame attachments and the measurement entry points. Performance tests that need a mock are skipped in ordinary UI test runs; a skip does not count as a successful measurement. The current list covers the main scenarios in this review pass and does not mean every Settings leaf page of the App already has its own performance measurement.
 
@@ -3006,6 +3026,30 @@ go run ./scripts/fleetsoak -label head -minutes 20 -out <directory>
 go run ./scripts/fleetsoak -label base -minutes 20 -out <directory> -tree <a worktree of the base commit>/server
 go run ./scripts/fleetsoak -compare <base directory>/report.json <head directory>/report.json
 ```
+
+For the mixed profile, use the same driver for both trees and add
+`-mixed -clients 3 -interval 2s -warmup 15s -minutes 3` to both runs. This profile uses five simulated computers
+with 885 sessions, 1,086 archive records, 43 logical conversations including eight offline heads, 648 tasks and
+208 generated histories. Four active conversations append 26 items per list change on the first node.
+The driver reads a logical conversation, and the manager persists new items through its regular history path.
+The baseline schedules 213 HTTP reads per minute and maintains 24 tool discovery watches.
+Each watcher sends its own revision back after the first list. Polls start at second 2 and every 32 seconds
+thereafter, allowing for the manager's 30-second heartbeat. A watch taking 30 seconds can be healthy.
+HTTP rates are based on aggregate counts. Node intervals and arrival times are synthetic.
+The driver skips the market refresh and sets GOMAXPROCS to two for the service. This alone does not limit
+the host to two CPUs. Use a two-vCPU Linux VM for the whole service and database when testing contention.
+
+Add `-ramp -minutes 30` for five equal stages (0.5×, 1×, 1.5×, 2×, recovery). Minutes must be a multiple of five.
+The rate multiplier applies to HTTP and node traffic. Recovery keeps only history, model, task and direction
+tree reads at the baseline rate. For a separate overload experiment, a positive `-tool-bursts` replaces
+the watches with that many bursts per minute at 1×, each requesting 24 full lists without a revision.
+These bursts scale with the ramp and bypass the node's cache and request coalescing.
+Keep the profile, `-tool-bursts`, `-interval`, duration and client count unchanged between builds.
+Check `requests.csv` and `stats/tools.csv` for scheduled offsets, routes or caller indexes, milliseconds from the scheduled
+start and success. Each node records scheduled and actual send times in `stats/soakNN.csv`. Missing sends,
+missing tool replies, empty full lists and failed requests fail the run. Check the manager goroutine profiles
+in `stats/*.stacks` every 15 seconds for waiting comparisons and check that queues drain during recovery.
+A send receipt alone does not establish that the manager processed the change.
 
 - It builds `personad` from `-tree` and runs a throwaway hub with its manager: a home directory of its own under
   `/tmp`, a free loopback port, and a `persona-ci-db-fleetsoak-<pid>` Postgres 18 container, all removed when it ends

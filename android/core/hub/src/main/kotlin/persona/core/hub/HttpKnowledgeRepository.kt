@@ -33,6 +33,24 @@ import java.util.concurrent.TimeUnit
 
 private const val MAX_RECORDING_AUDIO_CHUNK_BYTES = 10 * 1024 * 1024
 
+/** Slightly above the hub's 45-second timeout (`larkMeetingJoinRequestTimeout`) for Feishu-backed meeting routes. */
+internal const val LARK_MEETING_TIMEOUT_SECONDS = 50L
+
+/** Matches Go `kb.SafeID` / Web `relationshipCanonicalId`: safe storage identity for source IDs. */
+internal fun canonicalKnowledgeId(kind: KnowledgeKind, id: String): String {
+    val lowered = if (kind == KnowledgeKind.Recordings) id.lowercase(Locale.ROOT) else id
+    val safe = lowered.replace(Regex("""[^\p{L}\p{N}._@+-]+"""), "_").trim('.', '_')
+    val out = StringBuilder()
+    var bytes = 0
+    for (ch in safe) {
+        val charBytes = ch.toString().toByteArray(Charsets.UTF_8).size
+        if (bytes + charBytes > 120) break
+        bytes += charBytes
+        out.append(ch)
+    }
+    return out.toString()
+}
+
 /** Formats recording audio offset in decimal seconds accepted by the hub's `audioAt` validator (digits and at most one `.`). */
 internal fun formatAudioOffset(seconds: Double): String {
     if (seconds == 0.0) return "0"
@@ -54,6 +72,9 @@ class HttpKnowledgeRepository(
     }
     private val http = client.newBuilder().followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).build()
+    private val larkMeetingHttp = http.newBuilder()
+        .readTimeout(LARK_MEETING_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .build()
 
     private fun url(vararg parts: String): HttpUrl = base.newBuilder()
         .addPathSegment("api").addPathSegment("v1").apply { parts.forEach(::addPathSegment) }.build()
@@ -64,10 +85,10 @@ class HttpKnowledgeRepository(
 
     // The knowledge base is the current assistant's (the hub client names it), unless the calling page pinned its own
     // (an entry's page keeps the assistant it was opened for, docs/assistant/managers.md "Clients"): put on the URL here.
-    private suspend inline fun <reified T> get(url: HttpUrl): T {
+    private suspend inline fun <reified T> get(url: HttpUrl, client: OkHttpClient = http): T {
         checkScope()
         val request = Request.Builder().url(url.withRequestManager()).header("Authorization", "Bearer $token").build()
-        val body = http.newCall(request).awaitResponse().use { response ->
+        val body = client.newCall(request).awaitResponse().use { response ->
             checkScope()
             if (!response.isSuccessful) throw HubFailure.from(response)
             response.body?.string() ?: throw HubFailure(HubError.Protocol)
@@ -88,24 +109,103 @@ class HttpKnowledgeRepository(
 
     override suspend fun detail(kind: KnowledgeKind, id: String): KnowledgeDetail = entry(kind, id).detail
 
-    override suspend fun entry(kind: KnowledgeKind, id: String): KnowledgeDetailResponse {
+    override suspend fun entry(kind: KnowledgeKind, id: String): KnowledgeDetailResponse =
+        entryWithQuery(kind, id, null)
+
+    override suspend fun entryWithQuery(kind: KnowledgeKind, id: String, query: String?): KnowledgeDetailResponse {
         require(id.isNotBlank() && id != "." && id != "..")
-        val response = get<KnowledgeDetailResponse>(url("kb", kind.wire, id))
-        if (response.detail.kind != kind.wire || response.detail.id != id) throw HubFailure(HubError.Protocol)
+        val target = url("kb", kind.wire, id).newBuilder().apply {
+            query?.trim()?.takeIf { it.isNotEmpty() }?.let { addQueryParameter("q", it) }
+        }.build()
+        val response = get<KnowledgeDetailResponse>(target)
+        val expectedCanonical = canonicalKnowledgeId(kind, id)
+        if (response.detail.kind != kind.wire || (response.detail.id != id && response.detail.id != expectedCanonical)) {
+            throw HubFailure(HubError.Protocol)
+        }
         // The hub lists live, non-assistant sessions; keep that promise even if an older hub sends more.
         return response.copy(agents = response.agents?.filter { !it.assistant && it.isLive })
     }
 
     override suspend fun update(kind: KnowledgeKind, id: String, update: KnowledgeUpdate) {
+        updateEntry(kind, id, update)
+    }
+
+    override suspend fun updateEntry(kind: KnowledgeKind, id: String, update: KnowledgeUpdate): KnowledgeUpdateResponse {
         require(id.isNotBlank() && id != "." && id != "..")
         checkScope()
         val body = JsonCodec.encodeToString(KnowledgeUpdate.serializer(), update)
         val request = Request.Builder().url(url("kb", kind.wire, id).withRequestManager()).header("Authorization", "Bearer $token")
             .put(body.toRequestBody("application/json".toMediaType())).build()
-        http.newCall(request).awaitResponse().use { response ->
+        val answer = http.newCall(request).awaitResponse().use { response ->
             checkScope()
             if (!response.isSuccessful) throw HubFailure.from(response)
+            response.body?.string().orEmpty()
         }
+        if (answer.isBlank()) return KnowledgeUpdateResponse(id = id)
+        val decoded = withContext(dispatcher) {
+            try { JsonCodec.decodeFromString(KnowledgeUpdateResponse.serializer(), answer) }
+            catch (error: SerializationException) { throw HubFailure(HubError.Protocol, cause = error) }
+        }
+        checkScope()
+        return decoded
+    }
+
+    override suspend fun projectLessons(projectId: String): ProjectLessonsList {
+        require(projectId.isNotBlank() && projectId != "." && projectId != "..")
+        return get(url("kb", KnowledgeKind.Projects.wire, projectId, "lessons"))
+    }
+
+    override suspend fun editProjectLesson(projectId: String, lessonId: String, text: String): ProjectLessonMutationResult {
+        require(projectId.isNotBlank() && projectId != "." && projectId != "..")
+        require(lessonId.isNotBlank() && lessonId != "." && lessonId != "..")
+        checkScope()
+        val body = buildJsonObject { put("text", JsonPrimitive(text)) }.toString()
+        val request = Request.Builder()
+            .url(url("kb", KnowledgeKind.Projects.wire, projectId, "lessons", lessonId).withRequestManager())
+            .header("Authorization", "Bearer $token")
+            .put(body.toRequestBody("application/json".toMediaType()))
+            .build()
+        return mutateProjectLesson(request)
+    }
+
+    override suspend fun deleteProjectLesson(projectId: String, lessonId: String): ProjectLessonMutationResult {
+        require(projectId.isNotBlank() && projectId != "." && projectId != "..")
+        require(lessonId.isNotBlank() && lessonId != "." && lessonId != "..")
+        checkScope()
+        val request = Request.Builder()
+            .url(url("kb", KnowledgeKind.Projects.wire, projectId, "lessons", lessonId).withRequestManager())
+            .header("Authorization", "Bearer $token")
+            .delete()
+            .build()
+        return mutateProjectLesson(request)
+    }
+
+    private suspend fun mutateProjectLesson(request: Request): ProjectLessonMutationResult {
+        val (status, answer) = http.newCall(request).awaitResponse().use { response ->
+            checkScope()
+            if (response.isSuccessful) {
+                response.code to (response.body?.string() ?: throw HubFailure(HubError.Protocol))
+            } else if (response.code == 409) {
+                val failure = HubFailure.from(response)
+                val raw = response.body?.string().orEmpty()
+                val parsed = runCatching { JsonCodec.decodeFromString(JsonObject.serializer(), raw) }.getOrNull()
+                val code = (parsed?.get("code") as? JsonPrimitive)?.contentOrNull
+                if (code == "lesson_changed" && parsed["lessons"] is JsonArray) {
+                    response.code to raw
+                } else {
+                    throw failure
+                }
+            } else {
+                throw HubFailure.from(response)
+            }
+        }
+        val decoded = withContext(dispatcher) {
+            try { JsonCodec.decodeFromString(ProjectLessonsList.serializer(), answer) }
+            catch (error: SerializationException) { throw HubFailure(HubError.Protocol, cause = error) }
+        }
+        checkScope()
+        return if (status == 409) ProjectLessonMutationResult.ChangedElsewhere(decoded)
+        else ProjectLessonMutationResult.Updated(decoded)
     }
 
     override suspend fun makeMinutes(id: String) = post(url("recordings", recording(id), "minutes"), null)
@@ -151,11 +251,15 @@ class HttpKnowledgeRepository(
     }
 
     /** A recording write whose answer is the authoritative result the page shows at once. */
-    private suspend inline fun <reified T> postResult(url: HttpUrl, body: JsonObject): T {
+    private suspend inline fun <reified T> postResult(
+        url: HttpUrl,
+        body: JsonObject,
+        client: OkHttpClient = http,
+    ): T {
         checkScope()
         val request = Request.Builder().url(url.withRequestManager()).header("Authorization", "Bearer $token")
             .post(body.toString().toRequestBody("application/json".toMediaType())).build()
-        val answer = http.newCall(request).awaitResponse().use { response ->
+        val answer = client.newCall(request).awaitResponse().use { response ->
             checkScope()
             if (!response.isSuccessful) throw HubFailure.from(response)
             response.body?.string() ?: throw HubFailure(HubError.Protocol)
@@ -332,10 +436,10 @@ class HttpKnowledgeRepository(
         get(url("recordings").newBuilder().addQueryParameter("now", "1").build())
 
     override suspend fun larkUpcomingMeetings(): LarkUpcomingMeetings =
-        get(url("meetings", "lark", "upcoming"))
+        get(url("meetings", "lark", "upcoming"), client = larkMeetingHttp)
 
     override suspend fun larkCalendarGrant(): LarkCalendarGrant =
-        postResult(url("meetings", "lark", "calendar-grant"), buildJsonObject {})
+        postResult(url("meetings", "lark", "calendar-grant"), buildJsonObject {}, client = larkMeetingHttp)
 
     override suspend fun joinLarkMeeting(request: LarkMeetingJoinRequest): LarkMeetingJoin {
         val body = buildJsonObject {
@@ -343,7 +447,7 @@ class HttpKnowledgeRepository(
             request.password?.let { put("password", JsonPrimitive(it)) }
             request.eventId?.let { put("event_id", JsonPrimitive(it.raw)) }
         }
-        return postResult(url("meetings", "lark", "join"), body)
+        return postResult(url("meetings", "lark", "join"), body, client = larkMeetingHttp)
     }
 
     override suspend fun larkMeetingJoinStatus(recordingId: LarkJoinRecordingID): LarkMeetingJoin =

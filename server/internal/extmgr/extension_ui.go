@@ -487,7 +487,8 @@ func (h *Manager) uiCall(ctx context.Context, id, uiID string, in uiRequest) (ex
 		}
 		budget := uiTimeout
 		if in.Action != "" {
-			budget = uiActionCallBudget(p.Record.ID, item.ID, in.Action)
+			initialized, _ := hp.proc.Result()
+			budget = uiActionCallBudget(p.Record.ID, item.ID, in.Action, initialized.HostCapabilities)
 		}
 		cctx, cancel := context.WithTimeout(ctx, budget)
 		defer cancel()
@@ -503,7 +504,7 @@ func (h *Manager) uiCall(ctx context.Context, id, uiID string, in uiRequest) (ex
 			return res, err
 		}
 		fit := func(v *extension.View) error {
-			dropped, err := extension.FitFor(v, slot, params.UIVersion, unsupported, h.uiFallbackLang(ctx, params.Locale))
+			dropped, err := extension.FitForExtension(v, slot, params.UIVersion, id, unsupported, h.uiFallbackLang(ctx, params.Locale))
 			if len(dropped) > 0 && params.UIVersion == extension.UIVersion {
 				h.extensions.logf("plugin %s: ui %s drew items this hub does not know (%s): left out", id, uiID, strings.Join(dropped, ", "))
 			}
@@ -538,7 +539,7 @@ func (h *Manager) uiCall(ctx context.Context, id, uiID string, in uiRequest) (ex
 				return extension.ActionResult{}, err
 			}
 		}
-		if err := extension.FitResultFor(&res, slot, params.UIVersion, unsupported, h.uiFallbackLang(ctx, params.Locale)); err != nil {
+		if err := extension.FitResultForExtension(&res, id, slot, params.UIVersion, unsupported, h.uiFallbackLang(ctx, params.Locale)); err != nil {
 			return extension.ActionResult{}, i18n.Err("hub-extension_ui.view_unsupported", i18n.Args{"err": err.Error()})
 		}
 		if err := checkPushes(p.Manifest, item, &extension.View{Sections: []extension.Section{{Items: res.Items}}}, nil); err != nil {
@@ -730,7 +731,9 @@ func (h *Manager) extensionUIRoutes(api *http.ServeMux) {
 		writeJSON(w, map[string]any{"ui": uiPlacesOut(r, places)})
 	})
 	api.HandleFunc("POST /api/v1/extensions/{id}/-/ui/{ui}", func(w http.ResponseWriter, r *http.Request) {
-		if principalOf(r.Context()).Role != roleFull {
+		if role := principalOf(r.Context()).Role; role != roleFull {
+			// The hub's request line has only the status; say which check refused the device.
+			h.logf("extension ui %s/%s: refused: the device's role is %q, not full access", r.PathValue("id"), r.PathValue("ui"), role)
 			writeExtensionResponseErr(w, r, http.StatusForbidden, i18n.ErrEnglish("extension-status.read_only_device"))
 			return
 		}
@@ -926,11 +929,17 @@ func (ps *extensions) clearBadges(id string) {
 }
 
 // emit tells the plugins subscribed to topic (running ones: events need on_startup) about it; never waits.
+// A subscription that opted in to durability is delivered by the durable bus instead, once, from its own offset
+// (extension_eventbus.go); with no such subscription this loop and its wire are exactly what they were.
 func (ps *extensions) emit(topic string, payload map[string]any) {
 	if ps == nil {
 		return
 	}
+	ps.publishDurable(topic, payload)
 	for _, id := range ps.eventSubscribers(topic) {
+		if ps.durableCovers(id, topic) {
+			continue
+		}
 		if hp := ps.get(id); hp != nil && hp.proc != nil {
 			_ = hp.proc.Notify("event."+topic, payload)
 		}

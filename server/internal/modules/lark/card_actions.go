@@ -503,6 +503,9 @@ func (s core) answerFromCard(ctx context.Context, a *botcard.CardAction, action 
 			ix = card.Ix
 		}
 		ended := s.h.EndedText(l, got.Status, "assistant-channels.ended")
+		if had {
+			s.closeCardMessagesAsync(cardMessageIDs(card, a.Context.MessageID), ix, ended)
+		}
 		return &botcard.CardResponse{Toast: &botcard.Toast{Type: "info", Content: s.h.EndedText(l, got.Status, "assistant-feishu_cards.already_handled")},
 			Card: s.answeredCard(ctx, ix, ended).Raw()}
 	}
@@ -607,10 +610,23 @@ func (s core) answerFromCard(ctx context.Context, a *botcard.CardAction, action 
 	case ix.Kind == proto.IxPlan:
 		r.Approve, r.Feedback = &no, strings.TrimSpace(a.Form("feedback"))
 	case ix.Kind == proto.IxPermission:
-		if len(ix.Fields) > 0 {
-			return toast("warning", i18n.T(l, "assistant-feishu_cards.fill_in_app"))
-		}
 		if a.Str("allow") == "1" {
+			if len(ix.Fields) > 0 {
+				if !inlinePermissionFields(ix) || a.Str("always") == "1" {
+					return toast("warning", i18n.T(l, "assistant-feishu_cards.fill_in_app"))
+				}
+				r.Values = make(map[string]string, len(ix.Fields))
+				for i, f := range ix.Fields {
+					value := a.Form("field" + strconv.Itoa(i))
+					if strings.TrimSpace(value) == "" {
+						if f.Optional {
+							continue
+						}
+						return toast("warning", i18n.T(l, "hub-hub.fill_in", i18n.Args{"field": f.Label}))
+					}
+					r.Values[f.Key] = value
+				}
+			}
 			if strings.TrimSpace(a.Form("deny_reason")) != "" {
 				return toast("warning", i18n.T(l, "assistant-feishu_cards.deny_reason_blocks_allow"))
 			}
@@ -657,6 +673,11 @@ func (s core) answerFromCard(ctx context.Context, a *botcard.CardAction, action 
 			if r.EditedText != "" && !r.PlainAllowWithEditedText() {
 				return toast("error", i18n.T(l, "assistant-feishu_cards.edited_text_invalid"))
 			}
+		} else if len(ix.Fields) > 0 {
+			if a.Str("allow") != "0" {
+				return toast("error", i18n.T(l, "assistant-feishu_cards.unknown_action"))
+			}
+			r.Allow = &no
 		} else {
 			// Deny never carries SelectedSender, EditedText, or Always.
 			editReason, toastResp := resolvePermissionEditReason(l, a, false, false)
@@ -721,22 +742,36 @@ func (s core) answerFromCard(ctx context.Context, a *botcard.CardAction, action 
 			if restore(ctx) {
 				return toast("info", lost)
 			}
+			handled := i18n.T(l, "assistant-feishu_cards.handled")
+			if had {
+				s.closeCardMessagesAsync(cardMessageIDs(card, a.Context.MessageID), ix, handled)
+			}
 			return &botcard.CardResponse{Toast: &botcard.Toast{Type: "info", Content: lost},
-				Card: s.answeredCard(ctx, ix, i18n.T(l, "assistant-feishu_cards.handled")).Raw()}
+				Card: s.answeredCard(ctx, ix, handled).Raw()}
+		}
+		if had {
+			s.closeCardMessagesAsync(cardMessageIDs(card, a.Context.MessageID), ix, how)
 		}
 		return &botcard.CardResponse{Toast: &botcard.Toast{Type: "success", Content: how}, Card: s.answeredCard(ctx, ix, how).Raw()}
 	case <-time.After(s.timing("card_answer_wait")):
 		msg := a.Context.MessageID
+		s.t.workers.Add(1)
 		go func() {
+			defer s.t.workers.Done()
 			o := <-done
 			if o.err != nil {
 				s.logf("bots: answer %s: %v", id, o.err)
 			}
 			if o.err == nil && o.ok {
+				cctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
 				if msg != "" {
-					cctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-					defer cancel()
 					s.botCardDone(cctx, msg, ix, how)
+				}
+				if had {
+					for _, mid := range cardMessageIDs(card, msg) {
+						s.botCardDone(cctx, mid, ix, how)
+					}
 				}
 				return
 			}
@@ -746,19 +781,26 @@ func (s core) answerFromCard(ctx context.Context, a *botcard.CardAction, action 
 			rctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			back := restore(rctx)
 			cancel()
-			if msg == "" {
-				return
-			}
 			// The restore may have used up rctx: the note gets a budget of its own.
 			nctx, ncancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer ncancel()
 			switch {
 			case o.err != nil:
-				s.botNote(nctx, msg, i18n.T(l, "assistant-feishu_cards.press_not_sent", i18n.Args{"error": localizeCardResolveError(l, o.err, 200)}))
+				if msg != "" {
+					s.botNote(nctx, msg, i18n.T(l, "assistant-feishu_cards.press_not_sent", i18n.Args{"error": localizeCardResolveError(l, o.err, 200)}))
+				}
 			case !back:
 				// Answered elsewhere while this press was out, and its own ended update found no card to close it:
 				// close it here as handled, as the typed answer does.
-				s.botCardDone(nctx, msg, ix, i18n.T(l, "assistant-feishu_cards.handled"))
+				handled := i18n.T(l, "assistant-feishu_cards.handled")
+				if msg != "" {
+					s.botCardDone(nctx, msg, ix, handled)
+				}
+				if had {
+					for _, mid := range cardMessageIDs(card, msg) {
+						s.botCardDone(nctx, mid, ix, handled)
+					}
+				}
 			}
 		}()
 		return toast("info", i18n.T(l, "assistant-feishu_cards.working_on_it"))

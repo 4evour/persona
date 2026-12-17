@@ -7,22 +7,17 @@ package assistant
 import (
 	"context"
 	"errors"
-	"github.com/nwverse/persona/server/internal/recordingwire"
 	"maps"
 	"net/http"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/apierr"
-	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/meetingtools"
-	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/recordinghost"
-	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 	"github.com/nwverse/persona/server/internal/transcribejob"
 )
 
@@ -83,14 +78,6 @@ func (t *turnTracker) endedAt(key string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// channelRefused: a channel answered a send with a refusal of its own (a coded error, after the hub's tries), which
-// sending it again would get too; not a send that got no answer (no code: a time-out, its program not running), the
-// hub's own (a link that dropped) or one the hub asks to be sent again.
-func channelRefused(err error) bool {
-	var re *rpc.Error
-	return errors.As(err, &re) && re.Code != "" && re.Code != bus.CodeStaleConnection && re.Code != CodeTryAgain
-}
-
 // kbOwnerLanguage is the owner's language (kb.Engine.OwnerLanguage): what the minutes, summary and recap of a
 // recording that says no language of its own are written in.
 func (s *Service) kbOwnerLanguage() i18n.Lang { return s.lang(s.runCtx()) }
@@ -147,12 +134,17 @@ func (h recordingHost) RoomWorkTools() []recordinghost.RoomWorkTool {
 	return meetingtools.RoomWorkTools()
 }
 
-func (h recordingHost) KB(ctx context.Context) (*kb.Engine, error) { return h.s.knowledge.Get(ctx) }
-func (h recordingHost) KBOff(err error) bool                       { return errors.Is(err, knowledge.ErrKBOff) }
-func (h recordingHost) KBWake()                                    { h.s.knowledge.Wake() }
-func (h recordingHost) KBReadOnly(ctx context.Context) bool        { return h.s.knowledge.ReadOnly(ctx) }
-func (h recordingHost) KBConnected() bool                          { return h.s.knowledge.Connected() }
-func (h recordingHost) SpeakerTurnsImport() bool                   { return h.s.speakerTurnsImport.Load() }
+func (h recordingHost) MeetingStore(ctx context.Context) (recordingwire.MeetingStore, error) {
+	e, err := h.s.knowledge.Get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return e, nil
+}
+func (h recordingHost) KBWake()                             { h.s.knowledge.Wake() }
+func (h recordingHost) KBReadOnly(ctx context.Context) bool { return h.s.knowledge.ReadOnly(ctx) }
+func (h recordingHost) KBConnected() bool                   { return h.s.knowledge.Connected() }
+func (h recordingHost) SpeakerTurnsImport() bool            { return h.s.speakerTurnsImport.Load() }
 
 // Setting and PutSetting read and write the manager's settings rows; without a store none is read or written.
 func (h recordingHost) Setting(ctx context.Context, key string, out any) (bool, error) {
@@ -178,12 +170,7 @@ func (h recordingHost) Notify(ctx context.Context, n Notification) error {
 func (h recordingHost) NoteCard(ctx context.Context, source string, n Notification) {
 	h.s.noteCardResult(ctx, source, n, h.s.consumeNotifyHeld(n.ID))
 }
-func (h recordingHost) Answered(err error) bool { return answered(err) }
 
-// PushRefused: a channel's push will be refused again if sent again (nowhere to send it, or its own refusal).
-func (h recordingHost) PushRefused(err error) bool {
-	return errors.Is(err, errCannotSend) || errors.Is(err, errNoChannel) || channelRefused(err)
-}
 func (h recordingHost) ChannelsPushed(machine, session, title, body string) {
 	h.s.channelsPushed(machine, session, title, body)
 }
@@ -195,8 +182,8 @@ func (h recordingHost) ChannelPushTo(ctx context.Context, machine, session, titl
 }
 
 // ActionTodos makes the to-dos of actions of list (kind: the minutes' or a day recap's, which names their ids).
-func (h recordingHost) ActionTodos(ctx context.Context, list []kb.MinutesAction, actions []string, kind, recording string, version int,
-	note func(kb.MinutesAction) string) ([]any, map[string]string, map[string]string, error) {
+func (h recordingHost) ActionTodos(ctx context.Context, list []recordingwire.MinutesAction, actions []string, kind, recording string, version int,
+	note func(recordingwire.MinutesAction) string) ([]any, map[string]string, map[string]string, error) {
 	todoID := func(aid string) string { return minutesTodoID(recording, version, aid) }
 	if kind == todosOfRecap {
 		todoID = func(aid string) string { return dayRecapTodoID(recording, version, aid) }
@@ -215,15 +202,12 @@ func (h recordingHost) ActionTodo(ctx context.Context, todoID string) string {
 	return h.s.actionTodo(ctx, todoID)
 }
 
-// Model is purpose's model (meeting.answer's: the one tests give, else the configured one).
-func (h recordingHost) Model(purpose string) kb.Model {
-	if purpose == purposeMeetingAnswer && h.s.meetingModel != nil {
+// MeetingAnswerModel uses the configured meeting.answer model unless a test supplied one.
+func (h recordingHost) MeetingAnswerModel() recordingwire.Model {
+	if h.s.meetingModel != nil {
 		return h.s.meetingModel
 	}
-	return h.s.models().PurposeModel(purpose)
-}
-func (h recordingHost) ModelUnavailable(err error) bool {
-	return ai.IsNotConfigured(err) || ai.IsPaused(err)
+	return h.s.models().PurposeModel(purposeMeetingAnswer)
 }
 func (h recordingHost) ApplyModel(ctx context.Context, purpose string, params map[string]any) error {
 	return h.s.models().ApplyModel(ctx, purpose, params)
@@ -282,7 +266,6 @@ func (h recordingHost) IsMainOn(ctx context.Context, machine, session string) bo
 func (h recordingHost) LastSeq(ctx context.Context, machine, sid string) int {
 	return h.s.lastSeq(ctx, machine, sid)
 }
-func (h recordingHost) TurnErrorTransient(sess proto.Session) bool { return turnErrorTransient(sess) }
 
 func (h recordingHost) GuestOf(ctx context.Context, machine, session string) ([]string, bool, error) {
 	return h.s.guestOf(ctx, machine, session)
@@ -358,10 +341,6 @@ func (h recordingHost) DeleteSpaceRecording(w http.ResponseWriter, r *http.Reque
 }
 func (h recordingHost) SpaceRecordingStates(ctx context.Context) (kept []recordingwire.RecordingState, deleted []string) {
 	return h.s.spaceRecordingStates(ctx)
-}
-
-func (h recordingHost) DecodeLargeBody(w http.ResponseWriter, r *http.Request, v any, limit int64) error {
-	return decodeLargeBody(w, r, v, limit)
 }
 
 // todosOfRecap names a day recap's action items to ActionTodos (the module's todosOfRecap).

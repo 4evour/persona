@@ -1,6 +1,7 @@
 import type { TaskStartRecovery } from './TaskStartRecovery';
 import { ClientModel } from './ClientModel';
 import { HubRepository, segment } from './HubRepository';
+import { taskAckRow } from './TaskRouteCompat';
 import { HttpFailure } from '../platform/HubTransport';
 import { todoDetailPatchAccepted } from './PhoneTodoDetailEditor';
 import { ResourceRow, Wire } from './Wire';
@@ -69,6 +70,13 @@ import type {
   ExternalEntityLike
 } from '../core/InboxSuggestionErrors';
 import type { CoreTasksSplitTab, TasksKernelManagerEntry } from '../core/TasksKernel';
+import {
+  parseActiveTodoBlockers,
+  parsePrerequisiteEntries,
+  type PrerequisiteTodoInput,
+  type TodoPrerequisiteBlocker,
+  type TodoPrerequisiteEntry
+} from '../core/HandoffPrerequisites';
 
 export function taskManagerEntries(client: ClientModel): TasksKernelManagerEntry[] {
   return client.managers.map((row: ResourceRow): TasksKernelManagerEntry => {
@@ -421,7 +429,7 @@ function parseTodoWait(raw: Record<string, Object>): ParsedTodoWait | undefined 
   return { wait: wait, unknownKind: unknownKind };
 }
 
-export class TodoWorkspaceItem {
+export class TodoWorkspaceItem implements PrerequisiteTodoInput {
   id: string = '';
   title: string = '';
   notes: string = '';
@@ -429,6 +437,12 @@ export class TodoWorkspaceItem {
   origin: string = '';
   planId: string = '';
   doneAt: string = '';
+  cancelledAt: string = '';
+  after: string[] = [];
+  prerequisiteBlockers: string[] = [];
+  hasPrerequisiteBlockers: boolean = false;
+  prerequisites: TodoPrerequisiteEntry[] = [];
+  activeBlockers: TodoPrerequisiteBlocker[] = [];
   dueAt: string = '';
   dueDate: string = '';
   due: number = Number.NaN;
@@ -489,6 +503,12 @@ export class TodoWorkspaceItem {
     this.origin = Wire.text(data, 'origin');
     this.planId = Wire.text(data, 'plan_id');
     this.doneAt = Wire.text(data, 'done_at');
+    this.cancelledAt = Wire.text(data, 'cancelled_at');
+    this.after = Wire.strings(data, 'after');
+    this.hasPrerequisiteBlockers = Array.isArray(data['prerequisite_blockers']);
+    this.prerequisiteBlockers = Wire.strings(data, 'prerequisite_blockers');
+    this.prerequisites = parsePrerequisiteEntries(data['prerequisites']);
+    this.activeBlockers = parseActiveTodoBlockers(data['active_blockers']);
     this.dueAt=Wire.text(data,'due_at'); this.dueDate=Wire.text(data,'due_date');
     this.due=Date.parse(this.dueAt); this.dueBy=this.due;
     if (!Number.isFinite(this.due) && /^\d{4}-\d{2}-\d{2}$/.test(this.dueDate)) {
@@ -2149,11 +2169,14 @@ export class TodoWorkspace {
         return !!row && this.supportsSeen() && (mark ? this.seenPlacement(row).section==='just_done' &&
           (opened || phoneTodoSeenCanFile(row)) : Wire.text(row.data(),'seen_at')===previousStamp);
       };
-      const path='/api/v1/todos/'+pathPart(todo.id)+'/seen'+managerQuery(change.manager);
+      // Wave 1 (#34278): seen is dual-registered at /tasks/{id}/seen (Core write API); carry the
+      // owning manager explicitly. The /tasks ack is {"task":…} while legacy answers {"todo":…}.
+      const path='/api/v1/tasks/'+pathPart(todo.id)+'/seen'+managerQuery(change.manager);
       const result=await this.write({ path, method: mark ? 'PUT' : 'DELETE' },todo,!opened,admit);
       const row=current();
       if (!result || !row || !this.owns(owner,opened)) return false;
-      const ack=Wire.object(result,'todo'),stamp=Wire.text(ack,'seen_at');
+      const ack = taskAckRow(result) || {};
+      const stamp = Wire.text(ack,'seen_at');
       if (Wire.text(ack,'id')!==todo.id || Wire.text(ack,'manager',change.manager)!==change.manager ||
         (mark ? !Number.isFinite(Date.parse(stamp)) : !!stamp)) { this.error='request_updated'; return false; }
       // The acknowledgement can omit list-only fields such as the open ask.
@@ -2323,7 +2346,7 @@ export class TodoWorkspace {
     const machine = session.machine || Wire.text(session.data(), 'machine_id');
     const sessionId = session.session || Wire.text(session.data(), 'session_id') || session.id;
     if (!this.eligibleMachine(machine) || !machine || !sessionId) { this.error = 'todo_agent_unavailable'; return false; }
-    const path = '/api/v1/todos/' + pathPart(todo.id) + '/agents/' + pathPart(machine) + '/' + pathPart(sessionId) + managerQuery(todo.manager || this.managerId);
+    const path = '/api/v1/tasks/' + pathPart(todo.id) + '/agents/' + pathPart(machine) + '/' + pathPart(sessionId) + managerQuery(todo.manager || this.managerId);
     const result = await this.write({ path, method: 'PUT' }, todo);
     if (!result || !this.owns(owner)) return false;
     const data = session.data();
@@ -2341,7 +2364,7 @@ export class TodoWorkspace {
     if (this.rejectGoneTarget(todo)) return false;
     const owner = this.capture(todo);
     if (!owner || !agent.isActive()) { this.error = 'request_updated'; return false; }
-    const path = '/api/v1/todos/' + pathPart(todo.id) + '/agents/' + pathPart(agent.machineId) + '/' + pathPart(agent.sessionId) + managerQuery(todo.manager || this.managerId);
+    const path = '/api/v1/tasks/' + pathPart(todo.id) + '/agents/' + pathPart(agent.machineId) + '/' + pathPart(agent.sessionId) + managerQuery(todo.manager || this.managerId);
     const result = await this.write({ path, method: 'DELETE' }, todo);
     if (!result || !this.owns(owner)) return false;
     const now = new Date().toISOString();
@@ -2363,7 +2386,7 @@ export class TodoWorkspace {
     if (!owner) { this.error = 'offline'; return false; }
     if (todo.isDone()) { this.error = 'request_updated'; return false; }
     if (!this.eligibleMachine(choice.machineId) || !choice.space) { this.error = 'todo_project_unavailable'; return false; }
-    const path = '/api/v1/todos/' + pathPart(todo.id) + '/spaces/' + pathPart(choice.machineId) + '/' + pathPart(choice.space) + managerQuery(todo.manager || this.managerId);
+    const path = '/api/v1/tasks/' + pathPart(todo.id) + '/spaces/' + pathPart(choice.machineId) + '/' + pathPart(choice.space) + managerQuery(todo.manager || this.managerId);
     const result = await this.write({ path, method: 'PUT' }, todo);
     if (!result || !this.owns(owner)) return false;
     const spaces = todo.spaces.filter((item: TodoWorkspaceSpace) => !(item.machineId === choice.machineId && item.space === choice.space))
@@ -2380,7 +2403,7 @@ export class TodoWorkspace {
     if (!owner || !todo.spaces.some((item: TodoWorkspaceSpace) => item.machineId === space.machineId && item.space === space.space)) {
       this.error = 'request_updated'; return false;
     }
-    const path = '/api/v1/todos/' + pathPart(todo.id) + '/spaces/' + pathPart(space.machineId) + '/' + pathPart(space.space) + managerQuery(todo.manager || this.managerId);
+    const path = '/api/v1/tasks/' + pathPart(todo.id) + '/spaces/' + pathPart(space.machineId) + '/' + pathPart(space.space) + managerQuery(todo.manager || this.managerId);
     const result = await this.write({ path, method: 'DELETE' }, todo);
     if (!result || !this.owns(owner)) return false;
     const spaces = todo.spaces.filter((item: TodoWorkspaceSpace) => !(item.machineId === space.machineId && item.space === space.space))

@@ -16,7 +16,7 @@
 // import for itself. Opened from a provider import link (#5420), Add starts on that paste view with the link in it.
 import { ClaudeAPIWarning, useClaudeAPIWarning } from "./ClaudeAPIWarning";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api, enc, errorText } from "../../lib/api";
+import { api, ApiError, enc, errorText } from "../../lib/api";
 import {
   assignByDefault,
   assignSummary,
@@ -168,7 +168,7 @@ const CLEARED_CLAUDE_TIERS: Pick<ProviderForm, "opus_model" | "sonnet_model" | "
 };
 
 /** Switch custom provider kind/agent while clearing untouched engine starter seeds and preserving user models. */
-function switchProviderKind(x: ProviderForm, v: ProviderKindChoice): ProviderForm {
+export function switchProviderKind(x: ProviderForm, v: ProviderKindChoice): ProviderForm {
   if (v === providerKindChoice(x)) return x;
   const seeded = isUntouchedEngineSeed(x);
   const models = seeded ? [] : x.models;
@@ -182,7 +182,11 @@ function switchProviderKind(x: ProviderForm, v: ProviderKindChoice): ProviderFor
       ...CLEARED_CLAUDE_TIERS,
       kind: "launcher",
       agent: v,
-      api: "messages",
+      // Codex speaks OpenAI Responses; omp speaks Anthropic Messages. The
+      // protocol selector is hidden for engine launchers, so the kind default
+      // has to carry the right wire protocol or execution reports no common
+      // protocol.
+      api: v === "codex" ? "responses" : "messages",
       ...(models.length ? { models, model } : { models: [formModel(seed)], model: seed.id }),
     };
   }
@@ -594,6 +598,18 @@ export function ProviderWizard({ existing, onClose, onSaved, draft = null, link 
         onClose();
       }
     } catch (e) {
+      // folded into a channel since the list was read: the hub refuses the alias's edit (400), so say where it is edited
+      // now. Loaded only then, so the wizard's chunk does not take the Channels card along.
+      if (old && e instanceof ApiError && e.status === 400) {
+        const alias = await import("./ChannelAliasNote");
+        const channel = await alias.aliasChannelNow(old.name);
+        if (channel) {
+          alias.launcherWriteFailed(e, channel);
+          onSaved();
+          onClose();
+          return;
+        }
+      }
       setError(errorText(e));
     } finally {
       setBusy(false);
@@ -646,10 +662,11 @@ export function ProviderWizard({ existing, onClose, onSaved, draft = null, link 
       error={shownProblem("name") ?? (isNew ? launcherNameProblem(f.name) : undefined)} hint={isNew ? t("settings-providerwizard.startup_id_hint") : t("settings-providerwizard.startup_id_fixed")} />
   );
 
+  // A busy save owns the dialog: closing it cannot strand an unanswered create/update or reopen over its result.
   return (
     <Dialog
       open={existing !== null}
-      onClose={onClose}
+      onClose={() => busy || onClose()}
       width={580}
       title={isNew ? t("settings-providerwizard.title_new") : t("settings-providerwizard.title_edit", { name: old ? providerTitle(old) : "" })}
       footer={
@@ -662,7 +679,7 @@ export function ProviderWizard({ existing, onClose, onSaved, draft = null, link 
           </>
         ) : (
           <>
-            <Button tone="quiet" onClick={onClose}>
+            <Button tone="quiet" disabled={busy} onClick={onClose}>
               {t("common.cancel")}
             </Button>
             <span className="flex-1" />

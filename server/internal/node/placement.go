@@ -129,7 +129,7 @@ func withoutPane(agents []host.Agent, pane string) []host.Agent {
 func (n *Node) evictHerdrPane(h *herdrHost, pane string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	h.named.evictPane(pane)
+	h.NamedSessions().EvictPane(pane)
 	if agents, ok := n.hostAgents[host.Herdr]; ok {
 		n.hostAgents[host.Herdr] = withoutPane(agents, pane)
 	}
@@ -332,11 +332,11 @@ func (n *Node) refreshHostInventoryWithFailures(ctx context.Context, strict bool
 }
 
 type paneStrictSnapshotter interface {
-	snapshotForPaneStrict(context.Context, string) (*host.Layout, error)
+	SnapshotForPaneStrict(context.Context, string) (*host.Layout, error)
 }
 
 type allStrictSnapshotter interface {
-	snapshotStrictAll(context.Context) (*host.Layout, error)
+	SnapshotStrictAll(context.Context) (*host.Layout, error)
 }
 
 // refreshHostForPaneStrict refreshes host h with a guaranteed fresh (non-cached) snapshot for the server or
@@ -438,12 +438,12 @@ func (n *Node) lookAtSnapshotWithRaw(ctx context.Context, h host.Host, epoch, se
 	if strict {
 		if targetPane != "" {
 			if ps, ok := h.(paneStrictSnapshotter); ok {
-				snap, serr = ps.snapshotForPaneStrict(ctx, targetPane)
+				snap, serr = ps.SnapshotForPaneStrict(ctx, targetPane)
 			} else {
 				snap, serr = h.Snapshot(ctx)
 			}
 		} else if as, ok := h.(allStrictSnapshotter); ok {
-			snap, serr = as.snapshotStrictAll(ctx)
+			snap, serr = as.SnapshotStrictAll(ctx)
 		} else {
 			snap, serr = h.Snapshot(ctx)
 		}
@@ -657,18 +657,24 @@ func (n *Node) setAgentsAt(agents []host.Agent, epoch uint64, heard map[string]b
 // setAgentsAtGen is setAgentsAt for merge gen of hostAgents (0: none). It sets nothing (committed false) when a newer
 // merge was written already, and says when the engine changed since (epochChanged).
 func (n *Node) setAgentsAtGen(agents []host.Agent, epoch, gen uint64, heard map[string]bool) (committed, epochChanged bool) {
-	fromProcess := func(pane string) string {
-		if heard == nil || heard[host.ParsePane(pane).Kind] {
-			return n.sessionFromProcess(pane)
-		}
-		return n.sessionFromKnownProcess(pane)
-	}
 	m, onList := map[string]host.Agent{}, map[string]bool{}
 	var unknown, codex, family, opencode, cursor, botmux []host.Agent
 	cursorBound := map[string]string{}
 	other := map[string]host.Agent{} // terminal-only agents by their row id (opencode.go)
 	contested := contest{}           // sessions live in two hosts at once: an owner is picked below (ownership.go)
 	procs := n.liveClaudes()
+	liveByPID := make(map[int]claudeProc, len(procs))
+	for _, p := range procs {
+		if p.pid > 0 && p.SessionID != "" {
+			liveByPID[p.pid] = p
+		}
+	}
+	fromProcess := func(pane string) string {
+		if heard == nil || heard[host.ParsePane(pane).Kind] {
+			return n.sessionFromProcessIn(pane, liveByPID)
+		}
+		return n.sessionFromKnownProcessIn(pane, liveByPID)
+	}
 	parked := parkedClaudeSessions(procs)    // claudebg.go
 	botmuxThreads := n.botmuxThreads(agents) // hostbotmux.go
 	// What the claude in each pane says it runs, for the panes herdr names a session for: herdr takes the session from

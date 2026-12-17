@@ -8,8 +8,10 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/inboxage"
 	"github.com/nwverse/persona/server/internal/assistant/inboxview"
+	"github.com/nwverse/persona/server/internal/assistant/urgentcall"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 )
 
 // larkRequestAccount sets a Feishu item's OLAccount for the lark.account the hub runs with now.
@@ -126,7 +128,7 @@ func (s *Service) InboxCollected(ctx context.Context, r assistantwire.InboxRound
 		for _, src := range r.Sources {
 			for _, thing := range src.Things {
 				for _, it := range b.items {
-					if it.open() && it.Source == src.ID && it.Connector != nil && it.Connector.Thread == thing.Thread && it.Last == thing.Last {
+					if it.open() && it.Source == src.ID && it.Connector != nil && it.Connector.Thread == thing.Thread && it.holdsLast(thing.Last) {
 						batch.only[it.ID] = true
 					}
 				}
@@ -145,11 +147,30 @@ func (s *Service) InboxCollected(ctx context.Context, r assistantwire.InboxRound
 	for _, it := range changed {
 		b.roundWrite(it)
 	}
+	for it := range batch.silent {
+		b.roundWrite(it)
+	}
 	changed = append(changed, b.roundMuted(b.applyMutes(now, batch.only))...)
 	if !r.Replay {
 		// Normal merge maintenance may change rows outside an explicit recovery's selection.
 		changed = b.correlateReleases(changed, now)
 		changed = b.followMerged(append(changed, b.releaseMembers()...), now)
+	}
+	// Settle alias-only writes before unlocking so rollback preserves owner actions during routing.
+	// Rows also in changed can still be updated after routing and settle with the rest of the round.
+	if len(batch.silent) > 0 {
+		changedItems := make(map[*InboxItem]bool, len(changed))
+		for _, it := range changed {
+			changedItems[it] = true
+		}
+		for it := range batch.silent {
+			if changedItems[it] {
+				continue
+			}
+			if w := batch.writes[it.ID]; w != nil && w.it == it && w.applied == nil {
+				b.settle(w)
+			}
+		}
 	}
 	b.mu.Unlock()
 	s.prepareExternalInbox(ctx, changed)
@@ -171,6 +192,14 @@ func (s *Service) InboxCollected(ctx context.Context, r assistantwire.InboxRound
 	b.applyRuledPolicies(changed)
 	b.settleRound()
 	ws := b.roundSaved(changed)
+	for _, it := range changed {
+		delete(batch.silent, it)
+	}
+	var silent []*InboxItem
+	for it := range batch.silent {
+		silent = append(silent, it)
+	}
+	ws = append(ws, b.roundSaved(silent)...)
 	var replayIDs []string
 	var replayMoves []inboxMove
 	for id := range batch.only {
@@ -181,7 +210,7 @@ func (s *Service) InboxCollected(ctx context.Context, r assistantwire.InboxRound
 	}
 	b.batch = nil
 	b.mu.Unlock()
-	failed := s.saveInboxUndo(ctx, changed, s.undoWrites(ws, "what the round changed"))
+	failed := s.saveInboxRows(ctx, changed, silent, nil, s.undoWrites(ws, "what the round changed"))
 	if r.Replay && len(failed) > 0 {
 		return fmt.Errorf("Inbox replay could not save %d item(s); inspect retained items before retrying", len(failed))
 	}
@@ -195,7 +224,29 @@ func (s *Service) InboxCollected(ctx context.Context, r assistantwire.InboxRound
 	}
 	// Provider details already fetched for these Inbox moves can refresh task-bound criterion evidence without a
 	// model turn, an Agent delivery or another GitHub request. Do this only for newly collected events, not replay.
-	s.observeCriterionInboxEvents(ctx, s.savedInboxItems(changed, failed))
+	saved := s.savedInboxItems(changed, failed)
+	s.observeCriterionInboxEvents(ctx, saved)
+	var oncallInputs []assistantwire.UrgentCallOncallInput
+	var oncallCandidates []connectorwire.OncallSourceCandidate
+	for _, it := range saved {
+		if it == nil || it.Connector == nil {
+			continue
+		}
+		if it.Connector.OncallCandidate != nil {
+			oncallCandidates = append(oncallCandidates, *it.Connector.OncallCandidate)
+		}
+		if it.Connector.Oncall != nil {
+			oncallInputs = append(oncallInputs, urgentcall.NewOncallInput(it.ID, it.Source, it.Title, it.Summary, it.Preview, it.Connector.Oncall,
+				it.Connector.OwnerAssigned, it.Connector.Oncall.Mentioned,
+				it.DoneAt != nil || it.Read || it.OwnerResponse != nil || it.SettledOf != ""))
+		}
+	}
+	if len(oncallCandidates) > 0 {
+		s.urgentcall().RecordOncallCandidates(ctx, oncallCandidates)
+	}
+	if len(oncallInputs) > 0 {
+		s.urgentcall().ObserveOncallInbox(ctx, oncallInputs, now)
+	}
 	s.ageOutInboxNoise(ctx, now)
 	s.handoffLarkMentions(ctx)
 	if st := s.inboxDB(); st != nil {
@@ -235,6 +286,16 @@ func (s *Service) savedInboxItems(items []*InboxItem, failed map[string]bool) []
 		}
 	}
 	return out
+}
+
+func (s *Service) inboxItemHandled(itemKey string) bool {
+	if itemKey == "" {
+		return false
+	}
+	s.inbox.mu.Lock()
+	it := s.inbox.items[itemKey]
+	s.inbox.mu.Unlock()
+	return it == nil || it.DoneAt != nil || it.Read || it.OwnerResponse != nil || it.SettledOf != ""
 }
 
 func (it *InboxItem) noiseCanAgeOut(cutoff time.Time) bool {

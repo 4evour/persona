@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -412,8 +413,20 @@ func TestCodexRemoteQueuesBeforeSteering(t *testing.T) {
 	f.response = nil // older server rejects the queue method
 	f.reject = "turn/steer"
 	f.mu.Unlock()
-	err := n.send(context.Background(), id, "合成插话", nil, sendOpts{})
-	if err == nil || f.count("thread/queue/add") != 3 || f.count("turn/start") != 1 || f.count("turn/steer") != 1 {
+	if err := n.send(t.Context(), id, "blocked", nil, sendOpts{Steer: true}); err == nil || f.count("turn/steer") != 0 {
+		t.Fatalf("rejected queue crossed a blocked card: %v", err)
+	}
+	c.mu.Lock()
+	thread := c.threads[remoteRaw]
+	thread.status = proto.StatusWorking
+	c.threads[remoteRaw] = thread
+	c.mu.Unlock()
+	_, err := nodeCall(t, n, "session.send", map[string]any{"session_id": id, "text": "wait", "steer": false})
+	if err == nil || f.count("thread/queue/add") != 4 || f.count("turn/steer") != 0 {
+		t.Fatalf("explicit Queue fell through to steer: %v", err)
+	}
+	err = n.send(context.Background(), id, "合成插话", nil, sendOpts{})
+	if err == nil || f.count("thread/queue/add") != 5 || f.count("turn/start") != 1 || f.count("turn/steer") != 1 {
 		t.Fatalf("steer fallback: %v", err)
 	}
 	if err := n.interruptCodex(context.Background(), id); err != nil {
@@ -582,7 +595,7 @@ func TestCodexRemoteUnknownDeliveryNoRetry(t *testing.T) {
 	f.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
-	err := n.sends.once("message-one", func() error { return n.send(ctx, id, "合成请求", nil, sendOpts{}) })
+	err := n.execution().Deliveries().Once("message-one", func() error { return n.send(ctx, id, "合成请求", nil, sendOpts{}) })
 	var outcome struct {
 		Delivered string `json:"delivered"`
 	}
@@ -593,7 +606,7 @@ func TestCodexRemoteUnknownDeliveryNoRetry(t *testing.T) {
 	if outcome.Delivered != "unknown" {
 		t.Fatalf("unsafe delivery classification: %v", err)
 	}
-	retry := n.sends.once("message-one", func() error { t.Fatal("repeated delivery"); return nil })
+	retry := n.execution().Deliveries().Once("message-one", func() error { t.Fatal("repeated delivery"); return nil })
 	if retry == nil || f.count("turn/start") != 1 {
 		t.Fatalf("retry: %v", retry)
 	}
@@ -784,15 +797,22 @@ func TestCodexDiscoverySpacesAliasesAndRememberedHomes(t *testing.T) {
 	}
 }
 
+// makePrivateDir makes a directory this user's alone where mode bits can't say it (EnsurePrivateDir on Windows, set by
+// runtimepipe_windows_test.go).
+var makePrivateDir func(dir string) error
+
 func TestCodexRemotePrivateUnixWebSocket(t *testing.T) {
 	n := remoteTestNode(t)
 	home := t.TempDir()
 	// A Unix socket path must fit sun_path (104 bytes on macOS); TempDir under /var/folders with this test's name does not.
-	dir, err := os.MkdirTemp("/tmp", "cxr")
-	if err != nil {
-		t.Fatal(err)
+	// On Windows /tmp is \tmp on the current drive: no absolute path, and not this user's alone (#32723).
+	dir := shortTempDir(t)
+	if makePrivateDir != nil { // Windows: %TEMP% may grant others too, and the node takes only a socket of this user's alone
+		dir = filepath.Join(dir, "s")
+		if err := makePrivateDir(dir); err != nil {
+			t.Fatal(err)
+		}
 	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
 	socket := filepath.Join(dir, "server.sock")
 	ln, err := net.Listen("unix", socket)
 	if err != nil {
@@ -818,9 +838,12 @@ func TestCodexRemotePrivateUnixWebSocket(t *testing.T) {
 	if f.count("initialize") != 1 || f.count("thread/resume") != 0 {
 		t.Fatal("Unix transport did not initialize exactly once")
 	}
-	_ = os.Chmod(socket, 0666)
-	if _, _, err := validateCodexEndpoint("unix://" + socket); err == nil {
-		t.Fatal("accepted insecure socket")
+	// Windows has no mode bits: privateSocket reads the access list there (codex_remote_windows.go), which chmod leaves.
+	if runtime.GOOS != "windows" {
+		_ = os.Chmod(socket, 0666)
+		if _, _, err := validateCodexEndpoint("unix://" + socket); err == nil {
+			t.Fatal("accepted insecure socket")
+		}
 	}
 	for _, endpoint := range []string{"ws://example.com:80", "ws://127.0.0.1:80/?token=secret", "ws://user:pass@127.0.0.1:80"} {
 		if _, _, err := validateCodexEndpoint(endpoint); err == nil {

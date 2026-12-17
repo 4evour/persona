@@ -356,6 +356,12 @@ func TestSpaceWorkspaceForgedSelectionRejectedWithoutCaller(t *testing.T) {
 	}
 }
 
+type spacePendingTrust struct{ pending []string }
+
+func (s spacePendingTrust) PendingMachineIDs(context.Context) ([]string, error) {
+	return s.pending, nil
+}
+
 func TestSpaceWorkspaceMachineSelection(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, f, calls := scratchTaskService(t)
@@ -381,10 +387,18 @@ func TestSpaceWorkspaceMachineSelection(t *testing.T) {
 				t.Fatalf("got %v, want %s", err, key)
 			}
 		}
+		for _, suffix := range []string{"", "/notes", "/work/.claude", "/work/CLAUDE.md"} {
+			wantError(plan(`"machine":"host-a","cwd":"/home/me/.persona/tracks/example-space`+suffix+`"`), "space_workdir_required")
+		}
+		bad := PlanTask{Cwd: "/home/me/.persona/tracks/example-space/work", Workspace: &TaskWorkspace{Mode: workspaceScratch}}
+		if err := s.normalizeDispatchWorkspace(ctx, host, chat, &bad); err == nil || bad.Machine != "" || bad.MachinePolicy != "" {
+			t.Fatalf("scratch with cwd: %v, placement=%+v", err, bad)
+		}
 		const target = `"machine":"remote-b","readonly":true,"user_requested":true`
 		wantError(plan(target+`,"workspace":{"none":true}`), "none_requires_cwd")
+		s.trustSrc = spacePendingTrust{pending: []string{remote}}
 		wantError(plan(target), "space_host_required")
-		wantError(plan(target+`,"machine_policy":"flexible","workspace":"none","cwd":"/home/me/.persona/tracks/example-space/trips"`), "space_host_required")
+		wantError(plan(target+`,"machine_policy":"flexible","workspace":"none","cwd":"/home/me/.persona/tracks/example-space/work"`), "space_host_required")
 		if err := plan(`"machine":"unknown","readonly":true,"user_requested":true`); err == nil || !strings.Contains(err.Error(), "unknown machine") {
 			t.Fatalf("unknown machine: %v", err)
 		}
@@ -405,6 +419,11 @@ func TestSpaceWorkspaceMachineSelection(t *testing.T) {
 		}
 		_, err = s.startPlan(ctx, p.ID, []PlanTask{{Machine: remote}}, false)
 		wantError(err, "space_host_required")
+		s.trustSrc = nil
+		ordinary := PlanTask{Machine: remote}
+		if err := s.normalizeDispatchWorkspace(ctx, host, chat, &ordinary); err != nil || !ordinary.spaceWorkspace() || !ordinary.prepareSpaceFirst {
+			t.Fatalf("ordinary online remote Space was rejected: %v %+v", err, ordinary)
+		}
 		if err := plan(target + `,"workspace":"scratch","capability":"readonly"`); err != nil {
 			t.Fatal(err)
 		}

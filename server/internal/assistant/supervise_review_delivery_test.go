@@ -477,7 +477,8 @@ func TestDefaultMergedDeliveryGate(t *testing.T) {
 func newDeliveryGateTask(t *testing.T, task map[string]any, forge *fakeForge, links ...repository.LinkInput) (*Service, *memRepoStore, Todo) {
 	t.Helper()
 	st := newMemRepoStore()
-	s, _ := newQuietServiceOn(t, st)
+	s, f := newQuietServiceOn(t, st)
+	seedVerifiedOwnerTurn(t, s, f, s.mainMachine(t.Context()), "conv1", "Fix issue")
 	base := map[string]any{"machine": "box", "cwd": "/code/app", "readonly": false, "user_requested": true, "why": "repo"}
 	for k, v := range task {
 		base[k] = v
@@ -549,6 +550,7 @@ func TestDeliveryGateChecksLinkedRepositoryIssuesAndPRs(t *testing.T) {
 		st.mu.Lock()
 		st.sets[roTodo.ID].Repositories[0].Links[0].Role = repository.LinkRoleReference
 		st.mu.Unlock()
+		reportCleanFindings(t, s, roTodo)
 		if _, err := acceptReview(s, roTodo.ID, map[string]any{"checks": []ReviewCheck{}, "user_check": true}); err != nil {
 			t.Fatalf("read-only task was blocked under default merged: %v", err)
 		}

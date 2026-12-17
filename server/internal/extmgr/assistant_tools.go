@@ -73,6 +73,18 @@ func (h *Manager) offeredTools(ctx context.Context) []offeredTool {
 		}{v, ok}
 		return v, ok
 	}
+	// Resolve conflicts against one snapshot per listing. Building it can read settings.
+	var assistantNames map[string]bool
+	assistantOffers := func(name string) bool {
+		if assistantNames == nil {
+			tools := h.assistantToolsNow()
+			assistantNames = make(map[string]bool, len(tools))
+			for _, tool := range tools {
+				assistantNames[tool.Name] = true
+			}
+		}
+		return assistantNames[name]
+	}
 	taken := map[string]bool{}
 	// Snapshots (not List) copies each mutable Record under the registry lock and shares the immutable effective
 	// Manifest, so a concurrent contribution switch (SetContribution writes the record and replaces Manifest under
@@ -91,7 +103,7 @@ func (h *Manager) offeredTools(ctx context.Context) []offeredTool {
 			case h.connectors != nil && h.connectors.Offers(name):
 				ps.dataLog("mcp_tools/"+name, fmt.Sprintf("plugin %s: tool %s not offered: a connector tool with that name wins", p.Record.ID, name))
 				continue
-			case slices.ContainsFunc(h.assistantToolsNow(), func(t proto.Tool) bool { return t.Name == name }):
+			case assistantOffers(name):
 				ps.dataLog("mcp_tools/"+name, fmt.Sprintf("plugin %s: tool %s not offered: an assistant tool with that name wins", p.Record.ID, name))
 				continue
 			}
@@ -120,8 +132,8 @@ func (slot Installation) readTool(name string) (offeredTool, *hubExtension) {
 	if slot.provider == nil || slot.provider.Manifest == nil || extension.DeclaresMemorySources(slot.provider) || !slot.provider.Record.UsesPublicRuntime() || slot.provider.Record.Remote != nil {
 		return offeredTool{}, nil
 	}
-	runtime := slot.host.aliasRuntime(slot.provider.Record)
-	if runtime == nil || slot.host.extensions.reg.SettingsMoved(slot.provider.Record.ID, slot.epoch) {
+	runtime := slot.activeRuntime()
+	if runtime == nil {
 		return offeredTool{}, nil
 	}
 	for _, item := range slot.provider.Manifest.MCPTools() {
@@ -144,8 +156,11 @@ func (slot Installation) CallReadTool(ctx context.Context, machine, session, nam
 	tool, runtime := slot.readTool(name)
 	if runtime != nil && (assistant || tool.agents) && slot.host.extensionCallAllowed(ctx, assistant) {
 		res := runtime.invokeMCPTool(ctx, asker{machine, session}, tool, args, assistant)
+		if slot.runtime != nil && !slot.Current(ctx) {
+			return proto.TextResult("extension tool unavailable", true)
+		}
 		if !res.IsError {
-			observeMCPToolWrite(string(tool.item.ID), tool.item, tool.item.Access != wire.MCPToolAccessRead, args, slot.host.logf)
+			observeMCPToolWrite(string(tool.ext.Record.ID), string(tool.item.ID), tool.item, tool.item.Access != wire.MCPToolAccessRead, args, slot.host.logf)
 		}
 		return res
 	}
@@ -193,7 +208,7 @@ func (h *Manager) ExtensionAssistantTool(name string) bool {
 func (h *Manager) callMCPTool(ctx context.Context, by asker, t offeredTool, args json.RawMessage, assistant bool) proto.ToolResult {
 	res := h.extensions.get(t.ext.Record.ID).invokeMCPTool(ctx, by, t, args, assistant)
 	if !res.IsError {
-		observeMCPToolWrite(string(t.item.ID), t.item, t.item.Access != wire.MCPToolAccessRead, args, h.logf)
+		observeMCPToolWrite(string(t.ext.Record.ID), string(t.item.ID), t.item, t.item.Access != wire.MCPToolAccessRead, args, h.logf)
 	}
 	return res
 }

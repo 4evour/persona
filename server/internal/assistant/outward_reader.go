@@ -30,6 +30,10 @@ func (s *Service) outwardReader(ctx context.Context, machine, session string) bo
 	if session == "" {
 		return false
 	}
+	if _, pending := s.pendingPageRoutineStartBound(machine, session); pending {
+		// The hub created this exact page-routine start. Its origin is task-internal even before originSet can record it.
+		return false
+	}
 	b := &s.origins
 	b.mu.Lock()
 	if !s.originsLocked(ctx) {
@@ -74,13 +78,4 @@ func outwardText(outward bool, text string) string {
 		return text
 	}
 	return kb.WithoutPrivateProfile(text)
-}
-
-// profileSkip is what kb_search passes over for the conversation of ctx: the lines of the private parts of
-// profiles for one that writes to other people, so they do not take up its limit; nothing for the others.
-func profileSkip(ctx context.Context) []func(string) bool {
-	if isOutwardReader(ctx) {
-		return []func(string) bool{kb.PrivateProfileLine}
-	}
-	return nil
 }

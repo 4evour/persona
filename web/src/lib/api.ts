@@ -1,4 +1,4 @@
-import { storedCredentials, storeCredentials, OP_HEADERS, compatibleEnvelope, requestForHub } from "./compatibility";
+import { type SignOutReason, storedCredentials, storeCredentials, OP_HEADERS, compatibleEnvelope, requestForHub } from "./compatibility";
 // REST client for the hub. The page is served by the hub itself (same origin), so every path is relative.
 
 import { MANAGER_HEADER, defaultManager, managerHeaderFor, shownManager } from "./manager-choice";
@@ -11,7 +11,7 @@ import type { Item } from "./types";
 import { clearFeedCache } from "./feed-cache";
 import { credentialEpoch, renewCredentialEpoch } from "./credential-epoch";
 import { clientInstance } from "./device-id";
-import { CLIENT_FEATURES, CLIENT_HEADERS, CLIENT_PLATFORM, CLIENT_PROTOCOL, CLIENT_PROTOCOL_HEADER, CLIENT_VERSION, MIN_HUB_PROTOCOL, MIN_HUB_PROTOCOL_HEADER, READ_TIMEOUT_MS } from "./early-contract";
+import { CLIENT_FEATURES, CLIENT_HEADERS, READ_TIMEOUT_MS, setClientHeaders } from "./early-contract";
 import { thumbEpoch } from "./thumb-epoch";
 
 export { CLIENT_FEATURES, CLIENT_PLATFORM, CLIENT_PROTOCOL, CLIENT_VERSION, MIN_HUB_PROTOCOL, READ_TIMEOUT_MS } from "./early-contract";
@@ -177,10 +177,10 @@ export function getToken(): string {
   return storedCredentials().token || getTemporaryViewToken();
 }
 
-export function setToken(token: string, tokenId?: string) {
+export function setToken(token: string, tokenId?: string, reason?: SignOutReason) {
   if (token !== getToken() || !token) clearFeedCache();
   if (!token) clearTemporaryViewToken();
-  storeCredentials(token, tokenId);
+  storeCredentials(token, tokenId, undefined, reason);
   credentialOwner();
 }
 
@@ -240,9 +240,10 @@ export function sessionHistoryNotFound(e: unknown): e is ApiError {
     (typeof e.body.reason === "string" || typeof e.body.detail === "string");
 }
 
-let onUnauthorized: () => void = () => {};
+type UnauthorizedHandler = (reason?: "http_401" | "ws_4001") => void;
+let onUnauthorized: UnauthorizedHandler = () => {};
 /** What a 401 does from now on; returns what it did before, for a caller that sets it only for a while. */
-export function handleUnauthorized(fn: () => void): () => void {
+export function handleUnauthorized(fn: UnauthorizedHandler): UnauthorizedHandler {
   const before = onUnauthorized;
   onUnauthorized = fn;
   return before;
@@ -250,7 +251,7 @@ export function handleUnauthorized(fn: () => void): () => void {
 
 /** Trigger the registered unauthorized handler (e.g., when a temporary read-only WebSocket closes with 4001). */
 export function notifyUnauthorized(): void {
-  onUnauthorized();
+  onUnauthorized("ws_4001");
 }
 
 /**
@@ -362,11 +363,9 @@ function buildHeaders(path: string, init: ApiOptions): Headers {
   headers.set("Authorization", `Bearer ${init.token ?? getToken()}`);
   // the hub writes its error and status text in the interface language (docs/protocol/i18n.md "Protocol")
   if (!headers.has("Accept-Language")) headers.set("Accept-Language", currentLanguage());
-  CLIENT_HEADERS.forEach(name => headers.set(name, `${CLIENT_PLATFORM}/${CLIENT_VERSION}`));
+  setClientHeaders(headers);
   // Match client_hello.instance so approval_mirrors cannot be borrowed from another tab.
   headers.set(CLIENT_HEADERS[0] + "-Instance", clientInstance);
-  headers.set(CLIENT_PROTOCOL_HEADER, String(CLIENT_PROTOCOL));
-  headers.set(MIN_HUB_PROTOCOL_HEADER, String(MIN_HUB_PROTOCOL));
   if (!headers.has("X-Persona-Features")) headers.set("X-Persona-Features", CLIENT_FEATURES.join(","));
   const op = OP_HEADERS.map(name => headers.get(name)).find(Boolean);
   if (op) OP_HEADERS.forEach(name => headers.set(name, op));
@@ -591,7 +590,7 @@ async function runSharedGet(key: string, entry: InFlightGet, path: string, init:
         if (!res.ok && !notModified) {
           requestCrumb(method, path, res.status);
           if (res.status === 401 && owner !== undefined && owner === credentialOwner() && (init.token === undefined || init.token === getToken())) {
-            onUnauthorized();
+            onUnauthorized("http_401");
           }
           const msg = typeof data.error === "string" && data.error ? data.error : `HTTP ${res.status}`;
           noteCompat409(res.status, data);
@@ -659,7 +658,7 @@ async function request<T>(path: string, init: ApiOptions, binary = false): Promi
   if (!res.ok && !notModified) {
     requestCrumb(method, path, res.status);
     if (res.status === 401 && owner !== undefined && owner === credentialOwner() && (init.token === undefined || init.token === getToken())
-      && (isAuthContextCurrent?.() ?? true)) onUnauthorized();
+      && (isAuthContextCurrent?.() ?? true)) onUnauthorized("http_401");
     const msg = typeof data.error === "string" && data.error ? data.error : `HTTP ${res.status}`;
     noteCompat409(res.status, data);
     throw new ApiError(res.status, msg, data, isJson, res.headers?.get("X-Request-Id") ?? undefined, path, retryAfterOf(res.headers), readFailed);

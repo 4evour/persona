@@ -29,7 +29,11 @@ struct ShellComposerBar<Attach: View, Modes: View & Equatable, Top: View>: View 
     var placeholder: String
     @Binding var text: String
     @Binding var selection: TextSelection?
+    #if os(iOS)
+    var focused: Binding<Bool>
+    #else
     var focused: FocusState<Bool>.Binding
+    #endif
     var canSend: Bool
     /// Something is attached (photos, quotes): the card stays open, there is something to send.
     var hasAttachments = false
@@ -95,9 +99,10 @@ struct ShellComposerBar<Attach: View, Modes: View & Equatable, Top: View>: View 
     /// everything on a page changes with the strip) and the whole bar, its menus included, was drawn again 30 times a
     /// switch (#5438, docs/apple/performance.md P7).
     @State private var plusFrame = WindowFrame()
-    /// The draft's height at its full width, and a line's height at the current Dynamic Type size.
+    /// The draft's bounded height at its unreserved width, a line's height, and the editor's committed height.
     @State private var textHeight: CGFloat = 0
     @State private var lineHeight: CGFloat = 0
+    @State private var editorHeight: CGFloat = 0
     @State private var viewportHeight: CGFloat = 0
     @State private var enlargeWidth: CGFloat = Theme.Size.tapTarget
     /// The full-page editor is up (`ComposerPageEditor`), on the same draft.
@@ -116,9 +121,6 @@ struct ShellComposerBar<Attach: View, Modes: View & Equatable, Top: View>: View 
     private var canEnlarge: Bool {
         ComposerGrowth.showsExpandButton(text: text, focused: focused.wrappedValue, textHeight: textHeight, lineHeight: lineHeight, maximumLines: maximumLines)
     }
-
-    /// Count a trailing newline as the empty line it starts.
-    private var measuredText: String { text.isEmpty ? " " : text.hasSuffix("\n") ? text + " " : text }
     #endif
 
     private var maximumLines: Int {
@@ -352,7 +354,7 @@ struct ShellComposerBar<Attach: View, Modes: View & Equatable, Top: View>: View 
         #if os(iOS)
         .animation(reduceMotion ? nil : Theme.Motion.composerAccessory, value: quotes?.wrappedValue.isEmpty == false)
         // A line more or less in the draft: the box follows at once, briefly eased (Telegram's 0.1 s).
-        .animation(reduceMotion ? nil : Theme.Motion.composerGrow, value: text)
+        .animation(reduceMotion ? nil : Theme.Motion.composerGrow, value: editorHeight)
         .onChange(of: text) {
             // Only a changed draft requests post-layout caret following; UIKit handles a moved cursor itself.
             if focused.wrappedValue, !enlarged { TextViewScroll.settleFocused(revealCaret: true) }
@@ -431,6 +433,60 @@ struct ShellComposerBar<Attach: View, Modes: View & Equatable, Top: View>: View 
 
     /// The draft's field: one view in both shapes, so focus and the IME's marked text survive the change.
     private var field: some View {
+        #if os(iOS)
+        BoundedComposerEditor(
+            text: $text,
+            selection: fieldSelection.fitting($text),
+            focused: focused,
+            placeholder: placeholder,
+            accessibilityIdentifier: "shell-composer-field",
+            maximumLines: expanded ? maximumLines : 1,
+            reservedTrailingWidth: offersEnlarge ? enlargeWidth : 0,
+            isActive: !enlarged && !barOn,
+            canSend: canSend,
+            gate: gate?.action,
+            returnSendsPaused: enlarged || barOn,
+            listKeys: listKeys,
+            onReturnSend: { endDictation(then: sendTyped) },
+            onMetricsChange: { metrics in
+                if textHeight != metrics.textHeight { textHeight = metrics.textHeight }
+                if lineHeight != metrics.lineHeight { lineHeight = metrics.lineHeight }
+                if editorHeight != metrics.committedHeight { editorHeight = metrics.committedHeight }
+            }
+        )
+        .readingContent() // what is typed grows past the interface's cap, as in Messages
+        .overlay(alignment: .leading) {
+            // The placeholder stays at the leading edge (unobscured by the insertion caret), capped as interface
+            // text and shrunk before truncation ("Ask Per…"). While focused and empty with unconsumed clipboard
+            // content, `ComposerPastePlaceholder` adds a trailing paste capsule inside `fieldRightInset`, staying
+            // clear of the top-trailing expand button.
+            if text.isEmpty {
+                ComposerPastePlaceholder(
+                    placeholder: placeholder,
+                    focused: focused.wrappedValue && !barOn,
+                    pasteText: { pasted in
+                        text = text.isEmpty ? pasted : text + pasted
+                        selection = TextSelection(insertionPoint: text.endIndex)
+                        focused.wrappedValue = true
+                    },
+                    pasteImage: pasteImage
+                )
+            }
+        }
+        .padding(.leading, expanded ? Theme.Space.l : Theme.Space.xs)
+        .padding(.trailing, fieldRightInset)
+        .padding(.top, expanded ? Theme.Space.l : 0)
+        .scaledFrame(minHeight: fieldMinimumHeight)
+        // A long draft's expand button in the field's corner.
+        .overlay(alignment: .topTrailing) {
+            if offersEnlarge {
+                enlargeButton
+                    .padding(.trailing, Theme.Space.s)
+                    .padding(.top, Theme.Space.xs)
+            }
+        }
+        .stackSegment()
+        #else
         TextField("", text: $text, selection: fieldSelection.fitting($text), axis: .vertical)
             // The field's name and identifier on the field itself, before the placeholder drawn over it: applied after the
             // overlay, they also went to the placeholder, a second `shell-composer-field` element in the tree, listed
@@ -440,10 +496,6 @@ struct ShellComposerBar<Attach: View, Modes: View & Equatable, Top: View>: View 
             .readingContent() // what is typed grows past the interface's cap, as in Messages
             .font(Theme.Font.body)
             .overlay(alignment: .leading) {
-                // The placeholder stays at the leading edge (unobscured by the insertion caret), capped as interface
-                // text and shrunk before truncation ("Ask Per…"). While focused and empty with unconsumed clipboard
-                // content, `ComposerPastePlaceholder` adds a trailing paste capsule inside `fieldRightInset`, staying
-                // clear of the top-trailing expand button.
                 if text.isEmpty {
                     ComposerPastePlaceholder(
                         placeholder: placeholder,
@@ -458,18 +510,9 @@ struct ShellComposerBar<Attach: View, Modes: View & Equatable, Top: View>: View 
                 }
             }
             .lineLimit(expanded ? 1...maximumLines : 1...1)
-            #if DEBUG || PERF_SIGNPOST
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { _ in
-                ChatBaseline.count("committedWidth")
-            }
-            #endif
             // Grown taller, the field must not stay scrolled down a line (#909, TextViewScroll).
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in
-                #if os(iOS)
-                if focused.wrappedValue, !enlarged { TextViewScroll.settleFocused() }
-                #else
                 if focused.wrappedValue { TextViewScroll.settleFocused() }
-                #endif
             }
             .focused(focused)
             // A list over the box (the @ list) moves and picks with the arrows (held, they repeat), Return and Tab, and goes
@@ -478,29 +521,11 @@ struct ShellComposerBar<Attach: View, Modes: View & Equatable, Top: View>: View 
             .onKeyPress(keys: [.upArrow, .downArrow, .return, .tab, .escape], phases: [.down, .repeat]) { press in
                 listKeys?.handle(press) ?? .ignored
             }
-            #if os(iOS)
-            // Return Key Sends (#8178): what send does, never from under the full-page editor (it keeps Return a new line).
-            .returnSends(text: $text, canSend: canSend, gate: gate?.action, paused: enlarged || barOn) { endDictation(then: sendTyped) }
-            #endif
             .padding(.leading, expanded ? Theme.Space.l : Theme.Space.xs)
             .padding(.trailing, fieldRightInset)
             .padding(.top, expanded ? Theme.Space.l : 0)
             .scaledFrame(minHeight: fieldMinimumHeight)
-            #if os(iOS)
-            // Measure at full width, before the button's reserved inset, not the field's capped height.
-            // Not while the page is up: it has its own lines, and the box measures again as it comes back.
-            .background(alignment: .topLeading) {
-                if !enlarged { measuring }
-            }
-            // A long draft's expand button in the field's corner.
-            .overlay(alignment: .topTrailing) {
-                if offersEnlarge {
-                    enlargeButton
-                        .padding(.trailing, Theme.Space.s)
-                        .padding(.top, Theme.Space.xs)
-                }
-            }
-            #endif
+        #endif
     }
 
     #if os(iOS)
@@ -544,40 +569,15 @@ struct ShellComposerBar<Attach: View, Modes: View & Equatable, Top: View>: View 
                 .font(Theme.Font.secondary)
                 .foregroundStyle(ink)
                 .scaledFrame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { enlargeWidth = $0 }
+                .onGeometryChange(for: CGFloat.self) { ceil($0.size.width) } action: { width in
+                    if width > 0, abs(enlargeWidth - width) >= 0.5 { enlargeWidth = width }
+                }
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Expand the message box")
         .accessibilityIdentifier("shell-composer-expand")
         .transition(.opacity)
-    }
-
-    /// The draft's lines, measured in the field's width (`textHeight`, `lineHeight`).
-    private var measuring: some View {
-        ZStack(alignment: .topLeading) {
-            Text(verbatim: measuredText)
-                .lineLimit(maximumLines + 1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .onGeometryChange(for: CGFloat.self) { geometry in
-                    #if DEBUG || PERF_SIGNPOST
-                    ChatBaseline.count("textMeasurement")
-                    #endif
-                    return geometry.size.height
-                } action: { height in
-                    #if DEBUG || PERF_SIGNPOST
-                    ChatBaseline.count("heightPublication")
-                    #endif
-                    textHeight = height
-                }
-            Text(verbatim: " ").fixedSize()
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { lineHeight = $0 }
-        }
-        .font(Theme.Font.body)
-        .padding(.horizontal, expanded ? Theme.Space.l : Theme.Space.xs) // the field's own
-        .hidden()
-        .accessibilityHidden(true)
     }
 
     private func enlarge() {
@@ -636,7 +636,8 @@ struct ShellComposerBar<Attach: View, Modes: View & Equatable, Top: View>: View 
 
     #if os(iOS)
     private func visibility(_ action: ComposerActionPlacement) -> UIPlacementVisibility {
-        placement?.deviceVisibility(of: action.id) ?? action.defaultVisibility
+        AppleShellPlacements(scope: HubLink.placementScope, composer: placement).deviceVisibility(of: action)
+            ?? action.defaultVisibility
     }
 
     @ViewBuilder private var moreTools: some View {
@@ -816,6 +817,27 @@ struct ShellComposerBar<Attach: View, Modes: View & Equatable, Top: View>: View 
 }
 
 extension ShellComposerBar where Top == EmptyView {
+    #if os(iOS)
+    init(placeholder: String, text: Binding<String>, selection: Binding<TextSelection?>,
+         focused: Binding<Bool>, canSend: Bool, hasAttachments: Bool = false,
+         stop: (() -> Void)? = nil, voice: (() -> Void)? = nil, voiceLabel: String? = nil,
+         modesTitle: SessionModes.ComposerTitle? = nil, modesDisclosure: Bool = false,
+         quotes: Binding<[ContextRef]>? = nil, gate: SendGate? = nil,
+         openAttach: ((CGRect) -> Void)? = nil, glows: Bool = false,
+         dictationHints: @escaping () -> [String] = { [] },
+         dictationRequest: DictationRequest? = nil, takeDictation: ((DictationRequest) -> Bool)? = nil,
+         pasteImage: ((UIImage) -> Void)? = nil,
+         send: @escaping () -> Void,
+         @ViewBuilder attach: @escaping () -> Attach,
+         modes: @escaping () -> Modes) {
+        self.init(placeholder: placeholder, text: text, selection: selection, focused: focused, canSend: canSend,
+                  hasAttachments: hasAttachments, stop: stop, voice: voice, voiceLabel: voiceLabel,
+                  modesTitle: modesTitle, modesDisclosure: modesDisclosure, quotes: quotes, gate: gate,
+                  openAttach: openAttach, glows: glows, dictationHints: dictationHints,
+                  dictationRequest: dictationRequest, takeDictation: takeDictation, pasteImage: pasteImage, send: send,
+                  attach: attach, modes: modes, top: { EmptyView() })
+    }
+    #else
     init(placeholder: String, text: Binding<String>, selection: Binding<TextSelection?>,
          focused: FocusState<Bool>.Binding, canSend: Bool, hasAttachments: Bool = false,
          stop: (() -> Void)? = nil, voice: (() -> Void)? = nil, voiceLabel: String? = nil,
@@ -835,6 +857,7 @@ extension ShellComposerBar where Top == EmptyView {
                   dictationRequest: dictationRequest, takeDictation: takeDictation, pasteImage: pasteImage, send: send,
                   attach: attach, modes: modes, top: { EmptyView() })
     }
+    #endif
 }
 
 /// Where the composer's model button goes. The menu is made in this body, not the bar's: what making it reads (the
@@ -964,7 +987,113 @@ nonisolated enum DictationSend {
 /// field (with the quotes over it), what sits at the box's leading corner, what sits at its trailing corner. The line: the
 /// corners either side of the field, bottom-aligned (an HStack's). The card: the field on top, the corners in a row
 /// under it, apart as far as the row allows (an HStack with a spacer between them).
-private struct ComposerBoxLayout: Layout {
+///
+/// Reuses cached sizing frames during placement only when the layout parameters, subview structure, and resolved bounds
+/// are equivalent (#32104), avoiding duplicate `arrange` passes without returning stale sizes across updates.
+struct ComposerBoxLayout: Layout {
+    struct Configuration: Equatable {
+        var open: Bool
+        var spacing: CGFloat
+        var rowGap: CGFloat
+        var rowLeading: CGFloat
+        var rowTrailing: CGFloat
+        var rowBottom: CGFloat
+    }
+
+    struct SubviewSignature: Equatable {
+        var count: Int
+        var priorities: [Double]
+
+        init(count: Int, priorities: [Double]) {
+            self.count = count
+            self.priorities = priorities
+        }
+
+        init(_ subviews: Subviews) {
+            count = subviews.count
+            priorities = subviews.map(\.priority)
+        }
+    }
+
+    struct CachedArrangement {
+        var configuration: Configuration
+        var subviews: SubviewSignature
+        var proposal: ProposedViewSize
+        var size: CGSize
+        var frames: [CGRect]
+    }
+
+    struct Cache {
+        var entries: [CachedArrangement] = []
+        var placedSinceLastMeasure = false
+        #if DEBUG
+        var arrangeCount = 0
+        var reuseCount = 0
+        #endif
+
+        mutating func invalidate() {
+            entries.removeAll(keepingCapacity: true)
+            placedSinceLastMeasure = false
+        }
+
+        mutating func record(_ entry: CachedArrangement) {
+            if let existing = entries.firstIndex(where: { Self.sameProposal($0.proposal, entry.proposal) }) {
+                entries.remove(at: existing)
+            }
+            entries.append(entry)
+            if entries.count > 4 {
+                entries.removeFirst(entries.count - 4)
+            }
+        }
+
+        func reusable(for configuration: Configuration, subviews: SubviewSignature,
+                      boundsSize: CGSize, proposal: ProposedViewSize) -> CachedArrangement? {
+            guard boundsSize.width.isFinite, boundsSize.height.isFinite else { return nil }
+            var fallback: CachedArrangement?
+            for entry in entries.reversed() {
+                guard entry.configuration == configuration,
+                      entry.subviews == subviews,
+                      abs(entry.size.width - boundsSize.width) <= ComposerBoxLayout.geometryTolerance,
+                      abs(entry.size.height - boundsSize.height) <= ComposerBoxLayout.geometryTolerance,
+                      Self.constraintsCompatible(entry.proposal, boundsSize: boundsSize, placementProposal: proposal)
+                else { continue }
+                if Self.sameProposal(entry.proposal, proposal) {
+                    return entry
+                }
+                if fallback == nil {
+                    fallback = entry
+                }
+            }
+            return fallback
+        }
+
+        private static func constraintsCompatible(_ cached: ProposedViewSize, boundsSize: CGSize,
+                                                  placementProposal: ProposedViewSize) -> Bool {
+            let widthOK = cached.width.map { abs($0 - boundsSize.width) <= ComposerBoxLayout.geometryTolerance } ?? true
+            let heightOK = cached.height.map {
+                $0 >= boundsSize.height - ComposerBoxLayout.geometryTolerance || sameDimension($0, placementProposal.height)
+            } ?? true
+            return widthOK && heightOK
+        }
+
+        private static func sameProposal(_ a: ProposedViewSize, _ b: ProposedViewSize) -> Bool {
+            sameDimension(a.width, b.width) && sameDimension(a.height, b.height)
+        }
+
+        private static func sameDimension(_ a: CGFloat?, _ b: CGFloat?) -> Bool {
+            switch (a, b) {
+            case (nil, nil): return true
+            case let (lhs?, rhs?):
+                if lhs.isInfinite && rhs.isInfinite { return lhs == rhs }
+                guard lhs.isFinite, rhs.isFinite else { return false }
+                return abs(lhs - rhs) <= ComposerBoxLayout.geometryTolerance
+            default: return false
+            }
+        }
+    }
+
+    private static let geometryTolerance: CGFloat = 0.001
+
     /// The card; else the line.
     var open: Bool
     /// Between the field and each corner in the line.
@@ -976,18 +1105,69 @@ private struct ComposerBoxLayout: Layout {
     var rowTrailing: CGFloat
     var rowBottom: CGFloat
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    private var configuration: Configuration {
+        Configuration(open: open, spacing: spacing, rowGap: rowGap,
+                      rowLeading: rowLeading, rowTrailing: rowTrailing, rowBottom: rowBottom)
+    }
+
+    func makeCache(subviews: Subviews) -> Cache {
+        Cache()
+    }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        cache.invalidate()
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         #if DEBUG || PERF_SIGNPOST
         ChatBaseline.count("proposal")
         #endif
-        return arrange(proposal, subviews).size
+        if cache.placedSinceLastMeasure {
+            cache.invalidate()
+        }
+        let arranged = arrange(proposal, subviews)
+        #if DEBUG
+        cache.arrangeCount += 1
+        #endif
+        cache.record(CachedArrangement(
+            configuration: configuration,
+            subviews: SubviewSignature(subviews),
+            proposal: proposal,
+            size: arranged.size,
+            frames: arranged.frames
+        ))
+        return arranged.size
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
         #if DEBUG || PERF_SIGNPOST
         ChatBaseline.count("placement")
         #endif
-        for (subview, frame) in zip(subviews, arrange(ProposedViewSize(bounds.size), subviews).frames) {
+        cache.placedSinceLastMeasure = true
+        let config = configuration
+        let signature = SubviewSignature(subviews)
+        let frames: [CGRect]
+        if let cached = cache.reusable(for: config, subviews: signature, boundsSize: bounds.size, proposal: proposal) {
+            #if DEBUG
+            cache.reuseCount += 1
+            #endif
+            frames = cached.frames
+        } else {
+            let boundsProposal = ProposedViewSize(bounds.size)
+            let arranged = arrange(boundsProposal, subviews)
+            #if DEBUG
+            cache.arrangeCount += 1
+            #endif
+            cache.record(CachedArrangement(
+                configuration: config,
+                subviews: signature,
+                proposal: boundsProposal,
+                size: arranged.size,
+                frames: arranged.frames
+            ))
+            frames = arranged.frames
+        }
+        for (subview, frame) in zip(subviews, frames) {
             subview.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), proposal: ProposedViewSize(frame.size))
         }
     }
@@ -1104,7 +1284,7 @@ private struct ComposerPageEditor: View {
         HStack(spacing: Theme.Space.xs) {
             // The way back to the box first, at the leading corner, as every presented page's way out (#9653).
             Button {
-                commitTyped()
+                commitTypedAndSelection()
                 collapse()
             } label: {
                 ThemedIcon(Theme.Icon.collapseMessage)
@@ -1200,8 +1380,7 @@ private struct ComposerPageEditor: View {
         // is still composing stays in the draft. Not after a send: the text view could still hold the sent text.
         .onDisappear {
             guard !sent else { return }
-            commitTyped()
-            selection = cursor
+            commitTypedAndSelection()
         }
     }
 
@@ -1217,6 +1396,25 @@ private struct ComposerPageEditor: View {
     /// keyboard, never another text field's text.
     private func commitTyped() {
         if focused { TypedText.commitFocused(into: $text) }
+    }
+
+    /// Commits any marked text and carries the page's cursor back to the box in the draft's own string encoding.
+    private func commitTypedAndSelection() {
+        if focused, let view = FirstResponder.current as? UITextView {
+            TypedText.commit(view, into: $text)
+            let current = text
+            if let fitted = cursor?.fitting(current) {
+                selection = fitted
+            } else if let converted = BoundedComposerSelection.textSelection(from: view.selectedRange, in: current) {
+                cursor = converted
+                selection = converted
+            }
+            return
+        }
+        commitTyped()
+        if let fitted = cursor?.fitting(text) {
+            selection = fitted
+        }
     }
 
     private func dismissPageKeyboard() {

@@ -1,14 +1,17 @@
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { agentRowMenuPlacementBinding } from "../views/agents/agent-row-menu-placements";
+import { agyAccountPlacementBinding } from "../views/chat/agy-account-placements";
 import { agentsDirectoryPlacementBinding } from "../views/agents/agents-directory-placements";
 import { agentsHistoryPlacementBinding } from "../views/agents/agents-history-placements";
 import { schedulesAutomationToolbarPlacementBinding } from "../views/assistant/schedules-automation-placements";
+import { attachmentsMenuPlacementBinding, composerTrailingPlacementBinding, headerActionsPlacementBinding, headerOverflowPlacementBinding } from "../views/chat/fixed-chat-placements";
 import { composerActionsPlacementBinding } from "../views/chat/composer-actions-placements";
 import { composerStatusBarPlacementBinding } from "../views/chat/composer-status-bar-placements";
+import { checkpointForkPlacementBinding } from "../views/chat/checkpoint-fork-placements";
 import { conversationChromePlacementBinding } from "../views/chat/conversation-chrome-placements";
 import { conversationHeaderPlacementBinding } from "../views/chat/conversation-header-placements";
-import { messageFooterPlacementBinding } from "../views/chat/message-footer-placements";
+import { messageFooterPlacementBinding, messageMorePlacementBinding } from "../views/chat/message-footer-placements";
 import { messageProcessBlocksPlacementBinding } from "../views/chat/message-process-blocks-placements";
 import { selectionToolbarPlacementBinding } from "../views/chat/selection-toolbar-placements";
 import { conversationTaskTrayPlacementBinding } from "../views/assistant/conversation-task-tray-placements";
@@ -17,6 +20,7 @@ import { inboxListToolbarPlacementBinding } from "../views/inbox/inbox-list-tool
 import { webPreviewToolbarPlacementBinding } from "../views/link/web-preview-toolbar-placements";
 import { devicesActionsPlacementBinding } from "../views/machines/devices-actions-placements";
 import { messagesWorkspaceToolbarPlacementBinding } from "../views/messages/messages-workspace-placements";
+import { meetingAutoJoinPlacementBinding } from "../views/settings/integrations/meeting-auto-join-placements";
 import { overviewHeaderPlacementBinding } from "../views/overview-header-placements";
 import { mobileTabBarPlacementBinding } from "../views/phone-tab-bar-placements";
 import { fileBrowserToolbarPlacementBinding } from "../views/session/files/file-browser-toolbar-placements";
@@ -39,22 +43,12 @@ import { workspaceBoardPlacementBinding } from "../views/workspace-board/workspa
 import { worktreeActionsPlacementBinding } from "../views/worktree-actions-placements";
 import { WEB_UI_PLACEMENT_REGISTRY, type WebUIPlacementRegion } from "./ui-placements-registry";
 
-// The files outside web/ are named as literal URLs so scripts/ci/paths.py sees what this test reads; a path built
-// from a variable under the repository root would make the web lane own every file.
 const repoRoot = new URL("../../../", import.meta.url);
-const repoFile = (name: string) => new URL(name, repoRoot);
-const readJSON = (url: URL) => JSON.parse(readFileSync(url, "utf8"));
-const inventory: Record<string, { status: "pending" | "migrated"; hosts: { web?: string[] } }> =
-  readJSON(new URL("../../../scripts/ci/ui_placement_regions.json", import.meta.url));
-const webAreas = Object.entries(inventory).filter(([, area]) => area.hosts.web?.length);
 const regions: WebUIPlacementRegion[] = Object.values(WEB_UI_PLACEMENT_REGISTRY).flat();
-const schema = readJSON(new URL("../../../schema/wire/ui-placements.schema.json", import.meta.url)).$defs;
+const schema = JSON.parse(readFileSync(new URL("../../../schema/wire/ui-placements.schema.json", import.meta.url), "utf8")).$defs;
 const regionIDPattern = new RegExp(schema.UIPlacementRegionID.pattern);
 const entryIDPattern = new RegExp(schema.UIPlacementID.pattern);
 const entryID = (entry: string | { id: string }) => typeof entry === "string" ? entry : entry.id;
-const allRegistryEntryIDs = new Set(
-  regions.flatMap((region) => ("entries" in region ? region.entries.map(entryID) : [])),
-);
 
 // Keep the composition root tied to the declarations the hosts actually consume.
 const boundHosts: Readonly<Record<string, { region: string; entries: Readonly<Record<string, unknown>> }>> = {
@@ -75,11 +69,13 @@ const boundHosts: Readonly<Record<string, { region: string; entries: Readonly<Re
   "core/agents.workspace-board-toolbar:web/src/views/WorkspaceBoard.tsx": workspaceBoardPlacementBinding,
   "core/agents.workspace-board-toolbar:web/src/views/workspace-board/BulkControls.tsx": workspaceBoardPlacementBinding,
   "core/agents.worktree-actions:web/src/views/WorktreeActions.tsx": worktreeActionsPlacementBinding,
+  "core/model.agy-accounts:web/src/ui/model-panel/AgyAccountStrip.tsx": agyAccountPlacementBinding,
   "core/agents.worktree-actions:web/src/views/WorktreeActionsMenu.tsx": worktreeActionsPlacementBinding,
   "core/composer.actions:web/src/views/chat/Composer.tsx": composerActionsPlacementBinding,
   "core/composer.actions:web/src/views/chat/ComposerPanel.tsx": composerActionsPlacementBinding,
   "core/composer.actions:web/src/views/chat/ComposerPinnedTool.tsx": composerActionsPlacementBinding,
   "core/composer.actions:web/src/views/chat/ContextMeter.tsx": composerActionsPlacementBinding,
+  "core/conversation.checkpoint-fork:web/src/views/chat/CheckpointForkBar.tsx": checkpointForkPlacementBinding,
   "core/conversation.header:web/src/views/chat/ChatHeaderActions.tsx": conversationHeaderPlacementBinding,
   "core/devices.actions:web/src/views/ConnectionPill.tsx": devicesActionsPlacementBinding,
   "core/devices.actions:web/src/views/Machines.tsx": devicesActionsPlacementBinding,
@@ -110,12 +106,15 @@ const boundHosts: Readonly<Record<string, { region: string; entries: Readonly<Re
   "core/inbox.list-toolbar:web/src/views/inbox/InboxFolders.tsx": inboxListToolbarPlacementBinding,
   "core/inbox.list-toolbar:web/src/views/inbox/InboxList.tsx": inboxListToolbarPlacementBinding,
   "core/inbox.list-toolbar:web/src/views/inbox/InboxScopes.tsx": inboxListToolbarPlacementBinding,
+  "core/message.more:web/src/views/chat/MessageActions.tsx": messageMorePlacementBinding,
   "core/message.footer:web/src/views/chat/MessageActions.tsx": messageFooterPlacementBinding,
   "core/message.footer:web/src/views/chat/ReplyBar.tsx": messageFooterPlacementBinding,
   "core/message.footer:web/src/views/chat/ReplyTranslationButton.tsx": messageFooterPlacementBinding,
   "core/message.selection-toolbar:web/src/views/chat/CommentBar.tsx": selectionToolbarPlacementBinding,
   "core/message.selection-toolbar:web/src/views/chat/PinnedMessagePanel.tsx": selectionToolbarPlacementBinding,
   "core/messages.workspace-toolbar:web/src/views/messages/CollabThread.tsx": messagesWorkspaceToolbarPlacementBinding,
+  "core/settings.meeting-auto-join:web/src/views/settings/integrations/FeishuBotSection.tsx": meetingAutoJoinPlacementBinding,
+  "core/settings.meeting-auto-join:web/src/views/settings/integrations/MeetingRules.tsx": meetingAutoJoinPlacementBinding,
   "core/messages.workspace-toolbar:web/src/views/messages/Messages.tsx": messagesWorkspaceToolbarPlacementBinding,
   "core/navigation.mobile-tab-bar:web/src/views/PhoneTabBar.tsx": mobileTabBarPlacementBinding,
   "core/navigation.sidebar-conversation-menu:web/src/views/ConversationMenu.tsx": sidebarConversationMenuPlacementBinding,
@@ -125,6 +124,8 @@ const boundHosts: Readonly<Record<string, { region: string; entries: Readonly<Re
   "core/navigation.sidebar-conversations:web/src/views/SidebarDerived.tsx": sidebarConversationsPlacementBinding,
   "core/navigation.sidebar-conversations:web/src/views/SidebarDisplayControls.tsx": sidebarConversationsPlacementBinding,
   "core/navigation.sidebar-conversations:web/src/views/SidebarRail.tsx": sidebarConversationsPlacementBinding,
+  "core/navigation.sidebar-conversations:web/src/views/SidebarRows.tsx": sidebarConversationsPlacementBinding,
+  "core/navigation.sidebar-conversations:web/src/views/assistant/AllChatsPopover.tsx": sidebarConversationsPlacementBinding,
   "core/navigation.sidebar-header:web/src/views/AssistantSwitcherMenu.tsx": sidebarHeaderPlacementBinding,
   "core/navigation.sidebar-header:web/src/views/Sidebar.tsx": sidebarHeaderPlacementBinding,
   "core/navigation.sidebar-header:web/src/views/SidebarDerived.tsx": sidebarHeaderPlacementBinding,
@@ -160,12 +161,6 @@ const boundHosts: Readonly<Record<string, { region: string; entries: Readonly<Re
 };
 
 describe("Web placement composition root", () => {
-  it("accounts for each and only each audited Web area and resolves all of its source hosts", () => {
-    expect(Object.keys(WEB_UI_PLACEMENT_REGISTRY).sort()).toEqual(webAreas.map(([key]) => key).sort());
-    const sourceHosts = new Set(webAreas.flatMap(([, area]) => area.hosts.web!));
-    for (const path of sourceHosts) expect(existsSync(repoFile(path)), path).toBe(true);
-  });
-
   it("issues unique region and entry IDs in the wire namespaces", () => {
     const ids = new Set<string>();
     const verify = (id: string, pattern: RegExp) => {
@@ -181,44 +176,21 @@ describe("Web placement composition root", () => {
     }
   });
 
-  it("reconciles ratcheted hosts and each bound entry in both directions", () => {
-    const migrated = new Map<string, { region: string; entries?: string[]; status: "pending" | "migrated" }>();
-    for (const [area, containers] of Object.entries(WEB_UI_PLACEMENT_REGISTRY)) {
-      const audit = inventory[area];
-      const auditedHosts = new Set(audit.hosts.web ?? []);
-      const declaredHosts: string[] = [];
-      for (const region of containers) {
-        if (!("migratedHosts" in region) || !region.migratedHosts) continue;
-        for (const path of region.migratedHosts) {
-          const key = `${region.id}:${path}`;
-          expect(migrated.has(key), `Duplicate consumer ${key}`).toBe(false);
-          expect(auditedHosts.has(path), `${path} must belong to audited area ${area}`).toBe(true);
-          expect(existsSync(repoFile(path)), path).toBe(true);
-          migrated.set(key, {
-            region: region.id,
-            entries: "entries" in region ? region.entries.map(entryID) : undefined,
-            status: audit.status,
-          });
-          declaredHosts.push(path);
-        }
-      }
-      if (audit.status === "migrated") {
-        expect(declaredHosts.sort(), area).toEqual([...audit.hosts.web!].sort());
+  it("matches each declared host and its entries to the live bindings in both directions", () => {
+    const hosts: string[] = [];
+    for (const region of regions) {
+      if (!("migratedHosts" in region)) continue;
+      for (const path of region.migratedHosts) {
+        const key = `${region.id}:${path}`;
+        hosts.push(key);
+        expect(existsSync(new URL(path, repoRoot)), path).toBe(true);
+        const binding = boundHosts[key];
+        expect(binding?.region, key).toBe(region.id);
+        expect(Object.keys(binding.entries).sort(), key).toEqual(region.entries.map(entryID).sort());
       }
     }
-    expect([...migrated.keys()].sort()).toEqual(Object.keys(boundHosts).sort());
-    for (const [key, binding] of Object.entries(boundHosts)) {
-      const declaration = migrated.get(key);
-      expect(declaration?.region, key).toBe(binding.region);
-      const boundEntries = Object.keys(binding.entries).sort();
-      if (declaration?.status === "migrated" && declaration.entries) {
-        expect(declaration.entries.sort(), key).toEqual(boundEntries);
-      } else {
-        for (const id of boundEntries) {
-          expect(allRegistryEntryIDs.has(id), `${key} unregistered entry ${id}`).toBe(true);
-        }
-      }
-    }
+    expect(hosts.sort()).toEqual(Object.keys(boundHosts).sort());
+    expect(sidebarConversationsPlacementBinding.entries["core/navigation.conversation-row-direction-badge"].defaultVisibility).toBe("hidden");
   });
 
   it("keeps existing navigation attributes under the navigation owner", () => {
@@ -239,6 +211,10 @@ describe("Web placement composition root", () => {
       conversationChromePlacementBinding,
       conversationTaskTrayPlacementBinding,
       composerStatusBarPlacementBinding,
+      headerActionsPlacementBinding,
+      headerOverflowPlacementBinding,
+      attachmentsMenuPlacementBinding,
+      composerTrailingPlacementBinding,
       messageProcessBlocksPlacementBinding,
     ]) {
       const region = regions.find((r) => r.id === binding.region);

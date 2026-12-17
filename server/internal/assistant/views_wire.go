@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/undeliveredbg"
 	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/conversationlog/logread"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -74,7 +75,7 @@ func (h viewsHost) BusyTaskRun(ctx context.Context, id string, err error) (proto
 	return h.s.pageRoutine().BusyRun(ctx, id, err)
 }
 
-func (h viewsHost) CanonicalMachine(machine string) string { return h.s.canonicalMachine(machine) }
+func (h viewsHost) CanonicalMachine(machine string) string { return h.s.canonical(machine) }
 
 func (h viewsHost) ConfirmOutboundOrErr(ctx context.Context, machine string, self string, targetMachine string, targetSession string, tool string, text string, summary string, args json.RawMessage, nothing string) error {
 	return h.s.confirmOutboundOrErr(ctx, machine, self, targetMachine, targetSession, tool, text, summary, args, nothing)
@@ -150,9 +151,13 @@ func (h viewsHost) PageRoutineDeleted(ctx context.Context, id string, routineID 
 	h.s.pageRoutine().Deleted(ctx, id, routineID)
 }
 
-func (h viewsHost) PageRoutineGrant(ctx context.Context, machine string, session string, id string, routinePage string, action string, pageID string, listing bool) (*db.AssistantPageRow, string, string, error) {
-	return h.s.pageRoutine().Grant(ctx, machine, session, id, routinePage, action, pageID, listing)
+func (h viewsHost) PageRoutineGrant(ctx context.Context, machine string, session string, id string, routinePage string, action string, pageID string, listing bool) (*db.AssistantPageRow, string, string, string, error) {
+	return h.s.pageRoutineGrant(ctx, machine, session, id, routinePage, action, pageID, listing)
 }
+
+// PageRoutineAccessChanged is an optional views-host port used by owner pause/resume actions. Keeping it optional
+// leaves lightweight views test hosts and other compositions unchanged.
+func (h viewsHost) PageRoutineAccessChanged(ctx context.Context) { h.s.pageRoutineAccessChanged(ctx) }
 
 func (h viewsHost) PageRoutineOf(ctx context.Context, machine string, session string) (string, string, bool, error) {
 	return h.s.pageRoutine().Of(ctx, machine, session)
@@ -297,13 +302,6 @@ func (s *Service) timelineImportancePurposeModel() *ai.Client {
 // timelineImportanceFingerprint is the timeline importance purpose's model fingerprint (judgments are cached by it).
 func (s *Service) timelineImportanceFingerprint(ctx context.Context) (string, error) {
 	return s.models().ModelFingerprint(ctx, models.PurposeTimelineImportance)
-}
-
-func (s *Service) canonicalMachine(machine string) string {
-	if s.devs != nil {
-		return s.devs.Canonical(machine)
-	}
-	return machine
 }
 
 // viewActionRetryable reports whether a failed view-action send was refused before anything was typed and should stay
@@ -682,13 +680,7 @@ func (s *Service) loadLogicalHighlightItemMeta(ctx context.Context, st conversat
 		var segIDs []string
 		rawToPublic := map[string]string{}
 		for _, id := range ids {
-			segID, itemID, ok := proto.ParseSegmentItemID(id)
-			if seg.Ordinal <= 1 {
-				if !ok {
-					segIDs = append(segIDs, id)
-					rawToPublic[id] = id
-				}
-			} else if ok && segID == seg.ID && seg.ItemID(itemID) == id {
+			if itemID, ok := seg.SourceItemID(id); ok {
 				segIDs = append(segIDs, itemID)
 				rawToPublic[itemID] = id
 			}
@@ -698,7 +690,7 @@ func (s *Service) loadLogicalHighlightItemMeta(ctx context.Context, st conversat
 		}
 		found := loadPhysicalHighlightItemMeta(ctx, st, seg.MachineID, seg.SessionID, "", segIDs)
 		for rawID, summary := range found {
-			pubSeq, err := seg.Seq(summary.Seq)
+			pubSeq, err := logread.Seq(seg, summary.Seq)
 			if err != nil {
 				continue
 			}

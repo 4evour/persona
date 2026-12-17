@@ -10,15 +10,16 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/placement"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 	"github.com/nwverse/persona/server/internal/wireids"
 	"github.com/nwverse/persona/server/internal/workspacenaming"
@@ -36,7 +37,7 @@ const (
 	defaultRateWindow = 10 * time.Minute
 )
 
-var idempotencyKeyPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+var idempotencyKeyPattern = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 
 // OriginPrefix marks every TaskPlan proposed by an extension in plan metadata and briefs.
 const OriginPrefix = "extension:"
@@ -110,10 +111,14 @@ func NewWithLimiter(h Host, now func() time.Time, limit int, window time.Duratio
 	return &Component{host: h, limiter: rateLimiter{now: now, limit: limit, window: window}}
 }
 
-// Routes registers the scoped, fail-closed task-plan proposal endpoints on the Host.
+// Routes registers the scoped, fail-closed task-plan proposal endpoints on the Host. The Wave 0 S2 /tasks twins use
+// the same handlers and the same narrow Handle port; the handler's extension checks and the tasks.plan scope decide
+// visibility, exactly as on the legacy routes.
 func (c *Component) Routes() {
 	c.host.Handle(assistantwire.RouteTodoTaskPlans, c.handlePropose)
 	c.host.Handle(assistantwire.RouteTodoTaskPlan, c.handleGetProposed)
+	c.host.Handle(assistantwire.RouteTaskPlans, c.handlePropose)
+	c.host.Handle(assistantwire.RouteTaskPlan, c.handleGetProposed)
 }
 
 // HandleOwnerBackendStart serves POST /api/v1/todos/{id}/backend-workspace/start for full-role owners.
@@ -307,10 +312,12 @@ func validateProposal(todoID string, fromExt bool, extID, origin string, in assi
 		return assistantwire.TaskPlanProposalExec{}, NewFailure(http.StatusBadRequest, "invalid_input", `owner_step must be empty, "money", "outward" or "irreversible"`)
 	}
 	machinePolicy := strings.TrimSpace(in.MachinePolicy)
-	switch machinePolicy {
-	case "", "fixed", "flexible", "auto":
-	default:
-		return assistantwire.TaskPlanProposalExec{}, NewFailure(http.StatusBadRequest, "invalid_input", `machine_policy must be empty, "fixed", "flexible" or "auto"`)
+	if machinePolicy != "" {
+		normalized, err := placement.NormalizeMachinePolicy(machinePolicy, false)
+		if err != nil {
+			return assistantwire.TaskPlanProposalExec{}, NewFailure(http.StatusBadRequest, "invalid_input", err.Error())
+		}
+		machinePolicy = normalized
 	}
 	var ws *assistantwire.TaskPlanProposalWorkspace
 	if in.Workspace != nil {
@@ -341,7 +348,7 @@ func validateProposal(todoID string, fromExt bool, extID, origin string, in assi
 		ExpectMinutes:        min(in.ExpectMinutes, maxExpectMinutes),
 		Cwd:                  strings.TrimSpace(in.Cwd),
 		Workspace:            ws,
-		Machine:              strings.TrimSpace(in.Machine),
+		Machine:              placement.NormalizeAutoMachine(in.Machine),
 		MachinePolicy:        machinePolicy,
 		PlacementConstraints: in.PlacementConstraints,
 		Pool:                 strings.TrimSpace(in.Pool),

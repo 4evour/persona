@@ -79,6 +79,7 @@ const (
 
 // principal is who a request comes from. Only the master token has an empty ID.
 type principal struct {
+	signed      *signedClient // only for a verified single-resource URL
 	ID          string
 	Name        string
 	Role        string
@@ -201,6 +202,9 @@ func (h *Hub) lookupToken(ctx context.Context, tok string) (principal, bool, err
 		return p, ok, nil
 	}
 	if h.store == nil {
+		if strings.HasPrefix(tok, "jd_") || strings.HasPrefix(tok, "jp_") || strings.HasPrefix(tok, "jx_") {
+			return principal{}, false, errors.New("token store unavailable")
+		}
 		return principal{}, false, nil
 	}
 	if strings.HasPrefix(tok, "jx_") { // a code pairing another hub (peer_pair.go)

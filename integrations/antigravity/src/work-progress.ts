@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { nonDaemonShell } from "./background.js";
 import { completedReply } from "./map.js";
@@ -27,11 +27,34 @@ interface Inventory {
 interface NativeState {
   killed?: boolean;
   status?: string;
+  not_fully_idle?: boolean | number;
+  step_count?: number;
+  last_modified_time?: string | number | null;
 }
 
 export const PROBE_MS = 8 * 60_000;
 export const FOREGROUND_LIMIT_MS = 16 * 60_000;
 export const CONVERSATION_ID = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+export const STALE_WORKING = ".persona-stale-working";
+
+export type StaleWorkingRecord =
+  | { kind: "step"; mark: number }
+  | { kind: "owner"; pid: number; childPid: number };
+
+export function parseStaleWorking(text: string | undefined): StaleWorkingRecord | undefined {
+  const trimmed = text?.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith("p:")) {
+    const parts = trimmed.slice(2).split(":");
+    if (parts.length !== 2) return undefined;
+    const pid = Number(parts[0]), childPid = Number(parts[1]);
+    return Number.isSafeInteger(pid) && pid > 0 && Number.isSafeInteger(childPid) && childPid > 0
+      ? { kind: "owner", pid, childPid }
+      : undefined;
+  }
+  const mark = Number(trimmed);
+  return Number.isInteger(mark) && mark >= -1 ? { kind: "step", mark } : undefined;
+}
 
 const unknownOutcome: Record<string, string> = {
   en: "Result unconfirmed. Check the conversation before retrying.",
@@ -108,7 +131,8 @@ function waitsForSwarm(steps: readonly Step[], after: number) {
   const last = lastRelevantStep(steps, after);
   if (last?.step_index === undefined) return false;
   if (last.type === "PLANNER_RESPONSE") return last.tool_calls?.some(isSwarmWait);
-  if (last.type !== "GENERIC" || !["PENDING", "RUNNING"].includes(last.status ?? "")) return false;
+  const status = typeof last.status === "string" ? last.status.trim().toUpperCase().replace(/^CORTEX_STEP_STATUS_/, "") : "";
+  if (last.type !== "GENERIC" || (status !== "PENDING" && status !== "RUNNING")) return false;
   for (let i = steps.length - 1; i >= 0; i--) {
     const step = steps[i]!;
     if ((step.step_index ?? i) <= after || explicitInput(step)) break;
@@ -118,7 +142,8 @@ function waitsForSwarm(steps: readonly Step[], after: number) {
 }
 
 function isSwarmWait(call: unknown) {
-  return (call as { name?: string } | undefined)?.name === "swarm_wait";
+  const name = (call as { name?: string } | undefined)?.name;
+  return name === "swarm_wait" || name === "default_api:swarm_wait";
 }
 
 type ForegroundDecision =
@@ -127,8 +152,9 @@ type ForegroundDecision =
 
 export function createWorkProgress(dir: string, nativeWorking: (state?: NativeState) => boolean, timing: {
   grace: number; quiet: number; probe: number; limit: number; epoch: number;
-}, log: (line: string) => void) {
+}, log: (line: string) => void, convDirOf: (id: string) => string | undefined = () => dir) {
   const generated = (id: string, ...parts: string[]) => join(dir, "brain", id, ".system_generated", ...parts);
+  const resolveConvDir = (id: string) => convDirOf(id) || dir;
 
   function phase(turn: ForegroundTurn, now: number) {
     const elapsed = now - turn.foregroundAt;
@@ -137,13 +163,37 @@ export function createWorkProgress(dir: string, nativeWorking: (state?: NativeSt
     return "";
   }
 
-  function writtenAt(id: string, requireContent: boolean) {
-    const db = join(dir, "conversations", `${id}.db`);
+  function writtenAt(id: string, requireContent: boolean, convDir = resolveConvDir(id)) {
+    const db = join(convDir, "conversations", `${id}.db`);
     let latest = 0;
     for (const file of [db, `${db}-wal`, generated(id, "logs", "transcript.jsonl"), generated(id, "logs", "transcript_full.jsonl")]) {
       try {
         const stat = statSync(file);
         if (!requireContent || stat.size > 0) latest = Math.max(latest, stat.mtimeMs);
+      } catch (error) {
+        const { code } = error as NodeJS.ErrnoException;
+        if (code !== "ENOENT" && code !== "ENOTDIR") return -1;
+      }
+    }
+    return latest;
+  }
+
+  function activityAt(id: string, nativeModifiedMs: number, convDir = resolveConvDir(id), quietAfterMs = 0, now = Date.now()) {
+    const filesAt = writtenAt(id, false, convDir);
+    if (filesAt < 0) return 0;
+    let latest = Math.max(nativeModifiedMs > 0 ? nativeModifiedMs : 0, filesAt);
+    if (quietAfterMs > 0 && latest > 0 && now - latest >= quietAfterMs) {
+      const tasksDir = generated(id, "tasks");
+      try {
+        for (const name of readdirSync(tasksDir)) {
+          if (!name.endsWith(".log")) continue;
+          try {
+            latest = Math.max(latest, statSync(join(tasksDir, name)).mtimeMs);
+          } catch (error) {
+            const { code } = error as NodeJS.ErrnoException;
+            if (code !== "ENOENT" && code !== "ENOTDIR") return 0;
+          }
+        }
       } catch (error) {
         const { code } = error as NodeJS.ErrnoException;
         if (code !== "ENOENT" && code !== "ENOTDIR") return 0;
@@ -154,8 +204,12 @@ export function createWorkProgress(dir: string, nativeWorking: (state?: NativeSt
 
   function swarmProgress(worker: Worker, id: string, states: ReadonlyMap<string, NativeState>) {
     const since = Math.max(Date.now() - (timing.probe || PROBE_MS), workFloor(worker, id));
-    return swarmWorkers(generated(id, "swarm", "members.json"), id.toLowerCase()).some(child =>
-      nativeWorking(states.get(child)) && writtenAt(child, true) >= since);
+    const coordDir = resolveConvDir(id);
+    return swarmWorkers(generated(id, "swarm", "members.json"), id.toLowerCase()).some(child => {
+      if (!nativeWorking(states.get(child))) return false;
+      const childDir = resolveConvDir(child);
+      return writtenAt(child, true, childDir !== dir ? childDir : coordDir) >= since;
+    });
   }
 
   // The worker can own tasks left by another turn, including one in a different loaded session.
@@ -185,15 +239,22 @@ export function createWorkProgress(dir: string, nativeWorking: (state?: NativeSt
   function foreground(worker: Worker, id: string, turn: ForegroundTurn, exported: Export, now: number,
     states: () => ReadonlyMap<string, NativeState>, tasks: () => Inventory): ForegroundDecision | undefined {
     const stage = phase(turn, now);
+    let cachedStates: ReadonlyMap<string, NativeState> | undefined;
+    const readStates = () => cachedStates ??= states();
     const reply = selectForegroundCompletion(turn, exported, {
       now, graceMs: timing.grace, quietMs: timing.quiet, since: workFloor(worker, id), tasks,
+      nativeIdle: stepIndex => {
+        const native = readStates().get(id);
+        return !!native && !native.killed && native.status === "CASCADE_RUN_STATUS_IDLE" &&
+          !native.not_fully_idle && Number.isInteger(native.step_count) && native.step_count! > stepIndex;
+      },
       forceAfter: stage === "expired" ? timing.epoch + turn.foregroundAt : undefined,
     });
     if (reply) return { kind: "done", reply } as const;
     if (!stage || turn.yielded) return;
     const waiting = exported.branch === turn.exportBranch && turn.wakeScan?.exportedInputs === turn.inputCount &&
       (waitsForSwarm(turn.liveSteps, turn.baseMaxIndex) || waitsForSwarm(exported.steps, turn.exportedBaseMax));
-    const background = waiting && swarmProgress(worker, id, states());
+    const background = waiting && swarmProgress(worker, id, readStates());
     if (stage === "expired") return { kind: background ? "background" : "unknown" } as const;
     turn.workProbed = true;
     const shell = shellSample(worker, id, tasks());
@@ -202,10 +263,12 @@ export function createWorkProgress(dir: string, nativeWorking: (state?: NativeSt
   }
 
   return {
-    protectsWorker, foreground, phase,
-    quiet(id: string) {
+    protectsWorker, foreground, phase, activityAt,
+    quiet(id: string, knownFileMtimeMs = 0) {
+      const now = Date.now();
+      if (knownFileMtimeMs > 0 && now - knownFileMtimeMs < 60_000) return false;
       const at = writtenAt(id, false);
-      return at > 0 && Date.now() - at >= 60_000;
+      return at > 0 && now - at >= 60_000;
     },
   };
 }

@@ -34,9 +34,9 @@ import { useComposition } from "../../lib/ime";
 import { Icon, type IconName } from "../../ui/icons";
 import { StatusMark } from "../../ui/StatusMark";
 import { t } from "../../i18n";
-import { matchingSkills, type MentionSkill, type SkillSource } from "../../lib/skill-mentions";
+import { matchingSkills, type MentionSkill, type MentionSource } from "../../lib/skill-mentions";
 import type { ComposerPlusMenuEntryID } from "./composer-actions-placements";
-import type { ComposerLayoutPlan } from "./composer-layout/resolve";
+import { isMenuAction, planComposerBuckets, type ComposerEntry, type ComposerLayoutPlan } from "./composer-layout/resolve";
 
 export type { SkillCatalogState };
 
@@ -111,35 +111,11 @@ export interface ComposerPanelProps {
   /** Whether a narrow-screen Back gesture closes the `from="plus"` panel; defaults to true. */
   closeOnBack?: boolean;
   menuPlacements?: ComposerLayoutPlan;
-  overflowControls?: ReactNode[];
+  renderOverflowControl?: (entry: ComposerEntry) => ReactNode;
 }
 
-export interface MentionSource {
-  /** The session's folder: relative paths and the first listing start here. */
-  cwd?: string;
-  /** This chat's draft key ("mid/sid"), left out of the sessions. */
-  self?: string;
-  /** Restrict directory browsing to inputs supported by a scoped file source. */
-  allowsFileQuery?: (query: string) => boolean;
-  /** Scheduled prompts have no live session to quote. */
-  sessions?: boolean;
-  /** Stable file references use the same execution context as the task. */
-  referenceFiles?: { machine: string; cwd: string; launcher: string; runtime: string };
-  /** The manager that resolved the task's file selection scope. */
-  fileManager?: string;
-  /** Absolute paths the chat's tools read or wrote, newest first (read when the panel opens). */
-  files: () => string[];
-  /** Offer the hub's workspaces (GET /workspaces): the Persona assistant, which works on any computer. */
-  workspaces?: boolean;
-  /** Offer directions from this chat's Assistant, or the current Assistant when true. */
-  directions?: string | true;
-  /** Offer the assistant's bound repositories (GET /assistant/repositories); string names the manager for X-Persona-Manager. */
-  repositories?: string | boolean;
-  /** Collaboration roles from the conversation's assistant manager. */
-  roles?: string | true;
-  /** Execution catalog. Ordinary Agents use session-owned facts; environment changes invalidate visible rows. */
-  skills?: SkillSource;
-}
+// The mention source shape lives in lib/skill-mentions so task editors can build one without the panel host.
+export type { MentionSource };
 
 type MentionContext = Pick<ContextRef, "kind" | "title" | "url" | "text" | "attrs">;
 
@@ -162,7 +138,7 @@ export interface ComposerPanelHandle {
   key: (key: string) => boolean;
 }
 
-type Entry = { kind: "action"; action: PanelAction; label: string; icon: IconName; hint?: string; checked?: boolean } | { kind: "row"; row: MentionRow };
+type Entry = { kind: "action"; key: PanelAction; label: string; icon: IconName; hint?: string; checked?: boolean } | { kind: "row"; row: MentionRow };
 
 const NO_SESSIONS: Record<string, Session[]> = {};
 const NO_ROWS: Session[] = [];
@@ -591,6 +567,27 @@ interface ComposerPanelViewProps extends MentionRowsBridgeProps {
   hiddenCount: number;
 }
 
+const nativeMenu = planComposerBuckets([], "standalone", false);
+
+function rowPlacement(kind: MentionRow["kind"]): ComposerPlusMenuEntryID | undefined {
+  if (kind === "file") return "core/composer.reference-file";
+  if (kind === "session") return "core/composer.reference-session";
+  if (kind === "skill") return "core/composer.reference-skill";
+}
+
+function panelActions(layout: ComposerLayoutPlan, attach: ComposerPanelProps["attach"], plan: ComposerPanelProps["plan"]) {
+  const actions: Extract<Entry, { kind: "action" }>[] = [];
+  for (const id of layout.plusMenuOrder) {
+    if (layout.visibility[id] !== "more") continue;
+    if (id === "core/composer.attach-local" && attach) {
+      actions.push({ kind: "action", key: "attach", label: t(attach === "files" ? "chat-composerpanel.add_files" : "chat-composerpanel.add_images"), icon: "clip", hint: attach === "files" ? t("chat-composerpanel.add_files_hint") : undefined });
+    } else if (id === "core/composer.attach-plan" && plan) {
+      actions.push({ kind: "action", key: "plan", label: modeTitle("plan"), icon: permissionModeLook("plan").icon, checked: plan.on });
+    }
+  }
+  return actions;
+}
+
 function ComposerPanelView({
   from,
   source,
@@ -604,7 +601,7 @@ function ComposerPanelView({
   onStatusChange,
   closeOnBack = true,
   menuPlacements,
-  overflowControls,
+  renderOverflowControl,
   hasSkillStatus,
   q,
   currentSearch,
@@ -614,65 +611,33 @@ function ComposerPanelView({
   hiddenCount,
   skillStatus,
 }: ComposerPanelViewProps) {
-  const plusPlacements = from === "plus" ? menuPlacements : undefined;
+  const plusPlacements = from === "plus" ? menuPlacements ?? nativeMenu : undefined;
+  const overflowControls = renderOverflowControl && plusPlacements?.overflow
+    .filter(({ id }) => !isMenuAction(id))
+    .map(renderOverflowControl).filter(Boolean);
   const searchLabel = t(source?.directions ? "chat-composerpanel.search_assistant" : source?.skills || hasSkillStatus ? "chat-composerpanel.search_skills" : "chat-composerpanel.search");
   const browsing = Boolean(source && browseTarget(q, source.cwd));
   const empty = !q.trim();
   const rolesFirst = from === "at" && empty && rows.some((row) => row.kind === "role");
 
   const entries = useMemo<Entry[]>(() => {
-    const actions: Extract<Entry, { kind: "action" }>[] = [];
-    const activePlus = plusPlacements?.live ? plusPlacements : undefined;
-    if (activePlus) {
-      for (const id of activePlus.plusMenuOrder) {
-        if (id === "core/composer.attach-local" && attach && activePlus.visibility[id] === "more") {
-          actions.push({ kind: "action", action: "attach", label: t(attach === "files" ? "chat-composerpanel.add_files" : "chat-composerpanel.add_images"), icon: "clip", hint: attach === "files" ? t("chat-composerpanel.add_files_hint") : undefined });
-        } else if (id === "core/composer.attach-plan" && plan && activePlus.visibility[id] === "more") {
-          actions.push({ kind: "action", action: "plan", label: modeTitle("plan"), icon: permissionModeLook("plan").icon, checked: plan.on });
-        }
-      }
-    } else {
-      if (attach) {
-        actions.push({ kind: "action", action: "attach", label: t(attach === "files" ? "chat-composerpanel.add_files" : "chat-composerpanel.add_images"), icon: "clip", hint: attach === "files" ? t("chat-composerpanel.add_files_hint") : undefined });
-      }
-      if (plan) actions.push({ kind: "action", action: "plan", label: modeTitle("plan"), icon: permissionModeLook("plan").icon, checked: plan.on });
+    const layout = plusPlacements ?? nativeMenu;
+    const actions = panelActions(layout, attach, plan);
+
+    // The + menu accepts only registered categories. Keep individual matches and the typed @ picker in source order.
+    const orderedRows = plusPlacements ? rows.filter(({ kind }) => {
+      const id = rowPlacement(kind);
+      if (!id) return layout.resourceKinds.has(kind);
+      return layout.visibility[id] === "more" || layout.visibility[id] === "pinned";
+    }) : rows;
+    if (plusPlacements?.live && empty) {
+      // The shipped Assistant groups precede the movable groups. Stable sorting preserves order within each group.
+      const rank = (row: MentionRow) => {
+        const id = rowPlacement(row.kind);
+        return id ? layout.plusMenuOrder.indexOf(id) : -1;
+      };
+      orderedRows.sort((a, b) => rank(a) - rank(b));
     }
-    const rowPlacement = (row: MentionRow): ComposerPlusMenuEntryID | undefined => {
-      if (row.kind === "file") return "core/composer.reference-file";
-      if (row.kind === "session") return "core/composer.reference-session";
-      if (row.kind === "skill") return "core/composer.reference-skill";
-      return undefined;
-    };
-    const filteredRows = activePlus
-      ? rows.filter((row) => {
-          const pid = rowPlacement(row);
-          return !pid || activePlus.visibility[pid] !== "hidden";
-        })
-      : rows;
-    const orderedRows = activePlus && empty
-      ? (() => {
-          const managedRank = new Map<ComposerPlusMenuEntryID, number>();
-          activePlus.plusMenuOrder.forEach((id, idx) => {
-            if (id === "core/composer.reference-file" || id === "core/composer.reference-session" || id === "core/composer.reference-skill") {
-              managedRank.set(id, idx);
-            }
-          });
-          const byGroup = new Map<ComposerPlusMenuEntryID, MentionRow[]>();
-          const unmanaged: MentionRow[] = [];
-          for (const row of filteredRows) {
-            const pid = rowPlacement(row);
-            if (!pid) {
-              unmanaged.push(row);
-              continue;
-            }
-            const list = byGroup.get(pid);
-            if (list) list.push(row);
-            else byGroup.set(pid, [row]);
-          }
-          const sortedGroups = [...byGroup.keys()].sort((a, b) => (managedRank.get(a) ?? 0) - (managedRank.get(b) ?? 0));
-          return [...unmanaged, ...sortedGroups.flatMap((id) => byGroup.get(id) ?? [])];
-        })()
-      : filteredRows;
     const resources: Extract<Entry, { kind: "row" }>[] = orderedRows.map((row) => ({ kind: "row", row }));
     if (browsing) return resources;
     if (from === "at" && empty) {
@@ -716,7 +681,7 @@ function ComposerPanelView({
   const fallbackListId = useId();
   const resolvedListId = listId ?? fallbackListId;
 
-  const itemKey = (e: Entry) => e.kind === "action" ? e.action : e.row.id;
+  const itemKey = (e: Entry) => e.kind === "action" ? e.key : e.row.id;
   const [selection, setSelection] = useState<{ query: string; id: string }>();
   const current = Math.max(0, selection?.query === q ? entries.findIndex(e => itemKey(e) === selection.id) : 0);
   const setActive = (index: number) => setSelection({ query: q, id: itemKey(entries[index]) });
@@ -728,7 +693,7 @@ function ComposerPanelView({
     else onPick({ kind: "browse", insert });
   };
   const choose = (e: Entry) => {
-    if (e.kind === "action") return onPick({ kind: "action", action: e.action });
+    if (e.kind === "action") return onPick({ kind: "action", action: e.key });
     // Scheduled file inputs accept regular files within the execution folder.
     if (source?.referenceFiles && e.row.kind === "file" && e.row.dir) return browse(e.row.insert);
     onPick({ kind: "row", row: e.row });
@@ -791,8 +756,8 @@ function ComposerPanelView({
   const row = (e: Entry, common: PickerButton) => {
     if (e.kind === "action") {
       return (
-        // ui-placement-ok: renders the composer's attachment and plan picker actions
-        <button key={`action:${e.action}`} {...common} data-panel-action={e.action} aria-checked={e.checked === undefined ? undefined : e.checked} title={e.hint} className="relative flex h-9 w-full items-center gap-2 rounded-control px-2.5 text-left text-sm text-ink [@media(pointer:coarse)]:h-11">
+        // renders the composer's attachment and plan picker actions
+        <button key={`action:${e.key}`} {...common} data-panel-action={e.key} aria-checked={e.checked === undefined ? undefined : e.checked} title={e.hint} className="relative flex h-9 w-full items-center gap-2 rounded-control px-2.5 text-left text-sm text-ink [@media(pointer:coarse)]:h-11">
           <Icon name={e.icon} size={14} stroke={2} className="shrink-0" />
           <span className="min-w-0 flex-1 truncate">{e.label}</span>
           {e.checked && <Icon name="check" size={13} stroke={2.5} className="shrink-0 text-ink" />}
@@ -804,7 +769,7 @@ function ComposerPanelView({
     if (r.kind === "role") {
       const handle = `@${r.handle}`;
       return (
-        // ui-placement-ok: picks a role within the composer picker
+        // picks a role within the composer picker
         <button {...common} title={[r.name, handle !== r.name && handle, r.detail].filter(Boolean).join(" · ")}
           className="relative flex h-11 w-full items-center gap-2 rounded-control px-2.5 text-left">
           <Icon name="sparkles" size={16} className="shrink-0 text-accent-ink" />
@@ -819,7 +784,7 @@ function ComposerPanelView({
     const folder = r.kind === "file" && r.dir;
     if (from !== "at") {
       return (
-        // ui-placement-ok: picks a resource within the composer picker
+        // picks a resource within the composer picker
         <button key={r.id} {...common} title={r.detail ? `${r.name} · ${r.detail}` : r.name} className="relative flex h-9 w-full items-center gap-2 rounded-control px-2.5 text-left text-sm text-ink [@media(pointer:coarse)]:h-11"
           aria-keyshortcuts={folder ? "ArrowRight" : undefined}
           onClick={(event) => {
@@ -839,7 +804,7 @@ function ComposerPanelView({
       ? [r.name, activeStatus ? stateName(activeStatus) : undefined, r.detail].filter(Boolean).join(", ")
       : r.detail ? `${r.name}, ${r.detail}` : undefined;
     return (
-      // ui-placement-ok: picks a resource within the composer picker
+      // picks a resource within the composer picker
       <button key={r.id} {...common} aria-label={optionAriaLabel} title={r.detail ? `${r.name} · ${r.detail}` : r.name} className="relative flex h-9 w-full items-center gap-2 rounded-control px-2.5 text-left text-sm text-ink [@media(pointer:coarse)]:h-11"
         aria-keyshortcuts={folder ? "ArrowRight" : undefined}
         onClick={(event) => {

@@ -16,6 +16,7 @@ import { LineCache } from "../../lib/code-review";
 import { NativeMediaContext } from "./native-media";
 import { t } from "../../i18n";
 import { mergeBoundModel, RefreshAnchor } from "./extension-refresh";
+import { evaluateActionValues } from "../../lib/view-expr";
 import "./ExtensionSheet.css";
 const reviewCaches = new WeakMap<ExtensionUIStreamSession, { epoch: string; lines: Map<string, LineCache> }>();
 
@@ -87,7 +88,8 @@ function AvailableSections(props: ExtensionStreamSectionsProps & { session: Exte
     }
     const initialValue = (item: { type: string; name: string; key?: string; value?: string }) => item.type === "composer" ? item.value ?? "" : defaults.get(item.key!) ?? "";
     const slots = before ? nativeStreamSlots(before) : [];
-    const send = async (key: string, action: UIAction, preferred: "press" | "change" | "submit", extra: Record<string, string> = {}): Promise<UIStreamEvent | null> => {
+    const send = async (key: string, action: UIAction, preferred: "press" | "change" | "submit", extra: Record<string, string> = {}, picked?: () => void): Promise<UIStreamEvent | null> => {
+      picked?.();
       if (action.copy) {
         await runCopyAction(action.copy);
         return null;
@@ -111,7 +113,16 @@ function AvailableSections(props: ExtensionStreamSectionsProps & { session: Exte
         // Freeze carried fields BEFORE asking for confirmation, never collect a newer draft after awaiting it.
         // Native SDK callbacks receive a string-value record, including an empty record for a
         // plain press. Protocol scalar/null values remain available only to explicit adapters.
-        const value: UIStreamValue = Object.freeze({ ...fields, ...extra, ...callback.values });
+        const display = session.getState().display;
+        const fieldDrafts: Record<string, string> = {};
+        for (const section of display?.sections ?? []) for (const item of section.items) {
+          if (item.type === "field" && item.kind !== "secret" && item.name && item.key) {
+            const draft = session.getDraft(item.key);
+            if (draft !== undefined) fieldDrafts[item.name] = draft;
+          }
+        }
+        const carried = evaluateActionValues(registered.action.values, mergeBoundModel(display, fieldDrafts) ?? {});
+        const value: UIStreamValue = Object.freeze({ ...fields, ...extra, ...carried });
         const secretNames = before.view.sections.flatMap((s) => s.items).filter((it) => it.type === "field" && it.kind === "secret").map((it) => (it as { name: string }).name);
         if (value && typeof value === "object" && secretNames.some((name) => Object.prototype.hasOwnProperty.call(value, name))) throw new Error("Secret action values forbidden");
         const displayed = Object.freeze({ session: before.session, epoch: before.epoch, version: before.version, key, action: action.id });
@@ -140,7 +151,7 @@ function AvailableSections(props: ExtensionStreamSectionsProps & { session: Exte
         busy: enabled ? "" : "stream-pending", locked: !enabled,
         canPress: (a) => Boolean(a.copy) || (!!enabled && slots.some((s) => s.key === key && s.action.id === a.id)),
         setValue: (_name, v) => { if (enabled && session.getState().snapshot === before && !(item?.type === "field" && item.kind === "secret")) session.setDraft(key, v); },
-        onPress: (a) => { if (a.copy) { void runCopyAction(a.copy); return; } void send(key, a, "press"); },
+        onPress: (a, _destructive, picked) => { if (a.copy && !picked) { void runCopyAction(a.copy); return; } void send(key, a, "press", {}, picked); },
         onChoose: (it, v) => { if (it.action && enabled && session.getState().snapshot === before) { session.setDraft(key, v); void send(key, it.action, "change", { [it.name ?? "value"]: v }); } },
         onMore: (more) => { void send(key, more.action, "press"); },
         onObserveMore: (more) => { if (before && session.getState().snapshot === before && enabled && !session.getState().pending && session.observeMore(key)) { void send(key, more.action, "press"); return true; } return false; },

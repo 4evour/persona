@@ -12,6 +12,7 @@ import { stampedHeaders } from "./manager-choice";
 import type { ScopedAssistantClient } from "./scoped-assistant-api";
 import { extRoot } from "./extension-api";
 import { colorOf } from "./extension-ui-colors";
+import { KNOWN_ITEMS } from "./extension-ui-known-items";
 import { imageLoadable, isImagePath } from "./extension-ui-v6";
 import { readV6 } from "./extension-ui-v6-read";
 import { isHttps, isObject, readAction, readPush } from "./extension-ui-read";
@@ -22,7 +23,7 @@ import type { Comment, Hunk, Thread, TreeEntry } from "./code-view";
 import type { UIColor, UIImageSource, UIRowAction, UIRowControl, UISpark, UITile } from "./extension-ui-v6";
 import { HEALTH_INTAKE_UI } from "./health-intake-ui";
 import { SUBSCRIPTIONS_UI } from "./subscriptions-ui";
-import type { BindableBoolean, ComponentSpan, CopyAction, GraphEdge, GraphStep, PushPresentation, SceneCamera, SceneLabel, ScenePin, SceneShape, TableComponent } from "./extension-wire";
+import type { BindableBoolean, BindableString, ComponentSpan, CopyAction, GraphEdge, GraphStep, PushPresentation, SceneCamera, SceneLabel, ScenePin, SceneShape, TableComponent } from "./extension-wire";
 import type { UITone } from "./extension-ui-slots";
 import { TONES, toneOf } from "./extension-ui-presentation";
 import { isExprCall, isForbiddenProtoKey } from "./view-expr";
@@ -47,8 +48,8 @@ export interface UIAction {
   open?: string;
   /** UI version 3: open another page of the extension on top of this one, without asking the extension first. */
   push?: UIPush;
-  /** UI version 4: values the action carries, sent with the fields' and the component's (these win on a name). */
-  values?: Record<string, string>;
+  /** UI version 4/14: literal or $expr values, evaluated with the current model only when dispatching. */
+  values?: Record<string, BindableString>;
   /** UI version 14: local DataModel mutation map (zero Hub roundtrip). */
   set?: Record<string, unknown>;
   /** Ask the user for files first (the page's UIPlace.upload), upload them, and send the action with them. */
@@ -788,16 +789,7 @@ export function extensionSettingsIntent(url: string, extension: string): Extensi
 // ── reading what the hub sent (UI version 2) ─────────────
 
 /** The item types the web draws; any other is skipped (an extension newer than the web). */
-export const KNOWN_ITEMS: readonly string[] = [
-  "text", "metric", "progress", "row", "button", "link", "field", "divider", "chart", "stat_grid", "segmented",
-  "markdown", "table", "empty", "loading", // UI version 3
-  "header", "breadcrumb", "file_tree", "code", "diff", "comment_thread", "composer", // UI version 4
-  "image", "grid", "carousel", // UI version 6
-  "graph", // UI version 10
-  "scene", // UI version 11
-  "map", // UI version 12
-  "cell_strip", "matrix_grid", "diagram", "formula", "control_bar", // UI version 14
-];
+export { KNOWN_ITEMS } from "./extension-ui-known-items";
 
 /** An item the web can draw: a known type with what it needs to be drawn at all (a chart with points, a grid with stats). */
 function drawable(it: unknown): it is UIItem {
@@ -1189,16 +1181,17 @@ function readThumbnail(raw: unknown): UIItem["thumbnail"] {
 function readChart17(out: UIItem, raw: Record<string, unknown>): void {
   const supported = out.kind === "bar" || out.kind === "line" || out.kind === "area";
   out.series = (out.series ?? []).map((series) => {
-    const copy = { ...series, points: series.points.map((point) => ({ ...point })) };
+    const copy = { ...series };
     if (supported && (series.kind === "bar" || series.kind === "line" || series.kind === "area")) copy.kind = series.kind;
     else delete copy.kind;
     if (supported && (series.axis === "left" || series.axis === "right")) copy.axis = series.axis;
     else delete copy.axis;
-    copy.points = copy.points.map((point) => {
-      if (supported && point.missing === true && point.value === undefined) point.value = 0;
-      if (supported && typeof point.missing === "boolean") return point;
-      delete point.missing;
-      return point;
+    copy.points = series.points.map((point) => {
+      const p = { ...point };
+      if (supported && p.missing === true && p.value === undefined) p.value = 0;
+      if (supported && typeof p.missing === "boolean") return p;
+      delete p.missing;
+      return p;
     });
     return copy;
   });

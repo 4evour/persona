@@ -46,6 +46,8 @@ type decisionAnswerReceipt struct {
 	// before sending again; an unknown echo result leaves the answer pending rather than risking duplicate input.
 	NeedsReconcile bool      `json:"needs_reconcile,omitempty"`
 	UpdatedAt      time.Time `json:"updated_at"`
+	// Attestation is the owner's acceptance/deployment confirmation bound to this round's snapshot (#33743).
+	Attestation *assistantwire.TodoOwnerAttestation `json:"attestation,omitempty"`
 }
 
 // answerBlocked: a's recorded answer was refused by the Agent's computer before anything was typed (#25490).
@@ -219,8 +221,7 @@ func (s *Service) saveAnsweredDecision(ctx context.Context, at time.Time, row db
 	next := *cur
 	next.AcceptedAt, next.Chosen, next.OptionTaken = row.CreatedAt, row.Choice, receipt.Answer != ""
 	next.Response, next.TextDelivery, next.Answer, next.prepared = "", "", receipt, nil
-	st := s.todoDB()
-	first := true
+	st, first := s.todoDB(), true
 	var err error
 	if atomic, ok := st.(interface {
 		CommitTodoDecisionAnswer(context.Context, db.TodoDecisionRow, any) (db.TodoDecisionRow, bool, error)
@@ -247,6 +248,7 @@ func (s *Service) saveAnsweredDecision(ctx context.Context, at time.Time, row db
 		b.asks[row.TodoID] = cur
 	}
 	if err != nil {
+		s.logf("task %s: save answered decision: %v", row.TodoID, err)
 		return acceptAsk{}, row, false, fmt.Errorf("%w: %w", errAcceptStore, err)
 	}
 	b.asks[row.TodoID] = &next
@@ -289,7 +291,7 @@ func (s *Service) takeRecordedDecisionAnswer(ctx context.Context, id string, t T
 	}
 	receipt := &decisionAnswerReceipt{Choice: row.Choice, RelayText: relayText, Answer: answer,
 		SourceReason: row.Reason, SourceMessage: row.SourceMessage, SourceMachine: row.SourceMachine, SourceSession: row.SourceSession,
-		Delivery: decisionAnswerPending, UpdatedAt: at}
+		Delivery: decisionAnswerPending, UpdatedAt: at, Attestation: s.attestationForAnswer(ctx, cur, a, answer, row.ID)}
 	// Reserve before the receipt becomes visible to a sweep or a retry.
 	key := decisionAnswerSendKey(id, a.AskedAt)
 	if !s.beginDecisionAnswerSend(key) {
@@ -342,6 +344,9 @@ func (s *Service) deliverDecisionAnswerOnce(ctx context.Context, id string, aske
 		return acceptResult{}, db.ErrTodoNotFound
 	}
 	receipt := *a.Answer
+	if receipt.Attestation != nil { // acceptance attestation feeds the gate, not the worker (#33743)
+		return s.finishAcceptanceAttestation(ctx, id, askedAt, a, receipt)
+	}
 	sendCtx := withTaskDecisionSend(ctx, a.AskedAt)
 	var item FeedItem
 	var sendErr error

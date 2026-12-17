@@ -223,6 +223,26 @@ class ConversationPlacementSettingsTest {
         row(summary.name, "In / menu").assertIsEnabled()
     }
 
+    @Test fun selectionAndImageExportAreSeparateMessageChoices() {
+        val original = chatSnapshot(accepted = true)
+        showChatSections(UIPlacementEditorState(original, UIPlacementAccess.Ready))
+        open("Message actions")
+        for ((title, entry) in listOf(
+            "Select messages" to SecondaryAction.SelectMessages,
+            "Export selected messages as images" to SecondaryAction.ExportImage,
+        )) {
+            row(title, "Hide").performScrollTo().assertIsEnabled()
+            select(title, "Show in toolbar")
+            rule.runOnIdle {
+                val (preview, edit) = editor.edits.last()
+                val set = edit.patch(preview).operations.single() as UIPlacementSetVisibility
+                assertEquals(UIPlacementTarget(phone, MessageFooterAction.region.id, entry.id), set.target)
+                assertEquals(UIPlacementVisibility.Pinned, set.visibility)
+                editor.complete(original)
+            }
+        }
+    }
+
     @Test fun composerAndMessageSectionsUseTheExistingEditorAndResetOnlyTheOpenSection() {
         showChatSections(UIPlacementEditorState(chatSnapshot(), UIPlacementAccess.Ready))
         rule.onNodeWithText("Copy").assertDoesNotExist()
@@ -430,8 +450,9 @@ class ConversationPlacementSettingsTest {
         showChatSections(UIPlacementEditorState(chatSnapshot(accepted = true, pinnedLocal = true), UIPlacementAccess.Ready))
         open("Message actions")
         capture("$name-messages") { row("Quote", "Hide").assertIsEnabled() }
-        open("Message actions")
-        open("Composer tools")
+        capture("$name-selection") { row("Export selected messages as images", "Hide").performScrollTo().assertIsEnabled() }
+        rule.onNodeWithText("Message actions").performScrollTo().performClick()
+        rule.onNodeWithText("Composer tools").performScrollTo().performClick()
         capture("$name-composer") {
             row("Attach from this device", "Show in toolbar").assertIsEnabled()
             rule.onNodeWithText("Message actions").assertExists()
@@ -461,7 +482,7 @@ class ConversationPlacementSettingsTest {
     ): UIPlacementSnapshot {
         val host = UIPlacementBinding(hosts = listOf("android"))
         val catalog = baseline + listOf(
-            UIPlacementBucket(UIPlacementScope("global"), MessageFooterAction.region.id, entries = MessageFooterAction.entries.map {
+            UIPlacementBucket(UIPlacementScope("global"), MessageFooterAction.region.id, entries = MessageFooterAction.actions.map {
                 UIPlacementEntry(it.id, host, it.defaultVisibility)
             }),
             UIPlacementBucket(UIPlacementScope("global"), ComposerTool.region.id, entries = ComposerTool.entries.map {
@@ -476,6 +497,22 @@ class ConversationPlacementSettingsTest {
         }
         return UIPlacementSnapshot(UIPlacementLayout(revision = UIPlacementRevision("chat"), baseline = if (accepted) catalog else emptyList(),
             overrides = overrides), UIPlacementRecommendation("chat-catalog", catalog))
+    }
+
+    @Test fun directionBadgeCanBeShownInlineButHasNoOverflowMenu() {
+        showSecondaryPages(secondarySnapshot("old", accepted = false))
+        open("Conversation list")
+        row("Direction icon", "Hide").assertIsEnabled()
+        open("Direction icon")
+        choice("Move to More").assertDoesNotExist()
+        choice("Show").performClick()
+        rule.runOnIdle {
+            val (_, change) = editor.visibilityEdits.single()
+            assertEquals(SecondaryAction.ConversationDirectionMark.id, change.target.id)
+            assertEquals(phone, change.target.scope)
+            assertEquals(UIPlacementVisibility.Pinned, change.visibility)
+            assertTrue(change.adoptBinding)
+        }
     }
 
     @Test fun secondaryPagesEditAndRestoreTheCurrentWindow() {
@@ -534,6 +571,35 @@ class ConversationPlacementSettingsTest {
         rule.onNodeWithText("Layout editing is temporarily unavailable.", substring = true).assertExists()
         row("Wrap lines", "Move to More").assertIsNotEnabled()
         assertTrue(editor.edits.isEmpty())
+    }
+
+    @Test fun existingMenuToolsStayVisibleUntilTheUserHidesOne() {
+        showSecondaryPages(secondarySnapshot("old", accepted = false))
+        fun toggle(title: String) { rule.onNodeWithText(title).performScrollTo().performClick() }
+        toggle("Agents")
+        toggle("Agent menu")
+        capture("agent-menu") { row("Branch to new chat", "Move to More").performScrollTo().assertIsEnabled() }
+        row("Share conversation", "Move to More").assertIsEnabled()
+        toggle("Agents")
+        toggle("Files and Git")
+        toggle("File preview")
+        capture("file-preview") { row("Share", "Move to More").performScrollTo().assertIsEnabled() }
+        toggle("File preview")
+        toggle("File browser")
+        capture("file-browser") { row("Share", "Move to More").performScrollTo().assertIsEnabled() }
+        for (tool in listOf("Open terminal here", "Download folder as ZIP", "Compress")) {
+            row(tool, "Move to More").assertIsEnabled()
+        }
+        toggle("Files and Git")
+        toggle("Web and document previews")
+        capture("link-preview") { row("Share", "Move to More").performScrollTo().assertIsEnabled() }
+        row("Open in Lark", "Move to More").assertIsEnabled()
+        select("Share", "Hide")
+        val changes = editor.edits.single().let { (base, edit) -> edit.patch(base).operations }
+        val change = changes.filterIsInstance<UIPlacementSetVisibility>().single()
+        assertEquals(SecondaryAction.LinkShare.id, change.target.id)
+        assertEquals(phone, change.target.scope)
+        assertEquals(UIPlacementVisibility.Hidden, change.visibility)
     }
 
     @Test fun capturesTheSecondaryGroupsInEveryStyleAndAppearance() {

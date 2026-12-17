@@ -214,11 +214,7 @@ func TestTaskWorkspaceConfigToolWritesAwaitTheOwnerPostgres(t *testing.T) {
 	}
 	st := repositorystore.New(todoTestDB(t))
 	enableTaskWorkspaceConfig(t, st)
-	if err := st.PutSetting(t.Context(), directionsKey, map[string]*direction{
-		"dir_release": {Name: "Release", At: time.Now()},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, st.PutSetting(t.Context(), directionsKey, map[string]*direction{"dir_release": {Name: "Release", At: time.Now()}}))
 	e := taskWorkspaceEnv(t, st)
 	setSettings(t, e.s, func(v *Settings) {
 		v.Main = "c1"

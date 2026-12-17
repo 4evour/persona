@@ -24,6 +24,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
@@ -60,6 +61,8 @@ import persona.core.contracts.api.OutboxMessage
 import persona.core.contracts.api.SessionsRepository
 import persona.core.designsystem.AppStyle
 import persona.core.designsystem.PersonaTheme
+import persona.core.moduleapi.LocalUIPlacementState
+import persona.core.moduleapi.SecondaryAction
 import java.io.File
 import java.time.Instant
 
@@ -174,6 +177,7 @@ class ChatExportUiAndShotsTest {
 
     private fun runSelectAndCopyFlow(style: AppStyle, dark: Boolean) {
         val label = "${style.name.lowercase()}-${if (dark) "dark" else "light"}"
+        val placements = MutableStateFlow(selectionLayout())
         rule.setContent {
             val cfg = Configuration(LocalConfiguration.current).apply {
                 uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or
@@ -183,6 +187,7 @@ class ChatExportUiAndShotsTest {
                 LocalConfiguration provides cfg,
                 LocalRippleConfiguration provides null,
                 LocalChatForwarding provides forwarding,
+                LocalUIPlacementState provides placements,
             ) {
                 PersonaTheme(darkTheme = dark, reduceMotion = true, style = style) {
                     Box(Modifier.testTag("export-host").fillMaxSize().background(PersonaTheme.palette.background)) {
@@ -200,27 +205,39 @@ class ChatExportUiAndShotsTest {
         // 1. Long-press the latest reply and verify "多选" sits at the bottom of the menu.
         rule.onNodeWithText("检查清单", substring = true, useUnmergedTree = true).performTouchInput { longClick() }
         rule.waitForIdle()
+        val selectLabel = context.getString(R.string.chat_export_select_messages)
+        fun menuItem(text: String) = rule.onNode(hasAnyAncestor(isDialog()) and hasText(text))
+        menuItem(selectLabel).assertDoesNotExist()
+        menuItem(context.getString(R.string.chat_menu_forward)).assertIsEnabled()
+        menuItem(context.getString(R.string.chat_menu_copy)).assertIsEnabled()
+        captureWindow("default-menu-$label")
+        rule.runOnIdle { placements.value = selectionLayout(SecondaryAction.SelectMessages) }
         val menuTexts = rule.onAllNodes(hasAnyAncestor(isDialog()), useUnmergedTree = true).fetchSemanticsNodes()
             .flatMap { node -> node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } }
-        val selectLabel = context.getString(R.string.chat_export_select_messages)
         assertTrue("Expected $selectLabel in $menuTexts", selectLabel in menuTexts)
         assertEquals("Select messages must be the last item in the long-press menu", selectLabel, menuTexts.last())
         captureWindow("menu-$label")
 
         // 2. Tap "多选" -> immediately enters picking mode with m4 checked and m3 brought along!
-        rule.onNodeWithText(selectLabel).performClick()
+        menuItem(selectLabel).performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("forward-pick-m4", useUnmergedTree = true).assertIsOn()
         rule.onNodeWithTag("pick-include-questions", useUnmergedTree = true).assertExists()
         rule.onNodeWithTag("forward-picked", useUnmergedTree = true).assertIsEnabled()
         rule.onNodeWithTag("pick-copy", useUnmergedTree = true).assertIsEnabled()
-        rule.onNodeWithTag("pick-export-image", useUnmergedTree = true).assertIsEnabled()
+        val export = rule.onNodeWithTag("pick-export-image", useUnmergedTree = true)
+        export.assertDoesNotExist()
+        captureTag("export-host", "copy-only-$label")
+        rule.runOnIdle { placements.value = selectionLayout(SecondaryAction.SelectMessages, SecondaryAction.ExportImage) }
+        export.assertIsEnabled()
 
         // Verify TalkBack stateDescription on the brought question m3.
         val m3State = rule.onNodeWithTag("forward-pick-m3", useUnmergedTree = true)
             .fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription)
         assertEquals(context.getString(R.string.chat_export_goes_with_answer), m3State)
         captureTag("export-host", "pick-$label")
+        rule.runOnIdle { placements.value = selectionLayout(SecondaryAction.SelectMessages) }
+        export.assertDoesNotExist()
 
         // 3. Tapping Copy copies both the brought question (m3) and picked reply (m4) in chat order!
         rule.onNodeWithTag("pick-copy", useUnmergedTree = true).performClick()
@@ -237,15 +254,20 @@ class ChatExportUiAndShotsTest {
     private fun awaitExportReady() {
         rule.mainClock.advanceTimeBy(100)
         rule.waitForIdle()
+        // Robolectric only runs View.draw (and thus GraphicsLayer.record) when something draws the window, so each
+        // staging layout needs one capture, and one records all of its layers. Draw each new stage once (#32514): a
+        // Glass window draw (Liquid glass refraction rendered on the CPU) takes about 1 s under Robolectric on a
+        // Windows host, and drawing on every one of the 3-12 polls an export takes used up most of this wait.
+        val drawnStages = HashSet<Int>()
         rule.waitUntil(15_000) {
-            // Robolectric only runs View.draw (and thus GraphicsLayer.record) when a draw pass runs.
-            val stageNodes = rule.onAllNodes(
+            val stage = rule.onAllNodes(
                 androidx.compose.ui.test.hasTestTag("export-stage"),
                 useUnmergedTree = true,
-            ).fetchSemanticsNodes()
-            if (stageNodes.isNotEmpty()) {
+            ).fetchSemanticsNodes().firstOrNull()
+            if (stage != null && stage.id !in drawnStages) {
                 try {
                     rule.onNodeWithTag("chat-export-page", useUnmergedTree = true).captureToImage()
+                    drawnStages += stage.id
                 } catch (_: Throwable) {
                     // Stage unmounted or Haze skipped an intermediate Robolectric frame; retry on next tick.
                 }

@@ -7,7 +7,7 @@ import { useRpgRoleIcons } from "../../ui/RpgRoleIcon";
 import { createContext, lazy, Suspense, useEffect } from "react";
 import { openAgent, openTask } from "../../lib/handoff";
 import { collaborationAgentName, isMarked, markId, providerAgent, sessionAgent } from "../../lib/agent-kind";
-import { roleMention } from "../../lib/collaboration-roles";
+import { roleMention } from "../../lib/collaboration-role-reads";
 import { useCollaborationRole } from "../../lib/use-collaboration-role";
 import { sameManager, useShownManager } from "../../lib/manager-choice";
 import { field, sentByPersona, startFailure, type DisplayLine, type FeedItem, type TaskPlan } from "../../lib/feed";
@@ -18,6 +18,7 @@ import { stateName, waitName } from "../../lib/state-labels";
 import { ensureTodo, taskSessionLookup, useStore, type State } from "../../lib/store";
 import { PHONE, useMedia } from "../../lib/viewport";
 import type { BackgroundFoldCategory } from "../../lib/main-chat-fold";
+import { completedInternalCardReview } from "../../lib/internal-card-review";
 import { inboxForwardFallback } from "../../lib/message-source";
 import type { ChatLine } from "../../lib/turns";
 import type { Session } from "../../lib/types";
@@ -75,8 +76,11 @@ export interface Handoff {
   waitingPrerequisiteTitles?: string;
   /** Launch claimed or prerequisites just cleared; show starting even while the to-do view still reads "queued". */
   startingFromQueue?: boolean;
-  /** The task has no Agent and never will: closed before one started, or removed since (no `todo`). */
+  /** The task has no Agent and never will: closed before one started, or deleted since (no `todo`; only once its own
+   *  read answered 404, lib/todo-lookup.ts). */
   ended?: boolean;
+  /** The caught-up list has no row for the task and its own read has not settled it yet: neither starting nor gone. */
+  checking?: boolean;
   /** A plan/feed named this missing to-do; the card asks for an immediate list read while it is absent. */
   missingTodoId?: string;
   todoWriteSeq?: number;
@@ -163,9 +167,10 @@ export function HandoffCard({ handoff, row, carriedOver }: { handoff: Handoff; r
   const binding = carriedOver || covered ? "" : [rolesEnabled && role.name && roleMention(role.name), executionAgent].filter(Boolean).join(" · ");
   const interactive = Boolean(agent || (covered ? (coveredTargetId || todo) : todo));
   // the chip says only where the Agent came from (P6 N2, the owner 2026-12-06): it was running already, or it carries
-  // on a task. New, Started and Resumed said what the state column says, so they are gone.
-  const fromBefore = wake === "active" || wake === "continuation";
-  const badge = !carriedOver && !covered && fromBefore ? t(`assistant-tasks.handoff_wake_${wake}`) : undefined;
+  // on a task. New, Started and Resumed said what the state column says, so they are gone. Only while the task is open,
+  // and "running already" only beside its Agent: on a closed or deleted task it read as the task's state.
+  const fromBefore = (wake === "active" && agent) || wake === "continuation";
+  const badge = !carriedOver && !covered && !closed && !handoff.ended && fromBefore ? t(`assistant-tasks.handoff_wake_${wake}`) : undefined;
   const open = () => {
     if (agent) openAgent(agent.mid, agent.sid);
     else if (covered && coveredTargetId) openTask(coveredTargetId);
@@ -175,7 +180,6 @@ export function HandoffCard({ handoff, row, carriedOver }: { handoff: Handoff; r
   const reason = todoItem?.view?.reason;
   const queued = reason === "queued";
   const placement = handoff.placementWait;
-  const closedFallback = !session && closed;
   // a turn the model service cut off, while the task is open: the card says so with why (the row in Needs you continues it)
   const cut = !closed ? interruption(session) : undefined;
   const phone = useMedia(PHONE);
@@ -205,17 +209,18 @@ export function HandoffCard({ handoff, row, carriedOver }: { handoff: Handoff; r
       word = TODO_STATUS_INFO.interrupted.label;
       wordTone = "font-medium text-red";
       sub = <span data-handoff-interrupted className="min-w-0 truncate text-red">{cut.reason}</span>;
+    } else if (closed && todoItem) {
+      // a closed task says how it closed (Accepted, Cancelled…), as its row in the task list does, whatever its Agent does now
+      mark = doneMark;
+      word = todoStatusLabel(todoItem, "done");
+      wordState = "done";
+      finished = true;
+      sub = <span className="min-w-0 truncate">{time}</span>;
     } else if (state) {
       mark = <StatusMark state={state} size="sm" label={false} />;
       word = stateName(state);
       wordState = state;
       if (state === "needs_you") wordTone = "font-medium text-status-needs-ink";
-      sub = <span className="min-w-0 truncate">{time}</span>;
-    } else if (closedFallback) {
-      mark = doneMark;
-      word = TODO_STATUS_INFO.done.label;
-      wordState = "done";
-      finished = true;
       sub = <span className="min-w-0 truncate">{time}</span>;
     } else {
       // linked, its session not in yet: the state column says what the "Started" chip used to (D1, "Starting")
@@ -241,6 +246,8 @@ export function HandoffCard({ handoff, row, carriedOver }: { handoff: Handoff; r
     sub = <span data-handoff-failure className="min-w-0 break-words text-red">{startFailureCardLine(failure, interactive)}</span>;
   } else if (handoff.ended) {
     sub = <span className="min-w-0 truncate text-ink-3">{todo ? t("assistant-tasks.handoff_closed") : t("assistant-tasks.handoff_gone")}</span>;
+  } else if (handoff.checking) {
+    // its own read is on the way: no claim yet
   } else if (handoff.waitingPrerequisites) {
     word = waitName("prerequisite");
     wordState = "waiting_prerequisites";
@@ -284,7 +291,7 @@ export function HandoffCard({ handoff, row, carriedOver }: { handoff: Handoff; r
   };
   if (!interactive) return <div {...data} className={look}>{body}</div>;
   const card = (
-    // ui-placement-ok: opens the linked Agent session or task from its chat hand-off card
+    // opens the linked Agent session or task from its chat hand-off card
     <button
       type="button"
       {...data}
@@ -333,14 +340,45 @@ export function planTaskTodo(plan: TaskPlan, i: number, todos: Todo[]): string |
 
 export type BackgroundFoldLine = Extract<ChatLine, { kind: "supervision" }> & { foldCategory: BackgroundFoldCategory };
 
+/** One completed routed internal card-review exchange, aggregated with its consecutive peers. */
+export type InternalReviewLine = Extract<ChatLine, { kind: "segment" }>;
+
+/** A member of an inline fold group: a classified background round or an aggregated completed card review. */
+export type FoldGroupLine = BackgroundFoldLine | InternalReviewLine;
+
+/** Explicit aggregation eligibility supplied by the chat host (it knows the timeline mode and fold switches). */
+export interface GroupAssistantOptions {
+  /** Allow consecutive completed internal card-review segments to join the background fold group. False in Leader
+   *  Full log or when inline background folding is off; the single per-card review bar still renders either way. */
+  internalReviews?: boolean;
+  /** Ids anchoring a failed outbox bubble before them (`outbox.placeFailed` `before` keys). A fold run must not extend
+   *  across such an anchor, or the bubble is rendered before an earlier member and time order breaks. Applied to every
+   *  fold kind, not just reviews. */
+  failedAnchorIds?: ReadonlySet<string>;
+  /** Review segment ids that are fail-visible or unconfirmed after the projection cleared their marker (emptyResponse /
+   *  cut) or sit next to an error line. They stay standalone with their retry/error affordances. */
+  blockedReviewIds?: ReadonlySet<string>;
+}
+
+/** A homogeneous fold-group member list: one kind per group so supervision rounds and card reviews never merge. */
+export type FoldGroupLines = readonly BackgroundFoldLine[] | readonly InternalReviewLine[];
+
 export type GroupedDisplayLine =
   | DisplayLine
   | { kind: "handoff_run"; id: string; items: FeedItem[] }
   | { kind: "inbox_forward_run"; id: string; items: FeedItem[] }
-  | { kind: "background_group"; id: string; lines: BackgroundFoldLine[] };
+  | { kind: "background_group"; id: string; lines: FoldGroupLines };
 
-const isBackgroundFoldDisplay = (d: DisplayLine): d is Extract<DisplayLine, { kind: "chat" }> & { line: BackgroundFoldLine } =>
+const isBackgroundFoldRound = (d: DisplayLine): d is Extract<DisplayLine, { kind: "chat" }> & { line: BackgroundFoldLine } =>
   d.kind === "chat" && d.line.kind === "supervision" && d.line.foldCategory !== undefined;
+
+const isInternalReviewDisplay = (d: DisplayLine, opts: GroupAssistantOptions): d is Extract<DisplayLine, { kind: "chat" }> & { line: InternalReviewLine } =>
+  opts.internalReviews === true
+  && d.kind === "chat"
+  && d.line.kind === "segment"
+  && !d.line.seg.user?.promotedRelay
+  && !opts.blockedReviewIds?.has(d.line.id)
+  && completedInternalCardReview(d.line) !== null;
 
 const isHandoffFeedKind = (item: FeedItem) => item.kind === "plan" || item.kind === "task";
 
@@ -368,15 +406,22 @@ function withoutDuplicateInboxForwards(lines: readonly DisplayLine[]): readonly 
     || !represented.has(JSON.stringify([row.item.ref, field(row.item, "inbox_item")]))) : lines;
 }
 
-/** Coalesces consecutive background fold rounds (bridging empty day dividers), plan/task cards, and inbox auto-forward notices. */
-export function groupAssistantLines(input: readonly DisplayLine[]): GroupedDisplayLine[] {
+/** Coalesces consecutive background fold rounds (bridging empty day dividers), eligible internal card reviews,
+ *  plan/task cards, and inbox auto-forward notices. */
+export function groupAssistantLines(input: readonly DisplayLine[], opts: GroupAssistantOptions = {}): GroupedDisplayLine[] {
   const lines = withoutDuplicateInboxForwards(input);
   const out: GroupedDisplayLine[] = [];
+  // Same call text as the original supervision-only guard: widened here with the explicit host eligibility so the
+  // background fold's existing conditional item keeps its source condition (Core UI governance compares it).
+  const isBackgroundFoldDisplay = (d: DisplayLine): d is Extract<DisplayLine, { kind: "chat" }> & { line: FoldGroupLine } =>
+    isBackgroundFoldRound(d) || isInternalReviewDisplay(d, opts);
   let i = 0;
   while (i < lines.length) {
     const cur = lines[i]!;
     if (isBackgroundFoldDisplay(cur)) {
-      const grouped: BackgroundFoldLine[] = [cur.line];
+      const curKind = cur.line.kind; // "supervision" | "segment": runs never mix kinds
+      const isReview = curKind === "segment";
+      const grouped: FoldGroupLine[] = [cur.line];
       let j = i + 1;
       let bridgedDay: DisplayLine | undefined;
       while (j < lines.length) {
@@ -384,14 +429,30 @@ export function groupAssistantLines(input: readonly DisplayLine[]): GroupedDispl
         while (k < lines.length && lines[k]!.kind === "day") lastDay = lines[k++]!;
         const next = lines[k];
         if (!next || !isBackgroundFoldDisplay(next)) break;
+        // Never merge across kinds (background round vs card review): doing so would combine counts and swallow the
+        // day divider between them. The kind check runs before consuming the member or the skipped day.
+        if (next.line.kind !== curKind) break;
+        // A failed outbox bubble anchored to a later member must stay before that member, so the run breaks here for
+        // every fold kind and the anchored member starts its own row/group. The first member may carry the anchor: its
+        // bubbles are emitted ahead of the whole group, which is still chronological.
+        if (opts.failedAnchorIds?.has(next.line.id)) break;
         grouped.push(next.line);
         if (lastDay) bridgedDay = lastDay;
         j = k + 1;
       }
-      out.push({ kind: "background_group", id: cur.line.id, lines: grouped });
-      if (bridgedDay && j < lines.length && lines[j]!.kind !== "day") out.push(bridgedDay);
-      i = j;
-      continue;
+      // A lone card review must keep its exact standalone SegmentView row (with retry/error affordances); only a run
+      // of two or more reviews becomes a fold group. Background rounds always fold as before.
+      const singletonReview = isReview && grouped.length < 2;
+      if (!singletonReview) {
+        // The same-kind invariant above makes this a homogeneous member list for the renderer's union type.
+        const homogeneous = isReview
+          ? grouped as InternalReviewLine[]
+          : grouped as BackgroundFoldLine[];
+        out.push({ kind: "background_group", id: cur.line.id, lines: homogeneous });
+        if (bridgedDay && j < lines.length && lines[j]!.kind !== "day") out.push(bridgedDay);
+        i = j;
+        continue;
+      }
     }
     if (cur.kind === "feed" && isHandoffFeedKind(cur.item)) {
       let j = i + 1;

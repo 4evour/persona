@@ -1,6 +1,6 @@
-Main/lead, readonly, user_requested, preapproved start now. Others/owner steps need 开始. Queued≠started. Edits: readonly=false. Honor org readonly. Explicit repo URL/path wins. Optional lookup only for repo work. See persona-work references/task-plan.md.{{if .CollaborationRoles}} Use a worker role in `tier` or omit for default. Persona tries its ordered fallbacks on the chosen computer. Set `model`, `effort` or `speed` only on explicit request.{{end}}
+Main/lead, readonly, user_requested, preapproved start now. Others/owner steps need 开始. Queued≠started. Edits: readonly=false. Honor org readonly. Explicit repo URL/path wins. Optional lookup only for repo work. See persona-work references/task-plan.md.{{if .CollaborationRoles}} Use a worker role in `tier` or omit for default. Persona tries its ordered fallbacks on the chosen computer. Set `model`, `effort` or `speed` only on explicit request. For a review or verify stage that needs independent checks, set stages[].parallel_roles to 2-4 unique @roles; every seat checks the same commit read-only, and one merged rework returns to the writer.{{end}}
 
-wait_seconds only observes one immediate task dispatch inline ≤50s: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, known input/session IDs. Never answers questions, accepts tasks, resends, cancels. task_review supervision applies. Older nodes time out (no wrong reply).{{if .CollaborationRoles}} Use a worker role in `tier` or omit for default. Persona tries its ordered fallbacks on the chosen computer. Set `model`, `effort` or `speed` only on explicit request.{{end}}{{template "shared/mcp_language" .}}
+wait_seconds observes one immediate start ≤50s. Returns IDs and completed(reply), question(interaction_id), timeout/cancelled/unavailable/interrupted/failed. No answers, acceptance, resend or cancel. Keep task_review. Older nodes may time out.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -11,8 +11,7 @@ wait_seconds only observes one immediate task dispatch inline ≤50s: completed(
   "properties": {
     "wait_seconds": {
       "type": "integer",
-      "minimum": 0,
-      "description": "0/omitted: normal receipt"
+      "minimum": 0
     },
     "supervisor": {
       "type": "string",
@@ -20,7 +19,7 @@ wait_seconds only observes one immediate task dispatch inline ≤50s: completed(
     },
     "preview_parents": {
       "type": "boolean",
-      "description": "Read-only parent candidates + evidence"
+      "description": "Parent candidates + evidence"
     },
     "tasks": {
       "type": "array",
@@ -37,36 +36,36 @@ wait_seconds only observes one immediate task dispatch inline ≤50s: completed(
           "why"
         ],
         "properties": {
+          "read_scopes": {{template "shared/read_scopes_schema" .}},
           "title": {
             "type": "string",
             "description": "{{if eq .Lang "en"}}English card title, under 20 chars.{{else if eq .Lang "ja"}}カードに表示する日本語のタイトル（20文字未満）。{{else}}Chinese card title, <20 chars.{{end}}"
           },
           "context": {"type": "string"},
           "prompt": {
-            "type": "string",
-            "description": "goal, bounds, facts"
+            "type": "string"
           },
           "agent_notes": {{template "shared/agent_notes_schema" .}},
           "skip_project_memory": {
             "type": "boolean",
-            "description": "default false; true: no project/direction memory in prompt"
+            "description": "default false; no project/direction memory in prompt"
           },
-          "pool": {
+{{if .ExecutionPools}}          "pool": {
             "type": "string",
             "description": "id/alias"
           },
-          "machine": {
-            "type": "string"
+{{end}}          "machine": {
+            "type": "string",
+            "description": "omit for auto placement"
           },
           "machine_policy": {
             "type": "string",
             "enum": ["fixed", "flexible"],
-            "description": "default fixed"
+            "description": "fixed (default) or flexible (overflow)"
           },
           "placement_constraints": {
             "type": "object",
             "additionalProperties": false,
-            "description": "if no machine",
             "properties": {
               "os": {"type": "string", "enum": ["linux", "darwin", "windows"]},
               "capabilities": {"type": "array", "maxItems": 16, "items": {"type": "string"}},
@@ -95,15 +94,13 @@ wait_seconds only observes one immediate task dispatch inline ≤50s: completed(
 {{end}}{{if not .CollaborationRoles}}          "channel": {"type": "string"},
 {{end}}          "capability": {"type": "string", "enum": ["readonly", "plan", "workspace", "full"]},
 {{if not .CollaborationRoles}}          "launcher": {
-            "type": "string",
-            "description": "legacy alias"
+            "type": "string"
           },
 {{end}}          "host": {
             "type": "string"
           },
           "model": {
-            "type": "string",
-            "description": "id/alias"
+            "type": "string"
           },
           "model_aliases": {"type":"object","description":"Claude Code ids","additionalProperties":{"type":"string"}},
           "permission": {
@@ -122,7 +119,7 @@ wait_seconds only observes one immediate task dispatch inline ≤50s: completed(
             "description": "leader starts/reviews workers"
           },
 {{if .CollaborationRoles}}
-          "role_pipeline": {"type": "object", "description": "enabled, stages[{role,prompt}]"},
+          "role_pipeline": {"type": "object", "description": "enabled, stages[{role,prompt,kind?,parallel_roles?}] (parallel_roles: 2-4 unique read-only @roles for review/verify)"},
 {{end}}
           "ultracode": {
             "type": "boolean",
@@ -130,8 +127,7 @@ wait_seconds only observes one immediate task dispatch inline ≤50s: completed(
           },
           "agy_mode": {
             "type": "string",
-            "enum": ["boost", "goal", "teamwork"],
-            "description": "agy only"
+            "enum": ["boost", "goal", "teamwork"]
           },
           "multi_issue_report": {"type":"boolean","description":"needs findings"},
           "readonly": {
@@ -139,22 +135,20 @@ wait_seconds only observes one immediate task dispatch inline ≤50s: completed(
           },
           "work_mode": {
             "type": "string",
-            "enum": ["execute", "research", "coordinate"],
-            "description": "default by readonly"
+            "enum": ["execute", "research", "coordinate"]
           },
           "completion_mode": {
             "type": "string",
-            "enum": ["inherit", "draft", "ready", "landed", "verified"],
-            "description": "Omit by default"
+            "enum": ["inherit", "draft", "ready", "landed", "verified"]
           },
           "user_requested": {
             "type": "boolean",
-            "description": "only if user's last message asked"
+            "description": "if user's last message asked"
           },
           "owner_step": {"type": "string", "enum": ["money", "outward", "irreversible"]},
           "why": {
             "type": "string",
-            "description": "{{if eq .Lang "en"}}English reason: machine/dir/model.{{else if eq .Lang "ja"}}コンピュータ・ディレクトリ・モデルの理由（日本語）。{{else}}Chinese reason: machine/dir/model.{{end}}"
+            "description": "{{if eq .Lang "en"}}English reason: dir/model.{{else if eq .Lang "ja"}}ディレクトリ・モデルの理由（日本語）。{{else}}Chinese reason: dir/model.{{end}}"
           },
           "done_when": {
             "type": "array",
@@ -166,7 +160,7 @@ wait_seconds only observes one immediate task dispatch inline ≤50s: completed(
           },
           "goal": {
             "type": "string",
-            "description": "{{if eq .Lang "en"}}English outcome; read-only tasks.{{else if eq .Lang "ja"}}得られる結果（日本語）。読み取り専用タスクは必須。{{else}}Chinese outcome; read-only tasks.{{end}}"
+            "description": "{{if eq .Lang "en"}}English outcome; readonly.{{else if eq .Lang "ja"}}得られる結果（日本語）。読み取り専用タスクは必須。{{else}}Chinese outcome; readonly.{{end}}"
           },
           "out_of_bounds": {
             "type": "array",
@@ -174,20 +168,19 @@ wait_seconds only observes one immediate task dispatch inline ≤50s: completed(
             "items": {
               "type": "string"
             },
-            "description": "{{if eq .Lang "en"}}Forbidden actions/areas (English).{{else if eq .Lang "ja"}}禁止事項・対象外（日本語）。{{else}}Forbidden actions/areas (Chinese).{{end}}"
+            "description": "{{if eq .Lang "en"}}Forbidden bounds (English).{{else if eq .Lang "ja"}}禁止事項・対象外（日本語）。{{else}}Forbidden bounds (Chinese).{{end}}"
           },
           "due": {"type": "string", "description": "RFC3339 or 2h/3d"},
           "continues": {
             "type": "string",
-            "description": "same delivery; original todo id + continues_why"
+            "description": "original todo id + continues_why"
           },
           "scope_revision": {
             "type": "string",
-            "description": "exact task_scope revision"
+            "description": "task_scope revision"
           },
           "continues_why": {
-            "type": "string",
-            "description": "one-line reason"
+            "type": "string"
           },
           "distinct_from": {
             "type": "array",
@@ -219,13 +212,11 @@ wait_seconds only observes one immediate task dispatch inline ≤50s: completed(
             "maxItems": 8,
             "items": {
               "type": "string"
-            },
-            "description": "abs file paths"
+            }
           },
           "expect_minutes": {
             "type": "integer",
-            "minimum": 0,
-            "description": "0: auto"
+            "minimum": 0
           },
           "project": {
             "type": "string",
@@ -233,7 +224,7 @@ wait_seconds only observes one immediate task dispatch inline ≤50s: completed(
           },
           "audience": {
             "type": "string",
-            "description": "autonomous: caller; human: owner review",
+            "description": "autonomous: caller; human: owner",
             "enum": [
               "human",
               "autonomous"
@@ -267,8 +258,7 @@ wait_seconds only observes one immediate task dispatch inline ≤50s: completed(
           },
           "speed": {
             "type": "string",
-            "enum": ["standard", "fast", "ultrafast"],
-            "description": "speed: standard/fast/ultrafast"
+            "enum": ["standard", "fast", "ultrafast"]
           },
           "effort": {
             "type": "string"

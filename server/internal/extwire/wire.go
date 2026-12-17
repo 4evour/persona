@@ -49,6 +49,18 @@ var Routes = []string{
 	"GET /api/v1/meetings/lark/join/{id}",
 	"GET /api/v1/meetings/lark/upcoming",
 	"POST /api/v1/meetings/lark/calendar-grant",
+	// The meetings the assistant joins and books, at any provider (feature meetings_join).
+	"GET /api/v1/meetings/upcoming",
+	"POST /api/v1/meetings/calendar-grant",
+	"POST /api/v1/meetings/join",
+	"GET /api/v1/meetings/joins/{id}",
+	"DELETE /api/v1/meetings/joins/{id}",
+	"GET /api/v1/meetings/bookings",
+	"POST /api/v1/meetings/bookings",
+	"DELETE /api/v1/meetings/bookings/{id}",
+	"POST /api/v1/meetings/bookings/{id}/skip",
+	"GET /api/v1/meetings/rules",
+	"PUT /api/v1/meetings/rules",
 	"/api/v1/channels/{id}/bind",
 	"/api/v1/mail/",
 	"GET /api/v1/settings/inbox-twin",
@@ -98,6 +110,9 @@ var Routes = []string{
 	// A Feishu document for the native reader, read through the manager's lark-cli (feature lark_docs, #22873). A Lark
 	// gateway extension that takes the lark prefix answers it instead (migratablePrefixes).
 	"GET /api/v1/lark/raw/documents/read",
+	// The cross-extension read-only cursor (assistantwire.AggregateCursorPath): registered only while
+	// assistant.aggregate_cursor is on; an extension's token reads it with agents.read.
+	"GET /api/v1/assistant/extensions/aggregate-cursor",
 }
 
 // KeptRoutes are GET routes whose last answer the hub keeps and gives while the manager is away, so the apps keep
@@ -492,6 +507,9 @@ const (
 	// HubViewLinkMint: {ttl_seconds?} → {token, expires_at}: mints a short-lived read-only view link token
 	// (jv_...) for owner-only private channel links; cannot be exchanged for a permanent credential.
 	HubViewLinkMint = "auth.view_link"
+	// HubMachinesExec: {extension, request} → wire.MachinesExecResult: executes a confirmed command on an online,
+	// confirmed computer owned by the calling manager (#16741).
+	HubMachinesExec = "machines.exec"
 )
 
 // MethodAccept: {id} → {}: the hub holds a request for the manager (a relayed route): it dials the relay with the id.

@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/tokenuse"
+	"github.com/nwverse/persona/server/internal/transcript/diskindex"
 )
 
 // Opening a big transcript cold (a node that just started, a session not opened for a while) used to parse all of it
@@ -41,10 +42,19 @@ import (
 // windowBytes is how much of a big file's end a cold open parses (and how much more each step back parses).
 var windowBytes int64 = 8 << 20
 
+// maxWholeFallbackBytes bounds the old fallback that reads and parses the whole file when no useful window can be
+// chosen. A file at or below this size is cheap enough to read whole and keeps the exact parser state; a larger one
+// degrades to the tail window instead of turning a cold read into a full-file parse. With the default windowBytes,
+// openWindow is only called for files over 2*windowBytes, so every fallback in a production-sized file is degraded.
+var maxWholeFallbackBytes int64 = 8 << 20
+
 // window is what a File keeps while lines at its start are not parsed: where each of those lines starts (and where
 // the first parsed one does), and which of them carry state for later lines.
 type window struct {
 	starts    []int64 // starts[i]: offset of line i+1, for the lines before the first window and its first line
+	end       int64   // where the complete lines end (the start of the partial line), for base == len(starts)
+	degraded  bool    // a boundary may cut through a Codex turn, so older and parsed items can repeat an id
+	large     bool    // the file is past the exact whole-file fallback size: paging keeps a byte budget
 	notif     []notifSeed
 	bash      []int // lines mentioning a "! cmd" (input or output)
 	ultracode []int // lines mentioning ultracode attachments or local command output
@@ -116,24 +126,83 @@ func (f *File) openWindow(fh *os.File, st os.FileInfo, strict bool) (fresh []pro
 		return nil, false, err
 	}
 	n := len(starts)
+	wholeOK := size <= maxWholeFallbackBytes
 	if n == 0 {
-		return nil, false, nil
+		if wholeOK {
+			return nil, false, nil
+		}
+		// There is no complete line yet: one line is still being written, possibly a huge tool result. Do not buffer
+		// the whole file waiting for its newline. Skip this truncated prefix; later appends are parsed from the new
+		// bytes, and an explicit page back has no line boundary to start from either.
+		f.refs = nil
+		f.tree = f.freshTree()
+		f.meta = Meta{Sidechain: f.meta.Sidechain, Codex: isCodexLine(first)}
+		f.items = nil
+		f.win = nil
+		f.lines, f.base = 0, 0
+		f.offset, f.partial = size, nil
+		f.partialMeta = false
+		f.firstHash = crc32.ChecksumIEEE(first)
+		return nil, true, nil
 	}
-	w := &window{starts: starts, notif: notif, bash: bash, ultracode: ultracode, background: background, plan: plan, codex: isCodexLine(first)}
+	w := &window{starts: starts, end: lastNL, large: !wholeOK, notif: notif, bash: bash, ultracode: ultracode, background: background, plan: plan, codex: isCodexLine(first)}
 	// The window starts at the line windowBytes before the end (Codex: the turn starting there or before).
 	from := sort.Search(n, func(i int) bool { return starts[i] >= size-windowBytes })
 	b := max(from, 1)
 	if w.codex {
 		b = f.findTurn(fh, w, b, lastNL, size-4*windowBytes)
 	}
+	skipData := false
+	degraded := false
+	if b == 0 {
+		if wholeOK {
+			return nil, false, nil
+		}
+		degraded = true
+		// No turn start is close enough to the end. Parsing the whole file just to find one turns a cold read of a
+		// large rollout into the full-file parse this window exists to avoid. Start at the first complete line that
+		// begins inside the tail and tolerate the truncated turn before it.
+		b = from + 1
+	}
 	if b <= 1 {
-		return nil, false, nil
+		if wholeOK {
+			return nil, false, nil
+		}
 	}
-	data := make([]byte, lastNL-starts[b-1])
-	if _, err := fh.ReadAt(data, starts[b-1]); err != nil {
-		return nil, false, err
+	if b > n {
+		// No line start lies inside the tail: a single line crosses the whole window. Mark it unparsed so an explicit
+		// page back can still ask loadOlder to read it; paging never mistakes it for a line already parsed.
+		b, skipData, degraded = n, true, true
+	} else if !wholeOK && b >= from && lastNL-starts[b-1] > 2*windowBytes {
+		// The line holding the window edge is itself enormous. Starting at its beginning would read the whole file
+		// again, so skip that truncated line and use only complete lines that begin inside the tail.
+		degraded = true
+		if from < n {
+			b = from + 1
+		} else {
+			b, skipData = n, true
+		}
 	}
-	w.start, w.starts = b, starts[:b]
+	if b <= 1 && n > 1 && from <= 1 {
+		// The first line is the one crossing the tail boundary; do not read it from byte zero.
+		b = 2
+		degraded = true
+	}
+	if b > n {
+		b, skipData, degraded = n, true, true
+	}
+	var data []byte
+	if !skipData {
+		data = make([]byte, lastNL-starts[b-1])
+		if _, err := fh.ReadAt(data, starts[b-1]); err != nil {
+			return nil, false, err
+		}
+	}
+	w.start, w.starts, w.degraded = b, starts[:b], degraded
+	parseAt := int64(0)
+	if b <= n {
+		parseAt = starts[b-1]
+	}
 	// The tasks the seed read the earlier lines of, notifications and messages (senderTaskId) alike: a new line naming
 	// one of them does not read those lines again (seeNotifications), which would start its agent over as running
 	// and then drop the notification that ended it as one already shown.
@@ -142,7 +211,7 @@ func (f *File) openWindow(fh *os.File, st os.FileInfo, strict bool) (fresh []pro
 	var kept []proto.Item
 	f.refs = nil
 	f.tree = f.freshTree()
-	f.parseLines(data, starts[b-1], b, &meta, f.tree, &kept, &fresh)
+	f.parseLines(data, parseAt, b, &meta, f.tree, &kept, &fresh)
 	tail := make([]byte, size-lastNL)
 	nr, err := fh.ReadAt(tail, lastNL)
 	if err != nil && err != io.EOF {
@@ -151,8 +220,14 @@ func (f *File) openWindow(fh *os.File, st os.FileInfo, strict bool) (fresh []pro
 	tail = tail[:nr]
 	f.meta, f.items, f.win = meta, kept, w
 	f.lines, f.base, f.offset, f.partial = n, b-1, lastNL+int64(nr), tail
+	if skipData {
+		// The last complete line was deliberately not parsed. base == len(starts) tells loadOlder that the
+		// boundary is w.end, so an explicit page back can still read that line.
+		f.base = n
+	}
 	f.firstHash = crc32.ChecksumIEEE(first)
 	f.partialMeta = true
+	f.persistItemIndex(fh, st)
 	return fresh, true, nil
 }
 
@@ -227,8 +302,14 @@ func (w *window) lineStart(n int, end int64) int64 {
 func (f *File) findTurn(fh *os.File, w *window, at int, end, floor int64) int {
 	hi := at
 	for hi >= 1 {
+		if floor > 0 && w.starts[hi-1] < floor {
+			return 0 // every earlier line starts before the bounded search floor
+		}
 		lo := hi
 		for lo > 1 && w.starts[hi-1]-w.starts[lo-2] < windowBytes {
+			if floor > 0 && w.starts[lo-2] < floor {
+				break
+			}
 			lo--
 		}
 		blockEnd := end
@@ -502,7 +583,11 @@ func (f *File) parseLines(data []byte, pos int64, n int, meta *Meta, tree *branc
 		data, pos = data[i+1:], pos+int64(i)+1
 		if len(bytes.TrimSpace(line)) > 0 {
 			items := ParseLine(n, line, meta)
-			if trackLine(tree, meta, items, kept, sent) { // on a branch that was gone back over (branch.go)
+			drop, changed := trackLine(tree, meta, items, kept, sent)
+			if changed && f.Path != "" {
+				f.itemIdx().dirty = true
+			}
+			if drop { // on a branch that was gone back over (branch.go)
 				n++
 				continue
 			}
@@ -516,6 +601,7 @@ func (f *File) parseLines(data []byte, pos int64, n int, meta *Meta, tree *branc
 				if cut || it.SourceFingerprint != "" {
 					f.rememberLine(n, lineRef{at, i})
 				}
+				f.rememberLineIndex(n, lineRef{at, i}, it, cut)
 			}
 		}
 		n++
@@ -525,29 +611,59 @@ func (f *File) parseLines(data []byte, pos int64, n int, meta *Meta, tree *branc
 // loadOlder parses the window before the parsed lines; it says how many bytes that was (0: nothing left, or the
 // file changed). Callers hold f.mu.
 func (f *File) loadOlder() int64 {
+	got, _ := f.loadOlderWithin(0)
+	return got
+}
+
+// loadOlderWithin is loadOlder with a byte ceiling. limit <= 0 keeps the unbounded exact path used by an explicit
+// page or item lookup. With a limit, a Codex turn start is searched only inside that budget and, when none is found,
+// parsing degrades to a line boundary. If one giant line fills the whole budget, nothing is parsed and false tells
+// the caller to stop rather than allocating that line whole. Callers hold f.mu.
+func (f *File) loadOlderWithin(limit int64) (int64, bool) {
 	if f.base == 0 || f.win == nil {
-		return 0
+		return 0, false
 	}
 	fh, err := openTranscript(f.Path)
 	if err != nil {
-		return 0
+		return 0, false
 	}
 	defer fh.Close()
 	w := f.win
-	end := w.starts[f.base] // where the parsed lines start
-	if st, err := statOpenedTranscript(fh); err != nil || (f.ino != 0 && inode(st) != f.ino) || st.Size() < end {
-		return 0 // replaced or truncated: the next Refresh starts over
+	end := w.lineStart(f.base+1, w.end) // where the parsed lines start; w.end when the skipped last line is next
+	st, err := statOpenedTranscript(fh)
+	if err != nil || (f.ino != 0 && inode(st) != f.ino) || st.Size() < end {
+		return 0, false // replaced or truncated: the next Refresh starts over
 	}
 	from := sort.Search(f.base, func(i int) bool { return w.starts[i] >= end-windowBytes })
 	b := max(min(from+1, f.base), 1)
 	if w.codex {
-		if b = f.findTurn(fh, w, b, end, 0); b == 0 {
-			b = 1 // the first line starts everything
+		floor := int64(0)
+		if limit > 0 {
+			floor = max(0, end-limit)
+		}
+		if b = f.findTurn(fh, w, b, end, floor); b == 0 {
+			if limit <= 0 {
+				b = 1 // the first line starts everything
+			} else {
+				b = max(min(from+1, f.base), 1)
+				w.degraded = true
+			}
+		}
+	}
+	if limit > 0 && end-w.starts[b-1] > limit {
+		// The chosen block crosses the budget (usually one enormous line at its start). Try the first line start
+		// inside the remaining budget; if none exists, stop with the items already parsed.
+		target := end - limit
+		from = sort.Search(f.base, func(i int) bool { return w.starts[i] >= target })
+		b = max(min(from+1, f.base), 1)
+		w.degraded = true
+		if end-w.starts[b-1] > limit {
+			return 0, false
 		}
 	}
 	data := make([]byte, end-w.starts[b-1])
 	if nr, err := fh.ReadAt(data, w.starts[b-1]); err != nil || nr != len(data) {
-		return 0
+		return 0, false
 	}
 	meta := f.seeded(fh, w, b, end, seedTaskIDs(data))
 	var older []proto.Item
@@ -566,10 +682,27 @@ func (f *File) loadOlder() int64 {
 		if len(f.tree.prepend(pre.recs)) > 0 || len(pre.hidden) > 0 {
 			older = withoutLines(older, f.tree.hidden)
 			f.items = withoutLines(f.items, f.tree.hidden)
+			if f.Path != "" {
+				f.itemIdx().dirty = true
+			}
+		}
+		if len(f.tree.flips) > 0 && f.Path != "" {
+			f.itemIdx().dirty = true
 		}
 		f.tree.syncWithdrawn(older)
 		f.tree.syncWithdrawn(f.items)
 		f.tree.flips = nil
+	}
+	if w.codex && w.degraded {
+		// A degraded boundary can cut through a turn whose item is also recorded on the parsed side. The two line
+		// ranges are disjoint, but the native item id is not; do not prepend a second copy of an id already shown.
+		seen := make(map[string]bool, len(f.items))
+		for _, it := range f.items {
+			if it.ID != "" {
+				seen[it.ID] = true
+			}
+		}
+		older = slices.DeleteFunc(older, func(it proto.Item) bool { return it.ID != "" && seen[it.ID] })
 	}
 	f.items = append(older, f.items...)
 	f.base = b - 1
@@ -581,7 +714,8 @@ func (f *File) loadOlder() int64 {
 	if f.base == 0 && !f.partialMeta {
 		f.win = nil
 	}
-	return int64(len(data))
+	f.persistItemIndex(fh, st)
+	return int64(len(data)), true
 }
 
 // pageBudget is how much one page may parse back: a page of a long turn (a subagent's transcript is one prompt and
@@ -606,9 +740,12 @@ func (f *File) ensureItems(beforeSeq, n int) {
 func (f *File) ensureTurns(beforeSeq, turns, maxItems int) {
 	for spent := int64(0); f.base > 0; {
 		end := f.before(beforeSeq)
-		// Past the budget the page comes back short — but never empty while there is more: an empty page has no seq
-		// to ask further back from.
-		if spent >= pageBudget() && end > 0 {
+		codex := f.win != nil && f.win.codex
+		bounded := codex && f.win.large
+		// Past the budget a large Codex page comes back short, even when it currently has no item: finding a turn
+		// start could otherwise read a whole long turn or a giant line. Small files keep the exact older behavior;
+		// an explicit item/full lookup can always page farther.
+		if spent >= pageBudget() && (end > 0 || bounded) {
 			return
 		}
 		start, seen := end, 0
@@ -621,8 +758,14 @@ func (f *File) ensureTurns(beforeSeq, turns, maxItems int) {
 		if start > 0 {
 			return
 		}
-		got := f.loadOlder()
-		if got == 0 {
+		var got int64
+		ok := true
+		if bounded {
+			got, ok = f.loadOlderWithin(pageBudget() - spent)
+		} else {
+			got = f.loadOlder()
+		}
+		if !ok || got == 0 {
 			return
 		}
 		spent += got
@@ -669,7 +812,8 @@ func (f *File) findOlder(id string) (proto.Item, bool, error) {
 		needles = append(needles, quoteID(stem[:i]))
 	}
 	for f.base > 0 && f.win != nil {
-		line := lastMention(fh, f.win.starts, f.win.starts[f.base], needles)
+		end := f.win.lineStart(f.base+1, f.win.end)
+		line := lastMention(fh, f.win.starts, end, needles)
 		if line == 0 {
 			return proto.Item{}, false, nil
 		}
@@ -819,4 +963,604 @@ func parseRange(path string, from, to int64, n int, m *Meta) error {
 			return err
 		}
 	}
+}
+
+// itemLocation is where Full finds one item without walking the file: the line
+// bytes (off, n) and, for items cut on pages, a content-addressed full-item blob.
+type itemLocation struct {
+	seq       int
+	off       int64
+	n         int
+	blob      diskindex.BlobRef
+	hasBlob   bool
+	withdrawn bool
+}
+
+type itemStem struct {
+	seq int
+	off int64
+	n   int
+}
+
+type itemIndex struct {
+	locs   map[string]itemLocation
+	stems  map[string]itemStem
+	meta   diskindex.Meta
+	loaded bool
+	dirty  bool
+}
+
+const itemIndexRecordVersion = 2
+
+func (f *File) itemIdx() *itemIndex {
+	if f.idx == nil {
+		f.idx = &itemIndex{locs: map[string]itemLocation{}, stems: map[string]itemStem{}}
+	}
+	return f.idx
+}
+
+func mergeItemIndex(dst, src *itemIndex) {
+	for k, v := range src.locs {
+		if old, ok := dst.locs[k]; !ok {
+			dst.locs[k] = v
+		} else if !old.hasBlob && v.hasBlob && old.off == v.off && old.n == v.n {
+			old.blob = v.blob
+			old.hasBlob = true
+			dst.locs[k] = old
+		}
+	}
+	for k, v := range src.stems {
+		if _, ok := dst.stems[k]; !ok {
+			dst.stems[k] = v
+		}
+	}
+}
+
+func mergeHotItemIndex(dst, src *itemIndex, base int) {
+	for k, v := range src.locs {
+		if v.seq <= base {
+			continue
+		}
+		if old, ok := dst.locs[k]; !ok {
+			dst.locs[k] = v
+		} else if !old.hasBlob && v.hasBlob && old.off == v.off && old.n == v.n {
+			old.blob = v.blob
+			old.hasBlob = true
+			dst.locs[k] = old
+		}
+	}
+	for k, v := range src.stems {
+		if v.seq <= base {
+			continue
+		}
+		if _, ok := dst.stems[k]; !ok {
+			dst.stems[k] = v
+		}
+	}
+}
+
+// isCurrentDiskFile reports whether path on disk still matches meta's inode,
+// size, mtime, and ctime. Called inside diskWriteMu only when reconciling against
+// a newer, same-size-rewritten, or different-inode persisted record so truncated
+// or rewritten files can replace obsolete caches while stale handles cannot
+// downgrade newer ones.
+func isCurrentDiskFile(path string, meta diskindex.Meta) bool {
+	curSt, err := statTranscript(path)
+	if err != nil {
+		return false
+	}
+	curIno := inode(curSt)
+	if meta.Inode() != 0 && curIno != 0 && curIno != meta.Inode() {
+		return false
+	}
+	if curSt.Size() != meta.Size() || !curSt.ModTime().Equal(meta.ModTime()) {
+		return false
+	}
+	ct := diskindex.FileChangeTime(curSt)
+	if !meta.ChangeTime().IsZero() && !ct.IsZero() && !meta.ChangeTime().Equal(ct) {
+		return false
+	}
+	return true
+}
+
+// rememberLineIndex records a parsed line's item locations and externalizes
+// cut (oversized) items into the content-addressed blob store. Failures are
+// silent: the raw line remains the fallback.
+func (f *File) rememberLineIndex(seq int, ref lineRef, it proto.Item, cut bool) {
+	if f.Path == "" || it.ID == "" {
+		return
+	}
+	idx := f.itemIdx()
+	loc := itemLocation{seq: seq, off: ref.off, n: ref.n, withdrawn: it.Withdrawn}
+	if cut {
+		if store := diskStore(); store != nil {
+			// Clear transient withdrawal state before content-addressed blob storage;
+			// decodeBlobItem reapplies current tree/locator withdrawal flags on read.
+			blobItem := it
+			blobItem.Withdrawn = false
+			if data, err := json.Marshal(blobItem); err == nil {
+				if bref, err := store.PutBlob(data); err == nil {
+					loc.blob, loc.hasBlob = bref, true
+				}
+			}
+		}
+	}
+	if old, ok := idx.locs[it.ID]; !ok || seq >= old.seq {
+		idx.locs[it.ID] = loc
+	}
+	stem := uuidOf(it.ID)
+	if old, ok := idx.stems[stem]; !ok || seq >= old.seq {
+		idx.stems[stem] = itemStem{seq: seq, off: ref.off, n: ref.n}
+	}
+	idx.dirty = true
+}
+
+func itemIndexMetaValid(meta diskindex.Meta, fh *os.File, st os.FileInfo, ino uint64) bool {
+	if meta.Size() <= 0 && len(meta.Tag()) == 0 {
+		return false
+	}
+	if tag := meta.Tag(); len(tag) != 1 || tag[0] != itemIndexRecordVersion {
+		return false
+	}
+	if ino != 0 && meta.Inode() != 0 && meta.Inode() != ino {
+		return false
+	}
+	size := st.Size()
+	if meta.Size() > size {
+		return false
+	}
+	if meta.Size() == size {
+		if !meta.ModTime().Equal(st.ModTime()) {
+			return false
+		}
+		ct := diskindex.FileChangeTime(st)
+		if !meta.ChangeTime().IsZero() && !ct.IsZero() && !meta.ChangeTime().Equal(ct) {
+			return false
+		}
+	}
+	sample, ok := diskindex.Sample(fh, meta.Size())
+	return ok && sample == meta.Sample()
+}
+
+// ensureItemIndex loads the persisted locator index once for this File version.
+// A mismatch or corruption silently leaves an empty index.
+func (f *File) ensureItemIndex(fh *os.File, st os.FileInfo) *itemIndex {
+	idx := f.itemIdx()
+	if idx.loaded {
+		return idx
+	}
+	idx.loaded = true
+	store := diskStore()
+	if store == nil {
+		return idx
+	}
+	payload, meta, ok := store.GetRecord("items", f.Path)
+	if !ok {
+		return idx
+	}
+	if !itemIndexMetaValid(meta, fh, st, inode(st)) {
+		return idx
+	}
+	stored, ok := decodeItemIndex(payload)
+	if !ok {
+		return idx
+	}
+	mergeItemIndex(idx, stored)
+	idx.meta = meta
+	return idx
+}
+
+// persistItemIndex merges new locators with the persisted ones and atomically
+// writes the record. Callers hold f.mu and fh is the opened transcript.
+func (f *File) persistItemIndex(fh *os.File, st os.FileInfo) {
+	if f.Path == "" || f.idx == nil || !f.idx.dirty || f.tree.hasEphemeralState() || st.Size() != f.offset {
+		return
+	}
+	store := diskStore()
+	if store == nil {
+		return
+	}
+	ino := inode(st)
+	if ino == 0 {
+		ino = f.ino
+	}
+	if f.ino != 0 && ino != 0 && ino != f.ino {
+		return
+	}
+	size := st.Size()
+	sample, ok := diskindex.Sample(fh, size)
+	if !ok {
+		return
+	}
+	meta := diskindex.NewMeta(ino, size, st.ModTime(), diskindex.FileChangeTime(st), sample, []byte{itemIndexRecordVersion})
+	if !f.meta.Codex && !f.meta.Sidechain && !f.coldTreeLoaded() && !sameDiskMeta(f.idx.meta, meta) {
+		f.pruneColdIndexLocked()
+	}
+	f.syncIndexTreeLocked()
+	diskWriteMu.Lock()
+	defer diskWriteMu.Unlock()
+	payload, oldMeta, oldOK := store.GetRecord("items", f.Path)
+	if oldOK && bytes.Equal(oldMeta.Tag(), meta.Tag()) {
+		diffIno := ino != 0 && oldMeta.Inode() != 0 && oldMeta.Inode() != ino
+		if !sameDiskMeta(oldMeta, meta) && (diffIno || oldMeta.Size() >= size) && !isCurrentDiskFile(f.Path, meta) {
+			return
+		}
+		if sameDiskMeta(oldMeta, meta) {
+			if stored, ok := decodeItemIndex(payload); ok {
+				mergeItemIndex(f.idx, stored)
+				f.syncIndexTreeLocked()
+			}
+		} else if !diffIno && oldMeta.Size() < size && itemIndexMetaValid(oldMeta, fh, st, ino) {
+			if stored, ok := decodeItemIndex(payload); ok {
+				if f.meta.Codex || f.meta.Sidechain || f.coldTreeLoaded() {
+					mergeItemIndex(f.idx, stored)
+				} else {
+					mergeHotItemIndex(f.idx, stored, f.base)
+				}
+				f.syncIndexTreeLocked()
+			}
+		}
+	}
+	f.idx.loaded = true
+	if len(f.idx.locs) == 0 && len(f.idx.stems) == 0 {
+		if oldOK || f.idx.meta.Size() > 0 {
+			store.DeleteRecord("items", f.Path)
+			f.idx.meta = diskindex.Meta{}
+		}
+		f.idx.dirty = false
+		return
+	}
+	if err := store.PutRecord("items", f.Path, meta, encodeItemIndex(f.idx)); err == nil {
+		f.idx.dirty = false
+		f.idx.meta = meta
+	}
+}
+
+func (f *File) coldTreeLoaded() bool {
+	return (f.base == 0 && f.lines > 0) || f.coldInputs != nil || f.coldHighlights != nil
+}
+
+// pruneColdIndexLocked drops unparsed cold-prefix entries (seq <= f.base) when
+// a Claude transcript grew since the persisted index was written and the cold
+// branch tree is not loaded, preventing stale pre-growth cold entries from
+// being re-stamped at the new file size. Callers hold f.mu.
+func (f *File) pruneColdIndexLocked() {
+	if f.idx == nil || f.base <= 0 {
+		return
+	}
+	for id, loc := range f.idx.locs {
+		if loc.seq <= f.base {
+			delete(f.idx.locs, id)
+		}
+	}
+	for stem, st := range f.idx.stems {
+		if st.seq <= f.base {
+			delete(f.idx.stems, stem)
+		}
+	}
+}
+
+// syncIndexTreeLocked prunes abandoned branches and keeps locator withdrawn flags
+// synchronized with the branch tree and parsed items. Callers hold f.mu.
+func (f *File) syncIndexTreeLocked() bool {
+	idx := f.idx
+	if idx == nil {
+		return false
+	}
+	changed := false
+	if f.tree != nil {
+		for stem := range idx.stems {
+			if f.tree.hidden[stem] || f.tree.withdrawn[stem] {
+				delete(idx.stems, stem)
+				changed = true
+			}
+		}
+		fullTree := f.coldTreeLoaded()
+		for id, loc := range idx.locs {
+			u := uuidOf(id)
+			if f.tree.hidden[u] {
+				delete(idx.locs, id)
+				changed = true
+				continue
+			}
+			if f.tree.withdrawn[u] {
+				if !loc.withdrawn {
+					loc.withdrawn = true
+					idx.locs[id] = loc
+					changed = true
+				}
+			} else if loc.withdrawn && (fullTree || loc.seq > f.base) {
+				loc.withdrawn = false
+				idx.locs[id] = loc
+				changed = true
+			}
+		}
+	}
+	for i := range f.items {
+		loc, ok := idx.locs[f.items[i].ID]
+		if ok && loc.withdrawn != f.items[i].Withdrawn {
+			loc.withdrawn = f.items[i].Withdrawn
+			idx.locs[f.items[i].ID] = loc
+			changed = true
+		}
+	}
+	if changed {
+		idx.dirty = true
+	}
+	return changed
+}
+
+func encodeItemIndex(idx *itemIndex) []byte {
+	var e diskEnc
+	e.u8(itemIndexRecordVersion)
+	ids := make([]string, 0, len(idx.locs))
+	for id := range idx.locs {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	e.u32(uint32(len(ids)))
+	for _, id := range ids {
+		loc := idx.locs[id]
+		e.str(id)
+		e.i64(int64(loc.seq))
+		e.i64(loc.off)
+		e.i64(int64(loc.n))
+		var flags byte
+		if loc.hasBlob && loc.blob.Valid() {
+			flags |= 1
+		}
+		if loc.withdrawn {
+			flags |= 2
+		}
+		e.u8(flags)
+		if flags&1 != 0 {
+			e.bytes(loc.blob.Digest())
+			e.i64(loc.blob.Offset())
+			e.i64(loc.blob.Length())
+		}
+	}
+	stems := make([]string, 0, len(idx.stems))
+	for stem := range idx.stems {
+		stems = append(stems, stem)
+	}
+	slices.Sort(stems)
+	e.u32(uint32(len(stems)))
+	for _, stem := range stems {
+		v := idx.stems[stem]
+		e.str(stem)
+		e.i64(int64(v.seq))
+		e.i64(v.off)
+		e.i64(int64(v.n))
+	}
+	return e.b
+}
+
+func decodeItemIndex(b []byte) (*itemIndex, bool) {
+	d := diskDec{b: b}
+	if d.u8() != itemIndexRecordVersion || d.err {
+		return nil, false
+	}
+	idx := &itemIndex{locs: map[string]itemLocation{}, stems: map[string]itemStem{}}
+	n := int(d.u32())
+	if d.err || n < 0 || n > len(b) {
+		return nil, false
+	}
+	for i := 0; i < n; i++ {
+		id := d.str()
+		loc := itemLocation{seq: int(d.i64()), off: d.i64(), n: int(d.i64())}
+		if d.err || loc.off < 0 || loc.n < 0 || loc.seq < 0 || id == "" {
+			return nil, false
+		}
+		flags := d.u8()
+		loc.withdrawn = flags&2 != 0
+		if flags&1 != 0 {
+			digest := d.bytes(32)
+			off, length := d.i64(), d.i64()
+			if d.err || len(digest) != 32 {
+				return nil, false
+			}
+			ref, err := diskindex.NewBlobRef(digest, off, length)
+			if err != nil {
+				return nil, false
+			}
+			loc.blob, loc.hasBlob = ref, true
+		}
+		idx.locs[id] = loc
+	}
+	m := int(d.u32())
+	if d.err || m < 0 || m > len(b) {
+		return nil, false
+	}
+	for i := 0; i < m; i++ {
+		stem := d.str()
+		v := itemStem{seq: int(d.i64()), off: d.i64(), n: int(d.i64())}
+		if d.err || stem == "" || v.off < 0 || v.n < 0 || v.seq < 0 {
+			return nil, false
+		}
+		idx.stems[stem] = v
+	}
+	if d.err || d.at != len(b) {
+		return nil, false
+	}
+	return idx, true
+}
+
+// openIndexFile opens the transcript and loads a validated locator index for it.
+// The caller closes fh promptly.
+func (f *File) openIndexFile() (*os.File, os.FileInfo, *itemIndex, bool) {
+	fh, err := openTranscript(f.Path)
+	if err != nil {
+		return nil, nil, nil, false
+	}
+	st, err := statOpenedTranscript(fh)
+	if err != nil {
+		_ = fh.Close()
+		return nil, nil, nil, false
+	}
+	if f.ino != 0 && inode(st) != 0 && inode(st) != f.ino {
+		_ = fh.Close()
+		return nil, nil, nil, false
+	}
+	idx := f.ensureItemIndex(fh, st)
+	if !itemIndexMetaValid(idx.meta, fh, st, inode(st)) {
+		_ = fh.Close()
+		return nil, nil, nil, false
+	}
+	return fh, st, idx, true
+}
+
+func (f *File) scratchMeta() Meta {
+	return Meta{Sidechain: f.meta.Sidechain, Codex: f.meta.Codex,
+		agentCalls: maps.Clone(f.meta.agentCalls), taskCalls: maps.Clone(f.meta.taskCalls)}
+}
+
+func (f *File) applyTreeFlags(it *proto.Item) {
+	if f.tree == nil {
+		return
+	}
+	if f.tree.withdrawn[uuidOf(it.ID)] {
+		it.Withdrawn = true
+	}
+}
+
+func (f *File) decodeBlobItem(id string, ref diskindex.BlobRef, base proto.Item, haveBase bool) (proto.Item, bool) {
+	store := diskStore()
+	if store == nil {
+		return proto.Item{}, false
+	}
+	data, err := store.ReadBlob(ref)
+	if err != nil {
+		return proto.Item{}, false
+	}
+	var full proto.Item
+	if json.Unmarshal(data, &full) != nil || full.ID != id {
+		return proto.Item{}, false
+	}
+	full.FullSize = 0
+	full.QuestionRepliesCut = false
+	if !haveBase {
+		if f.tree != nil && f.tree.hidden[uuidOf(id)] {
+			return proto.Item{}, false
+		}
+		full.Withdrawn = false
+		f.applyTreeFlags(&full)
+		return full, true
+	}
+	if base.SourceFingerprint != "" && full.SourceFingerprint != base.SourceFingerprint {
+		return proto.Item{}, false
+	}
+	base.Text, base.FullSize, base.Image = full.Text, 0, full.Image
+	base.QuestionReplies, base.QuestionRepliesCut = full.QuestionReplies, false
+	f.applyTreeFlags(&base)
+	return base, true
+}
+
+// fullFromBlobLocked resolves an already parsed item's full copy from its
+// content-addressed sidecar blob in one open/seek.
+func (f *File) fullFromBlobLocked(id string, base proto.Item) (proto.Item, bool) {
+	if f.Path == "" || id == "" {
+		return proto.Item{}, false
+	}
+	if f.idx != nil && f.idx.loaded {
+		if loc, ok := f.idx.locs[id]; !ok || !loc.hasBlob {
+			return proto.Item{}, false
+		}
+	}
+	fh, _, idx, ok := f.openIndexFile()
+	if !ok {
+		return proto.Item{}, false
+	}
+	defer fh.Close()
+	loc, ok := idx.locs[id]
+	if !ok || !loc.hasBlob {
+		return proto.Item{}, false
+	}
+	full, ok := f.decodeBlobItem(id, loc.blob, base, true)
+	return full, ok
+}
+
+func (f *File) parseIndexedLine(fh *os.File, st os.FileInfo, id string, seq int, off, n int64) (proto.Item, bool) {
+	if off < 0 || n <= 0 || off+n > st.Size() {
+		return proto.Item{}, false
+	}
+	line := make([]byte, int(n))
+	if nr, err := fh.ReadAt(line, off); err != nil && err != io.EOF || nr != len(line) {
+		return proto.Item{}, false
+	}
+	scratch := f.scratchMeta()
+	var found proto.Item
+	ok := false
+	for _, it := range ParseLine(seq, line, &scratch) {
+		if it.ID == id {
+			found, ok = it, true
+			break
+		}
+	}
+	if !ok {
+		return proto.Item{}, false
+	}
+	if f.tree != nil && f.tree.hidden[uuidOf(id)] {
+		return proto.Item{}, false
+	}
+	f.applyTreeFlags(&found)
+	return found, true
+}
+
+func itemNotFoundErr(id string) error {
+	if proto.PositionalItemID(id) {
+		return ErrSourceChanged
+	}
+	return fmt.Errorf("no item %s", id)
+}
+
+// fullFromDiskLocked resolves an item outside the parsed window from the
+// persisted locator/blob index: a blob is one open/seek, a line locator one
+// ReadAt and ParseLine. It never walks the raw JSONL backwards or moves f.base.
+func (f *File) fullFromDiskLocked(id string) (proto.Item, bool, error) {
+	if f.base == 0 || f.Path == "" || id == "" {
+		return proto.Item{}, false, nil
+	}
+	if !f.meta.Codex && !f.meta.Sidechain && !f.coldTreeLoaded() && !f.coldDiskChecked {
+		f.coldDiskChecked = true
+		f.loadColdDisk()
+	}
+	if u := uuidOf(id); f.tree != nil && f.tree.hidden[u] {
+		if f.coldTreeLoaded() || f.tree.marked[u] {
+			return proto.Item{}, false, itemNotFoundErr(id)
+		}
+		return proto.Item{}, false, nil
+	}
+	fh, st, idx, ok := f.openIndexFile()
+	if !ok {
+		return proto.Item{}, false, nil
+	}
+	defer fh.Close()
+	fullTree := f.coldTreeLoaded()
+	if !f.meta.Codex && !f.meta.Sidechain && !fullTree && idx.meta.Size() < st.Size() {
+		return proto.Item{}, false, nil
+	}
+	if loc, ok := idx.locs[id]; ok {
+		if loc.hasBlob {
+			if it, ok := f.decodeBlobItem(id, loc.blob, proto.Item{}, false); ok {
+				if !fullTree && loc.withdrawn {
+					it.Withdrawn = true
+				}
+				return it, true, nil
+			}
+		}
+		if it, ok := f.parseIndexedLine(fh, st, id, loc.seq, loc.off, int64(loc.n)); ok {
+			if (!fullTree && loc.withdrawn) || (f.tree != nil && f.tree.withdrawn[uuidOf(id)]) {
+				it.Withdrawn = true
+			}
+			return it, true, nil
+		}
+	}
+	if stem := uuidOf(id); stem != "" && stem != id {
+		if line, ok := idx.stems[stem]; ok {
+			if it, ok := f.parseIndexedLine(fh, st, id, line.seq, line.off, int64(line.n)); ok {
+				return it, true, nil
+			}
+		}
+	}
+	return proto.Item{}, false, nil
 }

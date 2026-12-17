@@ -1,14 +1,25 @@
 import { cx, IconButton } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
-import type { ChatHeaderAction } from "./conversation-header-placements";
+import { isHeaderPlacementID, type ChatHeaderAction } from "./conversation-header-placements";
+
+/** The page supplies its own controls inside a named slot. The header admits only these suppliers. */
+export function ChatHeaderContribution({ children }: {
+  source: "space-actions" | "module-actions";
+  children: React.ReactNode;
+}) {
+  return children;
+}
+
+export type HeaderContribution = React.ReactElement<React.ComponentProps<typeof ChatHeaderContribution>, typeof ChatHeaderContribution>;
 
 function ChatHeaderActionItem({ action }: { action: ChatHeaderAction }) {
+  if (!isHeaderPlacementID(action.key)) return null;
   const labeled = action.variant === "icon-label";
   const wrapped = Boolean(action.tooltip || action.attentionDot);
 
   if (action.overviewTrigger && !labeled) {
     return (
-      /* ui-placement-ok: renders projected core/conversation.header actions */
+      /* renders projected core/conversation.header actions */
       <button
         type="button"
         data-session-overview-trigger
@@ -44,7 +55,7 @@ function ChatHeaderActionItem({ action }: { action: ChatHeaderAction }) {
   }
 
   const button = labeled ? (
-    /* ui-placement-ok: renders projected core/conversation.header actions */
+    /* renders projected core/conversation.header actions */
     <button
       type="button"
       data-session-overview-trigger={action.overviewTrigger || undefined}
@@ -81,7 +92,7 @@ function ChatHeaderActionItem({ action }: { action: ChatHeaderAction }) {
       )}
     </button>
   ) : (
-    /* ui-placement-ok: renders projected core/conversation.header actions */
+    /* renders projected core/conversation.header actions */
     <IconButton
       icon={action.icon}
       label={action.label}

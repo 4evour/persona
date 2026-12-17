@@ -34,6 +34,7 @@ import persona.core.navigation.KnowledgeKindRoute
 import persona.core.navigation.KnowledgeMapRoute
 import persona.core.navigation.KnowledgeRoute
 import persona.core.navigation.Navigator
+import persona.module.knowledge.recording.LarkJoinPhase
 import persona.module.knowledge.recording.LarkMeetingCallbacks
 import persona.module.knowledge.recording.LarkMeetingJoinViewModel
 import persona.module.knowledge.recording.MeetingRecordIntentBus
@@ -85,9 +86,9 @@ fun EntryProviderScope<NavKey>.knowledgeEntries(
         val current = persona.core.designsystem.currentAssistant().id
         val owner = route.manager ?: androidx.compose.runtime.saveable.rememberSaveable { current }
         val hierarchy = rememberUpdatedState("sessions_hierarchy" in LocalHubFeatures.current)
-        val model = viewModel(key = "knowledge/$owner/${route.kind.wire}/${route.id}") {
+        val model = viewModel(key = "knowledge/$owner/${route.kind.wire}/${route.id}?q=${route.query.orEmpty()}") {
             KnowledgeDetailViewModel(route.kind, route.id, connection, mainSender, owner, assistant, sender,
-                sessions = sessions, namespace = namespace) { hierarchy.value }
+                sessions = sessions, namespace = namespace, hierarchy = { hierarchy.value }, query = route.query)
         }
         // The hub's recording module, by the rule every module follows (#15214): the one place its flag is read.
         val features = LocalHubFeatures.current
@@ -130,6 +131,9 @@ private fun KnowledgeListHost(
     LaunchedEffect(larkModel, lifecycle, navigator, owner) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             larkModel.openRecordingEvents.collect { recordingId ->
+                if (larkModel.state.value.join?.phase == LarkJoinPhase.Joined) {
+                    larkModel.leaveJoin()
+                }
                 navigator.navigate(KnowledgeDetailRoute(KnowledgeKind.Recordings, recordingId, owner))
             }
         }
@@ -226,8 +230,11 @@ private fun KnowledgeListHost(
             onCancelWaiting = larkModel::cancelWaiting,
             onEnablePermissions = larkModel::enableMeetingPermissions,
             onOpenPermissionsLink = { url -> currentOpenLink(url) },
-            onOpenRecording = { id ->
+            onOpenJoinedRecording = { id ->
                 larkModel.leaveJoin()
+                navigator.navigate(KnowledgeDetailRoute(KnowledgeKind.Recordings, id, owner))
+            },
+            onOpenElsewhereRecording = { id ->
                 navigator.navigate(KnowledgeDetailRoute(KnowledgeKind.Recordings, id, owner))
             },
             onLeaveJoin = larkModel::leaveJoin,

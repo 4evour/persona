@@ -5,14 +5,18 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   CONTEXT_TOO_LONG_CODE,
+  MEDIA_BUDGET_CODE,
+  RUNTIME_STEP_DESYNC_CODE,
   compactResendKind,
   contextTooLongError,
+  inlineMediaBudgetError,
   isBareContextTooLongLine,
   outputBudgetRejection,
   agyQuotaLimit,
   parseAPIError,
   parseRetryAPIError,
   retryable,
+  runtimeStepDesyncError,
 } from "./api-errors";
 import { initI18n, t } from "../i18n";
 
@@ -225,10 +229,37 @@ describe("compactResendKind", () => {
   });
 
   it("keeps images_too_large and returns null for other codes", () => {
+    expect(compactResendKind(MEDIA_BUDGET_CODE, undefined)).toBe(MEDIA_BUDGET_CODE);
+    expect(compactResendKind(undefined, MEDIA_BUDGET_CODE)).toBe(MEDIA_BUDGET_CODE);
+    expect(compactResendKind(MEDIA_BUDGET_CODE, CONTEXT_TOO_LONG_CODE)).toBe(MEDIA_BUDGET_CODE);
     expect(compactResendKind("images_too_large", undefined)).toBe("images_too_large");
     expect(compactResendKind(undefined, "images_too_large")).toBe("images_too_large");
     expect(compactResendKind("auth_failed", "bad_request")).toBeNull();
     expect(compactResendKind(undefined, undefined)).toBeNull();
+  });
+});
+
+describe("media_budget_exceeded wiring through parseAPIError (#32515)", () => {
+  const RAW = "resolving message[261] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824";
+  const COMPACT_HOOK = "pre-invocation hook: context summarization: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824";
+
+  it("classifies bare, prefixed, and compaction-hook mediaresolve errors as non-transient media_budget_exceeded", () => {
+    for (const text of [RAW, `API Error: ${RAW}`, COMPACT_HOOK]) {
+      expect(inlineMediaBudgetError(text)).toBe(true);
+      const info = parseAPIError(text);
+      expect(info).not.toBeNull();
+      expect(info!.code).toBe(MEDIA_BUDGET_CODE);
+      expect(info!.transient).toBe(false);
+      expect(retryable(info!)).toBe(false);
+      expect(info!.reason).toBe(t("lib-api-errors.media_budget_exceeded"));
+    }
+    const retryInfo = parseRetryAPIError(RAW);
+    expect(retryInfo?.code).toBe(MEDIA_BUDGET_CODE);
+    expect(retryInfo?.transient).toBe(false);
+  });
+
+  it("does not turn ordinary prose mentioning mediaresolve into an error card", () => {
+    expect(parseAPIError("I inspected the mediaresolve: request inline media budget exceeded log entry.")).toBeNull();
   });
 });
 
@@ -359,5 +390,35 @@ describe("Antigravity quota refusals (#26984, the hub's AgyQuotaText)", () => {
     const info = parseAPIError(`API Error: ${individual}`)!;
     expect(info.reason).toBe(t("lib-usage-limit.short"));
     expect(info.transient).toBe(false);
+  });
+});
+
+describe("runtime_step_desync recognition", () => {
+  const cancelledWithTools =
+    "agent executor error: expected pending tool step at index 13714, got status CORTEX_STEP_STATUS_CANCELED (not run: run_command)";
+  const doneCollision =
+    "agent executor error: expected pending tool step at index 293, got status CORTEX_STEP_STATUS_DONE";
+  const plannerCollision =
+    "agent executor error: expected tool step at index 781, got CORTEX_STEP_TYPE_PLANNER_RESPONSE";
+
+  it("classifies desync errors with API Error prefix or retry form as retryable runtime_step_desync", () => {
+    for (const raw of [cancelledWithTools, doneCollision, plannerCollision]) {
+      expect(runtimeStepDesyncError(raw)).toBe(true);
+      for (const info of [parseAPIError(`API Error: ${raw}`), parseRetryAPIError(raw)]) {
+        expect(info).not.toBeNull();
+        expect(info!.code).toBe(RUNTIME_STEP_DESYNC_CODE);
+        expect(info!.transient).toBe(true);
+        expect(retryable(info!)).toBe(true);
+        expect(info!.reason).toBe(t("lib-api-errors.runtime_step_desync"));
+      }
+    }
+  });
+
+  it("leaves unrelated executor errors and trailing prose alone", () => {
+    expect(runtimeStepDesyncError("agent executor error: something else")).toBe(false);
+    expect(runtimeStepDesyncError(`${cancelledWithTools} extra`)).toBe(false);
+    const generic = parseAPIError("API Error: agent executor error: something else")!;
+    expect(generic.code).toBeUndefined();
+    expect(generic.reason).toBe(t("lib-api-errors.failed"));
   });
 });

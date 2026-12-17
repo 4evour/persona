@@ -30,7 +30,15 @@ func (d ExecDecl) launchFacts() (launch.LaunchFacts, bool) {
 
 // factsSnapshot is the declarations as the launch resolver takes them. asked is the launcher the start names ("" for
 // none, and for a catalog view): on the pair it runs, Claude Code's tier aliases mean what that launcher says.
-func (d ExecDecl) factsSnapshot(asked string) assistantwire.LaunchFactsSnapshot {
+func (d ExecDecl) factsSnapshot(asked string, allowDefer ...func(string) bool) assistantwire.LaunchFactsSnapshot {
+	var deferFn func(string) bool
+	if len(allowDefer) > 0 {
+		deferFn = allowDefer[0]
+	}
+	return d.factsSnapshotWithDefer(asked, deferFn)
+}
+
+func (d ExecDecl) factsSnapshotWithDefer(asked string, allowDefer func(string) bool) assistantwire.LaunchFactsSnapshot {
 	snap := assistantwire.LaunchFactsSnapshot{ReadonlyUnsupported: d.readonlyUnsupported}
 	for _, name := range slices.Sorted(maps.Keys(d.Runtimes)) {
 		snap.Runtimes = append(snap.Runtimes, d.Runtimes[name])
@@ -54,8 +62,14 @@ func (d ExecDecl) factsSnapshot(asked string) assistantwire.LaunchFactsSnapshot 
 				snap.NotLoggedIn = append(snap.NotLoggedIn, assistantwire.LaunchMachineFlagInput{Machine: id, Channel: chName})
 			}
 		}
-		for _, up := range d.unhealthyPairs[id] {
-			snap.Unhealthy = append(snap.Unhealthy, assistantwire.LaunchMachineFlagInput{Machine: id, Runtime: up[0], Channel: up[1]})
+		for i, up := range d.unhealthyPairs[id] {
+			kind := ""
+			if i < len(d.unhealthyPairKinds[id]) {
+				kind = d.unhealthyPairKinds[id][i]
+			}
+			snap.Unhealthy = append(snap.Unhealthy, assistantwire.LaunchMachineFlagInput{
+				Machine: id, Runtime: up[0], Channel: up[1], Deferrable: allowDefer != nil && allowDefer(kind),
+			})
 		}
 		if !mr.Online {
 			continue
@@ -159,7 +173,7 @@ func FormatLaunchFailure(f launch.Fail, lang i18n.Lang, reqArgs ...string) error
 	if len(reqArgs) > 1 {
 		rawModel = reqArgs[1]
 	}
-	return formatLaunchFailure(f, lang, asked, rawModel, nil)
+	return formatLaunchFailure(f, lang, asked, rawModel, nil, assistantwire.LaunchFailureContext{})
 }
 
 // planCapableLauncherNames lists this computer's Claude Code and Codex launchers in a stable order for the
@@ -181,17 +195,13 @@ func planCapableLauncherNames(list []proto.Launcher) string {
 	return cmp.Or(strings.Join(names, ", "), "—")
 }
 
-func formatLaunchFailure(f launch.Fail, lang i18n.Lang, asked, rawModel string, decl *ExecDecl, hints ...string) error {
-	ceilingSource, entryPoint := "", ""
-	if len(hints) > 0 {
-		ceilingSource = hints[0]
-	}
-	if len(hints) > 1 {
-		entryPoint = hints[1]
-	}
+func formatLaunchFailure(f launch.Fail, lang i18n.Lang, asked, rawModel string, decl *ExecDecl, ctx assistantwire.LaunchFailureContext) error {
 	d := launchadapt.InspectFailure(f)
+	if decl != nil {
+		ctx.ReadonlyAliasBlocked = slices.Contains(decl.readonlyUnsupported[string(d.Machine)], asked)
+	}
 	var launchers []string
-	if decl != nil && d.BlockReason == "readonly_unsupported" && d.Runtime == "codex" {
+	if decl != nil && d.BlockReason == "readonly_unsupported" && !ctx.CollaborationRoles && (d.Runtime == "codex" || ctx.ReadonlyAliasBlocked) {
 		launchers = []string{}
 		blocked := decl.readonlyUnsupported[string(d.Machine)]
 		for _, alias := range decl.Aliases {
@@ -202,10 +212,9 @@ func formatLaunchFailure(f launch.Fail, lang i18n.Lang, asked, rawModel string, 
 			}
 		}
 	}
-	err := launchadapt.FormatFailureWithContext(f, assistantwire.LaunchFailureContext{
-		Lang: string(lang), Asked: asked, RawModel: rawModel, AgentLabel: KindName(d.Runtime), ReadonlyLaunchers: launchers,
-		CallerCeilingSource: ceilingSource, EntryPoint: entryPoint,
-	})
+	ctx.Lang, ctx.Asked, ctx.RawModel = string(lang), asked, rawModel
+	ctx.AgentLabel, ctx.ReadonlyLaunchers = KindName(d.Runtime), launchers
+	err := launchadapt.FormatFailureWithContext(f, ctx)
 	if d.Code == assistantwire.LaunchFailMachineUnavailable && d.BlockReason == "offline" {
 		return fmt.Errorf("%w: %s", apierr.ErrOffline, err.Error())
 	}
@@ -268,13 +277,27 @@ func IsEffortRefusal(err error) bool {
 	return errors.As(err, &refusal) && refusal.Code == assistantwire.LaunchFailEffortUnsupported
 }
 
+// IsReadonlyRefusal reports that the resolved launch cannot enforce read-only mode.
+func IsReadonlyRefusal(err error) bool {
+	var refusal *rpc.Error
+	return errors.As(err, &refusal) && refusal.Code == "readonly_unsupported"
+}
+
+// WithPlacementHealth is for callers that check the selected launcher immediately
+// before dispatch and own a specific retry policy. Normal starts stay fail-closed.
+func (req LaunchResolveReq) WithPlacementHealth() LaunchResolveReq {
+	req.placementHealth = true
+	return req
+}
+
 type LaunchResolveReq struct {
-	Draft         assistantwire.LaunchDraftInput
-	DraftFn       func(assistantwire.LaunchDraftInput) kitoutcome.Of[launch.LaunchDraft, launch.Fail]
-	Space         string
-	DirectionID   string // the direction lead the start is for, whose pin it follows (direction_pins.go)
-	SpaceDefaults *assistantwire.LaunchDefaultsInput
-	Caller        assistantwire.LaunchCallerInput
+	placementHealth bool
+	Draft           assistantwire.LaunchDraftInput
+	DraftFn         func(assistantwire.LaunchDraftInput) kitoutcome.Of[launch.LaunchDraft, launch.Fail]
+	Space           string
+	DirectionID     string // the direction lead the start is for, whose pin it follows (direction_pins.go)
+	SpaceDefaults   *assistantwire.LaunchDefaultsInput
+	Caller          assistantwire.LaunchCallerInput
 	// EntryPoint names the dispatch tool for entry-specific refusal wording ("a2a_send", "agent_start", "task_plan").
 	EntryPoint     string
 	Keep           *TierKeep
@@ -285,6 +308,7 @@ type LaunchResolveReq struct {
 	OutAgent       *StartAgent
 
 	SkipModelDefaults, IgnorePresetPermission, AllowUnlistedMachine, AllowUnlistedExplicitLauncher, AllowManagedAgyReadonly, RequireLauncher, LauncherDefaultEffort, SkipPresenceCheck bool
+	DeferUnhealthyKinds                                                                                                                                                                []string
 	// KeepLegacyDefaults preserves launch defaults for dedicated review, repair, and recovery starts.
 	KeepLegacyDefaults bool
 	// RequireCompatibleEffort applies task effort preflight to dispatch entries that don't use tier quota routing.
@@ -437,7 +461,7 @@ func (c *Component) hydrateExecDeclTarget(
 			delete(d.readonlyUnsupported, machine)
 			for _, l := range list {
 				rt := snapshotRuntime(l)
-				if rt == "codex" && l.ReadonlyUnsupported {
+				if l.ReadonlyUnsupported {
 					d.readonlyUnsupported[machine] = append(d.readonlyUnsupported[machine], l.Name)
 				}
 				ch, kind := snapshotChannel(l, rt)
@@ -635,39 +659,161 @@ func (c *Component) resolvedStartAgent(ctx context.Context, machine string, list
 	return StartAgent{Agent: r.Runtime, Snapshot: snap}
 }
 
+type deferUnhealthyKey struct{}
+
+type deferUnhealthySpec struct {
+	kinds []string
+}
+
+func (s deferUnhealthySpec) active() bool { return len(s.kinds) > 0 }
+func (s deferUnhealthySpec) allows(kind string) bool {
+	return slices.Contains(s.kinds, kind)
+}
+
+// WithDeferUnhealthyWhen enables UnhealthyPolicyPrefer in ResolveLaunch for retry-deferrable kinds
+// (timeout and not_in_terminal) while keeping native sign-in, auth, usage-limit, and crash failures fail-closed.
+func WithDeferUnhealthyWhen(ctx context.Context, deferCheck bool) context.Context {
+	if !deferCheck {
+		return ctx
+	}
+	return WithDeferUnhealthyKinds(ctx, ErrKindTimeout, ErrKindNotInTerminal)
+}
+
+// WithRetryDeferUnhealthy enables UnhealthyPolicyPrefer for the exact failure kind(s) a manual or automatic retry
+// may re-attempt (not_in_terminal for manual retry, timeout for automatic retry).
+func WithRetryDeferUnhealthy(ctx context.Context, retry, autoRetrying bool) context.Context {
+	switch {
+	case retry && autoRetrying:
+		return WithDeferUnhealthyKinds(ctx, ErrKindNotInTerminal, ErrKindTimeout)
+	case retry:
+		return WithDeferUnhealthyKinds(ctx, ErrKindNotInTerminal)
+	case autoRetrying:
+		return WithDeferUnhealthyKinds(ctx, ErrKindTimeout)
+	default:
+		return ctx
+	}
+}
+
+// WithDeferUnhealthyKinds enables UnhealthyPolicyPrefer for the listed non-login LauncherHealth.Kind values only.
+func WithDeferUnhealthyKinds(ctx context.Context, kinds ...string) context.Context {
+	if len(kinds) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, deferUnhealthyKey{}, deferUnhealthySpec{kinds: slices.Clone(kinds)})
+}
+
+func deferUnhealthyPolicy(ctx context.Context) deferUnhealthySpec {
+	v, _ := ctx.Value(deferUnhealthyKey{}).(deferUnhealthySpec)
+	return v
+}
+
+func deferUnhealthy(ctx context.Context) bool {
+	return deferUnhealthyPolicy(ctx).active()
+}
+
+// FixedQuotaRefusal keeps the fixed task diagnostic after a failed health probe.
+func (c *Component) FixedQuotaRefusal(ctx context.Context, machine string, fixed bool, err error) error {
+	if name := HealthBlockedLauncher(err); fixed && name != "" {
+		if r, bad := c.LauncherUnusable(ctx, machine, name); bad {
+			return i18n.Err("assistant-tasks.fixed_launcher_unhealthy", i18n.Args{"machine": machine, "launcher": name, "reason": r.Error})
+		}
+	}
+	return err
+}
+
+// HealthBlockedLauncher identifies a failed launcher eligible for placement recovery.
+// The original refusal remains authoritative until a fresh resolution succeeds.
+func HealthBlockedLauncher(err error) string {
+	if refusal, ok := errors.AsType[*assistantwire.LaunchRefusalError](err); ok && refusal.Code == assistantwire.LaunchFailChannelUnavailable {
+		return refusal.Launcher
+	}
+	return ""
+}
+
 // ResolveLaunch is the single unified server-side pipeline: draftFrom<entry> -> launch.Resolve -> ResolvedLaunchWire.
 func (c *Component) ResolveLaunch(ctx context.Context, req LaunchResolveReq) (assistantwire.ResolvedLaunchWire, *TierPick, error) {
-	allowTierEffortFallback := req.TaskDispatch && strings.TrimSpace(req.Draft.Launcher) == "" &&
-		strings.TrimSpace(req.Draft.Runtime) == "" && strings.TrimSpace(req.Draft.Channel) == "" &&
+	noSelection := !hasLaunchSelection(req.Draft.Launcher, req.Draft.Runtime, req.Draft.Channel)
+	allowTierEffortFallback := req.TaskDispatch && noSelection &&
 		strings.TrimSpace(req.Draft.Model) == "" && strings.TrimSpace(req.Draft.Effort) == ""
-	var rejected map[int]string
+	allowTierReadonlyFallback := noSelection && (req.FailClosedReadonly || req.Draft.ReadonlyWork || req.Draft.Capability == "readonly")
+	var rejected map[int]error
+	var skippedReadonly []string
 	var refusals []error
+	var readonlyErr error
+	effortRejectedCount := 0
 	for {
-		wire, pick, err := c.resolveLaunch(ctx, req, allowTierEffortFallback, rejected)
-		if err == nil || !allowTierEffortFallback {
+		wire, pick, err := c.resolveLaunch(ctx, req, allowTierEffortFallback, effortRejectedCount > 0, rejected)
+		// Only a confirmed recovery may replace a refusal. Rebuild facts once after the
+		// throttled probe so concurrent callers see the same health result.
+		if name := HealthBlockedLauncher(err); name != "" {
+			machine := req.Draft.Machine
+			if req.Target != nil && (machine == "" || strings.EqualFold(machine, req.Target.Name)) {
+				machine = req.Target.ID
+			}
+			if record, bad := c.LauncherUnusableNow(ctx, machine, name); !bad && record.State == HealthOK {
+				wire, pick, err = c.resolveLaunch(ctx, req, allowTierEffortFallback, effortRejectedCount > 0, rejected)
+			}
+		}
+		if err == nil && len(skippedReadonly) > 0 {
+			wire.Notices = append(wire.Notices, assistantwire.LaunchNoticeWire{
+				Kind: assistantwire.LaunchNoticePairSwitchedReadonly, Original: strings.Join(skippedReadonly, ", "),
+			})
+		}
+		if err == nil || (!allowTierEffortFallback && !allowTierReadonlyFallback) {
 			return wire, pick, err
 		}
-		if !IsEffortRefusal(err) || pick == nil || pick.Bypass {
-			if len(refusals) > 0 && pick == nil {
+		retryEffort := allowTierEffortFallback && IsEffortRefusal(err) && pick != nil && !pick.Bypass
+		retryReadonly := allowTierReadonlyFallback && IsReadonlyRefusal(err) && pick != nil && !pick.Bypass && pick.Of > 1
+		if !retryEffort && !retryReadonly {
+			if pick == nil {
+				if effortRejectedCount == 0 && readonlyErr != nil {
+					return wire, pick, readonlyErr
+				}
+				if len(refusals) > 0 {
+					return wire, pick, errors.Join(refusals...)
+				}
+			}
+			if len(refusals) > 0 && pick != nil &&
+				pick.Candidate >= 0 && pick.Candidate < len(pick.Checks) && !pick.Checks[pick.Candidate].Available {
+				if effortRejectedCount == 0 && readonlyErr != nil {
+					return wire, pick, readonlyErr
+				}
 				return wire, pick, errors.Join(refusals...)
 			}
 			return wire, pick, err
 		}
 		if rejected == nil {
-			rejected = make(map[int]string, pick.Of)
+			rejected = make(map[int]error, pick.Of)
 		}
 		if _, alreadyRejected := rejected[pick.Candidate]; alreadyRejected {
+			if effortRejectedCount == 0 && readonlyErr != nil {
+				return wire, pick, readonlyErr
+			}
 			return wire, pick, errors.Join(refusals...)
 		}
+		if retryEffort {
+			effortRejectedCount++
+		} else if readonlyErr == nil {
+			readonlyErr = err
+		}
 		refusals = append(refusals, err)
-		rejected[pick.Candidate] = err.Error()
+		rejected[pick.Candidate] = err
+		if retryReadonly {
+			skippedReadonly = append(skippedReadonly, pick.Tier.Launcher)
+			// Even if read-only came from this candidate's defaults, never retry writable.
+			req.Draft.ReadonlyWork, req.FailClosedReadonly = true, true
+			req.Caller.Ceiling = "readonly"
+		}
 		if len(rejected) >= pick.Of {
+			if effortRejectedCount == 0 && readonlyErr != nil {
+				return wire, pick, readonlyErr
+			}
 			return wire, pick, errors.Join(refusals...)
 		}
 	}
 }
 
-func (c *Component) resolveLaunch(ctx context.Context, req LaunchResolveReq, allowTierEffortFallback bool, rejected map[int]string) (assistantwire.ResolvedLaunchWire, *TierPick, error) {
+func (c *Component) resolveLaunch(ctx context.Context, req LaunchResolveReq, allowTierEffortFallback, hadEffortRejection bool, rejected map[int]error) (assistantwire.ResolvedLaunchWire, *TierPick, error) {
 	lang, draftIn := cmp.Or(req.Lang, c.RequestCtxLang(ctx)), req.Draft
 	targetMachine, targetDev, hasTargetDev := strings.TrimSpace(draftIn.Machine), assistantwire.Device{}, false
 	if req.Target != nil && (targetMachine == "" || req.Target.ID == targetMachine || strings.EqualFold(req.Target.Name, targetMachine)) {
@@ -779,20 +925,6 @@ func (c *Component) resolveLaunch(ctx context.Context, req LaunchResolveReq, all
 			d.Machines[targetMachine] = mr
 		}
 		swapNotes = append(swapNotes, assistantwire.LaunchSwapNoteInput{Kind: assistantwire.LaunchSwapNoteDesktop, Machine: targetName, From: defDesktop, Model: strings.TrimSpace(draftIn.Model), Lang: string(lang)})
-	}
-	if defL := cmp.Or(spaceDefs.Launcher, modelDefs.Launcher); selLauncher == "" && draftIn.Runtime == "" && draftIn.Channel == "" &&
-		defL != "" && hasTargetDev && !hostRuntime && len(swapNotes) == 0 {
-		// A start that names no launcher, whose default a sign-in check found signed out here, runs what New Agent's
-		// form showed instead (SignedInStandIn, #24277), and says so: a person's, a task's or the assistant's alike.
-		here := list
-		if r, ok := c.LauncherHealth(ctx, targetMachine, defL); ok && r.SignedOut(time.Now()) && here == nil {
-			here, _ = c.LaunchersHere(ctx, targetMachine) // not read for a plain claude default: only once it is signed out
-		}
-		if to := c.SignedInStandIn(ctx, targetMachine, defL, here); to != "" {
-			spaceDefs, modelDefs = assistantwire.LaunchDefaultsInput{}, assistantwire.LaunchDefaultsInput{Launcher: to}
-			swapNotes = append(swapNotes, assistantwire.LaunchSwapNoteInput{Kind: assistantwire.LaunchSwapNoteStandIn, From: defL, To: to,
-				Text: i18n.T(lang, "assistant-tasks.launcher_signed_out_default", i18n.Args{"launcher": defL, "machine": targetName, "to": to})})
-		}
 	}
 	if hostRuntime && liveKnown && strings.TrimSpace(draftIn.Channel) == "" {
 		if asked := cmp.Or(selLauncher, spaceDefs.Launcher, modelDefs.Launcher); asked == "" {
@@ -932,16 +1064,61 @@ func (c *Component) resolveLaunch(ctx context.Context, req LaunchResolveReq, all
 		presetInput = &assistantwire.LaunchPresetInput{Name: pick.Name, Description: pick.description}
 	}
 	requireCompatibleEffort := req.TaskDispatch || req.RequireCompatibleEffort
+	// Share the picker's ordered native sign-in replacement. The resolver still
+	// checks its readiness, capabilities and model before accepting the hint.
+	var standIn *assistantwire.LaunchMachineFlagInput
+	if def := cmp.Or(spaceDefs.Launcher, modelDefs.Launcher); def != "" && selLauncher == "" && draftIn.Channel == "" && len(d.channelNotLoggedIn[targetMachine]) > 0 {
+		here := list
+		if here == nil {
+			here, _ = c.LaunchersHere(ctx, targetMachine)
+		}
+		if to := c.SignedInStandIn(ctx, targetMachine, def, here); to != "" {
+			if alias, ok := d.Alias(to); ok {
+				standIn = &assistantwire.LaunchMachineFlagInput{Machine: targetMachine, Channel: alias.Spec.Channel}
+			}
+		}
+	}
+	var deferred proto.ExecutionSpec
 	resolve := func() (assistantwire.ResolvedLaunchWire, launch.Fail) {
-		snap := d.factsSnapshot(cmp.Or(strings.TrimSpace(draftIn.Launcher), presetLauncher, spaceDefs.Launcher, modelDefs.Launcher))
+		deferSpec := deferUnhealthyPolicy(ctx)
+		if len(req.DeferUnhealthyKinds) > 0 {
+			deferSpec.kinds = append(slices.Clone(deferSpec.kinds), req.DeferUnhealthyKinds...)
+		}
+		var allowDefer func(string) bool
+		if deferSpec.active() {
+			allowDefer = deferSpec.allows
+		}
+		snap := d.factsSnapshot(cmp.Or(strings.TrimSpace(draftIn.Launcher), presetLauncher, spaceDefs.Launcher, modelDefs.Launcher), allowDefer)
+		if deferred.Channel != "" {
+			snap.Unhealthy = slices.DeleteFunc(snap.Unhealthy, func(f assistantwire.LaunchMachineFlagInput) bool {
+				return f.Machine == targetMachine && f.Channel == deferred.Channel && (f.Runtime == "" || f.Runtime == deferred.Runtime)
+			})
+		}
+		snap.SignedInStandIn = standIn
 		snap.EffectiveHost, snap.DeferNoModeExplicitEffort = cmp.Or(strings.TrimSpace(draftIn.Host), defaultHost), personStart(ctx)
 		snap.RequireCompatibleEffort = requireCompatibleEffort
+		snap.DeferUnhealthyRefusal = deferSpec.active()
 		snap.Preset, snap.SpaceDefaults, snap.ModelDefaults, snap.Caller = presetInput, spaceDefs, modelDefs, caller
 		return kitoutcome.Unpack(launchadapt.ResolveDraft(req.DraftFn, assistantwire.LaunchResolveInput{
 			Draft: draftIn, Facts: snap, SwapNotes: swapNotes, PresetPerm: presetPerm,
 		}))
 	}
 	wire, rf := resolve()
+	// Let normal selection prefer a healthy candidate first. Only a fixed placement's
+	// own health gate may recheck this blocked pair. Keep sign-in, preset, explicit
+	// channel, capability and model constraints in the ordinary resolver.
+	if rf != nil && req.placementHealth && hasTargetDev && req.Draft.Runtime == "" && req.Draft.Channel == "" &&
+		req.Draft.Preset == "" && presetInput == nil && !req.RequireLauncher {
+		detail := launchadapt.InspectFailure(rf)
+		// A channel refusal need not name a runtime. Recover it from the exact
+		// launcher alias, never from a different pair on the same channel.
+		if alias, found := d.Alias(sel.launcher()); found && detail.BlockReason == "unhealthy" &&
+			detail.Channel != "" && alias.Spec.Channel == detail.Channel && alias.Spec.Runtime != "" &&
+			(detail.Runtime == "" || detail.Runtime == alias.Spec.Runtime) {
+			deferred = alias.Spec
+			wire, rf = resolve()
+		}
+	}
 	if rf == nil && hasTargetDev && wire.Runtime == "agy" && wire.Model != "" && wire.LegacyLauncher != "" {
 		scope := execModelScope{machine: targetMachine, launcher: wire.LegacyLauncher}
 		if len(d.agyCatalogs[scope]) == 0 && c.loadChannelModels(ctx, &d, targetMachine, wire.LegacyLauncher, wire.Channel, effHost) {
@@ -984,7 +1161,27 @@ func (c *Component) resolveLaunch(ctx context.Context, req LaunchResolveReq, all
 		}
 	}
 	if rf != nil {
-		return assistantwire.ResolvedLaunchWire{}, pick, formatLaunchFailure(rf, lang, draftIn.Launcher, draftIn.Model, &d, caller.CeilingSource, req.EntryPoint)
+		err := formatLaunchFailure(rf, lang, selLauncher, draftIn.Model, &d, assistantwire.LaunchFailureContext{
+			CallerCeilingSource: caller.CeilingSource, EntryPoint: req.EntryPoint, CollaborationRoles: rolesEnabled,
+		})
+		// A pinned channel or preset never authorizes a different launch. A flexible
+		// task may still run the very same named launcher on another computer.
+		canProbe := req.EntryPoint == "task_plan" || req.EntryPoint == "agent_start"
+		if canProbe && hasTargetDev && req.Draft.Channel == "" && req.Draft.Runtime == "" && req.Draft.Preset == "" && presetInput == nil && !req.RequireLauncher {
+			detail := launchadapt.InspectFailure(rf)
+			// A named agent start can recheck a failure, but must respect the sign-in check interval.
+			allowPlacement := req.EntryPoint == "task_plan" || req.Draft.Launcher == ""
+			if refusal, ok := errors.AsType[*assistantwire.LaunchRefusalError](err); ok && detail.Code == assistantwire.LaunchFailChannelUnavailable && (detail.BlockReason == "unhealthy" || allowPlacement && detail.BlockReason == "not_logged_in") {
+				name := sel.launcher()
+				if name == "" {
+					name = d.launcherFor(cmp.Or(spaceDefs.Runtime, modelDefs.Runtime), detail.Channel)
+				}
+				if alias, found := d.Alias(name); found && alias.Spec.Channel == detail.Channel {
+					refusal.Launcher = name
+				}
+			}
+		}
+		return assistantwire.ResolvedLaunchWire{}, pick, err
 	}
 	if dispatchcap.IsPlanCapability(draftIn.Capability) && !dispatchcap.PlanRuntimeSupported(wire.Runtime) {
 		launchers := planCapableLauncherNames(list)
@@ -996,7 +1193,7 @@ func (c *Component) resolveLaunch(ctx context.Context, req LaunchResolveReq, all
 			}),
 		}
 	}
-	if pick != nil && (effortAdjusted || len(rejected) > 0 || allowTierEffortFallback && !pick.Bypass && wire.Effort == "none" && wire.WireEffort == "") {
+	if pick != nil && (effortAdjusted || hadEffortRejection || allowTierEffortFallback && !pick.Bypass && wire.Effort == "none" && wire.WireEffort == "") {
 		pick.Tier.Effort = wire.Effort
 		if pick.Args == nil {
 			pick.Args = make(map[string]any)
@@ -1060,7 +1257,7 @@ func (s launchSelection) launcher() string {
 // way: own launcher, then the tier pick (the start's own tier, or under collaboration roles the default role), then a
 // direction pin or the space's defaults, then the profile's balanced pool, then agent.new. A direction pin sets
 // req.KeepLegacyDefaults and req.RequireLauncher for the rest of the resolve.
-func (c *Component) selectLaunch(ctx context.Context, req *LaunchResolveReq, draftIn assistantwire.LaunchDraftInput, targetMachine string, rejected map[int]string) (launchSelection, error) {
+func (c *Component) selectLaunch(ctx context.Context, req *LaunchResolveReq, draftIn assistantwire.LaunchDraftInput, targetMachine string, rejected map[int]error) (launchSelection, error) {
 	var spaceDefs assistantwire.LaunchDefaultsInput
 	if req.SpaceDefaults != nil {
 		spaceDefs = *req.SpaceDefaults
@@ -1106,7 +1303,7 @@ func (c *Component) selectLaunch(ctx context.Context, req *LaunchResolveReq, dra
 			Machine: targetMachine, Launcher: strings.TrimSpace(draftIn.Launcher), Model: strings.TrimSpace(draftIn.Model), Keep: req.Keep, TaskDispatch: req.TaskDispatch,
 			effectiveDefault: useDefaultRole, legacyLaunch: !rolesEnabled,
 			runtimeOverride: strings.TrimSpace(draftIn.Runtime), channelOverride: strings.TrimSpace(draftIn.Channel),
-			effortRejected: rejected,
+			launchRejected: rejected,
 		}
 		if rolesEnabled && (useDefaultRole || req.retryDefaultRole) && !hasLaunchSelection(facts.Launcher, facts.runtimeOverride, facts.channelOverride) {
 			facts.Launcher = strings.TrimSpace(spaceDefs.Launcher)

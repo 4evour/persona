@@ -47,7 +47,13 @@ func testFeedPath() string {
 // newPublisherWith is newPublisher with the manifest changed first (its commit and ancestors).
 func newPublisherWith(t *testing.T, version string, build int64, edit func(*update.Manifest)) *fakePublisher {
 	t.Helper()
-	p := &fakePublisher{script: []byte(fmt.Sprintf("#!/bin/sh\necho %s\necho 'channel release, build %d'\n", version, build))}
+	program := fmt.Sprintf("#!/bin/sh\necho %s\necho 'channel release, build %d'\n", version, build)
+	return newPublisherWithProgram(t, version, build, program, edit)
+}
+
+func newPublisherWithProgram(t *testing.T, version string, build int64, program string, edit func(*update.Manifest)) *fakePublisher {
+	t.Helper()
+	p := &fakePublisher{script: []byte(program)}
 	gz := gz(p.script)
 	outer, inner := sha256.Sum256(gz), sha256.Sum256(p.script)
 	name := "personad-" + runtime.GOOS + "-" + runtime.GOARCH + ".gz"
@@ -599,7 +605,7 @@ func TestUpdateNeverOnDevOrDocker(t *testing.T) {
 		h, _, _, _ := updatingHub(t, p, ch)
 		srv := httptest.NewServer(h.routes())
 		req, _ := http.NewRequest("POST", srv.URL+"/api/v1/hub/update", strings.NewReader(`{"now":true}`))
-		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+		req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -728,7 +734,7 @@ func TestUpdateSettings(t *testing.T) {
 	defer srv.Close()
 	call := func(method, path, body string) updateView {
 		req, _ := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
-		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+		req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
