@@ -244,7 +244,7 @@ assistant.ask        GET /api/v1/assistant
 -                    GET /api/v1/assistant/autonomy/audit
 -                    GET /api/v1/assistant/availability
 -                    GET /api/v1/assistant/calls
--                    GET /api/v1/assistant/calls/{id}
+assistant.ask        GET /api/v1/assistant/calls/{id}
 assistant.ask        GET /api/v1/assistant/capabilities
 -                    GET /api/v1/assistant/capabilities/inspect
 -                    GET /api/v1/assistant/capabilities/mcp-servers
@@ -284,7 +284,7 @@ agents.read          GET /api/v1/assistant/extensions/aggregate-cursor
 -                    GET /api/v1/assistant/external-source-policies
 -                    GET /api/v1/assistant/external-source-policies/effective
 -                    GET /api/v1/assistant/feishu/notices
--                    GET /api/v1/assistant/followups
+assistant.ask        GET /api/v1/assistant/followups
 -                    GET /api/v1/assistant/handoff-latency
 health.archive.read  GET /api/v1/assistant/health/archive/batches/{id}
 health.archive.read  GET /api/v1/assistant/health/archive/changes

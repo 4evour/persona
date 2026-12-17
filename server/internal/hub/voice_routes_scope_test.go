@@ -37,17 +37,19 @@ import (
 // voiceScopes are the scopes the voice package runs on, each one covered by the old full grant too
 // (extension.InEveryScope), so a built-in handing over to a package asks for nothing more.
 var voiceScopes = []string{extwire.ScopeKBRead, extwire.ScopeAgentsRead, extwire.ScopeAgentsControl,
-	extwire.ScopeMachinesRead, extwire.ScopeAssistantAsk}
+	extwire.ScopeMachinesRead, extwire.ScopeAssistantAsk, extwire.ScopeStyleRead, extwire.ScopeTodosRead}
 
-// voiceRoutes are the hub routes the voice package calls: those of the built-in's (server/internal/modules/voice/hub.go)
-// that a scope opens, the four kinds above left out. A request of each as the program sends it, and the scope the
-// route needs.
+// voiceRoutes are the hub routes the voice package calls: those of the built-in's (server/internal/modules/voice/hub.go
+// and outbound_call.go) that a scope opens, the four kinds above left out. A request of each as the program sends it,
+// and the scope the route needs.
 var voiceRoutes = []struct {
 	pattern, scope string
 	method, path   string
 	body           string
 }{
 	{"GET /api/v1/kb-search", extwire.ScopeKBRead, "GET", "/api/v1/kb-search?q=release", ""},
+	{"GET /api/v1/kb/{kind}", extwire.ScopeKBRead, "GET", "/api/v1/kb/topics", ""},
+	{"GET /api/v1/kb/{kind}/{id}", extwire.ScopeKBRead, "GET", "/api/v1/kb/people/p1", ""},
 	{"GET /api/v1/sessions", extwire.ScopeAgentsRead, "GET", "/api/v1/sessions?machine_id=mb", ""},
 	{"GET /api/v1/sessions/{mid}/{sid}/items", extwire.ScopeAgentsRead, "GET", "/api/v1/sessions/mb/b1/items?turns=1&lazy_images=1", ""},
 	{"GET /api/v1/sessions/{mid}/{sid}/items/{iid}/full", extwire.ScopeAgentsRead, "GET", "/api/v1/sessions/mb/b1/items/i1/full", ""},
@@ -59,6 +61,10 @@ var voiceRoutes = []struct {
 	{"GET /api/v1/machines", extwire.ScopeMachinesRead, "GET", "/api/v1/machines", ""},
 	{"GET /api/v1/assistant", extwire.ScopeAssistantAsk, "GET", "/api/v1/assistant", ""},
 	{"POST /api/v1/assistant/conversations", extwire.ScopeAssistantAsk, "POST", "/api/v1/assistant/conversations", `{"prompt":"hello","main":true}`},
+	{"GET /api/v1/assistant/followups", extwire.ScopeAssistantAsk, "GET", "/api/v1/assistant/followups", ""},
+	{"GET /api/v1/assistant/calls/{id}", extwire.ScopeAssistantAsk, "GET", "/api/v1/assistant/calls/call_1", ""},
+	{"GET /api/v1/style/resolve", extwire.ScopeStyleRead, "GET", "/api/v1/style/resolve?place=voice", ""},
+	{"GET /api/v1/todos", extwire.ScopeTodosRead, "GET", "/api/v1/todos?closed_limit=1", ""},
 }
 
 // closedToExtensions are routes no scope may ever open, and why: giving one a scope hands an extension more than the
@@ -270,7 +276,14 @@ func TestVoiceProgramOnAnExtensionsToken(t *testing.T) {
 		// Every closed route as the hub registers it (the families' whole, closedRoutes), a request of each, and the
 		// channel list, which no scope opens either (the program names the built-in channels itself).
 		type request struct{ method, path, body string }
-		reqs := []request{{"GET", "/api/v1/channels", ""}}
+		reqs := []request{
+			{"GET", "/api/v1/channels", ""},
+			{"GET", "/api/v1/assistant/calls", ""},
+			{"POST", "/api/v1/assistant/calls/call_1/state", `{"state":"answered"}`},
+			{"POST", "/api/v1/assistant/calls/call_1/feedback", `{"rating":"good"}`},
+			{"POST", "/api/v1/assistant/followups/fu_1/run", `{}`},
+			{"DELETE", "/api/v1/assistant/followups/fu_1", ""},
+		}
 		closed := closedRoutes(routePatterns(t))
 		for _, p := range closed {
 			method, path, ok := strings.Cut(p, " ")

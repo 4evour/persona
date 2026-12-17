@@ -481,6 +481,8 @@ func TestEveryExtensionRouteIsBounded(t *testing.T) {
 		"GET /api/v1/agents/triage":          "manager", // the token's manager's switches (byRequest; TestVoiceProgramOnAnExtensionsToken)
 		"GET /api/v1/assistant":              "manager",
 		"GET /api/v1/assistant/capabilities": "manager",
+		"GET /api/v1/assistant/followups":    "manager", // scheduled follow-ups stay on the extension's manager
+		"GET /api/v1/assistant/calls/{id}":   "manager", // single outbound call lookup stays on the extension's manager
 		"GET /api/v1/assistant/entries":      "manager", // TestAssistantEntriesStayOnTokenManager
 		"GET /api/v1/style/resolve":          "manager", // the token manager's tone cards, relayed like every assistant route
 		// The Health archive's reads (health.archive.read): the token manager's own archive, relayed like every
