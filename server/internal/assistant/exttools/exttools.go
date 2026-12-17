@@ -14,8 +14,14 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/mcpdedup"
+	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
+	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -147,14 +153,38 @@ type ExternalDataMarker interface {
 	MarkExternalDataTurn(machine, session, reason string, now time.Time)
 }
 
-// TurnTaint is what a call of name leaves on the turn of machine and session once it returns: when name declares
-// external_data (TaintsTurn), m's mark that the turn holds third-party content, else nothing. The caller asks before
+// TurnTaint is what a call of name under ctx leaves once it returns: when name declares external_data (TaintsTurn),
+// m's mark that the turn of machine and session holds third-party content, and the note on the call's mcp.call receipt
+// (mcpdedup.ExternalData) by which a replay of the call taints its own turn too; else nothing. The caller asks before
 // dispatching, so the offer it reads is the one the call runs.
-func TurnTaint(owner any, name string, m ExternalDataMarker, machine, session string) func() {
+func TurnTaint(ctx context.Context, owner any, name string, m ExternalDataMarker, machine, session string) func() {
 	if !TaintsTurn(owner, name) {
 		return func() {}
 	}
-	return func() { m.MarkExternalDataTurn(machine, session, ExternalDataReason, time.Now()) }
+	return func() {
+		mcpdedup.ExternalData(ctx)
+		m.MarkExternalDataTurn(machine, session, ExternalDataReason, time.Now())
+	}
+}
+
+// PrepareCard readies the prepared card ix of a tool for its owner, op being what their answer applies: an outward
+// write's card is linted over everything the write sends (OutwardLintText, outboundvoice.LintOutwardIngress, in mode
+// and lang), and the approved result of a tool declaring external_data is quoted as third-party content
+// (prompts.RenderUntrustedQuotedContent). The owner may answer after the card detached; that result then reaches the
+// conversation as a message of its own, and the quote marks the turn it starts as holding external data
+// (autonomy.DetectExternalDataTurn), as the card's text keeps it however late the answer and whatever the tool is by
+// then.
+func PrepareCard(owner any, ix *proto.Interaction, op *approval.Operation, mode proto.OutboundVoiceGateMode, lang i18n.Lang) {
+	outboundvoice.LintOutwardIngress(ix, op, mode, lang, OutwardLintText(owner, ix.ToolName, ix.ToolInput))
+	if apply := op.Apply; apply != nil && TaintsTurn(owner, ix.ToolName) {
+		op.Apply = func(ctx context.Context, res proto.Resolution) (string, error) {
+			text, err := apply(ctx, res)
+			if err == nil && strings.TrimSpace(text) != "" {
+				text = prompts.RenderUntrustedQuotedContent(text)
+			}
+			return text, err
+		}
+	}
 }
 
 // OutwardWriter is the manager's live view of the offered outward writes, the write tools whose manifest declares

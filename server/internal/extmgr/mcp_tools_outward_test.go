@@ -222,22 +222,57 @@ func TestOutwardWriteChecksItsWholeTextAgainstTheCardLint(t *testing.T) {
 }
 
 // mcpWriteArgs keeps one canonical encoding of a write's arguments and refuses a name written twice at any depth.
-func TestMCPWriteArgs(t *testing.T) {
+// An outward write's arguments are checked on the way to each text it sends and canonically encoded; any other write's
+// pass as written.
+func TestMCPOutwardArgs(t *testing.T) {
+	ordinary := wire.MCPToolItem{ID: "mcptest_save", Access: wire.MCPToolAccessWrite}
+	for _, in := range []string{`{ "env" : {"path":"/a","PATH":"/b"}, "a":1, "a":2 }`, `[{"k":1},{"K":2}]`, `not json`} {
+		if got, err := mcpOutwardArgs(ordinary, json.RawMessage(in)); err != nil || string(got) != in {
+			t.Errorf("ordinary write args %s = %s, %v, want them as written", in, got, err)
+		}
+	}
+	send := mcpOutwardItemForTest([]string{"text", "payload.body", "blocks[].text"})
 	for in, want := range map[string]string{
-		`{ "b" : 1.50, "a":"<x> & y", "n": 12345678901234567890 }`: `{"a":"<x> & y","b":1.50,"n":12345678901234567890}`,
-		`{"list":[{"k":1},{"K":2}]}`:                               `{"list":[{"k":1},{"K":2}]}`,
-		``:                                                         ``,
+		`{ "text" : "<x> & y", "n": 12345678901234567890, "b":1.50 }`:              `{"b":1.50,"n":12345678901234567890,"text":"<x> & y"}`,
+		`{"text":"hi","meta":{"tag":"a","TAG":"b","\u212aelvin":1,"kelvin":2}}`:    `{"meta":{"TAG":"b","kelvin":2,"tag":"a","Kelvin":1},"text":"hi"}`,
+		`{"payload":{"body":"hi","to":{"a":1,"A":2}},"blocks":[{"text":"a"},"x"]}`: `{"blocks":[{"text":"a"},"x"],"payload":{"body":"hi","to":{"A":2,"a":1}}}`,
+		``: ``,
 	} {
-		got, err := mcpWriteArgs(json.RawMessage(in))
-		if err != nil || string(got) != want {
-			t.Errorf("mcpWriteArgs(%s) = %s, %v, want %s", in, got, err, want)
+		if got, err := mcpOutwardArgs(send, json.RawMessage(in)); err != nil || string(got) != want {
+			t.Errorf("mcpOutwardArgs(%s) = %s, %v, want %s", in, got, err, want)
 		}
 	}
-	for _, in := range []string{`{"a":1,"a":2}`, `{"x":{"Kelvin":1,"\u212aelvin":2}}`, `[{"a":1,"A":2}]`, `{"a":1} {"b":2}`, `{"a":`} {
-		if got, err := mcpWriteArgs(json.RawMessage(in)); err == nil {
-			t.Errorf("mcpWriteArgs(%s) = %s, want it refused", in, got)
+	for in, want := range map[string]string{
+		`{"text":"a","text":"b"}`:                    "more than once",
+		`{"to":"x","TO":"y","text":"a"}`:             "more than once",
+		`{"text":"a","TEXT":"b"}`:                    "more than once",
+		`{"TEXT":"a"}`:                               `the tool's field "text"`,
+		`{"block\u017f":[{"text":"a"}]}`:             `the tool's field "blocks"`,
+		`{"payload":{"body":"a","Note":1,"note":2}}`: "more than once",
+		`{"PAYLOAD":{"body":"a"}}`:                   `the tool's field "payload"`,
+		`{"payload":{"BODY":"a"}}`:                   `the tool's field "body"`,
+		`{"payload":{"body":"a","body":"b"}}`:        "more than once",
+		`{"blocks":[{"text":"a"},{"Text":"b"}]}`:     `the tool's field "text"`,
+		`{"a":1} {"b":2}`:                            "not valid JSON",
+		`{"text":`:                                   "not valid JSON",
+	} {
+		if got, err := mcpOutwardArgs(send, json.RawMessage(in)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("mcpOutwardArgs(%s) = %s, %v, want it refused: %s", in, got, err, want)
 		}
 	}
+
+	// A tool declaring no visible_text_fields sends the fallback names, spelled as its input_schema spells them.
+	fallback := wire.MCPToolItem{ID: "mcptest_note", Access: wire.MCPToolAccessWrite, Audience: wire.VisibleWriteAudienceHumanExternal,
+		InputSchema: wire.MCPToolInputSchema(`{"type":"object","properties":{"Text":{"type":"string"},"body":{"type":"string"}}}`)}
+	if got, err := mcpOutwardArgs(fallback, json.RawMessage(`{"Text":"hi","body":"there"}`)); err != nil || mcpOutwardSentText(fallback, got) != "hi\nthere" {
+		t.Errorf("fallback write = %s, %v, sends %q, want its Text and body", got, err, mcpOutwardSentText(fallback, got))
+	}
+	for _, in := range []string{`{"text":"hi"}`, `{"BODY":"hi"}`, `{"Message":"hi"}`} {
+		if got, err := mcpOutwardArgs(fallback, json.RawMessage(in)); err == nil {
+			t.Errorf("fallback write %s = %s, want it refused for a field spelled otherwise", in, got)
+		}
+	}
+
 	edited, err := withMCPOutwardText(json.RawMessage(`{"Text":"shadow","text":"hello","n":10000000000000000001}`), "text", "bye")
 	if err != nil || string(edited) != `{"n":10000000000000000001,"text":"bye"}` {
 		t.Fatalf("withMCPOutwardText = %s, %v, want the edit alone under any spelling of its name", edited, err)

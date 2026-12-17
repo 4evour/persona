@@ -463,7 +463,7 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 			}
 		}
 		binding, extArgs := takeClubAgentBinding(name, args) // Persona's to-do arguments never reach the connector
-		taint := exttools.TurnTaint(s.ext, name, s.autonomyEngine(), s.canonical(machine), session)
+		taint := exttools.TurnTaint(ctx, s.ext, name, s.autonomyEngine(), s.canonical(machine), session)
 		if res, ok := s.ext.CallTool(ctx, callerMachine, session, name, extArgs, assistant); ok {
 			tooltelemetry.RecognizeTool(ctx, name)
 			taint()

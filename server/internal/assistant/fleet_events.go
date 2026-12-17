@@ -653,7 +653,7 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 		res, err := s.fleet.mcpOps.Do(ctx, mcpdedup.StoreOf(s.store()), machine, p, run)
 		if !executed && err == nil && !res.IsError && p.Name() == assistantwire.ResourceLaneTool {
 			res = s.sharedResources().RecheckLane(ctx, s.canonical(machine), p.SessionID(), res)
-		} else if !executed && err == nil && exttools.TaintsTurn(s.ext, p.Name()) { // a replay hands this turn an external_data tool's first result: taint it as that call did (mcpCallWithOrigin), an aside's in its parent
+		} else if !executed && err == nil && (p.ExternalData() || exttools.TaintsTurn(s.ext, p.Name())) { // a replay hands this turn an external_data tool's first result (its receipt says so, or the tool still does): taint it as that call did (mcpCallWithOrigin), an aside's in its parent
 			if parent, aside, err := s.asideAuthority(ctx, machine, session, p.Origin()); err == nil && aside && (p.Assistant() || p.Origin() == OriginAside) {
 				session = parent
 			}

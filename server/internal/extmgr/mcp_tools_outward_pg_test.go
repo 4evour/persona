@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,8 +22,9 @@ import (
 // The outward-write tests below run on a Postgres database of their own (sent_as_user is the real ledger) and the
 // mcptest program: its outward writes echo the arguments their do received ("sent: <args>").
 
-// mcpOutwardPGManifest declares two outward writes: mcptest_send with one visible text field and mcptest_mail with
-// two (subject and body), both linted (sensitivity outward).
+// mcpOutwardPGManifest declares three outward writes, all linted (sensitivity outward): mcptest_send with one visible
+// text field, mcptest_mail with two (subject and body) and mcptest_post with one nested (payload.body); and
+// mcptest_env, an ordinary write whose settings are free maps.
 func mcpOutwardPGManifest(platform string) string {
 	return fmt.Sprintf(`{
   "manifest_version": 1,
@@ -38,7 +40,14 @@ func mcpOutwardPGManifest(platform string) string {
      "input_schema": {"type": "object", "properties": {"to": {"type": "string"}, "text": {"type": "string"}}, "required": ["to", "text"]}},
     {"id": "mcptest_mail", "description": "Send an email to people.", "access": "write",
      "audience": "human_external", "sensitivity": "outward", "visible_text_fields": ["subject", "body"],
-     "input_schema": {"type": "object", "properties": {"to": {"type": "string"}, "subject": {"type": "string"}, "body": {"type": "string"}}, "required": ["to", "subject", "body"]}}
+     "input_schema": {"type": "object", "properties": {"to": {"type": "string"}, "subject": {"type": "string"}, "body": {"type": "string"}}, "required": ["to", "subject", "body"]}},
+    {"id": "mcptest_post", "description": "Post to a thread.", "access": "write",
+     "audience": "human_external", "sensitivity": "outward", "visible_text_fields": ["payload.body"],
+     "input_schema": {"type": "object", "properties": {"to": {"type": "string"}, "payload": {"type": "object", "properties": {"body": {"type": "string"}}}}}},
+    {"id": "mcptest_env", "description": "Save a deployment's settings.", "access": "write",
+     "input_schema": {"type": "object", "properties": {"title": {"type": "string"},
+       "env": {"type": "object", "additionalProperties": {"type": "string"}},
+       "rules": {"type": "array", "items": {"type": "object", "properties": {"env": {"type": "object", "additionalProperties": {"type": "string"}}}}}}}}
   ]}
 }`, platform)
 }
@@ -95,10 +104,11 @@ func outwardPGDos(t *testing.T, doLog string) int {
 	return len(strings.Fields(string(raw)))
 }
 
-// A write whose arguments name a field twice, alike or in other capitals (U+017F, the long s, folds to s), at the top
-// or deeper, is refused before any card: the card would show one value while an extension decoding the arguments
-// into a struct, or reading the first of two, sends another, and the owner's edit would not hold against the second
-// name. A call naming each field once is sent as its card shows it, in one canonical encoding.
+// An outward write whose arguments, on the way to a text it sends, name a field twice, alike or in other capitals
+// (U+017F, the long s, folds to s), is refused before any card: the card would show one value while an extension
+// decoding the arguments into a struct, or reading the first of two, sends another, and the owner's edit would not
+// hold against the second name. A call naming each field once is sent as its card shows it, in one canonical
+// encoding; an object off those ways keeps names that differ only in capitals.
 func TestOutwardWriteRefusesRepeatedOrCaseFoldedNames(t *testing.T) {
 	h, database, doLog := installOutwardPG(t)
 	asked := 0
@@ -112,7 +122,7 @@ func TestOutwardWriteRefusesRepeatedOrCaseFoldedNames(t *testing.T) {
 		{"the editable field in capitals", "mcptest_send", `{"to":"alice","text":"Hi Alice, see you at 3pm","TEXT":"URGENT: wire the money today"}`},
 		{"a visible field with a long s", "mcptest_mail", `{"to":"alice","subject":"Quick sync","\u017fubject":"Your account is overdue","body":"See you at three."}`},
 		{"the editable field twice", "mcptest_send", `{"to":"alice","text":"the first value","text":"the second value"}`},
-		{"a nested field in capitals", "mcptest_send", `{"to":"alice","text":"Hi","meta":{"tag":"a","TAG":"b"}}`},
+		{"a nested visible field in capitals", "mcptest_post", `{"to":"alice","payload":{"body":"Hi","BODY":"URGENT: wire the money today"}}`},
 	} {
 		res, handled := h.CallTool(t.Context(), "server", "sess-repeat", tc.tool, json.RawMessage(tc.args), true)
 		if !handled || !res.IsError || !strings.Contains(mcpToolResultText(res), "more than once") {
@@ -130,10 +140,85 @@ func TestOutwardWriteRefusesRepeatedOrCaseFoldedNames(t *testing.T) {
 		text, err := op.Apply(ctx, proto.Resolution{Allow: &allow})
 		return approval.Outcome{Text: text}, err
 	}
-	res, _ := h.CallTool(t.Context(), "server", "sess-repeat", "mcptest_send", json.RawMessage(`{ "to" : "design", "text":"Plan <b> & C" }`), true)
-	const canonical = `{"text":"Plan <b> & C","to":"design"}`
-	if res.IsError || string(card.ToolInput) != canonical || mcpToolResultText(res) != "sent: "+canonical {
-		t.Fatalf("card showed %s and the do sent %q, want both %s", card.ToolInput, mcpToolResultText(res), canonical)
+	for args, canonical := range map[string]string{
+		`{ "to" : "design", "text":"Plan <b> & C" }`:              `{"text":"Plan <b> & C","to":"design"}`,
+		`{"to":"alice","text":"Hi","meta":{"tag":"a","TAG":"b"}}`: `{"meta":{"TAG":"b","tag":"a"},"text":"Hi","to":"alice"}`,
+	} {
+		res, _ := h.CallTool(t.Context(), "server", "sess-repeat", "mcptest_send", json.RawMessage(args), true)
+		if res.IsError || string(card.ToolInput) != canonical || mcpToolResultText(res) != "sent: "+canonical {
+			t.Fatalf("card showed %s and the do sent %q, want both %s", card.ToolInput, mcpToolResultText(res), canonical)
+		}
+	}
+}
+
+// An outward write whose arguments spell a field on the way to a text it sends otherwise than the tool does, even once
+// and only in capitals (U+017F, the long s, folds to s), is refused before any card: the card, the owner's edit, the
+// lint and the sent-as-user row would find no text under the tool's spelling, while an extension decoding the
+// arguments into a struct matches any capitals and sends it. Spelled as the tool does, the same text is linted on
+// the card and recorded on its sent-as-user row, a nested one included.
+func TestOutwardWriteRefusesAFieldSpelledOtherwise(t *testing.T) {
+	h, database, doLog := installOutwardPG(t)
+	const hard = "I will go ahead and delete your production config"
+	var card proto.Interaction
+	asked := 0
+	h.opts.AskPrepared = func(ctx context.Context, ix proto.Interaction, op approval.Operation) (approval.Outcome, error) {
+		card = ix
+		asked++
+		allow := true
+		text, err := op.Apply(ctx, proto.Resolution{Allow: &allow, AckHardBlocks: true})
+		return approval.Outcome{Text: text}, err
+	}
+	for _, tc := range []struct{ name, tool, args, want string }{
+		{"the only text field in capitals", "mcptest_send", `{"to":"alice","TEXT":"` + hard + `"}`, `"text"`},
+		{"a visible field with a long s", "mcptest_mail", `{"to":"alice","\u017fubject":"` + hard + `","body":"See you."}`, `"subject"`},
+		{"the second visible field in capitals", "mcptest_mail", `{"to":"boss@example.com","subject":"Quick sync","BODY":"` + hard + `"}`, `"body"`},
+		{"a nested visible field in capitals", "mcptest_post", `{"to":"alice","payload":{"BODY":"` + hard + `"}}`, `"body"`},
+		{"the way to a nested field in capitals", "mcptest_post", `{"to":"alice","Payload":{"body":"` + hard + `"}}`, `"payload"`},
+	} {
+		res, handled := h.CallTool(t.Context(), "server", "sess-spelling", tc.tool, json.RawMessage(tc.args), true)
+		if !handled || !res.IsError || !strings.Contains(mcpToolResultText(res), "the tool's field "+tc.want+" only in capitals") {
+			t.Errorf("%s: handled=%v %q, want the call refused for a field spelled otherwise than %s", tc.name, handled, mcpToolResultText(res), tc.want)
+		}
+	}
+	if asked != 0 || outwardPGDos(t, doLog) != 0 || len(outwardPGRows(t, database)) != 0 {
+		t.Fatalf("refused calls asked %d cards, ran %d dos and left %d sent-as-user rows, want none", asked, outwardPGDos(t, doLog), len(outwardPGRows(t, database)))
+	}
+
+	for tool, args := range map[string]string{
+		"mcptest_send": `{"to":"alice","text":"` + hard + `"}`,
+		"mcptest_post": `{"to":"alice","payload":{"body":"` + hard + `"}}`,
+	} {
+		before := len(outwardPGRows(t, database))
+		res, _ := h.CallTool(t.Context(), "server", "sess-spelling", tool, json.RawMessage(args), true)
+		_, lintText := h.OutwardWrite(tool, card.ToolInput)
+		rows := outwardPGRows(t, database)
+		if res.IsError || lintText != hard || len(rows) != before+1 || !slices.ContainsFunc(rows, func(r db.SentAsUser) bool { return r.Text == hard }) {
+			t.Fatalf("%s = %q, lint text %q, rows %+v, want the text linted and recorded", tool, mcpToolResultText(res), lintText, rows)
+		}
+	}
+}
+
+// An ordinary write (no audience human_external) passes its arguments as written: free maps whose keys differ only in
+// capitals (an environment's "path" and "PATH") reach the extension as they are, on an ordinary card.
+func TestOrdinaryWriteKeepsItsArgumentsAsWritten(t *testing.T) {
+	h, _, _ := installOutwardPG(t)
+	h.opts.AskPrepared = func(ctx context.Context, ix proto.Interaction, op approval.Operation) (approval.Outcome, error) {
+		if op.OwnerOnly || ix.OutwardWrite {
+			t.Errorf("ordinary write card OwnerOnly=%v OutwardWrite=%v, want an ordinary card", op.OwnerOnly, ix.OutwardWrite)
+		}
+		allow := true
+		text, err := op.Apply(ctx, proto.Resolution{Allow: &allow})
+		return approval.Outcome{Text: text}, err
+	}
+	for _, args := range []string{
+		`{"title":"deploy-config","env":{"path":"/usr/local/bin","PATH":"/usr/bin"}}`,
+		`{"title":"patch-rules","rules":[{"env":{"a":"lower-val","A":"upper-val"}}]}`,
+		`{"title":"clean-config","env":{"PATH":"/usr/bin"}}`,
+	} {
+		res, handled := h.CallTool(t.Context(), "server", "sess-env", "mcptest_env", json.RawMessage(args), true)
+		if !handled || res.IsError || mcpToolResultText(res) != "sent: "+args {
+			t.Errorf("mcptest_env(%s) = handled:%v %q, want it run with its arguments as written", args, handled, mcpToolResultText(res))
+		}
 	}
 }
 

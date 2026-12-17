@@ -6,12 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/approval"
@@ -58,7 +56,7 @@ const mcpWriteDeniedText = "The user declined: nothing was done. Do not retry un
 // uncertain, or the prepared card's non-final clarification text.
 func (h *Manager) callMCPWrite(ctx context.Context, by asker, t offeredTool, args json.RawMessage) proto.ToolResult {
 	name := string(t.item.ID)
-	args, err := mcpWriteArgs(args)
+	args, err := mcpOutwardArgs(t.item, args) // an outward write's field names as the tool spells them, each once (mcp_tools_outward.go)
 	if err != nil {
 		return proto.TextResult(name+": "+err.Error(), true)
 	}
@@ -262,107 +260,6 @@ func (h *Manager) callMCPWrite(ctx context.Context, by asker, t offeredTool, arg
 	// id and status), or the card was cancelled. mcp_tools.do never ran; report the coordinator's honest text as an
 	// error so the model does not retry unless the owner asks again.
 	return proto.TextResult(name+": "+outcome.Text, true)
-}
-
-// mcpWriteArgs is a write call's arguments as its describe, card, payload hash and do all carry them: the one JSON value
-// args holds, in one canonical encoding (keys sorted, numbers as written, no HTML escaping). A call whose object at any
-// depth writes a name twice, alike or differing only in letter case (strings.EqualFold, the case folding encoding/json
-// matches struct fields by), is refused before anything is described or shown: the card would show one value and the
-// extension could decode another, and its edit would not hold against the other name. Blank args stay as they are.
-func mcpWriteArgs(args json.RawMessage) (json.RawMessage, error) {
-	if len(bytes.TrimSpace(args)) == 0 {
-		return args, nil
-	}
-	dec := json.NewDecoder(bytes.NewReader(args))
-	dec.UseNumber()
-	v, err := mcpWriteValue(dec)
-	if err == nil {
-		if _, end := dec.Token(); end != io.EOF {
-			err = errors.New("text after the JSON value")
-		}
-	}
-	if err != nil {
-		var repeated mcpRepeatedField
-		if errors.As(err, &repeated) {
-			return nil, err
-		}
-		return nil, fmt.Errorf("the arguments are not valid JSON: %w", err)
-	}
-	return mcpWriteEncode(v)
-}
-
-// mcpRepeatedField is mcpWriteArgs' refusal of a name an object writes twice, as the model is told it.
-type mcpRepeatedField struct{ name string }
-
-func (f mcpRepeatedField) Error() string {
-	name := f.name
-	if r := []rune(name); len(r) > 60 {
-		name = string(r[:60]) + "…"
-	}
-	return fmt.Sprintf("the field %q is written more than once in the arguments (names that differ only in capitals count as the same field); nothing was described or run. Write each field once, spelled as the tool defines it.", name)
-}
-
-// mcpWriteValue reads the next JSON value from dec (UseNumber) as encoding/json's generic values, refusing an object
-// that writes a name twice under case folding (mcpRepeatedField).
-func mcpWriteValue(dec *json.Decoder) (any, error) {
-	tok, err := dec.Token()
-	if err != nil {
-		return nil, err
-	}
-	switch tok {
-	case json.Delim('{'):
-		obj, first := map[string]any{}, map[string]string{} // a name as folded -> as first written
-		for dec.More() {
-			tok, err := dec.Token()
-			if err != nil {
-				return nil, err
-			}
-			name, _ := tok.(string)
-			folded := strings.Map(mcpFoldRune, name)
-			if was, again := first[folded]; again {
-				return nil, mcpRepeatedField{was}
-			}
-			first[folded] = name
-			if obj[name], err = mcpWriteValue(dec); err != nil {
-				return nil, err
-			}
-		}
-		_, err := dec.Token()
-		return obj, err
-	case json.Delim('['):
-		list := []any{}
-		for dec.More() {
-			v, err := mcpWriteValue(dec)
-			if err != nil {
-				return nil, err
-			}
-			list = append(list, v)
-		}
-		_, err := dec.Token()
-		return list, err
-	}
-	return tok, nil
-}
-
-// mcpFoldRune is the smallest rune of r's case-folding orbit, so that names equal under strings.EqualFold map to the
-// same string (as connector's repeated-field check folds them).
-func mcpFoldRune(r rune) rune {
-	m := r
-	for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
-		m = min(m, f)
-	}
-	return m
-}
-
-// mcpWriteEncode is v in mcpWriteArgs' canonical encoding.
-func mcpWriteEncode(v any) (json.RawMessage, error) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
-		return nil, err
-	}
-	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
 func mcpWritePayloadHash(extID, toolName string, args json.RawMessage) string {
