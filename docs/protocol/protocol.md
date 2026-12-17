@@ -1606,6 +1606,7 @@ Provider responses carry only the description and `has_key`, never secrets. Defa
  "view":{"phase":"needs_you","reason":{"kind":"cards","n":2},"counted":true,"rank":0}, // the five-phase view the manager computes (agent_view feature, #15397): phase needs_you|working|done|error|idle, reason tagged by kind, counted in the Agents list's Needs you (fleetcount's decision), rank (lower first); state and status stay as they are. Absent from older hubs and managers (docs/protocol/agent-states.md "Five phases")
  // Session hierarchy (#5120, #5180, see "Session hierarchy" below), each omitted when empty:
  "completed_todo":{"id":"todo_…","title":"…"},  // display-only completed ownership, never active `todo` or supervision (#5929)
+ "withdrawn_queued_ids":["<client_msg_id>"],    // Persona-sent client_msg_ids removed from a native runtime queue (for example deleted inside Codex App or via session.queue.edit) before ever entering the transcript (#32509); clients settle matching local outbox bubbles and send receipts without hiding real transcript items. Omitted when empty
  "started_at":"...",                    // when the session began (a Codex rollout's first line, a runtime's created time); set by the node where it knows it
  "creation_id":"<id>",                  // start-call identity, used to bind a pre-created task to a session that appears later; omitted when unknown (#5732)
  "asking_parent_session_id":"<sid>",    // a runtime child that waits for the user (status blocked, its parent fields cleared): the parent it asks for. Set by the node
@@ -3565,7 +3566,9 @@ and discoverable; `fold` makes high-sensitivity tools fold-only everywhere. The 
 `server/internal/toolfold/sensitivity.go` (no name heuristics); extensions declare the class through
 `contributes.mcp_tools[].sensitivity` (`normal` default / `outward` / `high`, validated at install).
 
-Compact Assistant discovery uses `with_sota_surface` and the optional `sota_client` limits on `mcp.tools`. Updated
+Compact Assistant discovery uses `with_sota_surface` and the optional `sota_client` limits on `mcp.tools`. Full compact
+replies may also carry `sota_budgets` (`startup_bytes`, `discovery_bytes`), the manager's saved tool budgets for the MCP
+process; an older peer ignores it and keeps the shipped defaults. Updated
 MCP servers also send `with_sota_surface_scene: true` through the node to accept compact declarations in direction
 chats. Full compact replies carry `sota_surface: true` and `sota_scene: "main"` or `"leader"`. A compact reply with
 no scene uses the Main selector. A request without the scene capability keeps the previous Main-only rollout and
@@ -3622,7 +3625,11 @@ boolean only when it is absent. An unreadable policy leaves both fields absent, 
 For a compact Main or Leader loading projection, `budget_projection` identifies the byte unit (`weighted_bytes`), the client
 profiles, and whether they use a recent session's negotiation (`session`) or reference limits (`reference`). The server
 adds 256 bytes per portable tool declaration, including the search and compatibility tools, and uses the MCP selector
-for each scene's own core. Startup uses at most 20,000 weighted bytes. The full client limit applies to discovery. `loading_reason`
+for each scene's own core. Startup uses at most 20,000 weighted bytes. The full client limit applies to discovery. Both limits and the default
+for clients that declare none (40,000 for Claude Code; 20,000 for other undeclared clients; the Antigravity proxy
+declares 26,000) can be adjusted with `assistant.tool_startup_budget_bytes` (1024–128000, default 20000) and
+`assistant.tool_discovery_budget_bytes` (1024–128000, default 40000); a saved startup budget caps startup, and a
+saved discovery budget caps any client declaration and supplies the Claude Code default. Unset keeps the values above. `loading_reason`
 explains the effective loading state, including when a tool cannot load due to budget, required-tool policy, visibility,
 or the high-sensitivity lock. A pin that exceeds the startup budget remains available through search. Legacy mode
 retains the original scene byte measurements and loading states.
@@ -3750,7 +3757,7 @@ inherited filter.
 | `action_role` | `owner` or `fyi` (default) |
 | `delivery_route` | `auto` (default) permits direct delivery for code entities with a live Agent on an active task. `supervisor_first` sends actionable updates to supervision. `agent_if_live` explicitly permits direct delivery within the same code and liveness limits. |
 | `new_item_policy` | `ask_owner` (default) or `auto_todo` |
-| `pre_filter` | Optional `keywords`, `mentions` and `senders` lists with at most 32 entries each. Entries are trimmed, deduplicated and ordered, with a 256-byte UTF-8 limit per entry. Keywords are lowercased. The default is an empty filter. "Inbox routing" says which text each list is matched against. |
+| `pre_filter` | Optional `keywords`, `mentions` and `senders` lists with at most 32 entries each. Entries are trimmed, deduplicated and ordered, with a 256-byte UTF-8 limit per entry. Keywords are lowercased. A mention is `me` (the owner is @-mentioned, from the built-in Lark source or a connector's `mentioned`), `all`, `dm` (a direct chat with a person) or a handle. The default is an empty filter. "Inbox routing" says which text each list is matched against. |
 
 Each resolved field has a matching provenance entry with a `source` of `default`, `channel`, `container`,
 `item` or `binding`. A configured source also includes its canonical `external_ref`. A binding source additionally
@@ -3817,7 +3824,8 @@ Each watch item (`assistantwire.ExternalWatchView`) carries plain-language label
 (falling back to the assistant's language) so clients never assemble `external_ref` or expose engineering terms:
 `id`, `title`, `source` (`mail`, `lark`, `github`, `subscription`, …), `source_label`, optional `source_detail`
 (human-readable repository/PR/issue, friendly account/mailbox, or feed host; opaque provider identifiers such as
-`oc_…`, `omt_…`, `acc_…`, `sub_…`, UUIDs, and long numeric/hex tokens are omitted), `senders`, `keywords`, `mentions`,
+`oc_…`, `omt_…`, `acc_…`, `sub_…`, UUIDs, and long numeric/hex tokens are omitted), `senders`, `keywords`, `mentions`
+(display strings shown as given: `@handle`, or the localized label for the `dm` term),
 `match_summary`, `on_match` (`notify` or `wake`), `on_match_label`, optional `instruction`, optional `ack_text` (the
 fixed sentence a Lark rule sends back, as the owner, into the chat or topic it matched), `one_shot`,
 `lifecycle_label`, `status` (`active`, `paused`, or `completed`), `status_label`, `trigger_count`,
@@ -3870,7 +3878,10 @@ even if the same to-do has an explicit owner binding. Each populated pre-filter 
 entry. Keywords and `@name` tokens are looked for, without regard to case, in the title plus the newest message's
 full text when the source sends it (a connector's `last_text`, cut to 4000 characters), otherwise in the title plus
 the item's preview; older messages of the conversation are not matched. Senders match the reported name or sender
-ID. Mentions match whole `@name` tokens and the reported `me` or `all` flags when available. Watch rules match the
+ID. Mentions match whole `@name` tokens and the reported `me` or `all` flags when available: `me` is reported for
+the built-in Lark source's unread @me and for a connector thing that sets `mentioned`, never from its `kind` alone.
+The reserved term `dm` matches only the reported `dm` flag, which an item of kind `dm` (a direct chat with a person)
+carries, never a `@dm` token in the text, so `["me", "dm"]` means "@me or a direct message". Watch rules match the
 same way.
 
 A single eligible target goes directly to its activity or existing owner. A GitHub issue or pull request with one

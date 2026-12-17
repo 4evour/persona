@@ -102,11 +102,15 @@ go server/internal/actionbatch core
 go server/internal/agentexec core
 go server/internal/agentexec/agentutil core
 go server/internal/agentexec/agy core
+go server/internal/agentexec/agy/agyfulltext core
+go server/internal/agentexec/agy/agyinput core
+go server/internal/agentexec/agy/agyplan core
 go server/internal/agentexec/agy/filelinks core
 go server/internal/agentexec/agy/panebind core
 go server/internal/agentexec/agy/profile core
 go server/internal/agentexec/agy/promptnotice core
 go server/internal/agentexec/agy/quota core
+go server/internal/agentexec/agy/transcript core
 go server/internal/agentexec/agy/usagedir core
 go server/internal/agentexec/cindy core
 go server/internal/agentexec/claude core
@@ -796,9 +800,7 @@ go server/internal/netshape core
 go server/internal/node core
 go server/internal/node/actionbatchgate core
 go server/internal/node/agycompactiontest core
-go server/internal/node/agyfulltext core
 go server/internal/node/agygeminidir core
-go server/internal/node/agyinput core
 go server/internal/node/agyplan core
 go server/internal/node/agyprofiletest core
 go server/internal/node/agysubagent core
@@ -810,6 +812,7 @@ go server/internal/node/claudemodelpick core
 go server/internal/node/clipshare core
 go server/internal/node/codexapptest core
 go server/internal/node/codexdesktop core
+go server/internal/node/codexqueue core
 go server/internal/node/codexrewrite core
 go server/internal/node/codexspare core
 go server/internal/node/compactbeforeinput core
@@ -1117,6 +1120,7 @@ web web/src/lib/html-runtime core
 web web/src/lib/settings core
 web web/src/lib/testdata core
 web web/src/modules core
+web web/src/pages core
 web web/src/sharing core
 web web/src/showcase core
 web web/src/showcase/images core
