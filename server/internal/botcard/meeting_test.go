@@ -464,6 +464,29 @@ func TestDetectMeetingMentionCardCoversAllStatusesFormatsAndSanitizesIDs(t *test
 	if _, _, ok := DetectMeetingMentionCard(ciCard); ok {
 		t.Fatalf("ordinary CI card with play-marker line falsely detected as meeting mention card")
 	}
+	for _, ordinary := range []string{
+		`{"title":"Code review","elements":[[{"tag":"text","text":"▶ alice mentioned you in pull request 123"}]]}`,
+		`{"title":"Rules engine","elements":[[{"tag":"text","text":"▶ Scan finished"}],[{"tag":"text","text":"Matched: 3 rules"}]]}`,
+		`{"title":"代码评审","elements":[[{"tag":"text","text":"▶ 张三 提到了 你"}]]}`,
+		`{"title":"CI","elements":[[{"tag":"text","text":"▶ テスト結果"}],[{"tag":"text","text":"一致：12件"}]]}`,
+	} {
+		if _, _, ok := DetectMeetingMentionCard(ordinary); ok {
+			t.Fatalf("ordinary card falsely detected as meeting mention card: %s", ordinary)
+		}
+	}
+
+	// IsDegradedCardWithTitle matches Feishu's degraded Card 2.0 read-back only when a title is present.
+	degradedTitled := `{"title":"Vendor sync","elements":[[{"tag":"img","image_key":"img_v3_1"},{"tag":"text","text":"请升级至最新版本客户端，以查看内容"},{"tag":"text","text":""}]]}`
+	degradedUntitled := `{"title":"","elements":[[{"tag":"img","image_key":"img_v3_1"},{"tag":"text","text":"请升级至最新版本客户端，以查看内容"},{"tag":"text","text":""}]]}`
+	if !IsDegradedCardWithTitle(degradedTitled) {
+		t.Fatal("titled degraded Card 2.0 read-back not detected")
+	}
+	if IsDegradedCardWithTitle(degradedUntitled) {
+		t.Fatal("untitled degraded Card 2.0 read-back (ordinary answer card) must not match")
+	}
+	if IsDegradedCardWithTitle(ciCard) || IsDegradedCardWithTitle(plain) {
+		t.Fatal("non-degraded ordinary cards must not match IsDegradedCardWithTitle")
+	}
 }
 
 func TestMeetingMessageProvenanceRecordLookupExpiryAndSanitize(t *testing.T) {

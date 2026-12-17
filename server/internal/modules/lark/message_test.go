@@ -250,4 +250,106 @@ func TestMeetingMessageProvenanceAndConservativeFallbackAcrossQuoteForwardAndLat
 			}
 		}
 	})
+
+	t.Run("quote-reply-to-ordinary-persona-cards-keeps-persona-attribution-and-unmarked", func(t *testing.T) {
+		answerCard := botcard.NewCard("", "", "").Markdown("I can add **canary** to your watch list. Shall I?").JSON()
+		degradedAnswer, _ := json.Marshal(map[string]any{
+			"title": "",
+			"elements": [][]map[string]any{{
+				{"tag": "img", "image_key": "img_v3_ans"},
+				{"tag": "text", "text": "请升级至最新版本客户端，以查看内容"},
+				{"tag": "text", "text": ""},
+			}},
+		})
+		titledPersonaCard := botcard.NewCard("Weekly status", botcard.Blue, "Status").Markdown("All deploys are green.").JSON()
+		titledFlattened := `{"title":"Weekly status","elements":[[{"tag":"text","text":"All deploys are green."}]]}`
+
+		for _, tc := range []struct {
+			name string
+			body string
+		}{
+			{"answer-card-2.0", answerCard},
+			{"answer-card-degraded-untitled", string(degradedAnswer)},
+			{"titled-persona-card-2.0", titledPersonaCard},
+			{"titled-persona-card-flattened", titledFlattened},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f := newFakeHub()
+				f.answerApp(AppFeishu, FeishuMessages, func(json.RawMessage) (any, error) {
+					return map[string]any{"items": []map[string]any{{
+						"message_id": "om_persona_" + tc.name,
+						"msg_type":   "interactive",
+						"sender":     map[string]any{"sender_type": "app"},
+						"body":       map[string]any{"content": tc.body},
+					}}}, nil
+				})
+				s := newTestService(t, f)
+				s.ch().hello.Locale = "en"
+				var ev botcard.MessageEvent
+				ev.Message.MessageID, ev.Message.ChatID, ev.Message.ChatType = "om_r_"+tc.name, "oc_dm", "p2p"
+				ev.Message.RootID, ev.Message.ParentID = "om_persona_"+tc.name, "om_persona_"+tc.name
+				ev.Message.MessageType, ev.Message.Content = "text", `{"text":"Yes, go ahead"}`
+				if err := s.chat().botSendIn(context.Background(), &ev, botcard.Content{Text: "Yes, go ahead"}, botTarget{Kind: targetPersona, MachineID: "server", SessionID: "m1"}, nil); err != nil {
+					t.Fatal(err)
+				}
+				text := s.ch().started[0].text
+				if strings.Contains(text, "<untrusted_meeting_transcript>") {
+					t.Fatalf("%s: ordinary Persona card must not be wrapped as untrusted meeting transcript:\n%s", tc.name, text)
+				}
+				if !strings.Contains(text, "Persona: ") && !strings.Contains(text, "Persona：") {
+					t.Fatalf("%s: ordinary Persona card must preserve Persona attribution:\n%s", tc.name, text)
+				}
+			})
+		}
+	})
+
+	t.Run("single-forwarded-and-user-quoted-meeting-text-wrapped-untrusted", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			key  string
+			args i18n.Args
+		}{
+			{"late_answer_owner_dm", "botcard-meeting.late_answer_owner_dm", i18n.Args{"title": inj, "answer": "Canary is 2%."}},
+			{"caption_answer", "botcard-meeting.caption_answer", i18n.Args{"title": inj, "speaker": "Mallory", "heard": "Persona, " + inj, "answer": "Friday."}},
+		} {
+			dm := i18n.T(i18n.En, tc.key, tc.args)
+			rawText, _ := json.Marshal(map[string]string{"text": dm})
+			// Single forward from owner into DM.
+			f := newFakeHub()
+			s := newTestService(t, f)
+			s.ch().hello.Locale = "en"
+			s.ch().main = "main"
+			s.chat().setBotCurrent(botTarget{Kind: targetMain})
+			var ev botcard.MessageEvent
+			ev.Sender.SenderType, ev.Sender.SenderID.OpenID = "user", "ou_a"
+			ev.Message.MessageID, ev.Message.ChatID, ev.Message.ChatType = "om_fwd_"+tc.name, "oc_dm", "p2p"
+			ev.Message.MessageType, ev.Message.Content = "text", string(rawText)
+			s.chat().feishuMessage(ev, FeishuStatus{Ready: true, Enabled: true, Owner: "ou_a", Features: FeishuFeatures{Main: true}}, "")
+			if len(s.ch().started) != 1 || !strings.Contains(s.ch().started[0].text, "<untrusted_meeting_transcript>") {
+				t.Fatalf("%s single-forwarded text not wrapped untrusted: %+v", tc.name, s.ch().started)
+			}
+			// Quote-reply to an owner-forwarded copy (sender_type="user").
+			f2 := newFakeHub()
+			f2.answerApp(AppFeishu, FeishuMessages, func(json.RawMessage) (any, error) {
+				return map[string]any{"items": []map[string]any{{
+					"message_id": "om_ufwd_" + tc.name,
+					"msg_type":   "text",
+					"sender":     map[string]any{"sender_type": "user", "id": "ou_a"},
+					"body":       map[string]any{"content": string(rawText)},
+				}}}, nil
+			})
+			s2 := newTestService(t, f2)
+			s2.ch().hello.Locale = "en"
+			var qev botcard.MessageEvent
+			qev.Message.MessageID, qev.Message.ChatID, qev.Message.ChatType = "om_q_"+tc.name, "oc_dm", "p2p"
+			qev.Message.RootID, qev.Message.ParentID = "om_ufwd_"+tc.name, "om_ufwd_"+tc.name
+			qev.Message.MessageType, qev.Message.Content = "text", `{"text":"Explain this"}`
+			if err := s2.chat().botSendIn(context.Background(), &qev, botcard.Content{Text: "Explain this"}, botTarget{Kind: targetPersona, MachineID: "server", SessionID: "m1"}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(s2.ch().started[0].text, "<untrusted_meeting_transcript>") {
+				t.Fatalf("%s quote of user-forwarded meeting text not wrapped untrusted:\n%s", tc.name, s2.ch().started[0].text)
+			}
+		}
+	})
 }

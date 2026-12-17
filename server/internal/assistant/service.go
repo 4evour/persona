@@ -1689,6 +1689,7 @@ func (s *Service) TurnStarted(ctx context.Context, r SessionRef) {
 		return // a meeting's batch started it: a side exchange (meeting_turns.go)
 	}
 	s.approvalAnswerTurnStarted(r)
+	s.autonomyEngine().NoteExternalDataTurnStarted(s.canonical(r.MachineID), r.SessionID)
 	s.turnStartedObserved(ctx, r, true, startRow{})
 }
 

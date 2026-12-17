@@ -96,25 +96,37 @@ func TestHumanSendProtectsInTurnToolMarkAndPreviousTurnEndedPreservesFreshViaMar
 		t.Fatal("different id-less owner message did not clear tool mark")
 	}
 
-	// 2. Fresh pre-delivery via mark (with clientMsgID) and meeting_transcript dispatch mark survive
-	// stale TurnEnded events until verified owner input arrives.
-	eng.MarkExternalDataTurnForMessage("srv", "c-main", "voice-via-1", "external_share_via", now.Add(7*time.Second))
-	eng.ClearExternalDataTurnOnTurnEnded("srv", "c-main")
+	// 1c. Two concurrent identical id-less owner sends keep a count so both late user_spoke events are absorbed.
+	eng.ClearExternalDataTurnForHumanSend("srv", "c-main", "", "yes", now.Add(6*time.Second))
+	eng.ClearExternalDataTurnForHumanSend("srv", "c-main", "", "yes", now.Add(6*time.Second))
+	eng.MarkExternalDataTurn("srv", "c-main", "meeting_live_state", now.Add(7*time.Second))
+	eng.ClearExternalDataTurnForUserSpoke(context.Background(), "srv", "c-main", "", "yes")
+	eng.ClearExternalDataTurnForUserSpoke(context.Background(), "srv", "c-main", "", "yes")
 	if !eng.HasExternalDataTurn("srv", "c-main", now.Add(8*time.Second)) {
-		t.Fatal("stale TurnEnded cleared pre-delivery via mark")
-	}
-	eng.ClearExternalDataTurnForHumanSend("srv", "c-main", "owner-next", "ok", now.Add(9*time.Second))
-	if eng.HasExternalDataTurn("srv", "c-main", now.Add(10*time.Second)) {
-		t.Fatal("verified owner message did not clear via mark")
+		t.Fatal("second late id-less user_spoke for concurrent identical owner sends cleared in-turn tool mark")
 	}
 
-	eng.MarkExternalDataTurn("srv", "c-main", "meeting_transcript", now.Add(11*time.Second))
+	// 2. Fresh pre-delivery via mark (with clientMsgID) and meeting_transcript dispatch mark survive
+	// stale previous-turn TurnEnded events before TurnStarted, then clear once their own TurnStarted+TurnEnded runs.
+	eng.MarkExternalDataTurnForMessage("srv", "c-main", "voice-via-1", "external_share_via", now.Add(9*time.Second))
 	eng.ClearExternalDataTurnOnTurnEnded("srv", "c-main")
-	if !eng.HasExternalDataTurn("srv", "c-main", now.Add(12*time.Second)) {
-		t.Fatal("stale TurnEnded cleared meeting_transcript dispatch mark")
+	if !eng.HasExternalDataTurn("srv", "c-main", now.Add(10*time.Second)) {
+		t.Fatal("stale TurnEnded before TurnStarted cleared pre-delivery via mark")
 	}
-	eng.ClearExternalDataTurnForUserSpoke(context.Background(), "srv", "c-main", "owner-next-2", "done")
-	if eng.HasExternalDataTurn("srv", "c-main", now.Add(13*time.Second)) {
-		t.Fatal("verified owner user_spoke did not clear meeting_transcript mark")
+	eng.NoteExternalDataTurnStarted("srv", "c-main")
+	eng.ClearExternalDataTurnOnTurnEnded("srv", "c-main")
+	if eng.HasExternalDataTurn("srv", "c-main", now.Add(11*time.Second)) {
+		t.Fatal("via mark did not clear after its own TurnStarted+TurnEnded")
+	}
+
+	eng.MarkExternalDataTurn("srv", "c-main", "meeting_transcript", now.Add(12*time.Second))
+	eng.ClearExternalDataTurnOnTurnEnded("srv", "c-main")
+	if !eng.HasExternalDataTurn("srv", "c-main", now.Add(13*time.Second)) {
+		t.Fatal("stale TurnEnded before TurnStarted cleared meeting_transcript dispatch mark")
+	}
+	eng.NoteExternalDataTurnStarted("srv", "c-main")
+	eng.ClearExternalDataTurnOnTurnEnded("srv", "c-main")
+	if eng.HasExternalDataTurn("srv", "c-main", now.Add(14*time.Second)) {
+		t.Fatal("meeting_transcript mark did not clear after its own TurnStarted+TurnEnded")
 	}
 }

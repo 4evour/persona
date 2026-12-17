@@ -263,11 +263,16 @@ func matchesFlattenedMeetingMentionCard(rendered string, hasRecordingURL bool) b
 		if hint := i18n.T(l, "botcard-meeting.mention_reply_hint"); hint != "" && strings.Contains(rendered, hint) {
 			return true
 		}
-		if before := i18n.T(l, "botcard-meeting.mention_before_label"); before != "" && strings.Contains(rendered, before) {
-			return true
-		}
-		if after := i18n.T(l, "botcard-meeting.mention_after_label"); after != "" && strings.Contains(rendered, after) {
-			return true
+		if hasPlayLine {
+			if before := i18n.T(l, "botcard-meeting.mention_before_label"); before != "" && strings.Contains(rendered, before) {
+				return true
+			}
+			if after := i18n.T(l, "botcard-meeting.mention_after_label"); after != "" && strings.Contains(rendered, after) {
+				return true
+			}
+			if openLive := i18n.T(l, "botcard-meeting.open_live"); openLive != "" && strings.Contains(rendered, openLive) {
+				return true
+			}
 		}
 		keep := i18n.T(l, "botcard-meeting.mention_btn_keep")
 		joining := i18n.T(l, "botcard-meeting.mention_btn_joining")
@@ -282,20 +287,41 @@ func matchesFlattenedMeetingMentionCard(rendered string, hasRecordingURL bool) b
 				return true
 			}
 		}
-		if hasPlayLine {
-			subPrefix := strings.TrimSpace(i18n.T(l, "botcard-meeting.mention_matched_subtitle", i18n.Args{"matched": ""}))
-			if subPrefix != "" && strings.Contains(rendered, subPrefix) {
-				return true
-			}
-			// Match localized "{speaker} mentioned {matched}" subtitle alongside a mention trigger line.
-			spkSub := i18n.T(l, "botcard-meeting.mention_matched_speaker_subtitle", i18n.Args{"speaker": "\x00S\x00", "matched": "\x00M\x00"})
-			if _, afterS, okS := strings.Cut(spkSub, "\x00S\x00"); okS {
-				if mid, tail, okM := strings.Cut(afterS, "\x00M\x00"); okM {
-					if mid != "" && strings.Contains(rendered, mid) && (tail == "" || strings.Contains(rendered, tail)) {
-						return true
-					}
-				}
-			}
+	}
+	return false
+}
+
+// IsDegradedCardWithTitle reports whether interactive card JSON is Feishu's default degraded
+// Card JSON 2.0 read-back (non-empty header title plus a single client-upgrade placeholder row)
+// whose stripped body could have been an unregistered meeting alert, live card, or audio grant.
+// Untitled degraded cards (such as Persona's ordinary Markdown answer cards) return false.
+func IsDegradedCardWithTitle(content string) bool {
+	var card struct {
+		Title    string       `json:"title"`
+		Elements [][]richNode `json:"elements"`
+	}
+	if json.Unmarshal([]byte(content), &card) != nil || strings.TrimSpace(card.Title) == "" {
+		return false
+	}
+	if len(card.Elements) != 1 {
+		return false
+	}
+	var b strings.Builder
+	writeNodes(&b, card.Elements[0], nil, nil)
+	row := strings.ToLower(strings.TrimSpace(b.String()))
+	if row == "" {
+		return false
+	}
+	for _, marker := range []string{
+		"请升级至最新版本", // i18n-ignore: Feishu Card 2.0 degraded read-back placeholder
+		"請升級至最新版本", // i18n-ignore: Feishu Card 2.0 degraded read-back placeholder
+		"please upgrade",
+		"upgrade to the latest",
+		"最新バージョン", // i18n-ignore: Feishu Card 2.0 degraded read-back placeholder
+		"アップグレード", // i18n-ignore: Feishu Card 2.0 degraded read-back placeholder
+	} {
+		if strings.Contains(row, marker) {
+			return true
 		}
 	}
 	return false

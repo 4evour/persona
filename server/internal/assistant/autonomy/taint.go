@@ -34,32 +34,38 @@ type handledHumanMsgKey struct {
 	clientMsgID string
 }
 
+type handledHumanMsgEntry struct {
+	at    time.Time
+	count int
+}
+
 type externalDataMark struct {
-	reason                string
-	clientMsgID           string
-	preserveAcrossTurnEnd bool
-	at                    time.Time
+	reason        string
+	clientMsgID   string
+	awaitingStart bool
+	at            time.Time
 }
 
 // MarkExternalDataTurn taints session on machine as currently processing untrusted external content
 // until a verified owner turn starts, TurnEnded fires, or ExternalDataTurnTTL elapses.
-// Meeting-transcript dispatch marks persist across stale TurnEnded events until verified owner input or TTL.
+// Pre-delivery meeting_transcript dispatch marks wait for TurnStarted before TurnEnded can clear them.
 func (e *Engine) MarkExternalDataTurn(machine, session, reason string, now time.Time) {
-	preserve := strings.TrimSpace(reason) == "meeting_transcript"
-	e.markExternalDataTurn(machine, session, "", reason, preserve, now)
+	awaitingStart := strings.TrimSpace(reason) == "meeting_transcript"
+	e.markExternalDataTurn(machine, session, "", reason, awaitingStart, now)
 }
 
 // MarkExternalDataTurnForMessage taints session on machine and associates the mark with clientMsgID
 // (when non-empty) so a concurrent or delayed session.user_spoke event for the same indirect message
-// does not clear the external-data mark. Marks associated with a clientMsgID (such as voice via
-// handovers) or meeting_transcript content persist across stale TurnEnded events until verified owner
-// input or ExternalDataTurnTTL.
+// does not clear the external-data mark. Marks associated with a clientMsgID (such as Siri, share
+// sheet, or voice via handovers) or meeting_transcript content wait for their own TurnStarted before
+// TurnEnded clears them, protecting against a previous turn's late TurnEnded while still clearing
+// when the marked turn itself finishes.
 func (e *Engine) MarkExternalDataTurnForMessage(machine, session, clientMsgID, reason string, now time.Time) {
-	preserve := strings.TrimSpace(clientMsgID) != "" || strings.TrimSpace(reason) == "meeting_transcript"
-	e.markExternalDataTurn(machine, session, clientMsgID, reason, preserve, now)
+	awaitingStart := strings.TrimSpace(clientMsgID) != "" || strings.TrimSpace(reason) == "meeting_transcript"
+	e.markExternalDataTurn(machine, session, clientMsgID, reason, awaitingStart, now)
 }
 
-func (e *Engine) markExternalDataTurn(machine, session, clientMsgID, reason string, preserveAcrossTurnEnd bool, now time.Time) {
+func (e *Engine) markExternalDataTurn(machine, session, clientMsgID, reason string, awaitingStart bool, now time.Time) {
 	if e == nil {
 		return
 	}
@@ -82,15 +88,47 @@ func (e *Engine) markExternalDataTurn(machine, session, clientMsgID, reason stri
 		e.pruneExternalDataTurnsLocked(now)
 	}
 	e.extDataTurns[key] = externalDataMark{
-		reason:                strings.TrimSpace(reason),
-		clientMsgID:           strings.TrimSpace(clientMsgID),
-		preserveAcrossTurnEnd: preserveAcrossTurnEnd,
-		at:                    now,
+		reason:        strings.TrimSpace(reason),
+		clientMsgID:   strings.TrimSpace(clientMsgID),
+		awaitingStart: awaitingStart,
+		at:            now,
 	}
 }
 
-// ClearExternalDataTurnOnTurnEnded clears external-data-turn marks on session unless the mark must
-// persist across stale TurnEnded events until verified owner input or ExternalDataTurnTTL.
+// NoteExternalDataTurnStarted records that a turn has started on (machine, session) so a pre-delivery
+// external-data mark recorded before delivery can clear when this turn ends.
+func (e *Engine) NoteExternalDataTurnStarted(machine, session string) {
+	if e == nil {
+		return
+	}
+	session = strings.TrimSpace(session)
+	if session == "" {
+		return
+	}
+	machine = strings.TrimSpace(machine)
+	arm := func(k externalDataKey) {
+		if m, ok := e.extDataTurns[k]; ok && m.awaitingStart {
+			m.awaitingStart = false
+			e.extDataTurns[k] = m
+		}
+	}
+	e.mu.Lock()
+	if machine == "" {
+		for k := range e.extDataTurns {
+			if k.session == session {
+				arm(k)
+			}
+		}
+	} else {
+		arm(externalDataKey{machine: machine, session: session})
+		arm(externalDataKey{machine: "", session: session})
+	}
+	e.mu.Unlock()
+}
+
+// ClearExternalDataTurnOnTurnEnded clears external-data-turn marks on session once the marked turn
+// has started (or immediately for marks recorded mid-turn / without awaitingStart), skipping marks
+// still awaiting their own TurnStarted so a previous turn's late TurnEnded cannot clear them.
 func (e *Engine) ClearExternalDataTurnOnTurnEnded(machine, session string) {
 	if e == nil {
 		return
@@ -101,7 +139,7 @@ func (e *Engine) ClearExternalDataTurnOnTurnEnded(machine, session string) {
 	}
 	machine = strings.TrimSpace(machine)
 	clearIfAllowed := func(k externalDataKey) {
-		if m, ok := e.extDataTurns[k]; ok && !m.preserveAcrossTurnEnd {
+		if m, ok := e.extDataTurns[k]; ok && !m.awaitingStart {
 			delete(e.extDataTurns, k)
 		}
 	}
@@ -167,13 +205,21 @@ func (e *Engine) ClearExternalDataTurnForHumanSend(machine, session, clientMsgID
 	}
 	if token != "" {
 		if e.handledHumanMsgs == nil {
-			e.handledHumanMsgs = map[handledHumanMsgKey]time.Time{}
+			e.handledHumanMsgs = map[handledHumanMsgKey]handledHumanMsgEntry{}
 		}
 		hk := handledHumanMsgKey{machine: machine, session: session, clientMsgID: token}
 		if _, exists := e.handledHumanMsgs[hk]; !exists && len(e.handledHumanMsgs) >= maxExternalDataMarks {
 			e.pruneHandledHumanMsgsLocked(now)
 		}
-		e.handledHumanMsgs[hk] = now
+		if strings.TrimSpace(clientMsgID) == "" {
+			if prev, ok := e.handledHumanMsgs[hk]; ok && now.Sub(prev.at) <= ExternalDataTurnTTL {
+				e.handledHumanMsgs[hk] = handledHumanMsgEntry{at: now, count: prev.count + 1}
+			} else {
+				e.handledHumanMsgs[hk] = handledHumanMsgEntry{at: now, count: 1}
+			}
+		} else {
+			e.handledHumanMsgs[hk] = handledHumanMsgEntry{at: now, count: 1}
+		}
 	}
 	e.mu.Unlock()
 }
@@ -239,16 +285,21 @@ func (e *Engine) isHandledHumanMsgLocked(machine, session, token string, consume
 		return false
 	}
 	check := func(k handledHumanMsgKey) bool {
-		at, ok := e.handledHumanMsgs[k]
+		entry, ok := e.handledHumanMsgs[k]
 		if !ok {
 			return false
 		}
-		if now.Sub(at) > ExternalDataTurnTTL {
+		if now.Sub(entry.at) > ExternalDataTurnTTL {
 			delete(e.handledHumanMsgs, k)
 			return false
 		}
 		if consume {
-			delete(e.handledHumanMsgs, k)
+			if entry.count > 1 {
+				entry.count--
+				e.handledHumanMsgs[k] = entry
+			} else {
+				delete(e.handledHumanMsgs, k)
+			}
 		}
 		return true
 	}
@@ -258,16 +309,21 @@ func (e *Engine) isHandledHumanMsgLocked(machine, session, token string, consume
 		}
 		return check(handledHumanMsgKey{machine: "", session: session, clientMsgID: token})
 	}
-	for k, at := range e.handledHumanMsgs {
+	for k, entry := range e.handledHumanMsgs {
 		if k.session != session || k.clientMsgID != token {
 			continue
 		}
-		if now.Sub(at) > ExternalDataTurnTTL {
+		if now.Sub(entry.at) > ExternalDataTurnTTL {
 			delete(e.handledHumanMsgs, k)
 			continue
 		}
 		if consume {
-			delete(e.handledHumanMsgs, k)
+			if entry.count > 1 {
+				entry.count--
+				e.handledHumanMsgs[k] = entry
+			} else {
+				delete(e.handledHumanMsgs, k)
+			}
 		}
 		return true
 	}
@@ -275,8 +331,8 @@ func (e *Engine) isHandledHumanMsgLocked(machine, session, token string, consume
 }
 
 func (e *Engine) pruneHandledHumanMsgsLocked(now time.Time) {
-	for k, at := range e.handledHumanMsgs {
-		if now.Sub(at) > ExternalDataTurnTTL {
+	for k, entry := range e.handledHumanMsgs {
+		if now.Sub(entry.at) > ExternalDataTurnTTL {
 			delete(e.handledHumanMsgs, k)
 		}
 	}
@@ -284,10 +340,10 @@ func (e *Engine) pruneHandledHumanMsgsLocked(now time.Time) {
 		var oldestKey handledHumanMsgKey
 		var oldestAt time.Time
 		hasOldest := false
-		for k, at := range e.handledHumanMsgs {
-			if !hasOldest || at.Before(oldestAt) ||
-				(at.Equal(oldestAt) && (k.session < oldestKey.session || (k.session == oldestKey.session && (k.machine < oldestKey.machine || (k.machine == oldestKey.machine && k.clientMsgID < oldestKey.clientMsgID))))) {
-				oldestKey, oldestAt, hasOldest = k, at, true
+		for k, entry := range e.handledHumanMsgs {
+			if !hasOldest || entry.at.Before(oldestAt) ||
+				(entry.at.Equal(oldestAt) && (k.session < oldestKey.session || (k.session == oldestKey.session && (k.machine < oldestKey.machine || (k.machine == oldestKey.machine && k.clientMsgID < oldestKey.clientMsgID))))) {
+				oldestKey, oldestAt, hasOldest = k, entry.at, true
 			}
 		}
 		if !hasOldest {

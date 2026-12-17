@@ -279,7 +279,7 @@ type Engine struct {
 	mu               sync.Mutex
 	inFlight         map[assistantwire.AutonomousAuditID]bool
 	extDataTurns     map[externalDataKey]externalDataMark
-	handledHumanMsgs map[handledHumanMsgKey]time.Time
+	handledHumanMsgs map[handledHumanMsgKey]handledHumanMsgEntry
 	nowFn            func() time.Time
 	idFn             func() assistantwire.AutonomousAuditID
 }
@@ -289,7 +289,7 @@ func NewEngine() *Engine {
 	return &Engine{
 		inFlight:         map[assistantwire.AutonomousAuditID]bool{},
 		extDataTurns:     map[externalDataKey]externalDataMark{},
-		handledHumanMsgs: map[handledHumanMsgKey]time.Time{},
+		handledHumanMsgs: map[handledHumanMsgKey]handledHumanMsgEntry{},
 	}
 }
 

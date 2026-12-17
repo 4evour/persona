@@ -121,7 +121,9 @@ func (s core) feishuMessage(ev botcard.MessageEvent, st FeishuStatus, action str
 	}
 	content := botcard.ParseContent(msg.MessageType, msg.Content, msg.Mentions)
 	if msg.MessageType == "interactive" {
-		content.Text = s.sanitizeInteractiveMessage(ctx, msg.MessageID, msg.Content, content.Text)
+		content.Text = sanitizeInteractiveMessage(msg.Content, content.Text)
+	} else if botcard.IsMeetingDerivedBotText(content.Text) {
+		content.Text = prompts.RenderUntrustedQuotedContent(clip(content.Text, 4000))
 	}
 	if content.Sticker {
 		// A sticker carries no request: do not react, do not start an Agent turn.
@@ -367,27 +369,37 @@ func botProbe(text string, in prompts.BotMessage) string {
 	return channel.Probe(text, fallbacks...)
 }
 
-// lookupMeetingMessage checks the persistent provenance registry for a bot-sent message carrying
-// meeting-derived text (mention alerts, live meeting cards, late-answer DMs, audio grants, caption answers).
-func (s core) lookupMeetingMessage(ctx context.Context, msgID string) (kind, recordingID, mentionID string, ok bool) {
-	if s.h == nil || strings.TrimSpace(msgID) == "" {
-		return "", "", "", false
+// loadMeetingProvenance loads the persistent meeting message provenance registry once per read path.
+func (s core) loadMeetingProvenance(ctx context.Context) json.RawMessage {
+	if s.h == nil {
+		return nil
 	}
 	var raw json.RawMessage
 	found, err := s.h.Setting(ctx, botcard.MeetingMessageProvenanceKey, &raw)
 	if err != nil || !found || len(raw) == 0 {
+		return nil
+	}
+	return raw
+}
+
+// lookupMeetingMessage checks the persistent provenance registry for a bot-sent message carrying
+// meeting-derived text (mention alerts, live meeting cards, late-answer DMs, audio grants, caption answers).
+func (s core) lookupMeetingMessage(ctx context.Context, msgID string) (kind, recordingID, mentionID string, ok bool) {
+	if strings.TrimSpace(msgID) == "" {
+		return "", "", "", false
+	}
+	raw := s.loadMeetingProvenance(ctx)
+	if len(raw) == 0 {
 		return "", "", "", false
 	}
 	return botcard.LookupMeetingMessageProvenance(raw, msgID, time.Now().UTC())
 }
 
 // sanitizeInteractiveMessage ensures an interactive card forwarded directly into a DM or group topic
-// never injects unquoted meeting-derived text: known meeting cards become a neutral pointer, and any
-// other interactive card (including Feishu's degraded Card 2.0 read-back) is wrapped as untrusted data.
-func (s core) sanitizeInteractiveMessage(ctx context.Context, msgID, rawContent, parsedText string) string {
-	if _, recID, mid, ok := s.lookupMeetingMessage(ctx, msgID); ok {
-		return prompts.RenderMeetingQuotePointer(recID, mid)
-	}
+// never injects unquoted meeting-derived text: known meeting mention cards become a neutral pointer,
+// and any other forwarded interactive card (including Feishu's degraded Card 2.0 read-back) is
+// wrapped as untrusted data for that turn.
+func sanitizeInteractiveMessage(rawContent, parsedText string) string {
 	if recID, mid, ok := botcard.DetectMeetingMentionCard(rawContent); ok {
 		return prompts.RenderMeetingQuotePointer(recID, mid)
 	}
@@ -406,20 +418,26 @@ func (s core) botQuote(ctx context.Context, id string, lang i18n.Lang, it botcar
 		if recID, mid, ok := botcard.DetectMeetingMentionCard(it.Body.Content); ok {
 			return &prompts.BotQuote{ID: id, Who: "Meeting alert", Text: prompts.RenderMeetingQuotePointer(recID, mid)}, nil
 		}
-		c := botcard.ParseContent(it.MsgType, it.Body.Content, it.MentionList())
-		body := c.Text
-		if body == "" {
-			body = "[" + it.MsgType + "]"
+		if botcard.IsDegradedCardWithTitle(it.Body.Content) || it.Sender.SenderType == "user" {
+			c := botcard.ParseContent(it.MsgType, it.Body.Content, it.MentionList())
+			body := c.Text
+			if body == "" {
+				body = "[" + it.MsgType + "]"
+			}
+			who := "Quoted card"
+			if it.Sender.SenderType == "user" {
+				who = s.botName(ctx, it.Sender.ID, lang)
+			}
+			return &prompts.BotQuote{ID: id, Who: who, Text: prompts.RenderUntrustedQuotedContent(clip(body, 4000))}, c.Media
 		}
-		who := "Quoted card"
+	}
+	c := botcard.ParseContent(it.MsgType, it.Body.Content, it.MentionList())
+	if botcard.IsMeetingDerivedBotText(c.Text) {
+		who := "Meeting notice"
 		if it.Sender.SenderType == "user" {
 			who = s.botName(ctx, it.Sender.ID, lang)
 		}
-		return &prompts.BotQuote{ID: id, Who: who, Text: prompts.RenderUntrustedQuotedContent(clip(body, 4000))}, c.Media
-	}
-	c := botcard.ParseContent(it.MsgType, it.Body.Content, it.MentionList())
-	if it.Sender.SenderType != "user" && botcard.IsMeetingDerivedBotText(c.Text) {
-		return &prompts.BotQuote{ID: id, Who: "Meeting notice", Text: prompts.RenderUntrustedQuotedContent(clip(c.Text, 4000))}, c.Media
+		return &prompts.BotQuote{ID: id, Who: who, Text: prompts.RenderUntrustedQuotedContent(clip(c.Text, 4000))}, c.Media
 	}
 	who := "Persona"
 	if it.Sender.SenderType == "user" {
@@ -447,6 +465,8 @@ func forwardError(lang i18n.Lang, err error) string {
 // renderBotForward writes one line per forwarded message, oldest first.
 func (s core) renderBotForward(ctx context.Context, id string, lang i18n.Lang, items []botcard.Item) string {
 	loc := s.h.Location(ctx)
+	provRaw := s.loadMeetingProvenance(ctx)
+	provNow := time.Now().UTC()
 	var lines []string
 	n := 0
 	for _, it := range items {
@@ -454,9 +474,12 @@ func (s core) renderBotForward(ctx context.Context, id string, lang i18n.Lang, i
 			continue
 		}
 		var text string
-		if _, recID, mid, ok := s.lookupMeetingMessage(ctx, it.MessageID); ok {
-			text = prompts.RenderMeetingQuotePointer(recID, mid)
-		} else if it.MsgType == "interactive" {
+		if len(provRaw) > 0 {
+			if _, recID, mid, ok := botcard.LookupMeetingMessageProvenance(provRaw, it.MessageID, provNow); ok {
+				text = prompts.RenderMeetingQuotePointer(recID, mid)
+			}
+		}
+		if text == "" && it.MsgType == "interactive" {
 			if recID, mid, ok := botcard.DetectMeetingMentionCard(it.Body.Content); ok {
 				text = prompts.RenderMeetingQuotePointer(recID, mid)
 			} else {
@@ -471,7 +494,7 @@ func (s core) renderBotForward(ctx context.Context, id string, lang i18n.Lang, i
 		if text == "" {
 			c := botcard.ParseContent(it.MsgType, it.Body.Content, it.MentionList())
 			text = c.Text
-			if it.Sender.SenderType != "user" && botcard.IsMeetingDerivedBotText(text) {
+			if botcard.IsMeetingDerivedBotText(text) {
 				text = prompts.RenderUntrustedQuotedContent(clip(text, 4000))
 			}
 			if text == "" {

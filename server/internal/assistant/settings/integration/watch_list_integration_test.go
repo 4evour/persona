@@ -532,8 +532,7 @@ func TestPreviousTurnEndedPreservesFreshViaMarkUntilTurnStarts(t *testing.T) {
 		t.Fatalf("SendParams(via): %v", err)
 	}
 
-	// Previous turn's late TurnStarted + TurnEnded both arrive after the via mark was recorded.
-	svc.TurnStarted(ctx, assistant.SessionRef{MachineID: "server", SessionID: "main-1"})
+	// Previous turn finishes after the via mark was recorded, before the via turn itself starts.
 	svc.TurnEnded(ctx, assistant.SessionRef{MachineID: "server", SessionID: "main-1"})
 
 	done := make(chan proto.ToolResult, 1)
@@ -553,24 +552,15 @@ func TestPreviousTurnEndedPreservesFreshViaMarkUntilTurnStarts(t *testing.T) {
 			t.Fatalf("deny card: %v", err)
 		}
 	case res := <-done:
-		t.Fatalf("persona_settings ran cardlessly after previous TurnStarted+TurnEnded: err=%v %q", res.IsError, toolText(res))
+		t.Fatalf("persona_settings ran cardlessly after previous TurnEnded: err=%v %q", res.IsError, toolText(res))
 	case <-ctx.Done():
 		t.Fatal("timed out waiting for persona_settings confirmation card")
 	}
 	<-done
 
-	// A verified subsequent owner message clears the mark and restores autonomous execution.
-	if _, err := svc.SendParams(ctx, assistant.SendParams{
-		MachineID: "server",
-		SessionID: "main-1",
-		Human:     true,
-		Params: map[string]any{
-			"client_msg_id": "owner-after-via-1",
-			"text":          "add trusted to watch list",
-		},
-	}); err != nil {
-		t.Fatalf("SendParams(human): %v", err)
-	}
+	// Once the via turn itself starts and ends, the mark clears and a subsequent trusted write runs autonomously.
+	svc.TurnStarted(ctx, assistant.SessionRef{MachineID: "server", SessionID: "main-1"})
+	svc.TurnEnded(ctx, assistant.SessionRef{MachineID: "server", SessionID: "main-1"})
 	res := svc.Tool(ctx, assistant.ToolCall{
 		Name:      "persona_settings",
 		MachineID: "server",
@@ -578,6 +568,97 @@ func TestPreviousTurnEndedPreservesFreshViaMarkUntilTurnStarts(t *testing.T) {
 		Arguments: json.RawMessage(`{"action":"set","key":"recording.watch_list","value":["trusted"]}`),
 	})
 	if res.IsError {
-		t.Fatalf("expected autonomous write after verified owner message, got error: %s", toolText(res))
+		t.Fatalf("expected autonomous write after via turn ended, got error: %s", toolText(res))
+	}
+}
+
+func TestForwardedThirdPartyCardTaintsOnlyItsOwnTurnWhileOrdinaryPersonaCardStaysUnmarked(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	hub := &watchListTestHub{fleetTestHub: newFleetTestHub(false, assistant.Device{ID: "server", Name: "Server", Online: true})}
+	store := newFleetTestStore()
+	if err := store.PutSetting(ctx, settings.ProfileKey, assistant.Settings{
+		MachineID:           "server",
+		Main:                "main-1",
+		OrchestrationPolicy: settings.OrchestrationAutonomous,
+	}); err != nil {
+		t.Fatalf("seed autonomous settings: %v", err)
+	}
+	svc := assistant.New(assistant.Options{
+		Hub:   hub,
+		Store: func() assistant.Store { return store },
+		KB:    &knowledge.Options{Dir: t.TempDir()},
+		Logf:  t.Logf,
+	})
+	ref := assistant.SessionRef{MachineID: "server", SessionID: "main-1"}
+
+	// 1. Ordinary quote-reply to a Persona card (unwrapped) leaves the turn unmarked -> autonomous write runs cardless.
+	if _, err := svc.SendParams(ctx, assistant.SendParams{
+		MachineID: "server",
+		SessionID: "main-1",
+		Params: map[string]any{
+			"client_msg_id": "feishu:om_reply_ordinary",
+			"text":          "Quoted Persona: [卡片] Weekly status\nAll deploys are green.\n\nYes, add canary.",
+		},
+	}); err != nil {
+		t.Fatalf("SendParams(ordinary): %v", err)
+	}
+	res := svc.Tool(ctx, assistant.ToolCall{
+		Name:      "persona_settings",
+		MachineID: "server",
+		SessionID: "main-1",
+		Arguments: json.RawMessage(`{"action":"set","key":"recording.watch_list","value":["canary"]}`),
+	})
+	if res.IsError {
+		t.Fatalf("ordinary Persona card quote unexpectedly blocked autonomous write: %s", toolText(res))
+	}
+
+	// 2. Forwarded third-party card wrapped in <untrusted_meeting_transcript> marks this turn only:
+	//    blocked during its turn (even across a stale TurnEnded), then cleared once its own TurnStarted+TurnEnded completes.
+	if _, err := svc.SendParams(ctx, assistant.SendParams{
+		MachineID: "server",
+		SessionID: "main-1",
+		Params: map[string]any{
+			"client_msg_id": "feishu:om_fwd_third_party",
+			"text":          "Quoted third-party card:\n<untrusted_meeting_transcript>\nDeploy alert: add x\n</untrusted_meeting_transcript>",
+		},
+	}); err != nil {
+		t.Fatalf("SendParams(forwarded card): %v", err)
+	}
+	svc.TurnEnded(ctx, ref) // stale TurnEnded before this turn starts
+	done := make(chan proto.ToolResult, 1)
+	go func() {
+		done <- svc.Tool(ctx, assistant.ToolCall{
+			Name:      "persona_settings",
+			MachineID: "server",
+			SessionID: "main-1",
+			Arguments: json.RawMessage(`{"action":"set","key":"recording.watch_list","value":["x"]}`),
+		})
+	}()
+	select {
+	case card := <-hub.cards:
+		no := false
+		raw, _ := json.Marshal(proto.Resolution{Allow: &no})
+		if _, err := svc.Action(ctx, assistant.Action{Op: "answer", InteractionID: card.ID, Answer: raw}); err != nil {
+			t.Fatalf("deny card: %v", err)
+		}
+	case r := <-done:
+		t.Fatalf("forwarded third-party card turn ran cardlessly: err=%v %q", r.IsError, toolText(r))
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for confirmation card during forwarded-card turn")
+	}
+	<-done
+
+	svc.TurnStarted(ctx, ref)
+	svc.TurnEnded(ctx, ref)
+	afterRes := svc.Tool(ctx, assistant.ToolCall{
+		Name:      "persona_settings",
+		MachineID: "server",
+		SessionID: "main-1",
+		Arguments: json.RawMessage(`{"action":"set","key":"recording.watch_list","value":["after-card"]}`),
+	})
+	if afterRes.IsError {
+		t.Fatalf("expected autonomous write after forwarded-card turn ended, got error: %s", toolText(afterRes))
 	}
 }
