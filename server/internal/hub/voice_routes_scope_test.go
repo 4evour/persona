@@ -16,36 +16,16 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The voice program as a marketplace package, on an extension's token (#17851, #16264): the scopes the package runs
-// on, the hub routes it calls and the scope each needs, and the routes that stay closed to every extension. The
-// package asks for voiceScopes in permissions.hub instead of the hub's full token; what follows from that is pinned
-// below.
-//
-// This is the package's list, not the built-in's. The built-in in this tree (server/internal/modules/voice) runs on
-// the hub's own token and calls four more kinds of route, which no scope opens and the package does without:
-//   - GET /api/v1/ws (hublink.go), its wake-up: the package is told of changes by an extension event instead
-//     (agent.changed, the other part of #17851);
-//   - GET /api/v1/recordings/{id}/live (hub.go meetingRoom): the package tells a meeting's room by its session row,
-//     origin "meeting" and origin_ref the recording;
-//   - GET /api/v1/channels (hub.go channels): the package names the built-in channels itself;
-//   - POST /api/v1/machines/{mid}/files/mkdir and …/files/write (archive.go), a call's archive: the first package
-//     version writes none, and a hub with an archive computer set keeps the built-in (#16264).
-//
-// They stay closed on purpose (closedToExtensions, closedFamilies; the channel list has no scope either), and
-// TestVoiceProgramOnAnExtensionsToken checks that a token of voiceScopes is refused on each.
+// The voice program as a marketplace package, on an extension's token (#17851, #16264): voiceScopes, voiceRoutes, and
+// the routes closed to extensions (/ws, .../live, /channels, and file-write archive routes).
 
-// voiceScopes are the scopes the voice package runs on, each one covered by the old full grant too
-// (extension.InEveryScope), so a built-in handing over to a package asks for nothing more.
+// voiceScopes are the scopes the voice package runs on (all covered by extension.InEveryScope).
 var voiceScopes = []string{extwire.ScopeKBRead, extwire.ScopeAgentsRead, extwire.ScopeAgentsControl,
 	extwire.ScopeMachinesRead, extwire.ScopeAssistantAsk, extwire.ScopeStyleRead, extwire.ScopeTodosRead}
 
-// voiceRoutes are the hub routes the voice package calls: those of the built-in's (server/internal/modules/voice/hub.go
-// and outbound_call.go) that a scope opens, the four kinds above left out. A request of each as the program sends it,
-// and the scope the route needs.
+// voiceRoutes are the hub routes the voice package calls and the scope each needs.
 var voiceRoutes = []struct {
-	pattern, scope string
-	method, path   string
-	body           string
+	pattern, scope, method, path, body string
 }{
 	{"GET /api/v1/kb-search", extwire.ScopeKBRead, "GET", "/api/v1/kb-search?q=release", ""},
 	{"GET /api/v1/kb/{kind}", extwire.ScopeKBRead, "GET", "/api/v1/kb/topics", ""},
@@ -276,14 +256,9 @@ func TestVoiceProgramOnAnExtensionsToken(t *testing.T) {
 		// Every closed route as the hub registers it (the families' whole, closedRoutes), a request of each, and the
 		// channel list, which no scope opens either (the program names the built-in channels itself).
 		type request struct{ method, path, body string }
-		reqs := []request{
-			{"GET", "/api/v1/channels", ""},
-			{"GET", "/api/v1/assistant/calls", ""},
-			{"POST", "/api/v1/assistant/calls/call_1/state", `{"state":"answered"}`},
-			{"POST", "/api/v1/assistant/calls/call_1/feedback", `{"rating":"good"}`},
-			{"POST", "/api/v1/assistant/followups/fu_1/run", `{}`},
-			{"DELETE", "/api/v1/assistant/followups/fu_1", ""},
-		}
+		reqs := []request{{"GET", "/api/v1/channels", ""}, {"GET", "/api/v1/assistant/calls", ""},
+			{"POST", "/api/v1/assistant/calls/call_1/state", `{"state":"answered"}`}, {"POST", "/api/v1/assistant/calls/call_1/feedback", `{"rating":"good"}`},
+			{"POST", "/api/v1/assistant/followups/fu_1/run", `{}`}, {"DELETE", "/api/v1/assistant/followups/fu_1", ""}}
 		closed := closedRoutes(routePatterns(t))
 		for _, p := range closed {
 			method, path, ok := strings.Cut(p, " ")
