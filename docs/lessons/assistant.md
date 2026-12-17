@@ -1,8 +1,29 @@
 # Lessons: assistant (headless Claude / Codex)
 
+- A runtime can accept a scheduled follow-up as steering for a user's ongoing turn (#34089).
+  Recheck the target after preparation and on a restored dispatch. When the initial hold expires,
+  keep a still-busy one-off in the durable retry path. Only an unsent occurrence can take this path.
+  The next idle edge can wake it. Its original due time and dispatch identity stay intact.
+
+- A delayed session list can deliver a task's end after the owner has sent another message (#34036).
+  The most recent row's error belongs to the newer turn. Use the original injected run ID and an end
+  tied to its user item, then check the pending record and writer again under the schedule lock.
+  Keep reconnect reads bounded and off the list consumer. Never replay task input to establish an outcome.
+  Check an earlier receipt before rejecting a busy later turn (#34069). The source can live in a persisted
+  envelope. Claude identifies the final message by parent UUID. A suppressed failure alert can still be
+  due, so preserve its eligibility separately from the record of what was sent.
+  Antigravity supplies both the opening item and the reply line (#34083). Check both. A compaction
+  notice can follow the end and remains the actual tail for the live-session check. Use the watcher's
+  compaction predicate (#34103) for the whole suffix. A continuation summary can follow the boundary.
+  In a later conversation segment (#34115), history scopes the input, reply and end IDs together.
+  The native parent still names the physical reply. Check all three segments before resolving that parent.
+
 - A passive receipt owns its input, not a whole conversation (#34018). Check for active ownership separately
   when routing approvals, selecting an anchor, mirroring a turn and publishing completion markers. A delayed answer
   can arrive in the same read as the next turn. Only a current answer may suppress that turn's mirror.
+  Keep the same boundary for each folded part (#34047), including an untagged app input. Trace explicit
+  continuations back to an original message before suppressing their mirror. If a page starts at a wake,
+  require the same final item and sequence on the bounded transcript read.
 
 - A completed send and an observed turn are separate facts (#33974). The session list and the delayed settlement
   callback can present the same idle conversation twice. Keep a bounded wait after a queued send, release on a
@@ -21,6 +42,13 @@
   declaration, overrides or last-seen data first. Only known built-in names remain identifiable without them.
   Use the launcher view’s name fallback for Cursor, OMP and Pi as well (#34023). An unknown alias cannot
   establish a same-runtime retry.
+
+- A Codex preview can begin with the live snapshot even after a thread has a useful name (#33602).
+  Check `thread.name` through `thread/read` and `thread/list`. A scoped Persona session ID can differ from
+  the native thread ID. Use the creating connection and read the current name before writing, since
+  someone may already have renamed the thread in another client. Recheck session ownership after the read.
+  A task can start in a restricted subfolder with no explicit space. Use `runSpace` on the started session
+  before sharing a task label.
 
 - Supervisor privacy must cover every projection of the same work (#31969). Redacting only
   `space_supervisors` leaves private tasks, sessions or nested Agents visible through legacy direction,

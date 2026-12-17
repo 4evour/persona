@@ -41,6 +41,9 @@ const (
 	// TerminalCooldownKey is the terminal-model-unavailable cooldown document (#32524); the resolved config and
 	// validation live in internal/assistant/models.
 	TerminalCooldownKey = "assistant.model_terminal_cooldown"
+	// QuotaRoutingKey is the quota routing document (quotaroute.SettingKey): its mode (off, shadow, on) and the
+	// scorer's numbers. The resolved config, defaults and validation live in internal/assistant/quotaroute.
+	QuotaRoutingKey = "assistant.quota_routing"
 	// VisualEvidenceAnyPathKey permits task_review screenshot paths anywhere on the manager host after the
 	// content/size/symlink/credential checks. Default off; the historical fixed roots stay the default.
 	VisualEvidenceAnyPathKey = "assistant.visual_evidence_any_path"
@@ -414,6 +417,22 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 				"trigger set; notify (default true) sends the owner one reminder per period. cooldown is a Go duration " +
 				"from 1m to 2h (default 15m); the operator PERSONA_MODEL_TERMINAL_COOLDOWN override still wins for the term",
 			Value: `{"enabled":bool,"match":"strict"|"broad","notify":bool,"cooldown":"15m"}; omitted fields keep the current value`,
+		},
+		QuotaRoutingKey: {
+			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_quota_routing"),
+			About: "How quota weighs on which candidate of a role a dispatch runs on. mode shadow (default) keeps the " +
+				"earlier chooser deciding and records next to each decision what quota routing would have chosen; on lets " +
+				"quota routing decide for roles whose candidate policy is not ordered; off turns it off entirely. A change " +
+				"applies to the next dispatch, with no restart. lambda (default 2, 0 to 10) is how strongly a candidate's " +
+				"routing score weighs on its measured efficiency. unlimited_execution_score (default 60) and " +
+				"unlimited_judgment_score (default 10) are an unlimited pool's routing score, 0 to 100, for execution and " +
+				"judgment roles. A candidate with at least quality_min_samples (default 8) accepted rounds on a role and a " +
+				"first-pass rate under quality_first_pass (default 0.35) is used only as a last resort for " +
+				"quality_hold_hours (default 24). auto_include_unlimited (default true) lets execution roles add healthy " +
+				"unlimited pools as candidates while mode is on",
+			Value: `{"mode":"off"|"shadow"|"on","lambda":number,"unlimited_execution_score":number,` +
+				`"unlimited_judgment_score":number,"quality_min_samples":int,"quality_first_pass":number,` +
+				`"quality_hold_hours":int,"auto_include_unlimited":bool}; omitted fields keep the current value`,
 		},
 		"assistant.autopull_idle_directions": {
 			Title: "Idle direction autopull",
@@ -935,6 +954,14 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 				"busy non-owner turns while keeping active owner turns protected. Applies from the next send",
 			Value: "true or false",
 		},
+		"assistant.relay_no_interrupt_owner_turn": {
+			Title: "Relay messages wait behind the owner's turn",
+			About: "off (the default): urgent relay and supervision messages may interrupt a running turn with the existing steer policy. " +
+				"on: machine-generated relay, supervision and task-callback messages never press Escape or interrupt an active owner turn; " +
+				"they queue and are delivered at the turn boundary. The owner's own explicit Steer / Send now still interrupts. " +
+				"Applies from the next relay delivery",
+			Value: "true or false",
+		},
 		"assistant.relay_queue_alert_minutes": {
 			Title: "Queue-wait timeout reminder for conversation messages",
 			About: "0 (the default): queued wake-intended conversation_send messages wait silently until delivered. " +
@@ -1256,6 +1283,7 @@ var CardTitleKeys = map[string]string{
 	"assistant.question_timeout_minutes":            "title_question_timeout_minutes",
 	ParkWatchAutoApproveKey:                         "title_park_watch_auto_approve",
 	"assistant.urgent_relay":                        "title_urgent_relay",
+	"assistant.relay_no_interrupt_owner_turn":       "title_relay_no_interrupt_owner_turn",
 	"assistant.relay_queue_alert_minutes":           "title_relay_queue_alert_minutes",
 	"model_profiles.bindings":                       "title_model_bindings",
 	"model_profiles.tiers":                          "title_model_tiers",
@@ -1266,6 +1294,7 @@ var CardTitleKeys = map[string]string{
 	ScheduleLauncherFallbackKey:                     "title_schedule_launcher_fallback",
 	ReworkEscalationKey:                             "title_rework_escalation",
 	TerminalCooldownKey:                             "title_terminal_cooldown",
+	QuotaRoutingKey:                                 "title_quota_routing",
 	"assistant.approval_plain_explain":              "title_approval_plain_explain",
 	"assistant.cross_space_borrow_enabled":          "title_cross_space_borrow",
 	PromptWorkerSlimKey:                             "title_prompt_worker_slim",
@@ -1324,4 +1353,22 @@ func LocalizeAgentKnowledgeSetting(entry assistantwire.Setting, lang i18n.Lang) 
 	}
 	entry.Value = i18n.T(lang, prefix+"agent_knowledge_boolean")
 	return entry
+}
+
+// ModelGroupCatalogProse is the catalog description of a model group setting named label: what get, set and test do
+// and the values set takes. larkStyle groups take an object and inherit the conversation defaults; canFollow groups
+// accept null to follow their default.
+func ModelGroupCatalogProse(label string, larkStyle, canFollow bool) (about, value string) {
+	value = "provider ID string from get's purpose.provider_ids (set and test)"
+	if larkStyle {
+		about = "model and thinking effort for " + label + " conversations; get returns the effective binding, override, revision and valid provider IDs; set waits for phone approval and writes the same record as Settings › Model configuration › " + label + "; empty provider/model/effort inherit the conversation defaults; test makes one bounded connection request and saves nothing"
+		value = `{"provider": provider ID from purpose.provider_ids, "model": model id or null, "effort": effort or null}; only fields to change, or null to clear the whole override and inherit; a provider ID string is also accepted and clears that provider's old model/effort/permission mode`
+		return about, value
+	}
+	about = "provider, model and thinking effort for this background model group; get returns the effective provider, model, effort and revision plus valid provider IDs and advertised models/efforts; set waits for phone approval, a provider change clears the old provider's model, effort and permission mode, and an object tunes model/effort on the current provider; test makes one bounded connection request and saves no model-group setting"
+	value += ", or " + `{"provider"?: provider ID from purpose.provider_ids, "model"?: model id from the provider's models list, "effort"?: effort supported by that model}` + "; only fields to change; a provider ID string clears that provider's old model/effort/permission mode"
+	if canFollow {
+		value += "; set also accepts null to clear this group's override and follow its default"
+	}
+	return about, value
 }

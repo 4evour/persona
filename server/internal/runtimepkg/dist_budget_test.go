@@ -683,11 +683,23 @@ func TestDistBudget(t *testing.T) {
 	// Persisting Antigravity automatic-retry markers to a bounded atomic receipt and reloading them in the runtime
 	// (`integrations/antigravity/src/{prompt-notice,prompt-session}.ts`, `lib/{prompt-notice,prompt-session,runtime}.js`)
 	// adds 753 B packed (517,119 B -> 517,872 B, exact measured size with Go 1.27.4).
+	// Completing the #33717 prompt-notice review fixes in the same files (#34004) adds 6 B packed on top of the
+	// merged tree (517,872 B -> 517,878 B, exact measured size with Go 1.27.4); the earlier raise left no headroom.
 	// Recovering terminal errors missing from AGY Desktop exports (#33960)
 	// adds 784 B packed (517,872 B -> 518,656 B, exact measured size).
 	// Reading a changed AGY export at the native error wait boundary (#33999)
 	// adds 12 B packed (518,656 B -> 518,668 B, exact measured size).
-	const budget = 518_668
+	// The merged tree includes both increases, for a combined budget of 518,674 B.
+	// Keeping Antigravity segment history tokens stable across equivalent projection handoffs, normal appends
+	// and transient tail metadata, with structural rewrite tracking and structured rotation logging
+	// (`integrations/antigravity/lib/{runtime,map}.js`, #33784) adds 1,773 B packed on top of that tree
+	// (518,674 B -> 520,447 B, exact measured size with Go 1.27.4).
+	// Eliminating full 0..N stepsToItems remaps in Antigravity syncTranscriptAppend (bounded itemsStateCache with
+	// minSeq skip-emit, F===stepCount prefix reuse, oversized captureStepIds bypass, lazy renderedSeqMap, live-overlay
+	// and unwatched early exits, async huge-transcript yielded poll path) and replacing unbounded applyTranscriptLine
+	// argument spreads in integrations/antigravity/lib/{map,runtime}.js add 2,723 B packed
+	// (520,447 B -> 523,170 B, exact measured size with Go 1.27.1).
+	const budget = 523_170
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {
