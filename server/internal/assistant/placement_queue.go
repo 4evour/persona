@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	placementrank "github.com/nwverse/persona/server/internal/assistant/placement"
+	"github.com/nwverse/persona/server/internal/assistant/spacework"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -847,7 +848,7 @@ func (s *Service) assignPendingPlacementWith(
 	if candidate.scratchWorkspace() || candidate.spaceWorkspace() {
 		if !m.ScratchWorkspace && !m.SpaceWorkspace {
 			return nil, &placementHTTPError{status: http.StatusUnprocessableEntity, code: "scratch_unsupported",
-				err: scratchUnsupportedError(ctx, s.lang(ctx), firstNonEmpty(m.Name, m.ID))}
+				err: spacework.ScratchUnsupportedError(s.lang(ctx), firstNonEmpty(m.Name, m.ID))}
 		}
 	} else {
 		if strings.HasPrefix(candidate.Cwd, "~") && m.Home == "" {
@@ -1264,8 +1265,7 @@ func (s *Service) placementRoutes() {
 			return
 		}
 		ctx := r.Context()
-		if err := s.ensureTodosLoaded(ctx); err != nil {
-			apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+		if !s.todosReadable(ctx, w) {
 			return
 		}
 		now := s.placementNow()
@@ -1400,8 +1400,7 @@ func (s *Service) placementRoutes() {
 			return
 		}
 		ctx := r.Context()
-		if err := s.ensureTodosLoaded(ctx); err != nil {
-			apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+		if !s.todosReadable(ctx, w) {
 			return
 		}
 		if fromExt && s.todosHidden(ctx, []string{todoID}, nil)[todoID] {
@@ -1505,8 +1504,7 @@ func (s *Service) placementRoutes() {
 			return
 		}
 		ctx := r.Context()
-		if err := s.ensureTodosLoaded(ctx); err != nil {
-			apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+		if !s.todosReadable(ctx, w) {
 			return
 		}
 		if fromExt && s.todosHidden(ctx, []string{todoID}, nil)[todoID] {

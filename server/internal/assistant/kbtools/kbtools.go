@@ -12,9 +12,11 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/meetingtools"
+	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/kbwire"
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 // The tools on the knowledge base, which is the assistant's own (kb_*, internal/assistant/knowledge): kb_search,
@@ -51,7 +53,7 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 		if a.Kind != "" && !knowledge.RPCKind(a.Kind) {
 			return "", fmt.Errorf("kind %q: one of projects, chats, people, docs, meetings, events, recordings, topics", a.Kind)
 		}
-		out, total, ids, truncated := e.SearchCoverageText(a.Query, a.Kind, messages, limit, skipPath, c.profileSkip(ctx)...)
+		out, total, ids, truncated, aliasExpanded := e.SearchCoverage(a.Query, a.Kind, messages, limit, skipPath, c.profileSkip(ctx)...)
 		if out == "" {
 			l := c.host.Lang(ctx)
 			if strings.TrimSpace(a.Query) == "" {
@@ -60,7 +62,11 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 				out = i18n.T(l, "assistant-kb_tools.search_empty", i18n.Args{"query": a.Query})
 			}
 		}
-		header, err := json.Marshal(map[string]any{"total_candidates": total, "matched_bodyless": ids, "truncated_by_limit": truncated, "index_ready": kb.SearchIndexed && e.Store.SearchIndexReady(), "sync_warnings": c.warnings(ctx)})
+		headerFields := map[string]any{"total_candidates": total, "matched_bodyless": ids, "truncated_by_limit": truncated, "index_ready": kb.SearchIndexed && e.Store.SearchIndexReady(), "sync_warnings": c.warnings(ctx)}
+		if aliasExpanded {
+			headerFields["alias_expanded"] = true
+		}
+		header, err := json.Marshal(headerFields)
 		if err != nil {
 			return "", fmt.Errorf("encode search coverage: %w", err)
 		}
@@ -72,9 +78,10 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 			IncludeProvenance bool     `json:"include_provenance,omitempty"`
 			BodyState         []string `json:"body_state,omitempty"`
 			IncludeUntitled   bool     `json:"include_untitled,omitempty"`
+			Group             string   `json:"group,omitempty"`
 			Limit             int
 		}
-		if err := json.Unmarshal(args, &a); err != nil || !kbwire.ValidBodyFilter(a.BodyState) {
+		if err := json.Unmarshal(args, &a); err != nil || !kbwire.ValidBodyFilter(a.BodyState) || (a.Group != "" && a.Group != "domain") {
 			return "", fmt.Errorf("invalid kb_list parameters")
 		}
 		if a.Limit <= 0 {
@@ -114,13 +121,32 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 		}
 		var b strings.Builder
 		lang := c.host.Lang(ctx)
-		for _, x := range items {
-			var rank string
-			if (a.Kind != kb.KindTopic && a.Kind != kb.KindPerson) || x.Importance != "" || x.Relevance != 0 {
-				rank = c.host.ListRank(x.Importance, x.Relevance)
+		writeRows := func(rows []kb.Entry) {
+			for _, x := range rows {
+				var rank string
+				if (a.Kind != kb.KindTopic && a.Kind != kb.KindPerson) || x.Importance != "" || x.Relevance != 0 {
+					rank = c.host.ListRank(x.Importance, x.Relevance)
+				}
+				writeListRow(&b, lang, x, rank, recordingInfo[x.ID], a.IncludeProvenance)
 			}
-			writeListRow(&b, lang, x, rank, recordingInfo[x.ID], a.IncludeProvenance)
 		}
+		if a.Group == "domain" && a.Kind == kb.KindTopic {
+			for _, group := range e.GroupTopicsByDomain(items) {
+				title := group.AncestorTitle()
+				switch {
+				case group.IsUncategorized():
+					title = i18n.T(lang, "assistant-kb_tools.domain_uncategorized")
+				case group.HasDomain():
+					title = group.DomainDisplayName(string(lang))
+				}
+				rows := group.Entries()
+				title = textfmt.ClipBytes(listField(title), 270)
+				fmt.Fprintf(&b, "## %s (%d)\n", title, len(rows))
+				writeRows(rows)
+			}
+			return b.String(), nil
+		}
+		writeRows(items)
 		return b.String(), nil
 	case "kb_get":
 		var a struct {
@@ -165,6 +191,10 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 		if err := c.host.CheckWrite(ctx, args); err != nil {
 			return "", err
 		}
+		// A conversation that writes to other people may be steered by what they wrote, and one the root marked is not
+		// the owner's at all (requestrole.NotOwner): neither can ask for a rewrite now, and their merges wait for the rewrite
+		// cooldown (kb.UserUpdate.NotOwner).
+		a.NotOwner = c.host.OutwardReader(ctx) || requestrole.NotOwner(ctx)
 		retireRequested := len(a.RetireMemory) > 0
 		retireReport := ""
 		if retireRequested {
@@ -184,6 +214,12 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 		}
 		id, err := e.ApplyUser(a.Kind, a.ID, a.UserUpdate)
 		if err != nil {
+			// The tombstones are already durable. The root turns a non-nil tool error into the model-visible failure
+			// text from err.Error(), so carry the retire receipt on the error instead of dropping it (S4): the model
+			// still learns exactly which records were retired and can retry only the field update.
+			if retireReport != "" {
+				return retireReport, &mixedRetireFieldError{retireReport: retireReport, fieldErr: err}
+			}
 			return "", err
 		}
 		if a.Unmerge {
@@ -247,30 +283,53 @@ func (c *Component) retireMemory(ctx context.Context, e *kb.Engine, kind, id str
 		return "", err
 	}
 	now := time.Now().UTC()
-	var retired, notRetired []string
+	var retired, already, notRetired []string
 	for _, item := range u.RetireMemory {
 		id := strings.TrimSpace(item.ID)
 		if id == "" {
 			notRetired = append(notRetired, "(empty id): no record named")
 			continue
 		}
-		tomb, err := e.RetireProjectMemory(project.Slug, id, item.Reason, by, now)
+		tomb, status, err := e.RetireProjectMemoryDetailed(project.Slug, id, item.Reason, by, now)
 		if err != nil {
 			notRetired = append(notRetired, fmt.Sprintf("- %s: %v", id, err))
 			continue
 		}
-		line := fmt.Sprintf("- %s -> tombstone %s", id, tomb.ID)
-		if text := clipRetireReceiptText(tomb.Conclusion); text != "" {
-			line += ": " + text
+		switch status {
+		case "created":
+			line := fmt.Sprintf("- %s -> tombstone %s", id, tomb.ID)
+			if text := clipRetireReceiptText(tomb.Conclusion); text != "" {
+				line += ": " + text
+			}
+			retired = append(retired, line)
+		case "already":
+			already = append(already, fmt.Sprintf("- %s: already retired by %s", id, tomb.ID))
+		case "tombstone":
+			already = append(already, fmt.Sprintf("- %s: that id is itself a retirement tombstone", id))
+		case "hidden":
+			already = append(already, fmt.Sprintf("- %s: already hidden by a newer record", id))
 		}
-		retired = append(retired, line)
 	}
+	return buildRetireReport(project.Slug, retired, already, notRetired), nil
+}
+
+// buildRetireReport renders the per-item retire receipt. The headline counts only tombstones this call newly wrote;
+// idempotent no-ops (repeat retire, tombstone id, already-superseded target) are listed separately so they do not
+// inflate the retired count.
+func buildRetireReport(slug string, retired, already, notRetired []string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Retired %d project memory record(s) in project %q; they no longer reach snapshots or dispatches.",
-		len(retired), project.Slug)
+		len(retired), slug)
 	for _, line := range retired {
 		b.WriteByte('\n')
 		b.WriteString(line)
+	}
+	if len(already) > 0 {
+		b.WriteString("\nAlready retired or hidden (no new tombstone):")
+		for _, line := range already {
+			b.WriteByte('\n')
+			b.WriteString(line)
+		}
 	}
 	if len(notRetired) > 0 {
 		b.WriteString("\nNot retired:")
@@ -284,8 +343,22 @@ func (c *Component) retireMemory(ctx context.Context, e *kb.Engine, kind, id str
 			}
 		}
 	}
-	return b.String(), nil
+	return b.String()
 }
+
+// mixedRetireFieldError reports that retire tombstones were written but the ordinary entity-field update failed. Its
+// message leads with the itemized retire receipt so the model sees the partial success through the error result;
+// Unwrap preserves the field error for errors.Is/classification.
+type mixedRetireFieldError struct {
+	retireReport string
+	fieldErr     error
+}
+
+func (e *mixedRetireFieldError) Error() string {
+	return e.retireReport + "\n\nThe other update was not saved: " + e.fieldErr.Error()
+}
+
+func (e *mixedRetireFieldError) Unwrap() error { return e.fieldErr }
 
 func clipRetireReceiptText(text string) string {
 	text = strings.Join(strings.Fields(text), " ")

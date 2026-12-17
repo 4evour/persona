@@ -669,7 +669,10 @@ func (s *Service) addHeldRows(machine string, list []proto.Session, held map[str
 	return list
 }
 
-type inventoryOption struct{ publish, spacesResolved bool }
+type inventoryOption struct {
+	publish, spacesResolved bool
+	round                   *liveInventory
+}
 
 var resolvedAssistantSpaces = inventoryOption{spacesResolved: true} // assistantSessions verified this snapshot
 
@@ -688,7 +691,7 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 	} else {
 		mainSession, mainMachine = s.conversationAttention().MainRoute()
 	}
-	cutoffs := s.supersededCutoffs()
+	cutoffs := s.supersededCutoffs(opts...)
 	cutoffMachine := s.canonical(machine)
 	s.fleet.mu.Lock()
 	counts := map[string]int{}

@@ -132,6 +132,21 @@ func globalSecondaryPageBuckets() []assistantwire.UIPlacementBucket {
 			},
 		},
 		{
+			// The Feishu bot's auto-join rules for meetings (Settings › the Feishu bot, under Join online meetings), hidden
+			// until the owner turns them on in Settings › Labs.
+			Scope: "global", RegionID: "core/settings.meeting-auto-join",
+			Entries: []assistantwire.UIPlacementEntry{
+				web("module/lark/meeting-auto-join", hidden),
+			},
+		},
+		{
+			// The Web Meetings page's Online meetings card, hidden until the owner turns it on in Settings › Labs › Integrations.
+			Scope: "global", RegionID: "core/media.online-meetings",
+			Entries: []assistantwire.UIPlacementEntry{
+				web("module/recording/online-meetings", hidden),
+			},
+		},
+		{
 			Scope: "global", RegionID: "core/conversation.delivery-actions",
 			Entries: []assistantwire.UIPlacementEntry{
 				hostedPlacement("core/conversation.stop-background-and-send", hidden, "android"),

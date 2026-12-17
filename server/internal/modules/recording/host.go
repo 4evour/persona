@@ -25,11 +25,6 @@ type Host interface {
 	Hello(ctx context.Context) assistantwire.Hello
 	Event(ctx context.Context, ev map[string]any)
 
-	// The module's times over its defaults, and the attending feeder's clock and timer (nil: the real ones): a test and
-	// tuning knob of the core's (assistant.Options.RecordingTimings), never a user setting.
-	Timings() (one map[string]time.Duration, lists map[string][]time.Duration)
-	FeedClock() (now func() time.Time, after func(time.Duration, func()) func() bool)
-
 	// The owner: language, zone, name, the web app, the main conversation, the meetings' glossary.
 	Lang(ctx context.Context) i18n.Lang
 	AppLang(ctx context.Context, lang string) i18n.Lang
@@ -37,22 +32,18 @@ type Host interface {
 	Owner(ctx context.Context) string
 	WebBase(ctx context.Context) string
 	MainSession(ctx context.Context) (machine, session string)
-	MeetingGlossary(ctx context.Context) []string
-	// MeetingGuard is the owner's reminders while a meeting records (meeting_guard.go, #22603): after quiet with no
-	// speech, at limit of recording (0: never), and whether a quiet meeting nobody answered ends by itself.
-	MeetingGuard(ctx context.Context) (quiet, limit time.Duration, autoEnd bool)
-	// MeetingRoomWebRead reports whether live meeting rooms may use WebFetch in addition to WebSearch (default false).
-	MeetingRoomWebRead(ctx context.Context) bool
+	// MeetingPolicy is the owner's meeting policy in one read: the glossary, the guard reminders (meeting_guard.go,
+	// #22603: quiet delay, limit, and whether a quiet meeting nobody answered ends by itself), live-room WebFetch and
+	// the speaker-turns import switch.
+	MeetingPolicy(ctx context.Context) recordingwire.MeetingPolicy
 	// RoomWorkTools returns the authoritative list of extra non-meeting work tools permitted for a meeting room.
 	RoomWorkTools() []recordingwire.RoomWorkTool
 
 	// The knowledge base the manager has open.
 	MeetingStore(ctx context.Context) (recordingwire.MeetingStore, error)
-	KBOff(err error) bool
 	KBWake()
 	KBReadOnly(ctx context.Context) bool
 	KBConnected() bool
-	SpeakerTurnsImport() bool
 
 	// The manager's settings rows (nil store: none written, none read).
 	Setting(ctx context.Context, key string, out any) (bool, error)
@@ -61,8 +52,6 @@ type Host interface {
 	// Pushes and channels.
 	Notify(ctx context.Context, n assistantwire.Notification) error
 	NoteCard(ctx context.Context, source string, n assistantwire.Notification)
-	Answered(err error) bool
-	PushRefused(err error) bool
 	ChannelsPushed(machine, session, title, body string)
 	FeishuPushKeyed(ctx context.Context, machine, session, title, body, key string) error
 	ChannelPushTo(ctx context.Context, machine, session, title, body, ref string, took func(id string) bool) (map[string]error, error)
@@ -74,7 +63,6 @@ type Host interface {
 
 	// Models.
 	MeetingAnswerModel() recordingwire.Model
-	ModelUnavailable(err error) bool
 	ApplyModel(ctx context.Context, purpose string, params map[string]any) error
 
 	// Computers and their conversations.
@@ -96,7 +84,6 @@ type Host interface {
 	SessionsChanged(machine string)
 	IsMainOn(ctx context.Context, machine, session string) bool
 	LastSeq(ctx context.Context, machine, sid string) int
-	TurnErrorTransient(sess proto.Session) bool
 
 	// Guest conversations and the conversations' origins.
 	GuestOf(ctx context.Context, machine, session string) ([]string, bool, error)
@@ -120,9 +107,6 @@ type Host interface {
 	PutSpaceRecordingRoute(w http.ResponseWriter, r *http.Request, u recordingwire.RecordingUpload, clean recordingwire.UploadCleaner)
 	DeleteSpaceRecording(w http.ResponseWriter, r *http.Request, id string) bool
 	SpaceRecordingStates(ctx context.Context) (kept []recordingwire.RecordingState, deleted []string)
-
-	// Requests.
-	DecodeLargeBody(w http.ResponseWriter, r *http.Request, v any, limit int64) error
 }
 
 // Origin is a conversation's origin as the core keeps it (ConversationOrigins, OriginsOf).
@@ -156,11 +140,12 @@ func (s *Recordings) settings(ctx context.Context) mainRef {
 func (s *Recordings) kbGet(ctx context.Context) (recordingwire.MeetingStore, error) {
 	return s.h.MeetingStore(ctx)
 }
-func (s *Recordings) kbWake()                                     { s.h.KBWake() }
-func (s *Recordings) kbReadOnly(ctx context.Context) bool         { return s.h.KBReadOnly(ctx) }
-func (s *Recordings) kbConnected() bool                           { return s.h.KBConnected() }
-func (s *Recordings) speakerTurnsImport() bool                    { return s.h.SpeakerTurnsImport() }
-func (s *Recordings) meetingRoomWebRead(ctx context.Context) bool { return s.h.MeetingRoomWebRead(ctx) }
+func (s *Recordings) kbWake()                             { s.h.KBWake() }
+func (s *Recordings) kbReadOnly(ctx context.Context) bool { return s.h.KBReadOnly(ctx) }
+func (s *Recordings) kbConnected() bool                   { return s.h.KBConnected() }
+func (s *Recordings) meetingPolicy(ctx context.Context) recordingwire.MeetingPolicy {
+	return s.h.MeetingPolicy(ctx)
+}
 func (s *Recordings) roomWorkTools() []recordingwire.RoomWorkTool { return s.h.RoomWorkTools() }
 
 // settingStore is the manager's settings rows.
@@ -293,8 +278,4 @@ func (s *Recordings) putSpaceRecordingRoute(w http.ResponseWriter, r *http.Reque
 }
 func (s *Recordings) spaceRecordingStates(ctx context.Context) (kept []recordingwire.RecordingState, deleted []string) {
 	return s.h.SpaceRecordingStates(ctx)
-}
-
-func (s *Recordings) decodeLargeBody(w http.ResponseWriter, r *http.Request, v any, limit int64) error {
-	return s.h.DecodeLargeBody(w, r, v, limit)
 }

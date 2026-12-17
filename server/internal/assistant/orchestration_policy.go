@@ -180,6 +180,12 @@ func (s *Service) callerRestrictions(ctx context.Context, canon, session string)
 		failed: guestErr != nil || meetingErr != nil || inboxErr != nil}
 }
 
+// ownerTurnCaller: the owner's own conversation (extensionDiscoveryCaller) with none of callerRestrictions on it: all
+// extension_discover asks; meetings.OwnerOnly asks the turn too (a verified owner turn, not a background or unattended round).
+func (s *Service) ownerTurnCaller(ctx context.Context, machine, session string) bool {
+	return s.extensionDiscoveryCaller(ctx, machine, session) && s.callerRestrictions(ctx, s.canonical(machine), session) == callerRestrictions{}
+}
+
 // autonomyOriginRole: session on machine is, as the origin book noted at its start (never a backfill's guess, no
 // extension's token), an ordinary conversation the owner opened (owner) or the own run conversation of a saved owner
 // schedule task (sched), outside any privacy-space boundary; failed when the book or the schedule cannot be read.
@@ -351,16 +357,16 @@ func (s *Service) autonomyCaptureHooks() autonomy.CaptureHooks {
 
 func (s *Service) autonomyRollbackHooks() autonomy.RollbackHooks {
 	return autonomy.NewRollbackHooks(
-		func(ctx context.Context, mutate func([]byte) ([]byte, error)) error {
-			if _, err := s.updateSettings(ctx, func(v *Settings) error {
+		func(ctx context.Context, edit autonomy.ProfileRollback) error {
+			if _, err := s.updateSettingsSave(ctx, func(v *Settings) error {
 				var next Settings
-				if err := autonomy.MutateJSONStruct(*v, mutate, &next); err != nil {
+				if err := autonomy.MutateJSONStruct(*v, edit.Mutate, &next); err != nil {
 					return err
 				}
 				next.attentionDigest = v.attentionDigest
 				*v = next
 				return nil
-			}); err != nil {
+			}, autonomy.SaveProfileRollback[storedSettings](edit)); err != nil {
 				return err
 			}
 			s.settingsChanged(ctx)
@@ -413,7 +419,7 @@ func (s *Service) autonomyRollbackHooks() autonomy.RollbackHooks {
 		func(ctx context.Context, action, taskID string, beforeRaw json.RawMessage, expectedAfterDigest string) error {
 			return s.schedule().RollbackTask(ctx, action, taskID, beforeRaw, expectedAfterDigest)
 		},
-	).WithExtensionConfig(s.ext)
+	).WithExtensionConfig(s.ext).WithLayout(s.layoutSetting(), &s.tasks.trustMu)
 }
 
 // setOrchestrationPolicy is assistant.orchestration_policy's persona_settings write. A write of the retired model_led

@@ -8,6 +8,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
 	"github.com/nwverse/persona/server/internal/assistant/custody"
 	"github.com/nwverse/persona/server/internal/assistant/matter/truth"
+	"github.com/nwverse/persona/server/internal/assistant/reportline"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	taskprojection "github.com/nwverse/persona/server/internal/assistant/task/projection"
@@ -146,7 +147,12 @@ type superviseSignal struct {
 	WakeDelivery    *stuckWakeDelivery `json:"wake_delivery,omitempty"`
 	WorkerSet       string             `json:"worker_set,omitempty"` // accepted child generation of an orphaned leader
 	Todo, Kind, Key string
-	TaskResultID    string `json:"task_result_id,omitempty"`
+	// Held marks a sigEscalated whose decision is still held for the briefing (can_wait, no phone
+	// push and no card yet): the main digest renders the not-pushed variant (#33596). HeldTimeout
+	// marks the 2h no-briefing fallback rather than a decision blocking the direction's only work.
+	Held         bool   `json:"held,omitempty"`
+	HeldTimeout  bool   `json:"held_timeout,omitempty"`
+	TaskResultID string `json:"task_result_id,omitempty"`
 	// Handoff is an idle-shaped report that an owner's decision or review rework did not reach the agent.
 	// It is not a turn-end stop, so a native wakeup must not defer it.
 	Handoff bool
@@ -232,6 +238,7 @@ type superviseSignal struct {
 	// a persisted relay payload: once admitted, the existing queue owns delivery.
 	batchTo    string
 	batchUntil time.Time
+	hold       supervisequeue.Hold // a put-back's wait before it is taken again; the same Key raised again keeps it
 	// digestUrgency is the in-memory fail-open urgency verdict for an optional digest Notice. Empty means not judged;
 	// routine permits the window, immediate releases at once. It is deliberately not persisted or sent to briefings.
 	digestUrgency string
@@ -519,8 +526,10 @@ type superviseBook struct {
 	failSeen map[string]failSeen
 	// closeoutScanned bounds startup reconciliation; durable Automatic.Turn prevents replay across restarts.
 	closeoutScanned map[string]bool
-	// lines are the reports being paraphrased for the Progress row (report_line.go; the tests wait on them).
-	lines sync.WaitGroup
+	// lines are the reports being paraphrased for the Progress row (report_line.go; the tests wait on them), paced
+	// by reportLines.
+	lines       sync.WaitGroup
+	reportLines reportline.Lines
 	// inboxReminders answers the Inbox's side of a queued reminder's recheck (supervise_digest.go); the Inbox module
 	// sets it when it registers (inbox_module.go), before any digest runs.
 	inboxReminders inboxReminderReader
@@ -1166,7 +1175,7 @@ func digestWaitWithUrgency(now, last time.Time, pending []superviseSignal, p sup
 	}
 	for _, g := range pending {
 		atOnce := g.immediate() || (digestEnabled && g.digestAtOnce())
-		due.Add(superviseGatherAt(g, p.gather), g.NotBefore, cooldown, g.batchUntil, atOnce)
+		due.Add(superviseGatherAt(g, p.gather), g.hold.Due(g.NotBefore), cooldown, g.batchUntil, atOnce)
 	}
 	return due.Wait(now)
 }
@@ -1380,6 +1389,9 @@ func (s *Service) queueSignalReplacing(old *superviseSignal, g superviseSignal) 
 		} else if g.Key == cur.Key || (g.Kind != sigParkedSummary && g.Kind != sigAgentSendReplies) {
 			g.At = cur.At // still waiting: it keeps its place; a new summary day or batch keeps its own date
 		}
+		if g.Key == cur.Key {
+			g.hold = cur.hold
+		}
 		if g.Ask == "" {
 			g.Ask = cur.Ask
 		}
@@ -1457,6 +1469,20 @@ func (s *Service) queueSignalReplacing(old *superviseSignal, g superviseSignal) 
 	return persisted
 }
 
+// releaseHolds lets the signals held for a recipient's turn go once list shows it out of that turn.
+func (s *Service) releaseHolds(list []proto.Session) {
+	b := &s.supervise
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for id, g := range b.pending {
+		if h, ok := g.hold.Release(list); ok {
+			g.hold = h
+			b.pending[id] = g
+			s.scheduleDigestLocked(time.Now())
+		}
+	}
+}
+
 // scheduleDigestLocked sets the timer for when the pending signals are due; s.supervise.mu is held.
 func (s *Service) scheduleDigestLocked(now time.Time) {
 	b := &s.supervise
@@ -1524,7 +1550,8 @@ func (s *Service) runDigestTimer() {
 }
 
 // stopSuperviseTimers prevents new digest timers from arming, disarms any pending timer, and waits for any in-flight
-// digest callback to finish. Explicit sendDigest calls with a live context still run.
+// digest callback to finish; it drops the report lines waiting for their window the same way. Explicit sendDigest
+// calls with a live context still run.
 func (s *Service) stopSuperviseTimers() {
 	b := &s.supervise
 	b.mu.Lock()
@@ -1542,6 +1569,7 @@ func (s *Service) stopSuperviseTimers() {
 	}
 	b.mu.Unlock()
 	b.digestMu.Unlock()
+	b.reportLines.Stop()
 }
 
 // watchSignals are what t and its agents show now that the supervisor should hear of, by their state alone: a task
@@ -1973,6 +2001,9 @@ taskLoop:
 			until = p.Until
 		}
 		working := pendingWake[t.ID] || s.matterReviewActive(t, now)
+		if v := t.Supervision; v != nil && v.Progress != nil && truth.ProgressLive(v.Progress.At, now, stallAfter(v.ExpectMinutes)) {
+			working = true
+		}
 		if !waits.Complete() { // A timed-out scan must not start new unbounded node reads.
 			for _, a := range t.Agents {
 				if _, ok := lists[a.MachineID]; !ok && a.active() {
@@ -1986,20 +2017,8 @@ taskLoop:
 			if silentRow(c) || upstreamRow(c) || unverifiedAgyTurn(c) {
 				continue
 			}
-			if taskapp.CleanlyStoppedAgent(c) {
-				if todoruntime.RecentlyActive(c, now, superviseAllStoppedAfter) {
-					working = true
-					break
-				}
-				continue
-			}
-			_, spin := s.noProgressSignal(t, c, now)
-			moved := taskprojection.LastSessionProgress(c)
-			fresh := !moved.IsZero() && now.Sub(moved) < stallAfter(0)
-			if v := t.Supervision; v != nil {
-				fresh = !moved.IsZero() && v.activeTimeSince(moved, now) < stallAfter(v.ExpectMinutes)
-			}
-			if todoruntime.CarriesWork(c, fresh || taskprojection.AliveBackgroundWork(c, now), spin) {
+			_, _ = s.noProgressSignal(t, c, now)
+			if truth.AgentLive(c, now, superviseAllStoppedAfter) {
 				working = true
 				break
 			}

@@ -54,7 +54,7 @@ func globalChatBuckets() []assistantwire.UIPlacementBucket {
 				// Web places this menu entry alongside its independent terminal switch.
 				hostedPlacement(conversationTerminal, more, "web", "android", "ios", "macos"),
 				web("core/conversation.compact", more),
-				web("core/conversation.new-segment", hidden),
+				web("core/conversation.new-segment", more),
 				web("core/conversation.clear", more),
 				web("core/conversation.new-main", more),
 				web("core/conversation.pin", more),
@@ -146,10 +146,10 @@ func globalChatBuckets() []assistantwire.UIPlacementBucket {
 		{
 			// AGY multi-account picker: selecting an account is the essential model
 			// path, while the shortcut to the machine account-management destination
-			// is an optional entry that defaults hidden.
+			// is an optional entry that defaults hidden on Web and iOS.
 			Scope: "global", RegionID: "core/model.agy-accounts",
 			Entries: []assistantwire.UIPlacementEntry{
-				web("core/model.agy-manage-accounts", hidden),
+				hostedPlacement("core/model.agy-manage-accounts", hidden, "web", "ios"),
 			},
 		},
 		{

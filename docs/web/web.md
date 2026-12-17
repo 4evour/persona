@@ -4413,14 +4413,76 @@ the work; the page says so, and the first meeting on a computer asks once, `pers
   always **Choose another meeting** and **Record with this device instead** (the microphone, named after the meeting,
   started at once unless the consent or the hub's speech setup comes first). A refused request says the hub's words (its
   `error`) and offers no second try; one that got no answer at all does. While the bot records, the row above says
-  **Persona is taking notes in Feishu**, and Start Meeting's question names the bot, not a device. The bot never joins a
-  meeting by itself (the Lark bot's **Join online meetings** setting says so). Mock: `MOCK_LARK_MEETING_JOIN=1`
+  **Persona is taking notes in Feishu**, and Start Meeting's question names the bot, not a device. The bot joins a meeting
+  by itself only when one of the owner's auto-join rules matched it ("Auto-join rules" below; the Lark bot's **Join
+  online meetings** setting says so). Mock: `MOCK_LARK_MEETING_JOIN=1`
   (`scripts/mock/lark_meeting_join_mock.py`, which answers as the hub does, in its words; `GET
   /mock/lark-meeting-join?calendar=&join=&reason=` sets the states, `calendar=grant_pending` among them); light and dark
   shots of each state: `node web/e2e/lark-meeting-join.mjs <web origin> <mock hub origin> <out directory>
   [en|zh-Hans|ja]` (its header has the commands that start both).
+- **Online meetings** (#33037; `meetings/OnlineMeetings.tsx`, `meetings/meeting-join.ts`; the contract is
+  `schema/wire/meetings.schema.json`, docs/protocol/protocol.md "Meetings: joining and booking ahead"): an optional card
+  under the quick start, one placement, `module/recording/online-meetings` in `core/media.online-meetings`
+  (`views/meetings/online-meetings-placements.ts`), hidden in every scope until the owner turns it on with **Settings ›
+  Labs › Integrations › Online meetings on the Meetings page** (`views/settings/labs-online-meetings.ts`, which writes
+  that placement for the window's size; nothing else stores it). It shows on a hub that lists `meetings_join`, and every
+  control in it is bound to the placement, so none is reachable while it is hidden. The owner's upcoming online meetings
+  at every provider, by day (14 days, then 14 more at a time), each with one action: **Join now** while it goes on,
+  **Book** before it (a repeating one: this meeting or every meeting of the series), or **Manage** a booked one (skip
+  this one, cancel the booking or the series, by the scope the hub says it covers). A meeting link or number pastes with
+  an optional start (none: join now; one: book it then). **Booked** lists the bookings by their next meeting, with Skip
+  and Cancel; Skip names the meeting shown, so a list behind the hub never skips one the owner did not see. Each write
+  is sent once until it is answered (a second press meanwhile sends nothing). A cancel's answer becomes the bookings
+  shown only when no other read or cancel came in meanwhile, and then a read sent before it is dropped; otherwise only
+  that booking leaves the list and the list is read again, so cancels answered out of order, or a booking made
+  meanwhile, never bring back or lose one. The join asked for now shows joining, waiting, in the meeting or failed in
+  the hub's words, with what the hub says to offer; a read of a waiting join that answers while its cancel is out is
+  not taken, so Cancel stays busy until the cancel is answered, and neither is one that answers after the card left
+  waiting (a cancel answered in the meeting, or a newer read answered joined or failed), so an older answer never
+  brings the wait or Cancel back. Once a join is answered or ends, the meetings are read again, so a join that ended
+  never keeps Join now off. While the card is on, the Feishu source leaves **Sound** (the card lists Feishu meetings
+  too); while it is off, the page is as before. Mock: `MOCK_MEETINGS=1`
+  (`scripts/mock/meetings_mock.py`); shots at 390 and 1280 px, light and dark: `node web/e2e/meetings-join.mjs <web
+  origin> <mock hub origin> <out directory> [en|zh-Hans|ja]` (its header has the commands that start both).
 - Not yet: continuing the same meeting after a closed tab, Persona attending a web meeting (its role, asking the room),
   and a meeting recorded elsewhere shown on every page.
+
+### Auto-join rules
+
+The owner's rules for which Feishu meetings Persona joins without being picked (#34154; the hub's side in
+[protocol.md](../protocol/protocol.md) "Auto-join rules"). They live in Settings › the Feishu bot › Advanced tuning,
+right under **Join online meetings**, which they depend on (`views/settings/integrations/MeetingRules.tsx`,
+`meeting-rules.ts`), on the owner's own hub with the bot paired.
+
+Their settings are an optional placement, `module/lark/meeting-auto-join` in region `core/settings.meeting-auto-join`
+(`meeting-auto-join-placements.ts`, the hub's catalog in `uiplacementshttp/recommendation_secondary.go`), hidden by
+default in every scope: nothing of them shows, and the page asks the hub nothing about them, until the owner turns on
+**Auto-join rules for the Feishu bot** in Settings › Labs (`views/settings/labs-meeting-auto-join.ts`, which writes that
+placement for this screen size; a hub whose catalog lacks the entry shows the switch off with the reason). Every
+control below is bound to the placement. Hiding it hides the settings only: rules already on keep booking.
+
+- **Join online meetings off** (with the placement on): one inactive row, **Join meetings automatically**, saying to
+  turn it on first; the page asks the hub nothing. Join online meetings' own description names the rules only while
+  their placement shows (`feature_meetings_detail_with_rules`); otherwise it reads as before.
+- **On**: the rules read from `GET /api/v1/meetings/rules` (the Feishu set). **Meetings I organize**, **Meetings with
+  these words in the title** and **Every meeting I accept**, each a switch, every one off until the owner turns it on.
+  The title rule turned on without a word opens its word field first and sends nothing until a word is saved; its
+  words, and the excluded title words, are one field each (commas of any script separate them; at most 20 words of 40
+  characters, checked before sending), saved with **Save** or Enter. **Never join automatically**: titles containing
+  those words, **Skip private events** and **Skip meetings I haven't answered** (both on by default), and a line that
+  a declined meeting is never joined.
+- **Saving**: each change shows at once and sends the whole set (`PUT /api/v1/meetings/rules`); a refusal puts back what
+  the hub keeps and says why in a toast. The matches are read again right after and 4 seconds later (the hub may read
+  the calendar first), and when the page comes back to the foreground.
+- **Coming up** (while a rule is on): the meetings the rules booked (`GET /api/v1/meetings/bookings`, source `rule`), next
+  first, each with when and why (the rule) and **Skip** (`POST …/bookings/{id}/skip`): it leaves the list at once, comes
+  back with a toast when the hub refuses, and no rule books that meeting again. Five show, then **Show all**. With none:
+  that none matches yet and that the calendar is checked every 15 minutes; when the hub cannot read the Feishu calendar
+  (`GET /api/v1/meetings/upcoming?days=1`, asked once a rule is on, also right after the first one is turned on here),
+  that it needs allowing from the Meetings page's Feishu meeting option, or that this server cannot read it at all.
+  Skip waits while a change is being saved.
+- A hub without the rules route, or one that answers `meetings_off` or `forbidden`, shows nothing; any other failed read
+  says so with **Try again**, never an empty list.
 
 ## On phones (#1996)
 
@@ -4565,17 +4627,13 @@ Who it serves: everyday readers of English text anywhere in the app (Assistant r
   The chat page pins the tapped row (`anchor` in `ChatView`, `lib/disclosure.ts`): on tap it records the row's on-screen position, and every time content changes size during the transition (ResizeObserver, after layout and before paint) it restores the scroll so the tapped row doesn't move.
   When collapsing from "Collapse N steps" at the bottom of a work row, it pins that row's bottom edge, so the group header lands where the button was. When at the latest position it keeps following the latest as before; it only stops following and pins the row instead when following would push the row off the top, or would move more than 64px in one frame (folded steps fetched all at once).
   Wheel, touch, and keys all release it. The scroll view itself still has `overflow-anchor: none` (an anchor the browser picks may sit below the expanded row and push the tapped row away instead).
-- **Long chats** (#2485): a finished exchange before the last two skips layout and paint while it is off screen (`content-visibility: auto`, the `.seg-cv` class in `styles.css`, which `ChatView` turns on through `SegmentView`'s `offscreen`). The Loading earlier messages row is drawn over the chat's top padding, so starting or finishing an older page moves nothing on screen (#11511).
-  At 40 or more exchanges (#13803), opening also chunks React mounting: every exchange keeps its ordinary `section[data-segment]` and estimated height, but a completed off-screen body starts as one searchable raw-text placeholder. The placeholder has the same `--seg-est` block size, so Chrome cannot replace that estimate with the placeholder's shorter measured height. An IntersectionObserver rooted at the chat mounts the real body one viewport before it arrives; the mount commits synchronously and calls ChatView's shared size-change compensation before paint, also advancing the ResizeObserver's baseline so the change is not applied twice. Once mounted it stays mounted, so scrolling never discards its Markdown tree, menu, focus or selection. This defers Markdown and path rendering rather than replacing the finished-Markdown cache below. Live exchanges and the final two take exactly the old immediate path. An in-chat search target mounts from the same item-id list used to locate its line (`segmentItemIds` / `useReveal`), before the chat looks for the exact hit.
-  Until it is first drawn it takes a height guessed from its text (`segmentHeight`: the bubble's lines as `bubbleLines` counts them, the reply at 2.5 times the bubble's characters to a line, 28 px for each other row); after that it keeps the height it last had (`contain-intrinsic-block-size: auto`).
-  Every exchange carries `contain-intrinsic-block-size: auto`, the last two and the live one included, so one that starts skipping when a new exchange comes in keeps the height it was drawn at instead of the guess.
-  It is always drawn when it is the live exchange or one of the last two, and while it holds an open menu's button (`aria-haspopup` with `aria-expanded="true"`), a full-screen overlay drawn inside it (`aria-modal`, the zoomed diagram), or the search hit. The selection, focus and the browser's find (Ctrl+F) keep an exchange drawn by themselves, and find reaches words in skipped exchanges.
-  Its paint is clipped to its box with 32 px to spare (`overflow-clip-margin`), enough for the hover bar beside your bubbles and for focus rings. Touch-only screens draw every exchange: moving the view from a script can stop a fling there.
-  With `overflow-anchor: none` the browser does not keep the view still when an exchange above it is drawn for the first time and changes height, so `ChatView`'s ResizeObserver watches these exchanges and, in the same frame before paint, moves `scrollTop` by the change above the view's top (`shiftAbove` in `views/chat/offscreen.ts`).
-  It counts each change from the height the exchange had when it started being watched (`watchSegment`, read in the layout effects): an earlier page keeps the view still by the guessed heights, and the browser can draw its exchanges in the same frame, before the observer first looks at them.
-  Jumps (a rail tick, a search hit, a comment card, the pill back to the end) glide frame by frame toward where the row is now (`views/chat/glide.ts`, at Chromium's own pace; reduced motion jumps at once), then hold the row in place for a moment while things around it settle (`landing`). Scrolling releases it.
-  `scripts/test/web_chat_scroll_e2e.py` checks it: the view moves at most 1 px a frame beyond the scroll while scrolling up, find reaches a skipped exchange, and a rail jump and a search jump land and stay. With a 90-exchange mock and `--windowed`, the same checks start with deferred bodies present.
-  With `--hub` it also checks that a new exchange coming in while the reader is up inside the last one leaves the exchange being read in place, and that earlier pages landing two exchanges at a time move nothing on screen, and nothing moves the view while a page is on its way; `--windowed` makes the first page 60 exchanges so these checks run with the mounting window already active. The same paging check runs on a touch phone (#11511), whose exchanges still all mount immediately.
+- **Long chats** (#2485, reworked into a true bidirectional virtual list): `ChatView` renders the transcript rows through `@tanstack/react-virtual` (`views/chat/virtual/VirtualTranscriptRows.tsx`) on desktop and touch screens alike. Only the rows around the viewport plus the pinned ones are in the DOM; an exchange that leaves the window is genuinely unmounted, and its slot is reserved from the measured-height cache or the first-draw estimate (`--seg-est`). There is no `content-visibility` fallback and no touch-only full-render branch. The same window covers each engine stretch's rows (`EarlierStretches`). `data-virtual-transcript` carries `data-virtual-count` / `data-virtual-mounted` for the E2E DOM-count checks.
+  The measured height cache (`virtual/height-cache.ts`) is keyed by `(sessionKey, segmentIdentity, widthBucket, foldState)`: width buckets are 64 px, and the fold state includes only expansions relevant to that exchange (`virtual/fold-state.ts`). A remount reuses its last measured height. Scroll compensation still runs before paint (`views/chat/offscreen.ts`): a mounted row reports its slot-to-actual height change and `ChatView` moves `scrollTop` by the change above the view's top, so the reader's content stays still.
+  Reading anchors are semantic (`virtual/anchors.ts`): the segment/line under the view's top, the transcript item it belongs to and the intra-item offset; prepended older pages, a `search-reveal`, a `glide.ts` jump and an in-exchange fold restore that anchor rather than a raw scroll pixel. `ChatView`'s `readingAnchor`/`landing` machinery and `waterfall`-free glide are unchanged.
+  Pins (`virtual/pins.ts`) keep a row mounted while it holds an active text selection, DOM focus, an open menu/popover/form or expanded control, the search hit, the live streaming turn, or an active jump/landing target. Pinning is evaluated from the real DOM (plus external selection/focus/mutation listeners) whenever the window changes, so a menu or a drag selection cannot be unmounted by scrolling. Super rule 2 is untouched: collapsed tool execution stays collapsed until the reader opens it, and an opened summary stays inspectable; super rule 5 is untouched because the live turn, pending/outbox bubbles and the local preview are pinned and never wait on virtualization.
+  An in-chat search target mounts from the same item-id list the chat locates it by (`lineOfItem` / `segmentItemIds`): the reveal pins its line and the virtualizer places it before `landMessage` looks for the exact hit. Native browser find can only reach text in mounted rows (the tradeoff of genuine unmounting); in-chat search covers the whole transcript from its item index.
+  An oversized single finished reply (at least 64 KiB, matching Android's long-reply reader) is also virtualized at its top-level Markdown blocks (`ui/stream/chunks.ts` `longMarkdownBlocks`, `virtual/VirtualBlockList.tsx`, `virtual/block-cache.ts`): blocks near the viewport mount, fenced code, lists, quotes, tables, math and reference definitions stay whole, measured block heights reserve the reply's total height, and selection/focus/open controls pin their block. The reply remains one Answer: message actions, Copy/Quote/Share, translation and the reading anchor still address the whole reply.
+  `scripts/test/web_chat_scroll_e2e.py` checks it: the view moves at most 1 px a frame beyond the scroll while scrolling up, only a bounded set of exchanges is mounted, scrolling up mounts the oldest exchange again, and a rail jump and a search jump land and stay. With `--hub` it also checks that a new exchange coming in while the reader is up inside the last one leaves the exchange being read in place, that earlier pages landing two exchanges at a time move nothing on screen, and that nothing moves the view while a page is on its way; `--windowed` makes the first page 60 exchanges so these checks start with the virtual window already active, and the same paging check runs on a touch phone. `web/e2e/ui/chat-virtual-scroll.spec.ts` covers desktop and touch viewports: virtual DOM counts, both-direction recycling, anchor stability while scrolling, pinned selection/focus/live target, and the long-reply block window.
 - Results of `useStore(selector)` are reused by shallow comparison: a selector can return a new array, and if nothing changed there is no re-render (otherwise `useSyncExternalStore` loops forever).
   `ChatView` subscribes to the execution computer's `online` and `session_clear` fields for `/clear`, so deployment updates alone leave the composer's command list stable.
 - **Hub pushes render once per frame** (`set` in `lib/store.ts`): when a WebSocket message changes the store, the state changes at once (`getState()` and the code after it read the new one),
