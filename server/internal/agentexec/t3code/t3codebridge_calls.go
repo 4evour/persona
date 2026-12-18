@@ -224,8 +224,8 @@ func (b *t3codeBridge) sendSteer(ctx context.Context, threadID, text string) (qu
 		}
 		return false, true, nil
 	}
-	if t3codeSteerDefiniteRefusal(err) {
-		return false, false, err
+	if code, ok := t3codeSteerDefiniteRefusal(err); ok {
+		return false, false, refusal(code, err.Error(), nil)
 	}
 	return false, false, uncertain(err)
 }
@@ -277,19 +277,19 @@ func t3codeIsParamRefusal(msg string) bool {
 }
 
 // t3codeSteerDefiniteRefusal reports a pre-dispatch refusal where falling back to `t3 thread send` would not help
-// (such as a deleted, archived, or disabled thread) while nothing was delivered.
-func t3codeSteerDefiniteRefusal(err error) bool {
+// (such as a deleted, archived, or disabled thread) while nothing was delivered, returning its error code.
+func t3codeSteerDefiniteRefusal(err error) (string, bool) {
 	var te *t3codeToolError
 	if !errors.As(err, &te) {
-		return false
+		return "", false
 	}
 	switch te.Code {
 	case "thread_not_found", "parent_not_active", "provider_unavailable", "model_unavailable":
-		return true
+		return te.Code, true
 	case "thread_not_sendable":
-		return strings.Contains(strings.ToLower(te.Message), "archived")
+		return te.Code, strings.Contains(strings.ToLower(te.Message), "archived")
 	}
-	return false
+	return "", false
 }
 
 // known is the Persona session id and T3 thread id of id, a Persona session id or a T3 thread id.

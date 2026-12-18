@@ -479,13 +479,8 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 						input["mode"] = mode
 					}
 				}
-				launcher := ""
-				if n.state != nil {
-					if st, ok := n.state.get(p.SessionID); ok {
-						launcher = st.Launcher
-					}
-				}
-				if err := n.applyAgySessionParams(ctx, h, p.SessionID, launcher, input, enforceRO, !n.runtimeAssistant(p.SessionID)); err != nil {
+				st, _ := n.state.get(p.SessionID)
+				if err := n.applyAgySessionParams(ctx, h, p.SessionID, st.Launcher, input, enforceRO, !n.runtimeAssistant(p.SessionID)); err != nil {
 					return err
 				}
 				if h.agent() == cursorAgent && n.state != nil {
@@ -522,7 +517,10 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 				finishAgy := n.runtimes.agyWorkBegin(h, method, p.SessionID)
 				out, err := call(method, input)
 				finishAgy(err, false)
-				if err = runtimeextras.NormalizeAgyAuthError(h.agent() == agyAgent, err, runtimeextras.PickLauncher(n.ownLauncher(p.SessionID))); err != nil {
+				if err != nil {
+					if h.agent() == agyAgent {
+						err = runtimeextras.NormalizeAgyAuthError(true, err, runtimeextras.PickLauncher(n.ownLauncher(p.SessionID)))
+					}
 					n.logRuntimeSendErr(h, method, p.SessionID, err)
 				}
 				said = out
@@ -735,10 +733,7 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		if isGuest {
 			sendMode = proto.ModeDefault
 		}
-		var st sessionState
-		if n.state != nil {
-			st, _ = n.state.get(p.SessionID)
-		}
+		st, _ := n.state.get(p.SessionID)
 		sendModel, sendEffort := p.Model, p.Effort
 		if h.agent() == agyAgent && sendModel != "" && sendEffort != "" {
 			sendModel, sendEffort = n.agyRuntimeModelEffort(st.Launcher, sendModel, sendEffort)
