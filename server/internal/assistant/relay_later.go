@@ -617,6 +617,21 @@ func (s *Service) budgetQuietRelays(ctx context.Context, machine, session, once 
 	if len(text) <= eventFYIBytes {
 		return text, nil
 	}
+	// A relay the sender's wake cap held back was meant to start a turn, and riding this delivery drops its wake: it goes
+	// in whole, as it would have had it woken the receiver, and only the others are folded (#34760).
+	if held, others := splitWakeCapHeld(carry.Items); len(held) > 0 {
+		loc, language := s.location(ctx), answerLanguage(s.hello(ctx).Locale)
+		if whole := prompts.RenderRelayLater(prompts.RelayLater{Language: language, Items: relayLaterItems(held, loc)}); len(whole) <= eventRelayBytes {
+			if len(others) == 0 {
+				return whole, nil
+			}
+			folded, err := s.budgetQuietRelays(ctx, machine, session, once, buildRelayLaterSend(others, loc, language))
+			if err != nil {
+				return "", err
+			}
+			return whole + "\n" + folded, nil
+		}
+	}
 	const closing = "\n</persona-context>"
 	head, rest, _ := strings.Cut(text, "\n")
 	instruction, _, _ := strings.Cut(rest, "\n")
@@ -630,6 +645,19 @@ func (s *Service) budgetQuietRelays(ctx context.Context, machine, session, once 
 		return "", err
 	}
 	return head + "\n" + instruction + "\n" + body + closing, nil
+}
+
+// splitWakeCapHeld separates relays held back by the sender's wake cap (a deferred wake with no wake_by deadline) from
+// the rest, keeping their order.
+func splitWakeCapHeld(items []relayMsg) (held, others []relayMsg) {
+	for _, m := range items {
+		if m.DeferredWake && m.WakeAt.IsZero() {
+			held = append(held, m)
+		} else {
+			others = append(others, m)
+		}
+	}
+	return held, others
 }
 
 // quietRelayStartBytes is the shortest start of a relay's text worth listing; below it the index lists fewer relays and

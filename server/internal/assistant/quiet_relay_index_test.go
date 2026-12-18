@@ -98,3 +98,67 @@ func TestQuietRelayIndexCountsRelaysThatDoNotFit(t *testing.T) {
 		t.Fatal("no relays should give no index")
 	}
 }
+
+// A relay held back by the sender's wake cap goes in whole when it rides another delivery, and only the other relays are
+// folded; a held relay over the relay budget, and a quiet relay with a wake_by deadline, fold as before (#34760).
+func TestQuietRelayFoldKeepsWakeCapHeldRelayWhole(t *testing.T) {
+	ctx := t.Context()
+	d := managerDB(t)
+	s, _ := newQuietServiceOn(t, d)
+	const machine, session = "server", "conv1"
+	at := time.Now().Add(-time.Hour)
+	held := relayMsg{From: "conv-patrol", FromTitle: "Night patrol", Tool: "conversation_send", DeferredWake: true,
+		Text: "Plan tonight's work.\n" + strings.Repeat("每条目标排好顺序。", 40) + "\nEnd of held relay", At: at}
+	var quiet []relayMsg
+	for i, title := range []string{"Release lead", "Infra duty", "Test line"} {
+		quiet = append(quiet, relayMsg{From: fmt.Sprintf("conv-%d", i), FromTitle: title, Tool: "conversation_send", NoWake: true,
+			Text: fmt.Sprintf("Note %d.\n", i) + strings.Repeat("背景细节。", 60) + fmt.Sprintf("\nEnd of quiet relay %d", i),
+			At:   at.Add(time.Duration(i+1) * time.Minute)})
+	}
+	loc, language := s.location(ctx), answerLanguage(s.hello(ctx).Locale)
+	fold := func(once string, first relayMsg) string {
+		t.Helper()
+		carry := buildRelayLaterSend(append([]relayMsg{first}, quiet...), loc, language)
+		if len(carry.Text) <= eventFYIBytes {
+			t.Fatalf("fixture is %d bytes, not over the FYI budget", len(carry.Text))
+		}
+		out, err := s.budgetQuietRelays(ctx, machine, session, once, carry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	out := fold("once-held", held)
+	if !strings.Contains(out, "End of held relay") || !strings.Contains(out, "Night patrol") {
+		t.Fatalf("the held relay did not go in whole:\n%s", out)
+	}
+	m := regexp.MustCompile(`"event_id":"(event_[0-9a-f]{32})"`).FindStringSubmatch(out)
+	if m == nil {
+		t.Fatalf("the other relays were not folded:\n%s", out)
+	}
+	stored, err := d.SystemEventPayloadPage(ctx, machine, session, m[1], 0, 64<<10)
+	if err != nil || strings.Contains(string(stored), "End of held relay") {
+		t.Fatalf("the folded event should hold only the other relays: %v", err)
+	}
+	for i, r := range quiet {
+		if strings.Contains(out, fmt.Sprintf("End of quiet relay %d", i)) || !strings.Contains(out, r.FromTitle) {
+			t.Errorf("quiet relay %d should be folded and listed:\n%s", i, out)
+		}
+		if !strings.Contains(string(stored), fmt.Sprintf("End of quiet relay %d", i)) {
+			t.Errorf("expand_event would not return quiet relay %d in full", i)
+		}
+	}
+
+	big := held
+	big.Text = strings.Repeat("x", eventRelayBytes) + "\nEnd of held relay"
+	if out := fold("once-big", big); strings.Contains(out, "End of held relay") || !strings.Contains(out, "Night patrol") {
+		t.Fatalf("a held relay over the relay budget should fold and be listed:\n%s", out)
+	}
+
+	deadline := held
+	deadline.WakeAt = time.Now().Add(time.Hour)
+	if out := fold("once-deadline", deadline); strings.Contains(out, "End of held relay") {
+		t.Fatalf("a quiet relay with a wake_by deadline should fold like other quiet relays:\n%s", out)
+	}
+}
