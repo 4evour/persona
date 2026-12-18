@@ -85,6 +85,10 @@ type Service struct {
 	ctx          context.Context
 	stop         context.CancelFunc
 	logs         []string
+	// session is the minimal in-memory SessionPort double the fake Host delegates to. It keeps only the open/closed
+	// marks the module's call sites read and roll back; the authoritative state machine and its persistence live in
+	// internal/meetingsession/meetingsessionapp, whose own tests cover them.
+	session *sessionPortDouble
 }
 
 // newCore installs the module on a fresh host with scratch space for the writers.
@@ -121,6 +125,7 @@ func newServiceOn(t testing.TB, f *fakeHub, st *memStore) *Service {
 		s.set = *f.settings
 	}
 	f.mu.Unlock()
+	s.session = newSessionPortDouble(s.sessionClock)
 	s.Recordings = New(s, s.knobs)
 	s.Recordings.Routes(s.engineFor)
 	// The production Core owns the read-only list beside these module routes; stand it in for the module's HTTP tests.
@@ -331,6 +336,212 @@ func (s *Service) PutSetting(_ context.Context, key string, v any) error {
 	s.st.rows[key] = raw
 	s.st.mu.Unlock()
 	return nil
+}
+
+// sessionClock follows the recording knobs test clock (recClock), else the real clock.
+func (s *Service) sessionClock() time.Time {
+	if now, _ := s.knobs.FeedClock(); now != nil {
+		return now()
+	}
+	return time.Now()
+}
+
+// SessionPort delegates to the in-memory double the fake host owns.
+func (s *Service) SessionTurnSent(ctx context.Context, machine, session, domain string, persona bool) (time.Time, error) {
+	return s.session.SessionTurnSent(ctx, machine, session, domain, persona)
+}
+func (s *Service) SessionTurnUnsent(machine, session string, at time.Time) {
+	s.session.SessionTurnUnsent(machine, session, at)
+}
+func (s *Service) SessionTurnStopped(machine, session string, row proto.Session, restarted bool) bool {
+	return s.session.SessionTurnStopped(machine, session, row, restarted)
+}
+func (s *Service) SessionTurnRunning(ctx context.Context, machine, session string) (bool, error) {
+	return s.session.SessionTurnRunning(ctx, machine, session)
+}
+func (s *Service) SessionTurnAgentRunning(ctx context.Context, machine string) (bool, error) {
+	return s.session.SessionTurnAgentRunning(ctx, machine)
+}
+func (s *Service) SessionJustMeMark(machine, session string) func() {
+	return s.session.SessionJustMeMark(machine, session)
+}
+
+// sessionPortDouble is a minimal in-memory SessionPort for the recording module's own tests. It tracks only the
+// open/closed meeting-turn marks and provisional Just-me marks the module's call sites read, mark and roll back. It
+// deliberately does not implement the meetingsession state machine, its time windows or its settings persistence:
+// that authoritative behaviour is covered by internal/meetingsession/meetingsessionapp.
+type sessionPortDouble struct {
+	mu  sync.Mutex
+	now func() time.Time
+
+	turns  map[string]map[string]*doubleTurn // machine → session → mark
+	justMe map[string]bool                   // "machine/session" with a provisional mark
+	// runningErr makes SessionTurnRunning fail so a test can exercise the conservative tool refusal.
+	runningErr error
+}
+
+type doubleTurn struct {
+	sentAt  time.Time
+	started bool
+	ended   bool
+	persona bool
+}
+
+func newSessionPortDouble(now func() time.Time) *sessionPortDouble {
+	if now == nil {
+		now = time.Now
+	}
+	return &sessionPortDouble{now: now, turns: map[string]map[string]*doubleTurn{}, justMe: map[string]bool{}}
+}
+
+var _ SessionPort = (*sessionPortDouble)(nil)
+
+func sessionMarkKey(machine, session string) string { return machine + "/" + session }
+
+// SessionPort implementation.
+
+func (d *sessionPortDouble) SessionTurnSent(_ context.Context, machine, session, _ string, persona bool) (time.Time, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	at := d.now()
+	d.turn(machine, session)[session] = &doubleTurn{sentAt: at, persona: persona}
+	return at, nil
+}
+
+func (d *sessionPortDouble) SessionTurnUnsent(machine, session string, at time.Time) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	t := d.turns[machine][session]
+	if t == nil || t.started || !t.sentAt.Equal(at) {
+		return
+	}
+	delete(d.turns[machine], session)
+}
+
+func (d *sessionPortDouble) SessionTurnStopped(machine, session string, row proto.Session, restarted bool) bool {
+	if !doubleTerminalStatus(row.Status) {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	t := d.turns[machine][session]
+	// The core only ends a turn it saw start, still open, from a stop row at/after the send (or after a restart).
+	if t == nil || !t.started || t.ended {
+		return false
+	}
+	if !restarted && !t.sentAt.Before(row.UpdatedAt) {
+		return false
+	}
+	t.ended = true
+	return true
+}
+
+func (d *sessionPortDouble) SessionTurnRunning(_ context.Context, machine, session string) (bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.runningErr != nil {
+		return false, d.runningErr
+	}
+	t := d.turns[machine][session]
+	return t != nil && !t.ended, nil
+}
+
+func (d *sessionPortDouble) SessionTurnAgentRunning(_ context.Context, machine string) (bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.runningErr != nil {
+		return false, d.runningErr
+	}
+	for _, t := range d.turns[machine] {
+		if !t.persona && !t.ended {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (d *sessionPortDouble) SessionJustMeMark(machine, session string) func() {
+	d.mu.Lock()
+	key := sessionMarkKey(machine, session)
+	d.justMe[key] = true
+	d.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			delete(d.justMe, key)
+		})
+	}
+}
+
+// turn returns the machine's session map, creating it when needed; callers hold d.mu.
+func (d *sessionPortDouble) turn(machine, session string) map[string]*doubleTurn {
+	m := d.turns[machine]
+	if m == nil {
+		m = map[string]*doubleTurn{}
+		d.turns[machine] = m
+	}
+	return m
+}
+
+// Test controls simulate the core observing a turn start/stop. They are not part of SessionPort: the module never
+// calls them, the resident service learns them from session events the assistant owns.
+
+// markTurnStarted records the session's turn as seen working.
+func (d *sessionPortDouble) markTurnStarted(machine, session string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	t := d.turn(machine, session)[session]
+	if t == nil {
+		t = &doubleTurn{sentAt: d.now()}
+		d.turns[machine][session] = t
+	}
+	t.started = true
+}
+
+// markTurnEnded records the session's turn as stopped.
+func (d *sessionPortDouble) markTurnEnded(machine, session string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	t := d.turn(machine, session)[session]
+	if t == nil {
+		t = &doubleTurn{sentAt: d.now()}
+		d.turns[machine][session] = t
+	}
+	t.ended = true
+}
+
+// turnOpen reports whether a turn mark is open (sent and not ended), for test assertions.
+func (d *sessionPortDouble) turnOpen(machine, session string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	t := d.turns[machine][session]
+	return t != nil && !t.ended
+}
+
+// justMeActive reports whether a provisional Just-me mark stands for the session.
+func (d *sessionPortDouble) justMeActive(machine, session string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.justMe[sessionMarkKey(machine, session)]
+}
+
+// justMeCount reports the number of standing Just-me marks.
+func (d *sessionPortDouble) justMeCount() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.justMe)
+}
+
+// doubleTerminalStatus is the small terminal-status set the port's stop fallback acts on (the same four node statuses
+// the core's StopStatusFromSessionStatus accepts).
+func doubleTerminalStatus(status string) bool {
+	switch status {
+	case proto.StatusDone, proto.StatusIdle, proto.StatusInterrupted, proto.StatusOffline:
+		return true
+	}
+	return false
 }
 
 func (s *Service) Notify(ctx context.Context, n assistantwire.Notification) error {

@@ -196,9 +196,15 @@ var movedClusters = []struct {
 	{"node", "node/steerrest", nil, nil},
 	// Subagent lifecycle (#32111) extracted from the retained subagents.go and assistant_*.go shell.
 	{"node", "node/subagentlife", nil, nil},
-	// Read-only capability ceiling (#26817) extracted while the five retained readonly_*.go start/report/socket/tool
-	// files stay root; the names lock the moved ceiling without touching those shells.
-	{"node", "node/readonlyguard", nil, nil},
+	// The security-gate coarse domain (W8-1d #33387) absorbs the former node/readonlyguard micro-package whole (the
+	// pre-execution read-only command classifier, plan-then mode validation and the per-command Check* family), the
+	// former node/vizguard micro-package (fail-closed visualization fragment path/symlink/extension/size checks), and
+	// the node root's pure secret-redaction engine (secgate.SecretScrubber). The root keeps the *Node-coupled secret
+	// staging, browser/computer fill wiring and thin scrub entry points. The node root command-gate rule engine and the
+	// Codex sandbox guard stay in the root for now: they close over the Lark gate shim (a would-be secgate→larkgate
+	// import cycle) and the Codex launch wiring, and move with the W8-2b boundary work. The automatic export check
+	// locks every secgate export out of the root.
+	{"node", "node/secgate", nil, nil},
 	// PATH de-duplication/strip (#32493) extracted; toolpath.go stays as the retained root file, so the toolpath prefix is
 	// deliberately not used.
 	{"node", "node/toolpath", nil, nil},
@@ -207,8 +213,8 @@ var movedClusters = []struct {
 	{"node", "node/transcripttail", nil, nil},
 	// Assistant TUI submit (#33116) extracted from the retained assistant_tui_*.go family.
 	{"node", "node/tuisubmit", nil, nil},
-	// Visualization guard (#33227) and scoped memory selection (#29628) extracted from transcript/memory callers.
-	{"node", "node/vizguard", nil, nil},
+	// Scoped memory selection (#29628) extracted from transcript/memory callers. The visualization guard (#33227)
+	// was folded into node/secgate by W8-1d #33387 (see the node/secgate row above).
 	{"node", "node/memoryselect", nil, nil},
 	// Terminal /model pick (#34244) and Claude session discovery (#32762) extracted from the retained claude root files.
 	{"node", "node/claudemodelpick", nil, nil},
@@ -976,14 +982,61 @@ var movedClusters = []struct {
 		"renderDotFrames", "marshalUploadedLookManifest", "scaled", "encodePNG", "lookUploadDot", "withAlpha",
 		"grayOut", "inRoundRect", "segmentDist",
 	}},
+	// The isolated preview-origin pure rules (#34788, Lane H2): target-path validation,
+	// frame-ancestors CSP build/strip, outbound credential/cookie stripping, response framing,
+	// WebSocket/HTML predicates, the master-token hash and the AES-GCM session envelope moved to
+	// hub/previeworigin, a library with no Host. preview_origin.go stays in the root for the HTTP
+	// handlers, key derivation, code/device state, routing and the shared Host/Origin canonicalizers,
+	// and calls the package through its exported CleanPath/CSPFrameAncestors/Strip* /SealToken/
+	// OpenToken entry points. The wire path and cookie name remain as root aliases, so they are not
+	// in the locked name list. The row lists the top-level names that left under their old names.
+	{"hub", "hub/previeworigin", nil, []string{
+		"previewMasterHash", "previewCSPFrameAncestors", "cleanPreviewPath", "isWebSocketUpgrade",
+		"previewStrippedCookies", "stripPreviewOutboundCredentials", "applyPreviewResponseHeaders",
+		"stripCSPFrameAncestors", "wantsPreviewHTML",
+	}},
+	// The relay quote text rules (#34788, Lane C1): the whitespace-folded byte-preserving excerpt matcher and the
+	// quote-carried send-result wording moved from relay_quote.go to relayfold/quote.go, beside the quiet-relay fold
+	// index. The root keeps lowercase forwarders (quoteExcerpt, quoteNote) so the quote resolution and the frozen
+	// task-decision verification call sites stay untouched; the root must not redeclare the exported rule names.
+	{"assistant", "assistant/relayfold", nil, []string{
+		"QuoteExcerpt", "QuoteNote", "QuotePlaceName", "QuoteTime",
+	}},
+	// The logical input delivery-deadline parser and its accepted bounds (#34788, Lane C1) moved from
+	// logical_undelivered.go to logicalrow/deadline.go, beside the undelivered projection it feeds. The root keeps the
+	// mutable test/env override variable and the lowercase logicalInputDeadlineFrom forwarder.
+	{"assistant", "assistant/logicalrow", nil, []string{
+		"InputDeadlineDefault", "InputDeadlineMin", "InputDeadlineMax", "ParseInputDeadline",
+	}},
+	// The public conversation/agent-share pure rules (#34788, Lane H3): Origin canonicalization and public-address
+	// classification/ranking, Host matching, share path/route predicates, anonymous credential stripping, the
+	// 48-byte capability token shape, response framing/error-code mapping, first-share eligibility and the HTML
+	// meta sanitizer/injector moved into the existing hub/publicshare package. sharing_http.go and sharing_site.go
+	// stay in the root for the HTTP handlers, *Hub state/Store/locks, routing and origin-target orchestration, and
+	// call the package through its exported CanonicalOrigin/IsPublicOrigin/ShareHeaders/InjectPageMeta/... entry
+	// points. The shared public-IP classifier moved with the origin rule as PublicIP; private_network.go calls it.
+	// The wire prefix stays as the root publicSharePrefix alias of publicshare.AgentSharePrefix, so it is not in
+	// the locked name list. The row lists the top-level names that left under their old names.
+	{"hub", "hub/publicshare", nil, []string{
+		"canonicalShareOrigin", "isPublicShareOrigin", "originFromPublicURL", "shareOriginRank",
+		"normalizeSharingSite", "matchesShareOriginHost", "isSharePath", "exactPublicShare",
+		"isAssistantShareRoute", "publicShareAPIRequest", "wellFormedShareToken", "shareHeaders",
+		"shareNotFound", "shareNotFoundResponse", "shareErrorKey", "shareCSP", "sanitizeShareMetaTitle",
+		"injectSharePageMeta", "indexASCIICaseInsensitiveBytes", "shareOGDefaultTitle", "shareOGDescription",
+		"shareTitleTagRe", "shareSocialTagRe", "firstShareEligible", "publicIP", "sharedCarrier",
+	}},
 }
 
 const clusterHint = "put the code in the subpackage instead (docs/server/architecture.md, tracking issue #7891)"
 
 // nodeChildPackageCeiling is the W8-0 measured number of direct child production packages under
-// internal/node (the same admission scan TestInternalPackagesAdmission uses: 53 today). Wave 4-7 scattered the node
-// root's execution domains into these fifty-odd one-off flat children, many under 300 lines; Plan X+ (docs/architecture/
-// control-plane-evolution.md, section 3, "Domain-convergence guardrails") forbids growing that scatter further.
+// internal/node (the same admission scan TestInternalPackagesAdmission uses: 53). W8-1d #33387 folds node/readonlyguard
+// and node/vizguard into the coarse node/secgate domain and adds secgate itself (net -1 for the two absorbed leaves).
+// That reduction lands against a main that concurrently gained the node/startreceipt split (#33341, +1), so the merged
+// tree holds at 53, exactly this ceiling: the secgate fold offsets the concurrent addition and keeps the W8-0 red line.
+// Wave 4-7 scattered the node root's execution domains into these fifty-odd one-off flat children, many under 300
+// lines; Plan X+ (docs/architecture/control-plane-evolution.md, section 3, "Domain-convergence guardrails") forbids
+// growing that scatter further.
 //
 // The number is a ceiling, not a target: the count may only fall. Wave 8's coarse domain convergence (the planned
 // workspace / localext / runtime / host domains) is allowed only when a new coarse domain package is landed together

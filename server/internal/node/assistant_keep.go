@@ -36,12 +36,7 @@ func busyAssistants() []busyAssistant {
 		p := k.(*assistantProc)
 		p.mu.Lock()
 		if p.alive() && (p.busy || p.compacting || len(p.tasks) > 0) {
-			out = append(out, busyAssistant{
-				id:         p.id,
-				busy:       p.busy,
-				compacting: p.compacting,
-				tasks:      len(p.tasks),
-			})
+			out = append(out, busyAssistant{id: p.id, busy: p.busy, compacting: p.compacting, tasks: len(p.tasks)})
 		}
 		p.mu.Unlock()
 		return true
@@ -184,12 +179,13 @@ func (k *assistantKeeper) keep(owner *Node, procs map[string]*assistantProc) (st
 	k.policy = &snapshot
 	k.launches.Merge(owner.policy.Launches())
 	for id, p := range procs {
-		if (p.agent == "claude" || p.agent == "codex" || p.agent == traexAgent) && p.attributable() {
+		if (p.agent == "claude" || p.agent == "codex" || p.agent == traexAgent) && p.attributable() && !p.stopped.Load() {
 			k.sessions.Ensure(id, p)
 		} else {
 			k.sessions.DeleteIf(id, p)
 			k.rememberPendingTaskStopLocked(p)
 			keepLaunch(&k.launches, p)
+			k.recovery.DeleteIf(id, func(r *assistantTurnRecovery) bool { return r.proc == p }, nil) // exact chain only; a same-id replacement's rebound row stays (#33387 P2)
 			stop = append(stop, p)
 		}
 	}
@@ -259,7 +255,7 @@ func (k *assistantKeeper) adopt(n *Node) []*assistantProc {
 		// Shared resident registry: adopt migrates chain fields only, never the dying Node's mutex (n->k->reg).
 		n.mu.Lock()
 		k.mu.Lock()
-		if cur, ok := k.sessions.Get(id); !ok || cur != p || !p.attributable() {
+		if cur, ok := k.sessions.Get(id); !ok || cur != p || p.stopped.Load() || !p.attributable() {
 			if ok && cur == p {
 				k.rememberPendingTaskStopLocked(p)
 				keepLaunch(&n.policy, p)
@@ -326,7 +322,7 @@ func (n *Node) installAdoptedLocked(id string, p *assistantProc) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	n.bindOwner(p)
-	if !p.attributable() {
+	if p.stopped.Load() || !p.attributable() { // recheck the claim-to-install stop gap
 		return false
 	}
 	var key string
@@ -363,21 +359,19 @@ func (n *Node) resumeAdoptedFailures(loaded bool) {
 	}
 }
 
-func (k *assistantKeeper) forget(p *assistantProc) {
+func (k *assistantKeeper) forget(p *assistantProc, keepRecovery bool) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.sessions.Has(p.id, p) {
 		k.rememberPendingTaskStopLocked(p)
 		keepLaunch(&k.launches, p)
 		k.sessions.Delete(p.id)
-		k.recovery.DeleteIf(p.id, func(r *assistantTurnRecovery) bool { return r.proc == p }, nil) // only this proc's chain; a replacement's row stays
+		k.recovery.DeleteIf(p.id, func(r *assistantTurnRecovery) bool { return !keepRecovery && r.proc == p }, nil) // terminal retire clears only this proc's chain; a restart replacement keeps it for the successor rebind (#33387 P1)
 	}
 }
 
 func (k *assistantKeeper) rememberPendingTaskStopLocked(p *assistantProc) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.taskStopPending {
+	if p.taskStopPending.Load() {
 		k.rememberTaskStopLocked(p)
 	}
 }
@@ -425,7 +419,7 @@ func (n *Node) persistAdoptedCodexTasks(adopted []*assistantProc) {
 	for _, p := range adopted {
 		if p.cx != nil {
 			p.cx.updateTaskInventory(func(owner *Node, current, _ bool) bool {
-				return current && owner == n && !p.stopped.Load() && !p.taskStopPending &&
+				return current && owner == n && !p.stopped.Load() && !p.taskStopPending.Load() &&
 					(p.tasksObserved || p.tasks != nil || p.turnInterrupted)
 			})
 		}
