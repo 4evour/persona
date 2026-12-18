@@ -406,9 +406,7 @@ func LarkBatchStart(startPos, lastStr, prevLast string, n int, fresh bool) strin
 	return lastStr
 }
 
-// larkContextLine is a Lark plugin context line: its sender without the plugin's notes after it ("（回复了我）", then
-// "（@了我）"), its text without the "(id=…)" note at its end.
-var larkContextLine = lazyre.New(`^\[[^\]]{1,20}\] ([^：]{1,60}?)(?:（回复了我）)?(（@了我）)?：(.*?)(?: \(id=[^()]*\))?$`) // i18n-ignore
+var larkContextLine = lazyre.New(`^\[[^\]]{1,20}\] ([^：]{1,60}?)(（@了我）)?：(.*?)(?: \(id=[^()]*\))?$`) // i18n-ignore
 
 // ParseContextMessages extracts the newest n message lines from a chat's context as [sender, text] pairs.
 func ParseContextMessages(context string, n, maxRunes int) [][2]string {
