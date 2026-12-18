@@ -373,7 +373,7 @@ func TestAnswerThatDoesNotSayKeepsTheHold(t *testing.T) {
 
 // R6-MF-1: what a tool brought into a turn stays that turn's own, apart from the message mark its start took: a
 // refusal that withdraws the message's mark leaves it, whether the tool ran before or after the start was listed,
-// and the owner's words end it as before (Nit-6).
+// and so do the owner's words while the turn runs (R7-MF-1): it ends with the turn.
 func TestToolTaintStaysApartFromTheMessageMark(t *testing.T) {
 	refused := func(e *Engine) {
 		e.TrackSendAnswer("srv", quotedRelay("r1"), nil, false, true, relayMarkT0)
@@ -395,8 +395,12 @@ func TestToolTaintStaysApartFromTheMessageMark(t *testing.T) {
 			t.Fatalf("tool before start=%v: the refusal of the relay whose mark the turn took erased its tool's taint", before)
 		}
 		e.ClearExternalDataTurnForUserSpoke(context.Background(), "srv", "c-main", "owner-1", "")
+		if !relayTainted(e) {
+			t.Fatalf("tool before start=%v: the owner's words ended the running turn's tool taint", before)
+		}
+		turnEnds(e)
 		if relayTainted(e) {
-			t.Fatalf("tool before start=%v: the owner's words left the tool's taint", before)
+			t.Fatalf("tool before start=%v: the tool's taint outlived its turn", before)
 		}
 	}
 	e := relayMarkEngine()
@@ -507,5 +511,164 @@ func TestInDoubtExtensionEventLeavesNoTaintAfterItsTurn(t *testing.T) {
 	turnStarts(e)
 	if relayTainted(e) {
 		t.Fatal("an extension event lost in doubt still taints the third turn after it")
+	}
+}
+
+// R7-MF-1: the owner's words, sent or spoken, leave the taint a tool brought into a turn still running, a shared
+// message's turn's too (they end the share's mark only); it ends with that turn. With no turn seen running they end
+// the marks tools left, as before.
+func TestOwnerWordsLeaveARunningTurnsToolTaint(t *testing.T) {
+	for name, speaks := range map[string]func(*Engine){
+		"sent": func(e *Engine) {
+			e.ClearExternalDataTurnForHumanSend("srv", "c-main", "owner-1", "Call Bob later", relayMarkT0)
+		},
+		"spoken": func(e *Engine) {
+			e.ClearExternalDataTurnForUserSpoke(context.Background(), "srv", "c-main", "owner-1", "")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := relayMarkEngine()
+			turnStarts(e)
+			e.MarkExternalDataTurn("srv", "c-main", "external_data_tool", relayMarkT0)
+			speaks(e)
+			if !relayTainted(e) {
+				t.Fatal("the owner's words ended the tool taint of the turn still running")
+			}
+			turnEnds(e)
+			if relayTainted(e) {
+				t.Fatal("the tool's taint outlived its turn")
+			}
+			e.MarkExternalDataTurn("srv", "c-main", "external_data_tool", relayMarkT0) // no turn seen running
+			speaks(e)
+			if relayTainted(e) {
+				t.Fatal("the owner's words left a tool's mark with no turn seen running")
+			}
+		})
+	}
+	e := relayMarkEngine()
+	turnStarts(e)
+	e.NoteSendTurn("srv", "c-main", "share-1", "A shared page", true, relayMarkT0)
+	turnEnds(e)
+	turnStarts(e) // the share's turn takes its mark, then reads a tool
+	e.MarkExternalDataTurn("srv", "c-main", "external_data_tool", relayMarkT0)
+	e.ClearExternalDataTurnForHumanSend("srv", "c-main", "owner-2", "Also check my calendar", relayMarkT0)
+	if !relayTainted(e) {
+		t.Fatal("the owner's words ended a shared message's turn's tool taint with the share's mark")
+	}
+	turnEnds(e)
+	if relayTainted(e) {
+		t.Fatal("the share's turn's marks outlived it")
+	}
+}
+
+// R7-MF-2: a later try of a message whose mark the start of an ended turn took (a relay's retry under its once_id).
+// Answered without saying, it is the node's repeat of a message it took before: its mark waits out no start, so one
+// turn more is tainted (failing closed) and none after. A lost first try makes the later one a new delivery, which
+// the node answers queued or not: the message's own turn is tainted, after the start of a turn that may run ahead of
+// it when queued or in doubt. After ExternalDataTurnTTL a later try is a new message's.
+func TestLaterTryOfAMessageItsTurnRan(t *testing.T) {
+	ran := func() *Engine {
+		e := relayMarkEngine()
+		turnStarts(e)
+		send(e, "r1", nil) // in doubt
+		turnEnds(e)
+		turnRuns(e) // its own, or (the first try lost) another: it takes the mark and ends
+		return e
+	}
+	tainted := func(t *testing.T, e *Engine, turns int) {
+		t.Helper()
+		for i := range turns {
+			turnStarts(e)
+			if !relayTainted(e) {
+				t.Fatalf("turn %d after the later try is not tainted", i+1)
+			}
+			turnEnds(e)
+		}
+		turnStarts(e)
+		if relayTainted(e) {
+			t.Fatalf("the later try's mark tainted more than %d turns", turns)
+		}
+	}
+	t.Run("repeat answered without saying", func(t *testing.T) {
+		e := ran()
+		send(e, "r1", answeredUnsaid)
+		tainted(t, e, 1)
+	})
+	for name, c := range map[string]struct {
+		answer json.RawMessage
+		turns  int
+	}{"queued false": {answeredNow, 1}, "queued true": {answeredQueued, 2}, "in doubt": {nil, 2}} {
+		t.Run("new delivery after a lost first try, "+name, func(t *testing.T) {
+			e := ran()
+			send(e, "r1", c.answer)
+			tainted(t, e, c.turns)
+		})
+	}
+	t.Run("after ExternalDataTurnTTL", func(t *testing.T) {
+		e, later := ran(), relayMarkT0.Add(ExternalDataTurnTTL+time.Minute)
+		e.TrackTurnSource("srv", quotedRelay("r1"), nil, false, later)
+		e.TrackSendAnswer("srv", quotedRelay("r1"), answeredUnsaid, true, false, later)
+		tainted(t, e, 2) // a new message's, sent while no turn was seen running: it keeps its hold
+	})
+}
+
+// R7-Nit-1: a nil Engine taints nothing and its taint methods do nothing; a zero Engine tracks taint as NewEngine's
+// does, on the clock WithClock gives it.
+func TestNilAndZeroEngineTaint(t *testing.T) {
+	var none *Engine
+	none.TrackTurnSource("srv", quotedRelay("r1"), nil, false, relayMarkT0)
+	none.TrackSendAnswer("srv", quotedRelay("r1"), answeredQueued, true, false, relayMarkT0)
+	none.RestoreRelayMark("c-main", "r1", quotedRelay("r1")["text"].(string), nil, true, relayMarkT0)
+	none.MarkExternalDataTurn("srv", "c-main", "external_data_tool", relayMarkT0)
+	none.MarkExternalDataTurnForMessage("srv", "c-main", "m1", reasonUntrustedQuote, relayMarkT0)
+	none.NoteExternalDataEchoJSON("srv", "session.echo", json.RawMessage(`{}`))
+	none.NoteExternalDataTurnStarted("srv", "c-main")
+	none.NoteExternalDataTurnListed("srv", "c-main", true)
+	none.NoteSendTurn("srv", "c-main", "m2", "A shared page", true, relayMarkT0)
+	none.NoteFirstTurn("srv", "c-main", "m3", "A shared page", true, relayMarkT0)
+	none.ClearExternalDataTurnForHumanSend("srv", "c-main", "owner-1", "Go on", relayMarkT0)
+	none.ClearExternalDataTurnForUserSpoke(context.Background(), "srv", "c-main", "owner-1", "")
+	none.ClearExternalDataTurnForMessage(context.Background(), "srv", "c-main", "owner-1")
+	none.ClearExternalDataTurn("srv", "c-main")
+	none.ClearExternalDataTurnOnTurnEnded("srv", "c-main")
+	if none.HasExternalDataTurn("srv", "c-main", relayMarkT0) {
+		t.Fatal("a nil Engine reported taint")
+	}
+	zero := &Engine{}
+	zero.MarkExternalDataTurn("srv", "c-main", "external_data_tool", time.Time{})
+	if !zero.HasExternalDataTurn("srv", "c-main", time.Time{}) {
+		t.Fatal("a zero Engine dropped a tool's mark")
+	}
+	clocked := (&Engine{}).WithClock(func() time.Time { return relayMarkT0 })
+	clocked.MarkExternalDataTurn("srv", "c-main", "external_data_tool", time.Time{}) // dated by its clock
+	if !clocked.HasExternalDataTurn("srv", "c-main", time.Time{}) {
+		t.Fatal("a zero Engine with a clock dropped a tool's mark")
+	}
+	if clocked.HasExternalDataTurn("srv", "c-main", relayMarkT0.Add(ExternalDataTurnTTL+time.Minute)) {
+		t.Fatal("a zero Engine's mark was not dated by the clock WithClock gave it")
+	}
+}
+
+// R7-Nit-2: an answer that cannot be read counts as in doubt. The try may have delivered the message, so a later
+// try's refusal leaves its mark, and a mark that a turn listed after the send took comes back for the message's own.
+func TestUnreadableAnswerCountsAsInDoubt(t *testing.T) {
+	unreadable := json.RawMessage(`{"queued":`)
+	e := relayMarkEngine()
+	send(e, "r1", unreadable)
+	e.TrackSendAnswer("srv", quotedRelay("r1"), nil, false, true, relayMarkT0) // a later try refused
+	turnStarts(e)
+	if !relayTainted(e) {
+		t.Fatal("a refusal withdrew the mark of a message an unreadable answer may have delivered")
+	}
+	e = relayMarkEngine()
+	turnStarts(e)
+	e.TrackTurnSource("srv", quotedRelay("r1"), nil, false, relayMarkT0)
+	turnEnds(e)
+	turnStarts(e) // another input's turn takes the mark
+	e.TrackSendAnswer("srv", quotedRelay("r1"), unreadable, true, false, relayMarkT0)
+	turnEnds(e)
+	turnStarts(e)
+	if !relayTainted(e) {
+		t.Fatal("after an unreadable answer the relay's own turn is not tainted")
 	}
 }

@@ -20,7 +20,7 @@ import (
 
 // The tests below follow a relay carrying a detached external_data outcome (examplefeed_post) through the node's
 // answers, the conversation's turns, the owner's words and a manager restart, on Postgres, and check after each that
-// an autonomous outward write asks the owner exactly while a turn runs third-party content (autonomy/taint.go).
+// an autonomous outward write asks the owner exactly while a turn runs third-party content (autonomy/taint).
 
 var mainRef = assistant.SessionRef{MachineID: "server", SessionID: "main-sess"}
 
@@ -107,6 +107,7 @@ func deliverFeedOutcome(t *testing.T, ctx context.Context, svc *assistant.Servic
 type relayRow struct {
 	DeliveryQueued bool      `json:"delivery_queued"`
 	TriedAt        time.Time `json:"tried_at"`
+	Looks          int       `json:"looks"`
 }
 
 // waitRelayRows waits until main-sess's rows in the relay queue on database satisfy ok (what they should show).
@@ -295,6 +296,13 @@ func (c *testClock) add(d time.Duration) {
 	c.mu.Lock()
 	c.now = c.now.Add(d)
 	c.mu.Unlock()
+}
+
+// failWith makes the node answer the assistant's messages with err from now on (nil: as relayAnswers says).
+func (h *relayHub) failWith(err error) {
+	h.mu.Lock()
+	h.fail = err
+	h.mu.Unlock()
 }
 
 // showLine makes the node's transcript show the last message sent as a line (Claude Code's queued_command).
@@ -601,5 +609,47 @@ func TestLateQueuedAnswerTaintsOneTurnMore(t *testing.T) {
 	listed(svc, hub, proto.StatusWorking)
 	if askOutward(t, ctx, svc, hub, "main-sess", "ix_later") {
 		t.Fatal("the late queued answer's mark tainted more than one turn")
+	}
+}
+
+// R7-MF-2: the outcome's first try went out in doubt and never reached the node. Turns ran meanwhile, one of them
+// taking the outcome's mark (failing closed), and the transcript never showed the outcome, so the relay tries it again
+// under its once_id. The node, which never had it, takes it as a new message: the turn that runs it is tainted, and
+// none after it.
+func TestRetryAfterALostTryTaintsItsOwnTurn(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	clock := &testClock{now: time.Now().UTC()}
+	svc, hub, r, database := relayService(t, relayAnswers{fail: context.DeadlineExceeded, clock: clock.Now})
+	listed(svc, hub, proto.StatusIdle)
+	deliverFeedOutcome(t, ctx, svc, hub, r)
+	waitRelayRows(t, ctx, database, "the outcome kept in doubt", func(rows []relayRow) bool { return len(rows) == 1 })
+	r.failWith(nil) // the next try reaches the node, which takes it at once
+	for delivered := false; !delivered; {
+		var looks int
+		waitRelayRows(t, ctx, database, "the outcome's row", func(rows []relayRow) bool {
+			if len(rows) == 1 {
+				looks = rows[0].Looks
+			}
+			return true
+		})
+		listed(svc, hub, proto.StatusWorking) // a turn while the relay looks for the outcome
+		listed(svc, hub, proto.StatusDone)
+		clock.add(time.Minute) // the next look is due
+		listed(svc, hub, proto.StatusWorking)
+		listed(svc, hub, proto.StatusDone) // the relay looks again, or tries again
+		waitRelayRows(t, ctx, database, "another look, or the outcome sent again", func(rows []relayRow) bool {
+			delivered = len(rows) == 0
+			return delivered || rows[0].Looks > looks
+		})
+	}
+	listed(svc, hub, proto.StatusWorking) // the outcome's own turn
+	if !askOutward(t, ctx, svc, hub, "main-sess", "ix_retry_own_turn") {
+		t.Fatal("the turn running the outcome a retry delivered anew wrote outward without the owner")
+	}
+	listed(svc, hub, proto.StatusDone)
+	listed(svc, hub, proto.StatusWorking)
+	if askOutward(t, ctx, svc, hub, "main-sess", "ix_after_retry") {
+		t.Fatal("the retried outcome's mark outlived its own turn")
 	}
 }

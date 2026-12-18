@@ -288,29 +288,25 @@ func NewRollbackHooks(
 }
 
 // Engine serializes durable autonomous audit writes, concurrent rollback guards, and per-session
-// external-data-turn taint tracking (its embedded taint.Tracker).
+// external-data-turn taint tracking (a taint.Tracker; taint.go).
 type Engine struct {
-	mu                 sync.Mutex
-	inFlight           map[assistantwire.AutonomousAuditID]bool
-	*externalDataTaint // its methods are the Engine's
-	nowFn              func() time.Time
-	idFn               func() assistantwire.AutonomousAuditID
+	mu       sync.Mutex
+	inFlight map[assistantwire.AutonomousAuditID]bool
+	extData  taint.Tracker
+	nowFn    func() time.Time
+	idFn     func() assistantwire.AutonomousAuditID
 }
-
-// externalDataTaint is the taint.Tracker an Engine embeds, under a name of its own.
-type externalDataTaint = taint.Tracker
 
 // NewEngine constructs an Engine with wall-clock UTC time and crypto-random IDs.
 func NewEngine() *Engine {
-	e := &Engine{inFlight: map[assistantwire.AutonomousAuditID]bool{}}
-	e.externalDataTaint = taint.New(e.nowUTC)
-	return e
+	return &Engine{inFlight: map[assistantwire.AutonomousAuditID]bool{}}
 }
 
-// WithClock overrides the clock used for RecordedAt and RolledBackAt (tests).
+// WithClock overrides the clock used for RecordedAt and RolledBackAt and by the taint tracking (tests).
 func (e *Engine) WithClock(fn func() time.Time) *Engine {
 	e.mu.Lock()
 	e.nowFn = fn
+	e.extData.UseClock(fn)
 	e.mu.Unlock()
 	return e
 }

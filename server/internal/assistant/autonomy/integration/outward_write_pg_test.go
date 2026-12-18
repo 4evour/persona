@@ -363,8 +363,11 @@ func (h *relayHub) DeviceCall(ctx context.Context, call assistant.DeviceCall) (j
 				return nil, ctx.Err()
 			}
 		}
-		if h.fail != nil {
-			return nil, h.fail
+		h.mu.Lock()
+		fail := h.fail
+		h.mu.Unlock()
+		if fail != nil {
+			return nil, fail
 		}
 		return json.Marshal(map[string]any{"session_id": p.SessionID, "queued": h.queued})
 	case assistant.DeviceSessionItems:
