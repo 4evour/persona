@@ -1,9 +1,13 @@
 package larkxdm
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"slices"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -46,26 +50,84 @@ func TestVisitorKeepsOnlyItsOwnTools(t *testing.T) {
 	}
 }
 
-// VisitorOf walks back from a session through what it came from, once per session, and fails closed past its depth; a
-// session nothing tells the origin of is a visitor's only while starting says one of theirs is under way.
+// VisitorOf walks back from a session through what it came from, once per session, to whose tree it is; what cannot be
+// told, a chain too long to walk and a session only a start may have made are Unsure. What a visitor's start kept is a
+// session's own record; a suspicion counts for a session alone that nothing tells the origin of, never over its lineage.
 func TestVisitorOfWalksBack(t *testing.T) {
-	from := map[string][]string{"agent": {"child"}, "child": {"full"}, "loop": {"loop2"}, "loop2": {"loop"}, "owners": {"main"}}
-	step := func(_, id string) (visitor bool, came [][2]string, untold bool) {
+	from := map[string][]string{"agent": {"child"}, "child": {"full"}, "loop": {"loop2"}, "loop2": {"loop"}, "owners": {"main"},
+		"blind": {"unreadable"}, "kept": {"main"}}
+	step := func(_, id string) (root string, unknown bool, came [][2]string, untold bool) {
 		for _, f := range from[id] {
 			came = append(came, [2]string{"m", f})
 		}
-		return id == "full", came, id == "untold"
+		if id == "full" {
+			root = "full"
+		}
+		return root, id == "unreadable", came, id == "untold" || id == "kept"
 	}
-	none := func(string, string, bool) bool { return false }
-	if !VisitorOf("m", "agent", step, none) || VisitorOf("m", "owners", step, none) || VisitorOf("m", "loop", step, none) {
-		t.Error("the walk back is wrong")
+	none := func(context.Context, string, string) (string, bool, error) { return "", false, nil }
+	for session, want := range map[string]string{"agent": "full", "owners": "", "loop": "", "blind": Unsure, "untold": "", "": ""} {
+		if got := VisitorOf(context.Background(), "m", session, step, none); got != want {
+			t.Errorf("VisitorOf(%q) = %q, want %q", session, got, want)
+		}
 	}
-	starting := func(_, _ string, untold bool) bool { return untold }
-	if VisitorOf("m", "untold", step, none) || !VisitorOf("m", "untold", step, starting) || VisitorOf("m", "owners", step, starting) {
-		t.Error("a start under way is not limited to untold sessions")
+	starting := func(_ context.Context, _, id string) (string, bool, error) {
+		return map[string]string{"untold": "full", "started": "full"}[id], id == "suspect" || id == "kept", nil
 	}
-	deep := func(_, id string) (bool, [][2]string, bool) { return false, [][2]string{{"m", id + "+"}}, false }
-	if !VisitorOf("m", "x", deep, none) {
+	from["started"] = []string{"main"}
+	from["suspect"] = nil
+	step2 := func(m, id string) (string, bool, [][2]string, bool) {
+		root, unknown, came, untold := step(m, id)
+		return root, unknown, came, untold || id == "suspect"
+	}
+	for session, want := range map[string]string{"untold": "full", "suspect": Unsure, "kept": "", "owners": "", "started": "full"} {
+		if got := VisitorOf(context.Background(), "m", session, step2, starting); got != want {
+			t.Errorf("with a start: VisitorOf(%q) = %q, want %q", session, got, want)
+		}
+	}
+	deep := func(_, id string) (string, bool, [][2]string, bool) {
+		return "", false, [][2]string{{"m", id + "+"}}, false
+	}
+	if VisitorOf(context.Background(), "m", "x", deep, none) != Unsure {
 		t.Error("a chain too long to walk does not fail closed")
+	}
+	unreadable := func(context.Context, string, string) (string, bool, error) { return "", false, errors.New("down") }
+	if VisitorOf(context.Background(), "m", "owners", step, unreadable) != Unsure {
+		t.Error("larkx's books unreadable do not fail closed")
+	}
+}
+
+// A visitor's call runs only for a tool it may have; while whose it is cannot be told, one that notes a visitor's mark
+// waits; a follow-up never watches, fills or posts to the owner's chats or Inbox. The owner's calls are not looked at.
+func TestVisitorRefuses(t *testing.T) {
+	refused := func(name, args, root string, assistant bool) bool {
+		ctx, _, _, r := VisitorCall(context.Background(), name, json.RawMessage(args), assistant, root)
+		if requestrole.Visitor(ctx) != root {
+			t.Errorf("the call of %s from %q is marked %q", name, root, requestrole.Visitor(ctx))
+		}
+		return r
+	}
+	for _, c := range []struct {
+		name, args, root string
+		agent, want      bool
+	}{
+		{"mail_list", `{}`, "", false, false},
+		{"mail_list", `{}`, "full", false, true},
+		{"kb_get", `{}`, Unsure, false, false},
+		{"conversation_new", `{}`, "full", false, false},
+		{"conversation_new", `{}`, Unsure, false, true},
+		{"task_spawn", `{}`, Unsure, true, true},
+		{"dispatch_start", `{}`, "full", true, false},
+		{"schedule_followup", `{"at":"x","prompt":"p"}`, "full", false, false},
+		{"schedule_followup", `{"at":"x","inbox":null}`, "full", false, false},
+		{"schedule_followup", `{"wake_on":{"source":"lark","chat":"oc_x"}}`, "full", false, true},
+		{"schedule_followup", `{"inbox":"result"}`, "full", false, true},
+		{"schedule_followup", `{"inbox_folder":"f"}`, "full", false, true},
+		{"schedule_followup", `{"delivery":{"thread":"t"}}`, "full", false, true},
+		{"schedule_followup", `not json`, "full", false, true},
+	} {
+		if got := refused(c.name, c.args, c.root, !c.agent); got != c.want {
+			t.Errorf("%s %s from %q: refused %v, want %v", c.name, c.args, c.root, got, c.want)
+		}
 	}
 }

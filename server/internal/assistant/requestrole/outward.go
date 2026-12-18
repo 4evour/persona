@@ -21,22 +21,22 @@ func Outward(ctx context.Context) bool {
 }
 
 // The visitor mark is the outward mark's narrower sibling: a tool call from a Lark private-DM visitor's conversation,
-// or from a conversation or an Agent one of them opened, scheduled or started (larkxdm/visitor.go). The assistant's
-// root package tells which (outward_reader.go) and marks the call; what the call starts is a visitor's in turn, and
-// what it hands an Agent leaves out the owner's memory and notes.
-
+// or from a conversation or an Agent one of them opened, scheduled or started (larkxdm/visitor.go), and whose tree it
+// is (the root: the visitor's full session or guest; larkxdm.Unsure while that cannot be told). The assistant's root
+// package tells which (outward_reader.go) and marks the call; what the call starts is that visitor's in turn, what it
+// hands an Agent leaves out the owner's memory and notes, and the follow-ups it lists or cancels are its tree's alone.
 type visitorKey struct{}
 
-// WithVisitor is ctx marked as that of a tool call from a visitor's conversation or Agent, when visitor is set.
-func WithVisitor(ctx context.Context, visitor bool) context.Context {
-	if !visitor {
+// WithVisitor is ctx marked as that of a tool call from a conversation or an Agent of root's tree ("": none).
+func WithVisitor(ctx context.Context, root string) context.Context {
+	if root == "" {
 		return ctx
 	}
-	return context.WithValue(ctx, visitorKey{}, true)
+	return context.WithValue(ctx, visitorKey{}, root)
 }
 
-// Visitor says whether ctx is that of a tool call from a visitor's conversation or Agent (WithVisitor).
-func Visitor(ctx context.Context) bool {
-	v, _ := ctx.Value(visitorKey{}).(bool)
+// Visitor is whose tree the conversation or Agent ctx is a tool call from is (WithVisitor); "" for none.
+func Visitor(ctx context.Context) string {
+	v, _ := ctx.Value(visitorKey{}).(string)
 	return v
 }

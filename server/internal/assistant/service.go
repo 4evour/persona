@@ -954,14 +954,18 @@ func (s *Service) lang(ctx context.Context) i18n.Lang {
 }
 
 // call is a DeviceCall whose answer is read into out (nil: not read).
-func (s *Service) call(ctx context.Context, device, method string, params, out any) error {
+func (s *Service) call(ctx context.Context, device, method string, params, out any) (err error) {
 	if !dispatchguard.WakeBypassed(ctx) {
 		if err := s.goalWakeBeforeSend(ctx, device, method, params); err != nil {
 			return beforeNodeWrite(method, rpc.NotSent(err))
 		}
 	}
-	if p, _ := params.(map[string]any); agentnaming.StartsSession(method) && s.visitorTodo(ctx, cmp.Or(p["todo_creation_id"], p["creation_id"])) {
-		defer s.startingAssistants.BeginVisitor(s.canonical(device), func() string { return sessionauth.StartedSession(out) })() // a visitor's Agent (outward_reader.go)
+	if p, _ := params.(map[string]any); agentnaming.StartsSession(method) { // a visitor's Agent: the session a Claude start asks for kept first
+		end, verr := larkxComponent(s).BeginStart(ctx, s.canonical(device), s.visitorTodo(ctx, cmp.Or(p["todo_creation_id"], p["creation_id"])), p["session_id"], s.knownSessionIDs, s.mcpChanges.Notify, startResultUnknown)
+		defer end(out, &err) // (outward_reader.go, larkxdm/visitor_starts.go)
+		if verr != nil {
+			return beforeNodeWrite(method, rpc.NotSent(verr))
+		}
 	}
 	sessionSend := method == DeviceSessionSend || method == DeviceSessionSendOnce || a2aDeliveryMethod(method)
 	// A write is checked and counted under conversationWrites; the lock is not held across the node call (#18578,
@@ -1400,7 +1404,7 @@ type startParams struct {
 	LegacyTaskExecution bool
 	PromptSelections    bool
 	Visitor             bool                 // not the owner's (StartParams.Visitor): a task a conversation not the owner's scheduled
-	DMVisitor           bool                 // a private-DM visitor's (StartParams.DMVisitor): a task one of theirs scheduled
+	DMVisitor           string               // whose private-DM visitor's tree (StartParams.DMVisitor): a task one of theirs scheduled
 	Text                string               `json:"text"`
 	PermissionMode      string               `json:"permission_mode,omitempty"`
 	Purpose             string               `json:"purpose,omitempty"` // the model configuration's purpose; "" is the assistant's

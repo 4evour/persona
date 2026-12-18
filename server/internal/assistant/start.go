@@ -789,11 +789,12 @@ func (s *Service) startConversationOn(ctx context.Context, p StartParams, main b
 			return proto.Session{}, s.missingAssistantMachine(ctx)
 		}
 	}
-	if p.DMVisitor { // a visitor's: noted before its first tool call (one under another id waits on the window), or not started
-		defer s.startingAssistants.BeginVisitor(s.canonical(machine), nil)()
+	if p.DMVisitor != "" { // a visitor's: noted before its first tool call (one under another id: the window), or not started
 		p.NewSessionID = cmp.Or(p.NewSessionID, newGuestSessionID())
-		if err := s.noteOrigin(ctx, p.NewSessionID, convOrigin{MachineID: machine, Origin: p.Origin, Ref: p.OriginRef, Visitor: p.Visitor, DM: true}); err != nil {
-			return proto.Session{}, err
+		end, verr := larkxComponent(s).BeginStart(ctx, s.canonical(machine), p.DMVisitor, nil, s.knownSessionIDs, s.mcpChanges.Notify, sendUnknown)
+		defer end(&sess, &err) // what it made is kept too (larkxdm/visitor_starts.go)
+		if verr = cmp.Or(verr, s.noteOrigin(ctx, p.NewSessionID, convOrigin{MachineID: machine, Origin: p.Origin, Ref: p.OriginRef, Visitor: p.Visitor, DM: p.DMVisitor})); verr != nil {
+			return proto.Session{}, verr
 		}
 	}
 	// MCP discovery and the first assistant.context can arrive before assistant.send returns its session ID.
@@ -867,9 +868,7 @@ func (s *Service) startConversationOn(ctx context.Context, p StartParams, main b
 	if err = s.pageRoutine().Bind(ctx, pendingPageStart, sess.MachineID, sess.SessionID); err != nil {
 		return sess, err
 	}
-	if nerr := s.noteOrigin(ctx, sess.SessionID, convOrigin{MachineID: sess.MachineID, Origin: sess.Origin, Ref: sess.OriginRef, Ext: sess.OpenedBy, Visitor: p.Visitor, DM: p.DMVisitor}); nerr != nil && p.DMVisitor {
-		return sess, nerr // a visitor's not noted is refused, never taken for the owner's
-	}
+	s.noteOrigin(ctx, sess.SessionID, convOrigin{MachineID: sess.MachineID, Origin: sess.Origin, Ref: sess.OriginRef, Ext: sess.OpenedBy, Visitor: p.Visitor, DM: p.DMVisitor})
 	// Its space, for when no computer lists it (conversation_space.go).
 	s.noteConversationSpaces(ctx, []db.ConversationSpace{{MachineID: sess.MachineID, SessionID: sess.SessionID, Space: p.Space}})
 	s.setConversationOriginDevice(sess.SessionID, string(p.OriginDeviceID))

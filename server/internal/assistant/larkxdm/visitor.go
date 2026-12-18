@@ -1,8 +1,11 @@
 package larkxdm
 
 import (
+	"context"
+	"encoding/json"
 	"slices"
 
+	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/guestworkspace"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -50,27 +53,71 @@ func VisitorTools(tools []proto.Tool, assistant, visitor bool) []proto.Tool {
 // visitorDepth bounds how many sessions VisitorOf looks at; past it, a session is taken for a visitor's.
 const visitorDepth = 64
 
-// VisitorOf says whether session on machine is a visitor's: it or a session it came from, however far back, or one
-// starting says is a visitor's start under way (untold: nothing tells where it came from). step tells of each session
-// whether it is a visitor's own (a full session or guest, one noted a visitor's, or one that cannot be told), the
-// sessions it came from (machine and id) and whether nothing tells where it came from. A cycle is walked once; a chain
-// too long to walk fails closed.
-func VisitorOf(machine, session string, step func(machine, session string) (visitor bool, from [][2]string, untold bool),
-	starting func(machine, session string, untold bool) bool) bool {
-	next, seen := [][2]string{{machine, session}}, map[string]bool{}
+// Unsure is VisitorOf's answer for a session nothing says is a visitor's when what would tell cannot be read, a chain
+// is too long to walk, or a visitor's start may have made it (Service.VisitorKept). It reads as a visitor's does and
+// notes no visitor's mark until it can be told (VisitorCall); it is no visitor's tree.
+const Unsure = "?"
+
+// VisitorOf is whose tree session on canonical machine is: the root (the visitor's full session or guest) that its own
+// record, or that of a session it came from however far back, names; Unsure; "" when it is none of theirs. step tells
+// of each session the root its record names (a guest: itself; one noted a visitor's: its root), whether what tells
+// could not be read, the sessions it came from (canonical machine and id) and whether nothing tells where it came
+// from; kept tells what larkx's books keep of it (Service.VisitorKept), whose suspicion counts only for a session
+// nothing tells where it came from. A cycle is walked once.
+func VisitorOf(ctx context.Context, machine, session string,
+	step func(machine, session string) (root string, unknown bool, from [][2]string, untold bool),
+	kept func(ctx context.Context, machine, session string) (root string, suspect bool, err error)) string {
+	next, seen, unsure := [][2]string{{machine, session}}, map[string]bool{}, false
 	for ; len(next) > 0 && len(seen) < visitorDepth; next = next[1:] {
 		m, id := next[0][0], next[0][1]
 		if id == "" || seen[id] {
 			continue
 		}
 		seen[id] = true
-		visitor, from, untold := step(m, id)
-		if visitor || starting(m, id, untold && len(from) == 0) {
-			return true
+		root, unknown, from, untold := step(m, id)
+		books, suspect, err := kept(ctx, m, id)
+		if unknown = unknown || err != nil || suspect && untold && len(from) == 0; root == "" {
+			root = books
 		}
-		next = append(next, from...)
+		if root != "" {
+			return root
+		}
+		unsure, next = unsure || unknown, append(next, from...)
 	}
-	return len(next) > 0
+	if unsure || len(next) > 0 {
+		return Unsure
+	}
+	return ""
+}
+
+// visitorMarks are the tools whose call notes a visitor's mark on what it opens, schedules or starts: one from a
+// session that is Unsure waits until it can be told.
+var visitorMarks = []string{"conversation_new", "schedule_followup", "schedule_routine", "agent_start", "task_plan", "task_spawn", "dispatch_start"}
+
+// VisitorCall is ctx of a call of tool name with args from a conversation (assistant) or Agent of root's tree (VisitorOf;
+// "" none), marked so (requestrole.WithVisitor), root, and the answer when the call may not run: a tool not on its
+// allow-list; one noting a visitor's mark while root is Unsure (a passing state: the call may be made again); a
+// follow-up that would wake on, fill or post to the owner's chats and Inbox.
+func VisitorCall(ctx context.Context, name string, args json.RawMessage, assistant bool, root string) (context.Context, string, proto.ToolResult, bool) {
+	res, refused := visitorRefuses(name, args, assistant, root)
+	return requestrole.WithVisitor(ctx, root), root, res, refused
+}
+
+func visitorRefuses(name string, args json.RawMessage, assistant bool, root string) (proto.ToolResult, bool) {
+	var a map[string]json.RawMessage
+	switch {
+	case root == "":
+		return proto.ToolResult{}, false
+	case !VisitorAllows(name, assistant):
+		return VisitorRefusal(name), true
+	case root == Unsure && slices.Contains(visitorMarks, name):
+		return proto.TextResult(name+" cannot run now: whose conversation this is cannot be told yet (what says so cannot be read, "+
+			"or a start on its computer is under way); nothing was changed, try again shortly", true), true
+	case name == "schedule_followup" && (json.Unmarshal(args, &a) != nil || slices.ContainsFunc([]string{"wake_on", "inbox", "inbox_source",
+		"inbox_folder", "delivery"}, func(k string) bool { return len(a[k]) > 0 && string(a[k]) != "null" })):
+		return proto.TextResult("a visitor's follow-up cannot wake on, fill or post to the owner's chats or Inbox (wake_on, inbox, delivery)", true), true
+	}
+	return proto.ToolResult{}, false
 }
 
 // VisitorRefusal is the answer to a visitor's conversation or Agent calling a tool it may not have.

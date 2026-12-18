@@ -21,7 +21,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/phonetools"
 	"github.com/nwverse/persona/server/internal/assistant/pushgrade"
-	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistant/secondopinionadapt"
 	"github.com/nwverse/persona/server/internal/assistant/spacereview"
 	"github.com/nwverse/persona/server/internal/assistant/toolscope"
@@ -283,7 +282,7 @@ func (s *Service) sessionMCPToolsVisible(ctx context.Context, machine, session s
 			tools = roundTools(tools)
 		}
 		tools = foldadapt.FilterBaselineIfFolding(s.ToolFoldingOn(ctx), tools, s.toolFoldingScene(ctx, machine, session, assistant, false, tools), s.ToolFoldingSensitiveMode(ctx), s.ext, visibility.Allowlist)
-		return larkxdm.VisitorTools(s.origins.publishing.WithNative(ctx, tools, visibility), assistant, s.visitor(ctx, machine, session)), resultErr // a visitor's has only its own (outward_reader.go)
+		return larkxdm.VisitorTools(s.origins.publishing.WithNative(ctx, tools, visibility), assistant, s.visitor(ctx, machine, session) != ""), resultErr // a visitor's has only its own (outward_reader.go)
 	}
 	// A plain guest's persisted allowlist names connector tools as they were when the guest was created. Intersect
 	// the listed tools with the connectors that currently offer each name, so a connector removed or a name rebound
@@ -360,9 +359,9 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 	if res, refused := s.inboxModelRefusal(ctx, machine, session, origin, name); refused {
 		return res
 	}
-	visitor := s.visitor(ctx, machine, session) // a visitor's has only its own tools, never as the owner (outward_reader.go)
-	if ctx = requestrole.WithVisitor(ctx, visitor); visitor && !larkxdm.VisitorAllows(name, assistant) {
-		return larkxdm.VisitorRefusal(name)
+	ctx, visitor, refusal, refused := larkxdm.VisitorCall(ctx, name, args, assistant, s.visitor(ctx, machine, session)) // its own alone
+	if refused {
+		return refusal
 	}
 	if meetings.OwnerOnly(name) && (origin != "" && origin != OriginUser || s.isBackgroundSession(ctx, session) || !s.ownerTurnCaller(ctx, machine, session) ||
 		(shareTurnHost{s}).Unattended(ctx, machine, session) || !s.verifiedOwnerRequestTurn(ctx, machine, session)) {
@@ -429,7 +428,7 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 	// its own atomic offer resolution (extmgr/serve.go), so the assistant's discovery-time lookup and the manager's
 	// dispatch are not two independent authorization decisions a registry rebind can race.
 	_, callerGuest, guestErr := s.guestOf(ctx, machine, session)
-	ctx = connector.WithToolCallScope(ctx, callerSpace == "" && !callerGuest && !visitor, callerGuest)
+	ctx = connector.WithToolCallScope(ctx, callerSpace == "" && !callerGuest && visitor == "", callerGuest)
 	extTool, extResult, extRefused := exttools.BeforeCall(s.ext, assistant, name, callerSpace)
 	if extRefused {
 		tooltelemetry.RecognizeTool(ctx, name)
@@ -438,7 +437,7 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 	if s.ext != nil { // the connectors', Cua's, ego's: ctx is the node's call (its caller going away withdraws a card)
 		if s.ext.ConnectorTool(name) || extTool || name == secondopinionadapt.Alias { // a connector or an extension mcp_tools call is told where it comes from (connector_context.go)
 			cc := s.connectorCallContext(ctx, session)
-			if assistant && machine != "" && session != "" && !s.isRoom(session) && guestErr == nil && !callerGuest && !visitor {
+			if assistant && machine != "" && session != "" && !s.isRoom(session) && guestErr == nil && !callerGuest && visitor == "" {
 				if !s.isBackgroundSession(ctx, session) && (ctx.Value(asideCallerKey{}) == nil || connector.WorkspaceOperation(name) == "") {
 					cc.ConversationID = session
 				}
@@ -638,11 +637,10 @@ func (s *Service) mailAttachment(ctx context.Context, machine string, req proto.
 		return proto.MailAttachment{}, errors.New(i18n.T(s.lang(ctx), "assistant-privacy.assistant_denied"))
 	}
 	res, refused := s.guestRefuses(ctx, machine, req.SessionID, saveAttachmentTool, req.Guest)
-	if !refused {
+	if _, _, vres, vrefused := larkxdm.VisitorCall(ctx, saveAttachmentTool, nil, req.Assistant, s.visitor(ctx, machine, req.SessionID)); vrefused {
+		res, refused = vres, true // a visitor's is never the owner's mail
+	} else if !refused {
 		res, refused = s.meetingRefuses(ctx, machine, req.SessionID, saveAttachmentTool, req.Assistant)
-	}
-	if !refused && s.visitor(ctx, machine, req.SessionID) {
-		res, refused = larkxdm.VisitorRefusal(saveAttachmentTool), true
 	}
 	if refused {
 		var why strings.Builder

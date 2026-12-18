@@ -1214,8 +1214,6 @@ func conversationSwitchTestPreparationFor(t *testing.T, r *conversationSwitchTes
 // guestExt is the extensions' tools for the guest tests (platformtest.GuestExt); the tools' arguments are platformtest's.
 type guestExt = platformtest.GuestExt
 
-var testParkEvidence, parkEvidenceArgs, planArgsWithOverrides, ownerActionPoll = platformtest.ParkEvidence, platformtest.ParkEvidenceArgs, platformtest.PlanArgs, platformtest.Poll
-
 // callAssistantMCP is conversation session's mcp.call of name with args on machine.
 func callAssistantMCP(t *testing.T, ctx context.Context, s *Service, machine, session, name, args string) proto.ToolResult {
 	return platformtest.MCPCall(t, ctx, s.NodeRequest, machine, session, name, args, true)
@@ -1395,6 +1393,28 @@ func (n *noticeBus) handle(ev busEvent) {
 }
 
 func (n *noticeBus) sent(msg, outcome string) { n.handle(n.read(msg, outcome)) }
+
+func planArgsWithOverrides(t *testing.T, overrides map[string]any) json.RawMessage {
+	t.Helper()
+	task := map[string]any{
+		"title":      "Fix login crash",
+		"prompt":     "Fix the crash and add a regression test",
+		"machine":    "box",
+		"cwd":        "/code/app",
+		"role":       "worker",
+		"readonly":   false,
+		"why":        "repository is on box",
+		"permission": "bypassPermissions",
+	}
+	for k, v := range overrides {
+		task[k] = v
+	}
+	raw, err := json.Marshal(map[string]any{"tasks": []map[string]any{task}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
 
 // storeOver is a Store with some methods replaced, the shared type of the tests' failing, held or watched stores (each
 // type that embeds Store costs the test binary a compiled wrapper per method): a func field set runs instead of the
@@ -1763,6 +1783,27 @@ func (e *ownerActionConnector) executions() []string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return append([]string(nil), e.sent...)
+}
+
+func ownerActionPoll(t *testing.T, timeout time.Duration, check func() bool) bool {
+	t.Helper()
+	timer := time.NewTimer(timeout)
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer timer.Stop()
+	defer ticker.Stop()
+	for {
+		if check() {
+			return true
+		}
+		select {
+		case <-t.Context().Done():
+			t.Fatalf("owner-action poll: %v", t.Context().Err())
+			return false
+		case <-timer.C:
+			return check()
+		case <-ticker.C:
+		}
+	}
 }
 
 func putOwnerReplyPending(s *Service, ix proto.Interaction) {

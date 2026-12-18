@@ -43,13 +43,13 @@ func TestTaskTakenOverLetsGoOfTheOwnersConversations(t *testing.T) {
 
 	// A private-DM visitor's change notes the task theirs too, even one another conversation not the owner's took over
 	// before; the visitor's own later change keeps its conversations.
-	dm := requestrole.WithVisitor(notOwner, true)
+	dm := requestrole.WithVisitor(notOwner, "full")
 	theirs := visitors
-	if theirs.markNotOwner(dm); !theirs.Visitor || !theirs.DMVisitor || theirs.SessionID != "" {
+	if theirs.markNotOwner(dm); !theirs.Visitor || theirs.DMVisitor != "full" || theirs.SessionID != "" {
 		t.Fatalf("a visitor's change of a task did not note it theirs: %+v", theirs)
 	}
 	theirs.SessionID = "visitor-chat"
-	if theirs.markNotOwner(dm); theirs.SessionID != "visitor-chat" || again.DMVisitor {
+	if theirs.markNotOwner(requestrole.WithVisitor(notOwner, "other")); theirs.SessionID != "visitor-chat" || theirs.DMVisitor != "full" || again.DMVisitor != "" {
 		t.Fatalf("a visitor's task let go of its conversation, or another's was noted a visitor's: %+v", theirs)
 	}
 

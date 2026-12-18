@@ -128,7 +128,7 @@ func (s *Service) Context(ctx context.Context, p ContextParams) ContextResult {
 	}
 	s.notePromptProfile(p.SessionID, c)
 	text := prompts.RenderAssistantContext(c)
-	if modelLed && (cleanRound || s.runsScheduledTask(ctx, p.SessionID)) {
+	if modelLed && (cleanRound || s.runsScheduledTask(ctx, p.SessionID)) && s.visitor(ctx, p.MachineID, p.SessionID) == "" { // not the owner's queue
 		if q := s.scheduledWorkQueueBlock(ctx, p.SessionID); q != "" {
 			text = strings.TrimRight(text, "\n") + "\n\n" + q
 		}
@@ -337,8 +337,7 @@ func (s *Service) contextSnapshotRev(ctx context.Context, scope string, backgrou
 	if out.NoOverview && cs.phone.Active(machine, self, out.Now) && (!background || backgroundKeepsContext(cfg)) {
 		out.NoPhone, out.Apps = false, snap.Apps
 	}
-	// A visitor's has none of the owner's own life (outward_reader.go).
-	return livesnapshot.Fit(livesnapshot.Visitor(out, s.visitor(ctx, machine, self)), autonomy.SnapshotBudget(s.settings(ctx).OrchestrationPolicy, snapshotBudget)), rev
+	return livesnapshot.Fit(livesnapshot.Visitor(out, s.visitor(ctx, machine, self) != ""), autonomy.SnapshotBudget(s.settings(ctx).OrchestrationPolicy, snapshotBudget)), rev // a visitor's: none of the owner's own life
 }
 
 func (s *Service) addSnapshotRoles(ctx context.Context, out *prompts.Snapshot) {
@@ -376,12 +375,12 @@ func (s *Service) tierLookup(ctx context.Context, machine, session string, backg
 
 // snapshotScope is whose tasks conversation id's snapshot lists (#8666): "" for every task in the main conversation,
 // the background supervisor that follows its tasks up (supervise_background.go), a scheduled task's own conversation
-// (a briefing goes over all of them) and while there is no main conversation; else id, for only the tasks it handed
-// out or supervises, as agent_control.go othersTask counts them. A leader is such a conversation. The design gives the
-// whole list to the main conversation (docs/assistant/todos.md); another conversation that got it took the user's
-// question for one of the others' tasks, which crowded its own out of the first rows.
+// (a briefing goes over all of them) and while there is no main conversation; else, and always for a visitor's, id, for
+// only the tasks it handed out or supervises, as agent_control.go othersTask counts them. A leader is such a
+// conversation. The design gives the whole list to the main conversation (docs/assistant/todos.md); another
+// conversation that got it took the user's question for one of the others' tasks, which crowded its own out.
 func (s *Service) snapshotScope(ctx context.Context, id string) string {
-	if id == "" || s.settings(ctx).Main == "" || s.isMain(ctx, id) || s.isBackgroundSession(ctx, id) || s.runsScheduledTask(ctx, id) {
+	if id == "" || s.visitor(ctx, "", id) == "" && (s.settings(ctx).Main == "" || s.isMain(ctx, id) || s.isBackgroundSession(ctx, id) || s.runsScheduledTask(ctx, id)) {
 		return ""
 	}
 	return id

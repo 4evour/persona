@@ -5126,6 +5126,23 @@ func wakeBound(now time.Time) time.Time {
 	return now
 }
 
+// testParkEvidence is a source-backed park fixture for admission tests. Its receipt was sent before the test starts.
+func testParkEvidence(kind, target, sourceURL, wake string) map[string]any {
+	evidence := map[string]any{"kind": kind, "next_actor": "external", "target": target, "wake": wake}
+	switch kind {
+	case "person_reply":
+		evidence["contact"] = map[string]any{"channel": "GitHub discussion", "url": "https://example.com/messages/42", "sender": "task supervisor",
+			"sent_at": time.Now().Add(-time.Minute).UTC().Format(time.RFC3339), "request": "Please reply with the agreed decision.", "status": "sent"}
+	case "merge_review":
+		evidence["url"], evidence["ready"] = sourceURL, true
+		evidence["contact"] = map[string]any{"channel": "GitHub review request", "url": "https://example.com/messages/43", "sender": "task supervisor",
+			"sent_at": time.Now().Add(-time.Minute).UTC().Format(time.RFC3339), "request": "Please review and merge this ready change.", "status": "sent"}
+	case "external_event", "date":
+		evidence["url"] = sourceURL
+	}
+	return evidence
+}
+
 // waitingPark is a complete parked review: the task waits for someone else, for three days.
 func waitingPark() map[string]any {
 	return map[string]any{"verdict": "parked", "reason": "The design team has to pick the icon set first", "waiting_on": "someone_else", "until": "3d",
@@ -5581,6 +5598,31 @@ func (st *failTodoLoadStore) ListTodos(ctx context.Context) ([]db.TodoRow, error
 		}
 	}
 	return nil, errors.New("the todo book is unavailable")
+}
+
+// parkEvidenceArgs uses the public tool's JSON contract so these tests still
+// compile against the pre-change production code. It lives in the untagged
+// fleet testkit because both fleet- and channels_ext-shard tests reference it.
+func parkEvidenceArgs(kind string) map[string]any {
+	e := map[string]any{"kind": kind, "next_actor": "external", "target": "reviewer-a", "wake": "The named reviewer replies in the linked thread"}
+	a := map[string]any{"verdict": "parked", "reason": "The requested review is outside the Agent's control",
+		"waiting_on": "someone_else", "until": "3d", "evidence": e}
+	switch kind {
+	case "person_reply", "merge_review":
+		e["contact"] = map[string]any{"channel": "project discussion", "url": "https://example.org/messages/request-1",
+			"sender": "requester-a", "sent_at": time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano),
+			"request": "Please review the ready change and reply in this thread", "status": "sent"}
+		if kind == "merge_review" {
+			e["ready"], e["url"] = true, "https://github.com/example/project/pull/42"
+		}
+	case "external_event":
+		a["waiting_on"] = "external_event"
+		e["target"], e["url"], e["wake"] = "upstream check run 42", "https://example.org/checks/42", "The bound check run completes"
+	case "date":
+		a["waiting_on"], a["until"] = "date", time.Now().UTC().Add(72*time.Hour).Format(time.RFC3339Nano)
+		e["target"], e["url"], e["wake"] = "the announced application window", "https://example.org/announcements/applications", "The recorded opening date arrives"
+	}
+	return a
 }
 
 // resourceDefinitionsKey and resourceMirrorKey are the shared resources' settings of the definitions and of a

@@ -114,10 +114,10 @@ type Task struct {
 	WakeOn *TaskWakeOn `json:"wake_on,omitempty"`
 	// WakeText is the run's wake_on block (taskWakeText); set on the copy a run is made from, never stored.
 	WakeText string `json:"-"`
-	// Visitor: a conversation not the owner's scheduled or changed it (requestrole.NotOwner); DMVisitor: a private-DM
-	// visitor's did (requestrole.Visitor). A run's conversation is noted so too. Set by tools; an app's edit keeps them.
-	Visitor   bool `json:"visitor,omitempty"`
-	DMVisitor bool `json:"dm_visitor,omitempty"`
+	// Visitor: a conversation not the owner's scheduled or changed it (requestrole.NotOwner); DMVisitor: whose private-DM
+	// visitor's tree did (requestrole.Visitor). A run's conversation is noted so too. Set by tools; an app's edit keeps them.
+	Visitor   bool   `json:"visitor,omitempty"`
+	DMVisitor string `json:"dm_visitor,omitempty"`
 	// Push is what of a run reaches the phone (schedule_push.go): "" every run's answer, "asked" only what the run
 	// pushes itself (notify_user). Set where the request has it; a client that leaves it out keeps it (PUT, the old
 	// app's routines PUT, the tools without push).
@@ -1724,8 +1724,8 @@ func (c *Component) ScheduleTaskAccess(ctx context.Context, machine, self, calle
 	if !ok {
 		return nil
 	}
-	if c.host.CrossSpaceDenied(ctx, callerSpace, t.Space) {
-		return fmt.Errorf("no task %q", id)
+	if c.host.CrossSpaceDenied(ctx, callerSpace, t.Space) || requestrole.Visitor(ctx) != "" && t.DMVisitor != requestrole.Visitor(ctx) {
+		return fmt.Errorf("no task %q", id) // a visitor's tree has its own alone
 	}
 	if t.Space == callerSpace {
 		return nil
@@ -1809,8 +1809,8 @@ func (c *Component) DescribeScheduleScope(ctx context.Context, callerSpace strin
 	b.WriteString("Scheduled tasks (the user sees and edits them in Persona › 定时任务; permission mode is theirs to set; a launcher / model / effort is the task's own when it has one, Main chat's otherwise):\n")
 	n := 0
 	for _, t := range sc.Tasks {
-		if t.Done() || !c.scheduleSpaceVisible(ctx, callerSpace, scope, t.Space) {
-			continue
+		if t.Done() || !c.scheduleSpaceVisible(ctx, callerSpace, scope, t.Space) || requestrole.Visitor(ctx) != "" && t.DMVisitor != requestrole.Visitor(ctx) {
+			continue // a visitor's tree lists its own alone
 		}
 		n++
 		fmt.Fprintf(&b, "- %s 「%s」: %s", t.ID, t.Label(), RuleText(t, loc))
@@ -4226,10 +4226,10 @@ func (sc *Schedule) End(id string) {
 // markNotOwner notes t changed by a conversation not the owner's (Visitor) or a private-DM visitor's (DMVisitor) when not
 // noted so yet: it lets go of the conversations its runs went on in, so its next run starts its own, noted in turn.
 func (t *Task) markNotOwner(ctx context.Context) {
-	if t.Visitor && (t.DMVisitor || !requestrole.Visitor(ctx)) || !requestrole.NotOwner(ctx) {
+	if t.Visitor && (t.DMVisitor != "" || requestrole.Visitor(ctx) == "") || !requestrole.NotOwner(ctx) {
 		return
 	}
-	t.Visitor, t.DMVisitor = true, t.DMVisitor || requestrole.Visitor(ctx)
+	t.Visitor, t.DMVisitor = true, cmp.Or(t.DMVisitor, requestrole.Visitor(ctx))
 	t.SessionID, t.RunMachineID, t.RunSessionID, t.RunLauncher, t.RunExecution = "", "", "", "", nil
 }
 

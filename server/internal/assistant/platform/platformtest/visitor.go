@@ -273,7 +273,7 @@ func (b VisitorBoundary) Check(t *testing.T) {
 	t.Run("owner, Lark agent and Inbox unchanged", func(t *testing.T) {
 		for _, owner := range []VisitorConversation{b.Owner, b.Chat} {
 			owner.CheckReads(t, false, true)
-			if !owner.PersonalMemory() {
+			if owner.PersonalMemory != nil && !owner.PersonalMemory() {
 				t.Errorf("%s lost the owner's personal memory", owner.Who)
 			}
 			tools := owner.Tools()

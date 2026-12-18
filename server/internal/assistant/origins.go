@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -64,10 +65,9 @@ type convOrigin struct {
 	// Ext is the extension whose token opened it (SessionView.OpenedBy): noted by the start only, never backfilled, so
 	// one opened before it was noted has none.
 	Ext string `json:"ext,omitempty"`
-	// Visitor: someone else holds it (StartParams.Visitor); DM: a private-DM visitor's, or one of theirs opened or
-	// scheduled (StartParams.DMVisitor, outward_reader.go). Noted by the start only, and kept once noted.
-	Visitor bool `json:"visitor,omitempty"`
-	DM      bool `json:"dm,omitempty"`
+	// Visitor: someone else holds it; DM: whose private-DM visitor's tree it is (StartParams). Noted by the start, for good.
+	Visitor bool   `json:"visitor,omitempty"`
+	DM      string `json:"dm,omitempty"`
 }
 
 type originBook struct {
@@ -122,8 +122,7 @@ func (s *Service) originSet(ctx context.Context, machine, id, origin, ref, ext s
 	s.noteOrigin(ctx, id, convOrigin{MachineID: machine, Origin: origin, Ref: ref, Ext: ext})
 }
 
-// noteOrigin is originSet of n (its machine, origin, ref, ext and visitor), which keeps a visitor noted before. The
-// error says it is not noted for good (the book could not be read or saved).
+// noteOrigin is originSet of n, which keeps a visitor noted before; an error: not noted (the book unread or unsaved).
 func (s *Service) noteOrigin(ctx context.Context, id string, n convOrigin) error {
 	if id == "" {
 		return nil
@@ -136,7 +135,7 @@ func (s *Service) noteOrigin(ctx context.Context, id string, n convOrigin) error
 		return errors.New("the conversations' origins could not be read")
 	}
 	o := b.m[id]
-	n.Visitor, n.DM = n.Visitor || o != nil && o.Visitor, n.DM || o != nil && o.DM
+	n.Visitor, n.DM = n.Visitor || o != nil && o.Visitor, cmp.Or(cmp.Or(o, &convOrigin{}).DM, n.DM)
 	if o != nil && o.By == originByStart && o.Origin == n.Origin && o.Ref == n.Ref && o.Ext == n.Ext && o.Visitor == n.Visitor && o.DM == n.DM {
 		b.mu.Unlock()
 		return nil
