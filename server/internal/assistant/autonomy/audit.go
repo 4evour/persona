@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/autonomy/taint"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/uiplacements/uiplacementshttp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -287,30 +288,23 @@ func NewRollbackHooks(
 }
 
 // Engine serializes durable autonomous audit writes, concurrent rollback guards, and per-session
-// external-data-turn taint tracking.
+// external-data-turn taint tracking (its embedded taint.Tracker).
 type Engine struct {
-	mu               sync.Mutex
-	inFlight         map[assistantwire.AutonomousAuditID]bool
-	extDataTurns     map[externalDataKey]externalDataMark // the marks tools set in the running turn (taint.go)
-	extDataTaken     map[externalDataKey]externalDataMark // the message mark the running turn's start took (taint.go)
-	extDataLines     map[string][]externalDataMark        // a conversation's messages' marks, oldest first (taint.go)
-	extDataRunning   map[string]time.Time                 // conversations with a turn seen running, since when
-	extDataSeq       uint64                               // orders the tries sent and the turn starts (taint.go)
-	handledHumanMsgs map[handledHumanMsgKey]handledHumanMsgEntry
-	nowFn            func() time.Time
-	idFn             func() assistantwire.AutonomousAuditID
+	mu                 sync.Mutex
+	inFlight           map[assistantwire.AutonomousAuditID]bool
+	*externalDataTaint // its methods are the Engine's
+	nowFn              func() time.Time
+	idFn               func() assistantwire.AutonomousAuditID
 }
+
+// externalDataTaint is the taint.Tracker an Engine embeds, under a name of its own.
+type externalDataTaint = taint.Tracker
 
 // NewEngine constructs an Engine with wall-clock UTC time and crypto-random IDs.
 func NewEngine() *Engine {
-	return &Engine{
-		inFlight:         map[assistantwire.AutonomousAuditID]bool{},
-		extDataTurns:     map[externalDataKey]externalDataMark{},
-		extDataTaken:     map[externalDataKey]externalDataMark{},
-		extDataLines:     map[string][]externalDataMark{},
-		extDataRunning:   map[string]time.Time{},
-		handledHumanMsgs: map[handledHumanMsgKey]handledHumanMsgEntry{},
-	}
+	e := &Engine{inFlight: map[assistantwire.AutonomousAuditID]bool{}}
+	e.externalDataTaint = taint.New(e.nowUTC)
+	return e
 }
 
 // WithClock overrides the clock used for RecordedAt and RolledBackAt (tests).

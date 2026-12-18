@@ -10,8 +10,11 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The tests below walk third-party messages' marks through the events of taint.go's state machine, one scenario each:
+// The tests below walk third-party messages' marks through the events of package taint's state machine, one scenario each:
 // a turn that runs a message is never left untainted, and a mark ends with the turn that took it.
+
+// reasonUntrustedQuote is the reason package taint gives quoted third-party content.
+const reasonUntrustedQuote = "untrusted_quote"
 
 var relayMarkT0 = time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
 

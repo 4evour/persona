@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/autonomy/taint"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -52,7 +53,7 @@ func TestRenderUntrustedQuotedContentIsDetectedAsExternalData(t *testing.T) {
 	if got := DetectExternalDataTurn("Quoted card:\n"+wrapped, nil, false); got != reasonUntrustedQuote {
 		t.Fatalf("DetectExternalDataTurn(wrapped quote) = %q, want %q; wrapped=%q", got, reasonUntrustedQuote, wrapped)
 	}
-	if got := DetectExternalDataSend(wrapped, false); got != reasonUntrustedQuote {
+	if got := taint.DetectExternalDataSend(wrapped, false); got != reasonUntrustedQuote {
 		t.Fatalf("DetectExternalDataSend(wrapped quote) = %q, want %q", got, reasonUntrustedQuote)
 	}
 }
