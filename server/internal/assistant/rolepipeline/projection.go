@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -85,6 +86,11 @@ func SummaryOf(p *assistantwire.RolePipeline) *assistantwire.RolePipelineSummary
 		}
 	}
 	lastFinding := reworkFinding
+	if n := len(p.Attempts); n > 0 && p.State == assistantwire.RolePipelineNeedsUser {
+		if last := p.Attempts[n-1]; last.Kind == assistantwire.RoleReceiptBlocked && last.StageIndex == p.Current && last.Summary != "" {
+			lastFinding = textfmt.ClipRunes(textfmt.OneLine(last.Summary), 200)
+		}
+	}
 	var lastSwap *assistantwire.RolePipelineSummarySwap
 	if len(p.HotSwaps) > 0 {
 		h := p.HotSwaps[len(p.HotSwaps)-1]
@@ -129,7 +135,7 @@ func StageBoundToAgent(p *assistantwire.RolePipeline, machine assistantwire.Role
 	for i := len(p.HotSwaps) - 1; i >= 0; i-- {
 		swap := p.HotSwaps[i]
 		if swap.StageIndex == p.Current {
-			return swap.HandoffSent || !ss.At.Before(swap.At)
+			return swap.HandoffSent || ss.At.After(swap.At)
 		}
 	}
 	return true
@@ -317,7 +323,7 @@ func SyncTaskReview(p *assistantwire.RolePipeline, verdict, note string, now tim
 	}
 	switch verdict {
 	case "accepted":
-		if p.State != assistantwire.RolePipelinePendingReview {
+		if p.State != assistantwire.RolePipelinePendingReview && p.State != assistantwire.RolePipelineNeedsUser {
 			return false, false
 		}
 		p.PersonalTurn = nil
@@ -326,6 +332,9 @@ func SyncTaskReview(p *assistantwire.RolePipeline, verdict, note string, now tim
 		p.PersonalTurn = nil
 		p.State = assistantwire.RolePipelineCancelled
 	case "rework":
+		if p.Delivery != nil {
+			return false, false
+		}
 		if p.State != assistantwire.RolePipelinePendingReview && p.State != assistantwire.RolePipelineNeedsUser && p.State != assistantwire.RolePipelineCompleted {
 			return false, false
 		}
@@ -374,21 +383,30 @@ func StageMessage(p *assistantwire.RolePipeline, stageIndex int, language, title
 	if rework != nil {
 		prompt.Rework, prompt.Round, prompt.Findings, prompt.Head = true, rework.Round, strings.Join(rework.Findings, "; "), rework.Head
 	}
+	prompt.Title, prompt.Notes = title, textfmt.ClipRunes(notes, 4000)
+	prompt.ReadOnly = stage.ReadOnly
 	if stage.PersonalAgent != nil && p.PersonalTurn != nil {
 		prompt.Turn = string(p.PersonalTurn.ID)
-		prompt.Title = title
-		prompt.Notes = textfmt.ClipRunes(notes, 4000)
+	}
+	if prompt.Verdict || prompt.Turn != "" {
 		prompt.Head = LastProducedHead(p)
-		prompt.ReadOnly = stage.ReadOnly
 	}
 	if n := len(p.Attempts); n > 0 {
 		last := p.Attempts[n-1]
-		if last.Accepted && (stage.PersonalAgent != nil || last.PersonalSession != "") {
+		if last.Accepted {
 			prompt.Previous = textfmt.ClipRunes(last.Summary, 2000)
 			prompt.Reference = textfmt.ClipRunes(last.ArtifactRef, 500)
 		}
 	}
-	return prompts.RenderRoleStage(prompt)
+	rendered := prompts.RenderRoleStage(prompt)
+	if n := len(p.HotSwaps); n > 0 {
+		swap := p.HotSwaps[n-1]
+		if !swap.HandoffSent && swap.StageIndex == stageIndex && swap.ToRole == stage.Role {
+			summary, findings := HandoffEvidence(p, stageIndex)
+			return prompts.RenderRoleHotSwap(prompts.RoleHotSwapPrompt{Language: language, Index: stageIndex + 1, Total: len(p.Stages), FromRole: string(swap.FromRole), ToRole: string(swap.ToRole), Summary: summary, Findings: strings.Join(findings, "; "), Reason: swap.Reason, Prompt: rendered})
+		}
+	}
+	return rendered
 }
 
 // VerifySeatMessage renders one parallel verification seat's English single-source prompt, naming its @role and the
@@ -456,6 +474,9 @@ func MergeLaunch(stage assistantwire.RolePipelineStage, tier assistantwire.Model
 // Reporter verifies a worker before its stage receipt is applied. Legacy documents
 // without session bindings still rely on task membership at the reporting tool.
 func Reporter(p *assistantwire.RolePipeline, machine, session string) (assistantwire.CollaborationRoleSlug, error) {
+	if p.Delivery != nil {
+		return "", ErrConflict
+	}
 	mid, sid := assistantwire.RolePipelineMachineID(machine), assistantwire.RolePipelineSessionID(session)
 	if stage := &p.Stages[p.Current]; len(stage.ParallelRoles) > 0 {
 		role, ok := SeatForSession(stage, mid, sid)
@@ -486,4 +507,53 @@ func ReportRevision(p *assistantwire.RolePipeline, in assistantwire.RolePipeline
 		return 0
 	}
 	return p.Revision
+}
+
+// WorkerDraft carries only explicit swap dimensions. Ordinary starts use the live role.
+func WorkerDraft(p *assistantwire.RolePipeline, stage assistantwire.RolePipelineStage, machine, cwd string) assistantwire.LaunchDraftInput {
+	d := assistantwire.LaunchDraftInput{Machine: machine, Workdir: cwd, Preset: string(stage.Role), Todo: string(p.TodoID), ReadonlyWork: stage.ReadOnly}
+	d.Capability, d.LegacyPermissionMode = StagePermission(stage)
+	for i := len(p.HotSwaps) - 1; i >= 0; i-- {
+		swap := p.HotSwaps[i]
+		if swap.StageIndex == p.Current && swap.ToRole == stage.Role {
+			if !swap.HandoffSent {
+				d.Runtime, d.Model, d.Launcher = swap.Runtime, swap.Model, swap.Launcher
+			}
+			break
+		}
+	}
+	return d
+}
+
+// ResolvedStage compares and records the actual selection that reaches the node.
+func ResolvedStage(stage assistantwire.RolePipelineStage, r assistantwire.ResolvedLaunchWire) StageLaunch {
+	runtime := r.Runtime
+	if runtime == "unknown" {
+		runtime = ""
+	}
+	return StageLaunch{Launcher: r.LegacyLauncher, Runtime: runtime, Model: r.EffectiveModel(), Channel: r.Channel, Effort: r.Effort, Speed: r.Speed, ReadOnly: r.Capability == "readonly", Worktree: stage.Worktree}
+}
+
+// PreviewDirect checks the entire plan before agent_start creates a terminal.
+func PreviewDirect(a *assistantwire.AgentStartInput, roles []assistantwire.CollaborationRole, maxRework int, now time.Time) (*assistantwire.RolePipelineStartRequest, *assistantwire.RolePipeline, error) {
+	in, ok := StartRequest(a.RolePipeline, roles, dispatchcap.ReadonlyIntent(false, a.PermissionMode, a.Capability))
+	if !ok {
+		return nil, nil, nil
+	}
+	preview, err := Normalize("agent-start", a.Prompt, in, maxRework, now, roles)
+	if err != nil {
+		return nil, nil, fmt.Errorf("the role pipeline is not valid; no agent was started: %w", err)
+	}
+	first := preview.Stages[0]
+	if first.PersonalAgent != nil {
+		return nil, nil, fmt.Errorf("use a task plan or the task pipeline to start with a personal Agent; no terminal was started")
+	}
+	if first.Worktree && a.Worktree.Branch == "" {
+		return nil, nil, fmt.Errorf("use a task plan or specify a worktree branch for this stage")
+	}
+	a.Tier = strings.TrimPrefix(string(first.Role), "@")
+	if first.ReadOnly {
+		a.Capability, a.PermissionMode = "readonly", "plan"
+	}
+	return &in, preview, nil
 }
