@@ -326,7 +326,6 @@ type taskDefinitionSnapshot struct {
 	Facts              bool          `json:"facts,omitempty"`
 	WakeOn             *TaskWakeOn   `json:"wake_on,omitempty"`
 	Visitor            bool          `json:"visitor,omitempty"`
-	DMVisitor          bool          `json:"dm_visitor,omitempty"`
 }
 
 func canonicalTaskDefinition(t Task) []byte {
@@ -371,7 +370,6 @@ func canonicalTaskDefinition(t Task) []byte {
 		Facts:              t.Facts,
 		WakeOn:             t.WakeOn,
 		Visitor:            t.Visitor,
-		DMVisitor:          t.DMVisitor,
 	})
 	return raw
 }

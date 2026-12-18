@@ -114,11 +114,9 @@ type Task struct {
 	WakeOn *TaskWakeOn `json:"wake_on,omitempty"`
 	// WakeText is the run's wake_on block (taskWakeText); set on the copy a run is made from, never stored.
 	WakeText string `json:"-"`
-	// Visitor: a conversation that is not the owner's scheduled it or changed it (requestrole.NotOwner), so the
-	// conversation a run starts is noted not the owner's either. Set by the tools only; an app's edit keeps it.
-	Visitor bool `json:"visitor,omitempty"`
-	// DMVisitor: a Lark private-DM visitor's conversation scheduled it or changed it (requestrole.Visitor), so the
-	// conversation a run starts is a visitor's too (larkxdm/visitor.go). Set by the tools only; an app's edit keeps it.
+	// Visitor: a conversation not the owner's scheduled or changed it (requestrole.NotOwner); DMVisitor: a private-DM
+	// visitor's did (requestrole.Visitor). A run's conversation is noted so too. Set by tools; an app's edit keeps them.
+	Visitor   bool `json:"visitor,omitempty"`
 	DMVisitor bool `json:"dm_visitor,omitempty"`
 	// Push is what of a run reaches the phone (schedule_push.go): "" every run's answer, "asked" only what the run
 	// pushes itself (notify_user). Set where the request has it; a client that leaves it out keeps it (PUT, the old
@@ -4225,15 +4223,13 @@ func (sc *Schedule) End(id string) {
 	sc.Mu.Unlock()
 }
 
-// markNotOwner notes t as changed by a conversation that is not the owner's (requestrole.NotOwner) when it was the
-// owner's: the conversations its runs went on in are the owner's, so it lets go of them and its next run starts one of
-// its own, noted not the owner's in turn (Visitor). A task already noted keeps its conversations.
+// markNotOwner notes t changed by a conversation not the owner's (Visitor) or a private-DM visitor's (DMVisitor) when not
+// noted so yet: it lets go of the conversations its runs went on in, so its next run starts its own, noted in turn.
 func (t *Task) markNotOwner(ctx context.Context) {
-	visitor := requestrole.Visitor(ctx) && !t.DMVisitor // a private-DM visitor's changing one not noted theirs yet
-	if t.Visitor && !visitor || !requestrole.NotOwner(ctx) {
+	if t.Visitor && (t.DMVisitor || !requestrole.Visitor(ctx)) || !requestrole.NotOwner(ctx) {
 		return
 	}
-	t.Visitor, t.DMVisitor = true, t.DMVisitor || visitor
+	t.Visitor, t.DMVisitor = true, t.DMVisitor || requestrole.Visitor(ctx)
 	t.SessionID, t.RunMachineID, t.RunSessionID, t.RunLauncher, t.RunExecution = "", "", "", "", nil
 }
 

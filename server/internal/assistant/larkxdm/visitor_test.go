@@ -50,12 +50,11 @@ func TestVisitorKeepsOnlyItsOwnTools(t *testing.T) {
 // session nothing tells the origin of is a visitor's only while starting says one of theirs is under way.
 func TestVisitorOfWalksBack(t *testing.T) {
 	from := map[string][]string{"agent": {"child"}, "child": {"full"}, "loop": {"loop2"}, "loop2": {"loop"}, "owners": {"main"}}
-	step := func(_, id string) VisitorStep {
-		st := VisitorStep{Visitor: id == "full", Untold: id == "untold"}
+	step := func(_, id string) (visitor bool, came [][2]string, untold bool) {
 		for _, f := range from[id] {
-			st.From = append(st.From, [2]string{"m", f})
+			came = append(came, [2]string{"m", f})
 		}
-		return st
+		return id == "full", came, id == "untold"
 	}
 	none := func(string, string, bool) bool { return false }
 	if !VisitorOf("m", "agent", step, none) || VisitorOf("m", "owners", step, none) || VisitorOf("m", "loop", step, none) {
@@ -65,7 +64,7 @@ func TestVisitorOfWalksBack(t *testing.T) {
 	if VisitorOf("m", "untold", step, none) || !VisitorOf("m", "untold", step, starting) || VisitorOf("m", "owners", step, starting) {
 		t.Error("a start under way is not limited to untold sessions")
 	}
-	deep := func(_, id string) VisitorStep { return VisitorStep{From: [][2]string{{"m", id + "+"}}} }
+	deep := func(_, id string) (bool, [][2]string, bool) { return false, [][2]string{{"m", id + "+"}}, false }
 	if !VisitorOf("m", "x", deep, none) {
 		t.Error("a chain too long to walk does not fail closed")
 	}

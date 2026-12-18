@@ -33,14 +33,3 @@ func TestReviewNoWakeReMatchesOptOut(t *testing.T) {
 		t.Fatal("ordinary text must not match the no-wake marker")
 	}
 }
-
-// A bot is told by its user type or its login's suffix, and only an owner, member or collaborator writes to the
-// repository, whatever the case and spacing.
-func TestReviewAuthorKind(t *testing.T) {
-	if !BotReviewAuthor("ci-helper[bot]", "") || !BotReviewAuthor("helper", " bot ") || BotReviewAuthor("someone", "User") {
-		t.Error("a bot author is misread")
-	}
-	if !WriteAssociation(" member ") || !WriteAssociation("OWNER") || WriteAssociation("CONTRIBUTOR") || WriteAssociation("") {
-		t.Error("a write association is misread")
-	}
-}

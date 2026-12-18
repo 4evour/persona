@@ -960,7 +960,7 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 			return beforeNodeWrite(method, rpc.NotSent(err))
 		}
 	}
-	if p, _ := params.(map[string]any); method == DeviceSessionStart && s.visitorTodo(ctx, cmp.Or(p["todo_creation_id"], p["creation_id"])) {
+	if p, _ := params.(map[string]any); agentnaming.StartsSession(method) && s.visitorTodo(ctx, cmp.Or(p["todo_creation_id"], p["creation_id"])) {
 		defer s.startingAssistants.BeginVisitor(s.canonical(device), func() string { return sessionauth.StartedSession(out) })() // a visitor's Agent (outward_reader.go)
 	}
 	sessionSend := method == DeviceSessionSend || method == DeviceSessionSendOnce || a2aDeliveryMethod(method)

@@ -45,7 +45,7 @@ func TestTaskTakenOverLetsGoOfTheOwnersConversations(t *testing.T) {
 	// before; the visitor's own later change keeps its conversations.
 	dm := requestrole.WithVisitor(notOwner, true)
 	theirs := visitors
-	if theirs.markNotOwner(dm); !theirs.Visitor || !theirs.DMVisitor || theirs.SessionID != "" || sameTaskDefinition(visitors, theirs) {
+	if theirs.markNotOwner(dm); !theirs.Visitor || !theirs.DMVisitor || theirs.SessionID != "" {
 		t.Fatalf("a visitor's change of a task did not note it theirs: %+v", theirs)
 	}
 	theirs.SessionID = "visitor-chat"

@@ -28,27 +28,26 @@ func (s *Service) outwardReader(ctx context.Context, machine, session string) bo
 	return !known || outwardOrigin(o) || o == nil && s.startingAssistants.Active(s.canonical(machine)) || s.visitor(ctx, machine, session)
 }
 
-// visitor says whether conversation or Agent session on machine is a visitor's (larkxdm.VisitorOf): a private-DM
-// visitor's full session or guest, one noted a visitor's (convOrigin.DM), what conversation_new opened from one, or an
-// Agent one started (its custody, its to-do's origin); also while a book cannot be read.
+// visitor says whether conversation or Agent session is a visitor's (larkxdm.VisitorOf): a DM visitor's full session or
+// guest, one noted so (convOrigin.DM), what conversation_new opened from one, an Agent one started; also if unreadable.
 func (s *Service) visitor(ctx context.Context, machine, session string) bool {
-	return larkxdm.VisitorOf(machine, session, func(m, id string) (st larkxdm.VisitorStep) {
+	return larkxdm.VisitorOf(machine, session, func(m, id string) (visitor bool, from [][2]string, untold bool) {
 		m = s.canonical(m)
 		o, known := s.originOf(ctx, id)
 		_, guest, err := larkxDMGuestOf(s, ctx, m, id)
 		full, ferr := larkxComponent(s).FullSession(ctx, id)
-		st.Visitor, st.Untold = !known || guest || full || err != nil || ferr != nil || o != nil && o.DM, o == nil
+		visitor, untold = !known || guest || full || err != nil || ferr != nil || o != nil && o.DM, o == nil
 		if o != nil && o.Origin == OriginSpawned {
-			st.From = append(st.From, [2]string{o.MachineID, o.Ref})
+			from = append(from, [2]string{o.MachineID, o.Ref})
 		} else if o == nil { // an Agent: what started it
 			for _, r := range s.custodyRows(ctx, m, id) {
-				st.From = append(st.From, [2]string{r.ParentMachine, r.ParentSession})
+				from = append(from, [2]string{r.ParentMachine, r.ParentSession})
 			}
 			if t, ok := s.taskOf(ctx, m, id); ok {
-				st.From = append(st.From, [2]string{"", t.Origin})
+				from = append(from, [2]string{"", t.Origin})
 			}
 		}
-		return st
+		return visitor, from, untold
 	}, func(m, id string, untold bool) bool { return s.startingAssistants.Visitor(s.canonical(m), id, untold) })
 }
 

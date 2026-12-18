@@ -47,23 +47,16 @@ func VisitorTools(tools []proto.Tool, assistant, visitor bool) []proto.Tool {
 	return slices.DeleteFunc(slices.Clone(tools), func(t proto.Tool) bool { return !VisitorAllows(t.Name, assistant) })
 }
 
-// A VisitorStep is what the assistant tells of one session on the way back from a session (VisitorOf): whether it is a
-// visitor's own (a full session or guest, one noted a visitor's, or one that cannot be told), the sessions it came
-// from (machine and id: the conversation that opened it, what started an Agent), and whether nothing tells where it
-// came from.
-type VisitorStep struct {
-	Visitor bool
-	From    [][2]string
-	Untold  bool
-}
-
 // visitorDepth bounds how many sessions VisitorOf looks at; past it, a session is taken for a visitor's.
 const visitorDepth = 64
 
-// VisitorOf says whether session on machine is a visitor's: it or a session it came from, however far back (step tells
-// of each), or one starting says is a visitor's start under way (untold: nothing tells where it came from). A cycle is
-// walked once; a chain too long to walk fails closed.
-func VisitorOf(machine, session string, step func(machine, session string) VisitorStep, starting func(machine, session string, untold bool) bool) bool {
+// VisitorOf says whether session on machine is a visitor's: it or a session it came from, however far back, or one
+// starting says is a visitor's start under way (untold: nothing tells where it came from). step tells of each session
+// whether it is a visitor's own (a full session or guest, one noted a visitor's, or one that cannot be told), the
+// sessions it came from (machine and id) and whether nothing tells where it came from. A cycle is walked once; a chain
+// too long to walk fails closed.
+func VisitorOf(machine, session string, step func(machine, session string) (visitor bool, from [][2]string, untold bool),
+	starting func(machine, session string, untold bool) bool) bool {
 	next, seen := [][2]string{{machine, session}}, map[string]bool{}
 	for ; len(next) > 0 && len(seen) < visitorDepth; next = next[1:] {
 		m, id := next[0][0], next[0][1]
@@ -71,11 +64,11 @@ func VisitorOf(machine, session string, step func(machine, session string) Visit
 			continue
 		}
 		seen[id] = true
-		st := step(m, id)
-		if st.Visitor || starting(m, id, st.Untold && len(st.From) == 0) {
+		visitor, from, untold := step(m, id)
+		if visitor || starting(m, id, untold && len(from) == 0) {
 			return true
 		}
-		next = append(next, st.From...)
+		next = append(next, from...)
 	}
 	return len(next) > 0
 }
