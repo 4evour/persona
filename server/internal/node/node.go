@@ -1940,14 +1940,15 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		if err != nil {
 			return nil, err
 		}
-		if n.runtimeHost != nil { // Paseo's agents come through its bridge, which the node runs (paseobridge.go)
-			n.runtimeHost.setPaseoBridge(n.hostEnabled(proto.EnginePaseo))
-			// Orca's chats come through a bridge the node runs too (orcabridge.go); its terminals, the Orca host.
-			n.runtimeHost.setOrcaBridge(n.hostEnabled(proto.EngineOrca))
-			// Cindy's agents come through its bridge (cindybridge.go).
-			n.runtimeHost.setCindyBridge(n.hostEnabled(proto.EngineCindy))
-			// T3 Code's threads come through its bridge (t3codebridge.go).
-			n.runtimeHost.setT3CodeBridge(n.hostEnabled(proto.EngineT3Code))
+		if n.runtimeHost != nil { // engine bridges the node runs (paseo/orca/cindy/t3code)
+			// Drive every engine row of the AdapterKey bridge table from the same
+			// engine-enable predicate; adding an engine is a table row, not a call here.
+			for _, d := range bridgeDrivers {
+				if d.engine == "" {
+					continue
+				}
+				d.enable(n.runtimeHost, n.hostEnabled(d.engine))
+			}
 		}
 		n.configured()
 		c := n.engineChoice()
@@ -4207,8 +4208,6 @@ func ok(err error) (any, error) {
 	return map[string]any{"ok": true}, nil
 }
 
-// withSpan says where a batch of items sits in the transcript (transcript.Span): history, to_seq, and from_seq for
-// batches that continue from a seq (catch-up, live pushes, after_seq) rather than pages counted back from the end.
 // sessionInfo is session.info for a session with a transcript here: what the transcript says (counts, model, version,
 // branch), its launcher, and the modes it runs with now.
 func (n *Node) sessionInfo(ctx context.Context, id string) (map[string]any, error) {
@@ -4283,14 +4282,9 @@ func (n *Node) assistantCwd(id, path, latest string) string {
 	return n.assistantHome(id, cwd)
 }
 
+// withSpan writes a transcript.Span's history, to_seq, next_before_seq and continuation-only from_seq.
 func withSpan(m map[string]any, sp transcript.Span, continues bool) map[string]any {
-	if sp.History != "" {
-		m["history"] = sp.History
-	}
-	m["to_seq"] = sp.To
-	if continues {
-		m["from_seq"] = sp.From
-	}
+	sp.WritePosition(m, continues)
 	return m
 }
 
