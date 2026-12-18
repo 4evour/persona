@@ -1113,13 +1113,12 @@ func isAgyAutoModeUnavailableErr(err error) bool {
 		(strings.Contains(msg, "not available") || strings.Contains(msg, "unavailable") || strings.Contains(msg, "unsupported") || strings.Contains(msg, "sandbox"))
 }
 
-// assistantSendResult builds the assistant.send RPC payload, including the settled permission_mode when known so the
-// hub reflects runtime-side mode degradation (for example agy falling back from auto to bypassPermissions). Queued
-// means the runtime accepted the input behind its active turn; it is not yet a transcript delivery.
-func (n *Node) assistantSendResult(id string, queued bool) map[string]any {
+// assistantSendResult builds the assistant.send answer: queued (true: the runtime took the input behind its active
+// turn, not yet delivered; nil: this send cannot tell, left out) and the settled permission_mode a runtime may degrade.
+func (n *Node) assistantSendResult(id string, queued *bool) map[string]any {
 	res := map[string]any{"session_id": id}
-	if queued {
-		res["queued"] = true
+	if queued != nil {
+		res["queued"] = *queued
 	}
 	if id != "" {
 		if n.codexAssistantTitle(id) != nil {
