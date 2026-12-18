@@ -27,9 +27,9 @@ var mainRef = assistant.SessionRef{MachineID: "server", SessionID: "main-sess"}
 // relayAnswers is how relayService's node answers the assistant's messages (relayHub); clock, when set, is the
 // relay queue's clock (Options.RelayNow).
 type relayAnswers struct {
-	queued, queuedLine bool
-	fail               error
-	clock              func() time.Time
+	queued, queuedLine, hold bool
+	fail                     error
+	clock                    func() time.Time
 }
 
 // relayService is seedPGService with a relay hub answering the assistant's messages as a says and examplefeed_post
@@ -39,6 +39,9 @@ func relayService(t *testing.T, a relayAnswers) (*assistant.Service, *autonomyTe
 	var r *relayHub
 	svc, hub, database := seedPGServiceWith(t, settings.OrchestrationAutonomous, nil, func(o *assistant.Options) { o.RelayNow = a.clock }, func(h *autonomyTestHub) assistant.Hub {
 		r = &relayHub{autonomyTestHub: h, sent: make(chan string, 16), queued: a.queued, queuedLine: a.queuedLine, fail: a.fail}
+		if a.hold {
+			r.hold = make(chan struct{})
+		}
 		return r
 	})
 	svc.SetExtensions(&feedPostExt{svc: svc})
@@ -102,7 +105,8 @@ func deliverFeedOutcome(t *testing.T, ctx context.Context, svc *assistant.Servic
 
 // relayRow is a row of the relay queue as Postgres keeps it.
 type relayRow struct {
-	DeliveryQueued bool `json:"delivery_queued"`
+	DeliveryQueued bool      `json:"delivery_queued"`
+	TriedAt        time.Time `json:"tried_at"`
 }
 
 // waitRelayRows waits until main-sess's rows in the relay queue on database satisfy ok (what they should show).
@@ -538,5 +542,64 @@ func TestBackToBackQueuedTurnsTaintAtMostOneMore(t *testing.T) {
 	listed(svc, hub, proto.StatusWorking)
 	if askOutward(t, ctx, svc, hub, "main-sess", "ix_back_to_back_later") {
 		t.Fatal("the quoted message's mark tainted more than one turn after its own")
+	}
+}
+
+// R6-MF-1: what a tool brings into a turn stays that turn's own. The outcome went out while the list showed the
+// conversation idle, and the node holds its answer. Its mark waits out one start, and the next turn takes it and reads
+// third-party content through an external_data tool. The node then refuses the outcome: its mark is withdrawn, and
+// the turn stays tainted by its tool's read. Without the read the turn is clean once the refusal is in.
+func TestRefusalLeavesTheTurnsToolTaint(t *testing.T) {
+	for _, read := range []bool{true, false} {
+		t.Run(fmt.Sprintf("tool read %v", read), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			clock := &testClock{now: time.Now().UTC()}
+			refusal := &rpc.Error{Code: "unknown_conversation_mode", Message: "refused before acceptance", Data: json.RawMessage(`{"delivered":"none"}`)}
+			svc, hub, r, database := relayService(t, relayAnswers{hold: true, fail: refusal, clock: clock.Now})
+			listed(svc, hub, proto.StatusIdle)
+			deliverFeedOutcome(t, ctx, svc, hub, r)
+			listed(svc, hub, proto.StatusWorking) // a start its mark waits out
+			listed(svc, hub, proto.StatusDone)
+			listed(svc, hub, proto.StatusWorking) // the turn that takes its mark
+			if read {
+				params, _ := json.Marshal(map[string]any{"session_id": "main-sess", "name": "examplefeed_read", "args": json.RawMessage(`{}`), "assistant": true})
+				if _, handled, err := svc.NodeRequest(ctx, "server", "mcp.call", params); err != nil || !handled {
+					t.Fatalf("examplefeed_read: handled:%v err:%v", handled, err)
+				}
+			}
+			close(r.hold) // the node refuses the outcome
+			waitRelayRows(t, ctx, database, "the refusal in, the outcome kept for a later try", func(rows []relayRow) bool {
+				return len(rows) == 1 && rows[0].TriedAt.IsZero()
+			})
+			if got := askOutward(t, ctx, svc, hub, "main-sess", "ix_after_refusal"); got != read {
+				t.Fatalf("tool read %v: the turn asked the owner: %v (a refusal must withdraw the outcome's mark only)", read, got)
+			}
+		})
+	}
+}
+
+// R6-MF-3: the node's queued answer reaches the manager only after the turn that took the outcome's mark ended. The
+// mark comes back waiting out no start: the next turn is tainted (failing closed), and none after it.
+func TestLateQueuedAnswerTaintsOneTurnMore(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	svc, hub, r, database := relayService(t, relayAnswers{queued: true, hold: true})
+	listed(svc, hub, proto.StatusIdle)
+	deliverFeedOutcome(t, ctx, svc, hub, r)
+	listed(svc, hub, proto.StatusWorking) // a start its mark waits out
+	listed(svc, hub, proto.StatusDone)
+	listed(svc, hub, proto.StatusWorking) // the turn that takes its mark
+	listed(svc, hub, proto.StatusDone)
+	close(r.hold) // the late queued answer
+	waitRelayRows(t, ctx, database, "the outcome queued on the node", queuedOnNode)
+	listed(svc, hub, proto.StatusWorking)
+	if !askOutward(t, ctx, svc, hub, "main-sess", "ix_after_late_answer") {
+		t.Fatal("the turn after the late queued answer was not tainted")
+	}
+	listed(svc, hub, proto.StatusDone)
+	listed(svc, hub, proto.StatusWorking)
+	if askOutward(t, ctx, svc, hub, "main-sess", "ix_later") {
+		t.Fatal("the late queued answer's mark tainted more than one turn")
 	}
 }

@@ -55,7 +55,8 @@ type handledHumanMsgEntry struct {
 // machine they were sent on, and the whole line taints it: a turn that runs a message is tainted however late its
 // start is seen (fail closed). A turn start takes the mark at the head of the line, and the end of that turn ends it.
 // Nothing else gives a message's mark to a turn: not its line found in the transcript, a session.echo, the owner's
-// words or a relay leaving the queue, since none of them says which turn runs the message. Each event does this:
+// words or a relay leaving the queue, since none of them says which turn runs the message. What a tool brings into
+// a turn taints that turn on its own, apart from the message mark its start took. Each event does this:
 //
 //   - Sent (TrackTurnSource, NoteSendTurn, MarkExternalDataTurnForMessage): the message's mark joins the end of the
 //     line under its id (its client_msg_id, or a relay's once_id); the same id sent again keeps its place, and a
@@ -63,15 +64,20 @@ type handledHumanMsgEntry struct {
 //     it, the mark waits out one turn start: a turn whose start was not seen yet may be running ahead of the message.
 //     A new conversation's first message (NoteFirstTurn) has no turn ahead of it and waits out none. A shared
 //     message with no id (nothing names it) taints the running turn instead, as tools do.
-//   - Answered (TrackSendAnswer): queued, the message waits behind a running turn, so its mark (taken back from a turn
-//     that took it meanwhile, or made again if that turn already ended) waits out one start when no turn is seen
-//     running and no mark is ahead of it. Taken at once, a wait ends: no turn runs ahead of it. Refused before the
-//     node took it, the mark goes, unless an earlier try may have delivered the message. In doubt: no change.
+//   - Answered (TrackSendAnswer): queued: true, the message waits behind a running turn; queued: false, no turn runs
+//     ahead of it, so a wait ends. An answer that does not say (an older node's, or a try the node could not tell)
+//     counts as in doubt, as a lost one does: the message may wait behind a turn. Queued or in doubt, a mark a turn
+//     took comes back to the head of the line, in doubt only when that turn's start was listed after this try went
+//     (the turn may be one the message waits behind), and a mark whose turn ended already comes back too, waiting out
+//     no start; queued, a mark still in the line waits out one start when no turn is seen running and no mark is
+//     ahead of it. Refused before the node took it, the message's mark goes, unless an earlier try may have
+//     delivered the message; the turn's tools' taint stays.
 //   - Turn started (NoteExternalDataTurnListed): marks older than ExternalDataTurnTTL leave the head of the line; the
 //     head mark then waits out this start or becomes the turn's mark. A turn seen running that may have begun
 //     earlier (the session's first list, its node back from offline) takes no mark, and a start seen while a turn is
 //     already marked running (the same turn listed again, or one whose end was not seen) moves none.
-//   - Turn ended (ClearExternalDataTurnOnTurnEnded, an interrupted turn too): the turn's marks end.
+//   - Turn ended (ClearExternalDataTurnOnTurnEnded, an interrupted turn too): the turn's marks end, its tools' and the
+//     message mark it took.
 //   - Owner spoke (ClearExternalDataTurnForHumanSend, ClearExternalDataTurnForUserSpoke): the marks tools set in the
 //     running turn end, and so do those of messages the owner's own devices shared (via: the share sheet, Siri), as
 //     before; the spoken message's own mark and every other message's stay, the line's and the running turn's alike.
@@ -82,23 +88,25 @@ type handledHumanMsgEntry struct {
 //
 // What failing closed costs: the turn running when a message is sent is tainted (input queued during a turn can join
 // it), and at most one turn after the message's own when its mark could not be taken by that turn's start: it waited
-// out a start with no turn in fact ahead of it; that turn's start was not shown (queued turns that run back to back
-// while the session stays working), or showed as a turn that may have begun before; or the message ran before a
-// restart that found its row still queued. A message that never runs (its send lost in doubt) taints the next two
-// turns at most.
+// out a start with no turn in fact ahead of it (sent while no turn was seen running, and answered queued or in doubt);
+// it came back after the turn that took it, for an answer that came late or said nothing; that turn's start was not
+// shown (queued turns that run back to back while the session stays working), or showed as a turn that may have begun
+// before; or the message ran before a restart that found its row still queued. A message that never runs (its send
+// lost in doubt) taints the next two turns at most.
 type externalDataMark struct {
 	reason string
-	// id names the message: its client_msg_id, or the once_id of a relay (internal/assistant relay_once.go).
+	// id names a message: its client_msg_id, or the once_id of a relay (internal/assistant relay_once.go); "": a tool's
+	// mark, or a message's that has none.
 	id string
 	// machine is where the message was sent; "" (a mark restored from the relay queue): any.
 	machine string
-	// message: a message's mark (it waited in the line); false: one a tool set in the running turn.
-	message bool
-	// wait is how many turn starts the mark lets pass before one takes it (0 or 1).
+	// wait is how many turn starts a message's mark lets pass before one takes it (0 or 1).
 	wait int
 	// tried: a send of the message was answered or went out in doubt, so a later try's refusal leaves the mark.
 	tried bool
 	at    time.Time
+	// sent is when the message's latest try went, and taken when a turn's start took its mark (Engine.extDataSeq).
+	sent, taken uint64
 }
 
 func (m externalDataMark) on(machine string) bool {
@@ -168,12 +176,13 @@ func (e *Engine) TrackSendAnswer(machine string, p map[string]any, res json.RawM
 		return
 	}
 	var answer struct {
-		Queued    bool `json:"queued"`
-		Duplicate bool `json:"duplicate"`
+		Queued    *bool `json:"queued"` // missing: the node did not say
+		Duplicate bool  `json:"duplicate"`
 	}
 	if answered && json.Unmarshal(res, &answer) != nil {
 		return
 	}
+	queued, atOnce := answer.Queued != nil && *answer.Queued, answer.Queued != nil && !*answer.Queued
 	id := turnMessageID(p)
 	now = e.at(now)
 	e.mu.Lock()
@@ -181,45 +190,52 @@ func (e *Engine) TrackSendAnswer(machine string, p map[string]any, res json.RawM
 	line := e.extDataLines[session]
 	i := lineIndex(line, machine, id)
 	_, running := e.extDataRunning[session]
+	k, taken, held := e.takenMarkLocked(machine, session, id)
 	switch {
 	case !answered && refused: // a mark only this try could have delivered goes
 		if i >= 0 && !line[i].tried {
 			line = slices.Delete(line, i, i+1)
-		} else if k, m, ok := e.turnMarkLocked(machine, session, id); i < 0 && ok && !m.tried {
-			delete(e.extDataTurns, k)
+		} else if i < 0 && held && !taken.tried {
+			delete(e.extDataTaken, k)
 		}
-	case !answered || !answer.Queued: // in doubt, or taken (at once: no turn runs ahead of it)
+	case atOnce: // no turn runs ahead of it
 		if i >= 0 {
 			line[i].tried = true
-			if answered && !answer.Duplicate {
+			if !answer.Duplicate {
 				line[i].wait = 0
 			}
-		} else if k, m, ok := e.turnMarkLocked(machine, session, id); ok {
-			m.tried = true
-			e.extDataTurns[k] = m
+		} else if held {
+			taken.tried = true
+			e.extDataTaken[k] = taken
 		}
-	case i >= 0:
-		line[i].tried, line[i].wait = true, markWait(i, running)
-	default:
-		m := externalDataMark{reason: reason, id: id, machine: machine, message: true, at: now}
-		if k, taken, ok := e.turnMarkLocked(machine, session, id); ok {
+	case i >= 0: // queued, or in doubt: it may wait behind a turn
+		line[i].tried = true
+		if queued {
+			line[i].wait = markWait(i, running)
+		}
+	case held && !queued && taken.taken < taken.sent: // in doubt, and its turn's start was listed before this try went
+		taken.tried = true
+		e.extDataTaken[k] = taken
+	default: // queued or in doubt, and a turn took its mark or ended already: the mark comes back
+		m := externalDataMark{reason: reason, id: id, machine: machine, at: now, sent: e.extDataSeq}
+		if held {
 			m = taken
-			delete(e.extDataTurns, k)
+			delete(e.extDataTaken, k)
 		}
-		m.tried, m.wait = true, markWait(0, running)
+		m.tried, m.wait = true, 0 // the turn that took it runs, or ran: no start goes by unseen
 		line = slices.Insert(line, 0, m)
 	}
 	e.setLineLocked(session, line, now)
 }
 
-// turnMarkLocked finds the message mark of id (its client_msg_id or once_id, non-empty) that a turn running on
-// machine in session took.
-func (e *Engine) turnMarkLocked(machine, session, id string) (externalDataKey, externalDataMark, bool) {
+// takenMarkLocked finds the mark of message id (its client_msg_id or once_id, non-empty) that the start of a turn
+// running on machine in session took.
+func (e *Engine) takenMarkLocked(machine, session, id string) (externalDataKey, externalDataMark, bool) {
 	if id == "" {
 		return externalDataKey{}, externalDataMark{}, false
 	}
-	for k, m := range e.extDataTurns {
-		if k.session == session && m.message && m.id == id && m.on(machine) {
+	for k, m := range e.extDataTaken {
+		if k.session == session && m.id == id && m.on(machine) {
 			return k, m, true
 		}
 	}
@@ -255,10 +271,11 @@ func (e *Engine) RestoreRelayMark(session, id, text string, source *proto.Messag
 	if lineIndex(line, "", id) >= 0 {
 		return
 	}
-	if _, _, ok := e.turnMarkLocked("", session, id); ok {
+	if _, _, ok := e.takenMarkLocked("", session, id); ok {
 		return
 	}
-	line = append(line, externalDataMark{reason: reason, id: id, message: true, tried: true, at: at.UTC()})
+	e.extDataSeq++
+	line = append(line, externalDataMark{reason: reason, id: id, tried: true, at: at.UTC(), sent: e.extDataSeq})
 	e.setLineLocked(session, line, now)
 }
 
@@ -307,7 +324,7 @@ func (e *Engine) MarkExternalDataTurnForMessage(machine, session, clientMsgID, r
 	e.markMessage(machine, session, clientMsgID, reason, false, now)
 }
 
-// markTurn taints the turn running on (machine, session) as reason.
+// markTurn taints the turn running on (machine, session) as reason, beside any message mark its start took.
 func (e *Engine) markTurn(machine, session, reason string, now time.Time) {
 	session = strings.TrimSpace(session)
 	if e == nil || session == "" {
@@ -317,17 +334,19 @@ func (e *Engine) markTurn(machine, session, reason string, now time.Time) {
 	key := externalDataKey{machine: strings.TrimSpace(machine), session: session}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.extDataTurns == nil {
-		e.extDataTurns = map[externalDataKey]externalDataMark{}
+	e.extDataTurns = putTurnMark(e.extDataTurns, key, externalDataMark{reason: strings.TrimSpace(reason), machine: key.machine, at: now}, now)
+}
+
+// putTurnMark stores m under key in marks (made when nil), making room first when key is new and marks is full.
+func putTurnMark(marks map[externalDataKey]externalDataMark, key externalDataKey, m externalDataMark, now time.Time) map[externalDataKey]externalDataMark {
+	if marks == nil {
+		marks = map[externalDataKey]externalDataMark{}
 	}
-	if _, exists := e.extDataTurns[key]; !exists && len(e.extDataTurns) >= maxExternalDataMarks {
-		e.pruneExternalDataTurnsLocked(now)
+	if _, exists := marks[key]; !exists && len(marks) >= maxExternalDataMarks {
+		pruneTurnMarks(marks, now)
 	}
-	m := externalDataMark{reason: strings.TrimSpace(reason), machine: key.machine, at: now}
-	if prev, ok := e.extDataTurns[key]; ok && prev.message && !prev.expired(now) {
-		m.id, m.message, m.tried = prev.id, true, prev.tried // the turn runs that message still
-	}
-	e.extDataTurns[key] = m
+	marks[key] = m
+	return marks
 }
 
 // markMessage puts message id's mark in session's line (first: a new conversation's first message, with no turn
@@ -342,28 +361,27 @@ func (e *Engine) markMessage(machine, session, id, reason string, first bool, no
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	line := e.extDataLines[session]
+	e.extDataSeq++
 	if id != "" {
 		if i := lineIndex(line, machine, id); i >= 0 {
-			line[i].reason, line[i].at = reason, now
+			line[i].reason, line[i].at, line[i].sent = reason, now, e.extDataSeq
 			return
 		}
-		if k, m, ok := e.turnMarkLocked(machine, session, id); ok {
-			m.reason, m.at = reason, now
-			e.extDataTurns[k] = m
+		if k, m, ok := e.takenMarkLocked(machine, session, id); ok {
+			m.reason, m.at, m.sent = reason, now, e.extDataSeq
+			e.extDataTaken[k] = m
 			return
 		}
 	}
 	_, running := e.extDataRunning[session]
-	m := externalDataMark{reason: reason, id: id, machine: machine, message: true, at: now}
+	m := externalDataMark{reason: reason, id: id, machine: machine, at: now, sent: e.extDataSeq}
 	if !first {
 		m.wait = markWait(len(line), running)
 	}
 	e.setLineLocked(session, append(line, m), now)
 }
 
-// NoteExternalDataEchoJSON takes a node's session.echo. It moves no mark: an accepted message may still wait behind
-// the running turn, and a line found for it (Claude Code writes input typed during a turn as a queued_command line)
-// does not say which turn runs it; only turn starts and ends do.
+// NoteExternalDataEchoJSON does nothing; it is kept only so existing callers still compile.
 func (e *Engine) NoteExternalDataEchoJSON(string, string, json.RawMessage) {}
 
 // NoteExternalDataTurnStarted records that a turn started on (machine, session) (NoteExternalDataTurnListed, newTurn).
@@ -374,7 +392,7 @@ func (e *Engine) NoteExternalDataTurnStarted(machine, session string) {
 // NoteExternalDataTurnListed records that a turn is running on (machine, session); newTurn: the session was seen
 // stopped before, so the turn started now, else (its first list, its node back from offline) it may be one that ran
 // already. Unless a turn is already marked running there, the head of the conversation's line waits out this start,
-// or becomes the turn's mark if the turn is new.
+// or, if the turn is new, the turn takes it (beside the marks its tools set).
 func (e *Engine) NoteExternalDataTurnListed(machine, session string, newTurn bool) {
 	session, machine = strings.TrimSpace(session), strings.TrimSpace(machine)
 	if e == nil || session == "" {
@@ -397,12 +415,11 @@ func (e *Engine) NoteExternalDataTurnListed(machine, session string, newTurn boo
 	if i := slices.IndexFunc(line, func(m externalDataMark) bool { return m.on(machine) }); i >= 0 {
 		if line[i].wait > 0 {
 			line[i].wait--
-		} else if newTurn {
-			key := externalDataKey{machine: machine, session: session}
-			if e.extDataTurns == nil {
-				e.extDataTurns = map[externalDataKey]externalDataMark{}
-			}
-			e.extDataTurns[key] = line[i]
+		} else if key := (externalDataKey{machine: machine, session: session}); newTurn && !e.holdsLocked(key, now) {
+			e.extDataSeq++
+			m := line[i]
+			m.taken = e.extDataSeq
+			e.extDataTaken = putTurnMark(e.extDataTaken, key, m, now)
 			line = slices.Delete(line, i, i+1)
 		}
 	}
@@ -427,8 +444,15 @@ func pruneOldest(m map[string]time.Time, now time.Time) {
 	}
 }
 
+// holdsLocked reports whether the turn on key holds an unexpired message mark its start took (one whose end was not
+// seen keeps it, failing closed).
+func (e *Engine) holdsLocked(key externalDataKey, now time.Time) bool {
+	m, ok := e.extDataTaken[key]
+	return ok && !m.expired(now)
+}
+
 // ClearExternalDataTurnOnTurnEnded records that the turn running on (machine, session) ended (or was interrupted):
-// its marks end. The line stays for the turns to come.
+// its marks end, its tools' and the message mark it took. The line stays for the turns to come.
 func (e *Engine) ClearExternalDataTurnOnTurnEnded(machine, session string) {
 	session = strings.TrimSpace(session)
 	if e == nil || session == "" {
@@ -437,14 +461,16 @@ func (e *Engine) ClearExternalDataTurnOnTurnEnded(machine, session string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	delete(e.extDataRunning, session)
-	e.forTurnKeysLocked(machine, session, func(k externalDataKey, _ externalDataMark) { delete(e.extDataTurns, k) })
+	for _, marks := range []map[externalDataKey]externalDataMark{e.extDataTurns, e.extDataTaken} {
+		forTurnKeys(marks, machine, session, func(k externalDataKey, _ externalDataMark) { delete(marks, k) })
+	}
 }
 
-// forTurnKeysLocked runs f on the running-turn marks of session on machine and on the machine-less key (on every key
+// forTurnKeys runs f on the marks of the turn running in session on machine and on the machine-less key (on every key
 // of session when machine is "").
-func (e *Engine) forTurnKeysLocked(machine, session string, f func(externalDataKey, externalDataMark)) {
+func forTurnKeys(marks map[externalDataKey]externalDataMark, machine, session string, f func(externalDataKey, externalDataMark)) {
 	machine = strings.TrimSpace(machine)
-	for k, m := range e.extDataTurns {
+	for k, m := range marks {
 		if k.session == session && (machine == "" || k.machine == "" || k.machine == machine) {
 			f(k, m)
 		}
@@ -472,12 +498,11 @@ func handledHumanToken(clientMsgID, text string) string {
 // other messages' marks stay: the owner's words do not run a message sent before them, nor take third-party text out
 // of the turn running it.
 func (e *Engine) ownerSpokeLocked(machine, session, keep string) {
-	ends := func(m externalDataMark) bool {
-		return (!m.message || m.reason == reasonShareVia) && (keep == "" || m.id != keep)
-	}
-	e.forTurnKeysLocked(machine, session, func(k externalDataKey, m externalDataMark) {
+	ends := func(m externalDataMark) bool { return m.reason == reasonShareVia && (keep == "" || m.id != keep) }
+	forTurnKeys(e.extDataTurns, machine, session, func(k externalDataKey, _ externalDataMark) { delete(e.extDataTurns, k) })
+	forTurnKeys(e.extDataTaken, machine, session, func(k externalDataKey, m externalDataMark) {
 		if ends(m) {
-			delete(e.extDataTurns, k)
+			delete(e.extDataTaken, k)
 		}
 	})
 	if line := e.extDataLines[session]; len(line) > 0 {
@@ -632,8 +657,9 @@ func (e *Engine) pruneHandledHumanMsgsLocked(now time.Time) {
 	}
 }
 
-// HasExternalDataTurn reports whether (machine, session) is tainted: a mark of the turn running there, or a message's
-// mark waiting in the conversation's line (sent on machine, or restored for any).
+// HasExternalDataTurn reports whether (machine, session) is tainted: a mark of the turn running there (its tools', or
+// the message mark it took), or a message's mark waiting in the conversation's line (sent on machine, or restored for
+// any).
 func (e *Engine) HasExternalDataTurn(machine, session string, now time.Time) bool {
 	if e == nil {
 		return false
@@ -647,13 +673,15 @@ func (e *Engine) HasExternalDataTurn(machine, session string, now time.Time) boo
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	tainted := false
-	e.forTurnKeysLocked(machine, session, func(k externalDataKey, m externalDataMark) {
-		if m.expired(now) {
-			delete(e.extDataTurns, k)
-		} else {
-			tainted = true
-		}
-	})
+	for _, marks := range []map[externalDataKey]externalDataMark{e.extDataTurns, e.extDataTaken} {
+		forTurnKeys(marks, machine, session, func(k externalDataKey, m externalDataMark) {
+			if m.expired(now) {
+				delete(marks, k)
+			} else {
+				tainted = true
+			}
+		})
+	}
 	line := e.extDataLines[session]
 	if n := len(line); n > 0 {
 		line = slices.DeleteFunc(line, func(m externalDataMark) bool { return m.expired(now) })
@@ -664,17 +692,18 @@ func (e *Engine) HasExternalDataTurn(machine, session string, now time.Time) boo
 	return tainted || slices.ContainsFunc(line, func(m externalDataMark) bool { return m.on(machine) })
 }
 
-func (e *Engine) pruneExternalDataTurnsLocked(now time.Time) {
-	for k, m := range e.extDataTurns {
+// pruneTurnMarks drops the expired marks and, while marks is still full, the oldest.
+func pruneTurnMarks(marks map[externalDataKey]externalDataMark, now time.Time) {
+	for k, m := range marks {
 		if m.expired(now) {
-			delete(e.extDataTurns, k)
+			delete(marks, k)
 		}
 	}
-	for len(e.extDataTurns) >= maxExternalDataMarks {
+	for len(marks) >= maxExternalDataMarks {
 		var oldestKey externalDataKey
 		var oldestAt time.Time
 		hasOldest := false
-		for k, m := range e.extDataTurns {
+		for k, m := range marks {
 			if !hasOldest || m.at.Before(oldestAt) ||
 				(m.at.Equal(oldestAt) && (k.session < oldestKey.session || (k.session == oldestKey.session && k.machine < oldestKey.machine))) {
 				oldestKey, oldestAt, hasOldest = k, m.at, true
@@ -683,7 +712,7 @@ func (e *Engine) pruneExternalDataTurnsLocked(now time.Time) {
 		if !hasOldest {
 			break
 		}
-		delete(e.extDataTurns, oldestKey)
+		delete(marks, oldestKey)
 	}
 }
 

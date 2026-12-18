@@ -23,7 +23,8 @@ func quotedRelay(id string) map[string]any {
 
 var (
 	answeredQueued = json.RawMessage(`{"session_id":"c-main","queued":true}`)
-	answeredNow    = json.RawMessage(`{"session_id":"c-main"}`)
+	answeredNow    = json.RawMessage(`{"session_id":"c-main","queued":false}`)
+	answeredUnsaid = json.RawMessage(`{"session_id":"c-main"}`) // an older node's, or one that could not tell
 )
 
 func relayTainted(e *Engine) bool {
@@ -280,7 +281,8 @@ func TestMarkWaitsOutAStartItCannotPlace(t *testing.T) {
 }
 
 // A queued answer after a turn already took the mark puts it back at the head of the line: that turn was the one the
-// message waited behind. One after that turn ended makes the mark again.
+// message waited behind. One after that turn ended makes the mark again, and it waits out no start (R6-MF-3): the
+// next turn to start takes it.
 func TestQueuedAnswerTakesTheMarkBack(t *testing.T) {
 	for _, ended := range []bool{false, true} {
 		e := relayMarkEngine()
@@ -293,9 +295,6 @@ func TestQueuedAnswerTakesTheMarkBack(t *testing.T) {
 		}
 		e.TrackSendAnswer("srv", quotedRelay("r1"), answeredQueued, true, false, relayMarkT0)
 		turnEnds(e)
-		if ended {
-			turnRuns(e) // a start the made-again mark lets pass: no turn was seen running when it was answered
-		}
 		turnStarts(e)
 		if !relayTainted(e) {
 			t.Fatalf("ended=%v: the relay's own turn is not tainted", ended)
@@ -304,6 +303,108 @@ func TestQueuedAnswerTakesTheMarkBack(t *testing.T) {
 		if relayTainted(e) {
 			t.Fatalf("ended=%v: the relay's mark outlived its own turn", ended)
 		}
+	}
+}
+
+// R6-MF-2: an answer that does not say whether the node queued the message (an older node's: it never says false)
+// counts as in doubt. Sent while no turn was seen running, the mark keeps its hold for a turn whose start was not seen
+// yet; a mark a turn listed after the send took comes back to the head of the line, but not one whose turn was
+// listed before this try went; queued: false ends the hold.
+func TestAnswerThatDoesNotSayKeepsTheHold(t *testing.T) {
+	t.Run("hold kept for a turn listed late", func(t *testing.T) {
+		e := relayMarkEngine()
+		send(e, "r1", answeredUnsaid)
+		turnRuns(e) // the turn it waited behind, listed after the answer
+		turnStarts(e)
+		if !relayTainted(e) {
+			t.Fatal("an answer that did not say ended the hold: the relay's own turn is not tainted")
+		}
+		turnEnds(e)
+		if relayTainted(e) {
+			t.Fatal("the relay's mark outlived its own turn")
+		}
+	})
+	t.Run("queued false ends the hold", func(t *testing.T) {
+		e := relayMarkEngine()
+		send(e, "r1", answeredNow)
+		turnRuns(e)
+		if relayTainted(e) {
+			t.Fatal("a relay the node said it ran at once kept its mark after its turn")
+		}
+	})
+	for name, answer := range map[string]json.RawMessage{"answer that does not say": answeredUnsaid, "in doubt": nil} {
+		t.Run("taken back from a turn listed after the send, "+name, func(t *testing.T) {
+			e := relayMarkEngine()
+			turnStarts(e)
+			e.TrackTurnSource("srv", quotedRelay("r1"), nil, false, relayMarkT0)
+			turnEnds(e)
+			turnStarts(e) // another input's turn takes the mark
+			e.TrackSendAnswer("srv", quotedRelay("r1"), answer, answer != nil, false, relayMarkT0)
+			turnEnds(e)
+			turnStarts(e) // the relay's own
+			if !relayTainted(e) {
+				t.Fatal("the relay's own turn is not tainted")
+			}
+			turnEnds(e)
+			if relayTainted(e) {
+				t.Fatal("the relay's mark outlived its own turn")
+			}
+		})
+	}
+	t.Run("left with a turn listed before this try went", func(t *testing.T) {
+		e := relayMarkEngine()
+		turnStarts(e)
+		e.TrackTurnSource("srv", quotedRelay("r1"), nil, false, relayMarkT0)
+		e.TrackSendAnswer("srv", quotedRelay("r1"), answeredNow, true, false, relayMarkT0)
+		turnEnds(e)
+		turnStarts(e) // its own turn takes it
+		// A retry under the same once_id.
+		e.TrackTurnSource("srv", quotedRelay("r1"), nil, false, relayMarkT0)
+		e.TrackSendAnswer("srv", quotedRelay("r1"), nil, false, false, relayMarkT0)
+		turnEnds(e)
+		if relayTainted(e) {
+			t.Fatal("a retry in doubt took the mark back from the turn that ran the message before it went")
+		}
+	})
+}
+
+// R6-MF-1: what a tool brought into a turn stays that turn's own, apart from the message mark its start took: a
+// refusal that withdraws the message's mark leaves it, whether the tool ran before or after the start was listed,
+// and the owner's words end it as before (Nit-6).
+func TestToolTaintStaysApartFromTheMessageMark(t *testing.T) {
+	refused := func(e *Engine) {
+		e.TrackSendAnswer("srv", quotedRelay("r1"), nil, false, true, relayMarkT0)
+	}
+	for _, before := range []bool{false, true} {
+		e := relayMarkEngine()
+		turnStarts(e)
+		e.TrackTurnSource("srv", quotedRelay("r1"), nil, false, relayMarkT0)
+		turnEnds(e)
+		if before {
+			e.MarkExternalDataTurn("srv", "c-main", "external_data_tool", relayMarkT0)
+			turnStarts(e) // listed after its tool ran: it takes the relay's mark beside the tool's
+		} else {
+			turnStarts(e)
+			e.MarkExternalDataTurn("srv", "c-main", "external_data_tool", relayMarkT0)
+		}
+		refused(e)
+		if !relayTainted(e) {
+			t.Fatalf("tool before start=%v: the refusal of the relay whose mark the turn took erased its tool's taint", before)
+		}
+		e.ClearExternalDataTurnForUserSpoke(context.Background(), "srv", "c-main", "owner-1", "")
+		if relayTainted(e) {
+			t.Fatalf("tool before start=%v: the owner's words left the tool's taint", before)
+		}
+	}
+	e := relayMarkEngine()
+	turnStarts(e)
+	e.TrackTurnSource("srv", quotedRelay("r1"), nil, false, relayMarkT0)
+	turnEnds(e)
+	turnStarts(e)
+	e.MarkExternalDataTurn("srv", "c-main", "external_data_tool", relayMarkT0)
+	e.ClearExternalDataTurnForUserSpoke(context.Background(), "srv", "c-main", "owner-1", "")
+	if !relayTainted(e) {
+		t.Fatal("the owner's words ended the message mark the turn took with its tool's taint")
 	}
 }
 

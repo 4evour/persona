@@ -326,11 +326,13 @@ func TestOutwardWriteCardIsLintedOverEveryVisibleField(t *testing.T) {
 
 // relayHub is the test hub noting each message the assistant sends into a conversation (assistant.send).
 // relayHub hands the text of every assistant.send to sent; with queued, the node answers each as queued behind a turn
-// already running in its conversation, and with fail, it fails each with that error (an answer lost in doubt). With
-// queuedLine, the transcript shows the last message sent as a line still queued (Claude Code's queued_command).
+// already running in its conversation, else as taken at once (queued: false); with fail, it fails each with that
+// error (an answer lost in doubt). With queuedLine, the transcript shows the last message sent as a line still queued
+// (Claude Code's queued_command). With hold, each answer waits until hold is closed.
 type relayHub struct {
 	*autonomyTestHub
 	sent       chan string
+	hold       chan struct{}
 	queued     bool
 	fail       error
 	queuedLine bool
@@ -354,12 +356,17 @@ func (h *relayHub) DeviceCall(ctx context.Context, call assistant.DeviceCall) (j
 			default:
 			}
 		}
+		if h.hold != nil {
+			select {
+			case <-h.hold:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
 		if h.fail != nil {
 			return nil, h.fail
 		}
-		if h.queued {
-			return json.Marshal(map[string]any{"session_id": p.SessionID, "queued": true})
-		}
+		return json.Marshal(map[string]any{"session_id": p.SessionID, "queued": h.queued})
 	case assistant.DeviceSessionItems:
 		h.mu.Lock()
 		last, queuedLine := h.last, h.queuedLine
