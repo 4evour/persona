@@ -28,7 +28,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
-	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/outboundcompose"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -489,11 +488,6 @@ func (s *Service) allOwnSettings(ctx context.Context) []ownSetting {
 		{Setting: settings.ManagerEntry("assistant.leaders", getSet),
 			get: s.getLeaders,
 			set: s.setLeaders},
-		bindModuleSetting(s, settings.BriefingWaitsKey),
-		bindModuleSetting(s, settings.WeeklyReviewKey),
-		bindModuleSetting(s, modapi.OwnerWordsProgressAwayKey),
-		bindModuleSetting(s, modapi.OwnerWordsTriageEnabledKey),
-		bindModuleSetting(s, modapi.OwnerWordsTriageEveryKey),
 		{Setting: settings.ManagerEntry("assistant.interject_background", getSet),
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.interjectBackground(ctx)), nil },
 			set: s.setInterjectBackground},
@@ -686,6 +680,10 @@ func (s *Service) allOwnSettings(ctx context.Context) []ownSetting {
 			set: s.setMemoryHandoffStanding},
 		s.trustSetting(),
 	}
+	for _, key := range settings.ModuleSettingKeys {
+		own = append(own, bindModuleSetting(s, key))
+	}
+	own = append(own, ownSetting{Setting: settings.ManagerEntry(settings.RecordingDayAudioUploadKey, getSet), get: settings.RecordingDayAudioUploadGet(s.Store), set: settings.RecordingDayAudioUploadSet(s.Store, adaptSettingsChange, s.settingsChanged)})
 	own = append(own, s.inboxRunSettings()...)
 	if layout := s.layoutSetting(); layout.Available(ctx) {
 		own = append(own, ownSetting{Setting: settings.ManagerEntry(settings.UIPlacementsKey, []string{"get", "set", "reset"}), get: layout.Get,
@@ -837,16 +835,17 @@ func (s *Service) lookupManagedOwnSetting(ctx context.Context, key string) (ownS
 }
 
 func (s *Service) checkPersonaSettingLocation(ctx context.Context, call ToolCall, a personaSettingsInput) error {
-	if (a.Key == standingAuthorizationsKey || a.Key == agentCommunicationKey) && a.Action == "set" && (call.SessionID == "" || call.SessionID != s.settings(ctx).Main || call.MachineID != s.settings(ctx).MachineID) {
-		return errors.New("only the main conversation may change standing authorizations")
-	}
-	if _, ok := directionPromptSettingID(a.Key); ok && a.Action == "set" && (call.SessionID == "" || call.SessionID != s.settings(ctx).Main) {
-		return errors.New("only the main conversation may change direction prompts")
-	}
-	if _, ok := directionAutoReviewPolicySettingID(a.Key); ok && a.Action == "set" && (call.SessionID == "" || call.SessionID != s.settings(ctx).Main) {
-		return errors.New("only the main conversation may change direction auto-review policies")
-	}
-	return nil
+	cfg := s.settings(ctx)
+	return settings.CheckSettingLocation(a.Action, a.Key, call.MachineID, call.SessionID, cfg.Main, cfg.mainRouteMachine(), s.sameMachine, func(id string) bool {
+		seat, ok := s.activeSupervisor(ctx, id)
+		d, host := s.directionOf(id), s.directionMachine(ctx, cfg, id)
+		if call.SessionID != id || !ok || !seat.IsDirection() || d == nil || d.EndedAt != nil || d.Outside != nil ||
+			host != "" && !s.sameMachine(call.MachineID, host) {
+			return false
+		}
+		inactive, err := s.inactiveDirectionLeaders(ctx, []string{id})
+		return err == nil && len(inactive) == 0
+	})
 }
 
 func (s *Service) toolPersonaSettings(ctx context.Context, call ToolCall, args json.RawMessage) proto.ToolResult {

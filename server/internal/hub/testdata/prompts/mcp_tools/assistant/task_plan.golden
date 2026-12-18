@@ -344,7 +344,8 @@
                 "execute",
                 "research",
                 "coordinate"
-              ]
+              ],
+              "description": "How the task is carried out. You MUST set \"research\" for every writable acceptance, review, investigation or research ticket testing or referencing another PR (must not report delivery_pr); \"coordinate\" for coordination. Omitted defaults to \"execute\" (only for implementation tickets producing this task's own delivery PR). The server does not infer the role from the prompt, so undeclared tickets keep execute and may be asked for delivery_pr."
             },
             "completion_mode": {
               "type": "string",

@@ -28,10 +28,8 @@ import (
 	"github.com/nwverse/persona/server/internal/extension/host"
 	"github.com/nwverse/persona/server/internal/extension/uistream"
 	"github.com/nwverse/persona/server/internal/extmgr/guestdm"
-
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
-
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -124,6 +122,7 @@ func (h *Manager) publishReady() {
 	h.syncGitHubConnector()
 	h.syncMailConnector()
 	close(h.started)
+	h.tracksChanged()
 }
 
 func (h *Manager) shutdown() {
@@ -242,6 +241,7 @@ func (h *Manager) registerRoutes(api *http.ServeMux) {
 	h.larkDocsRoutes(api)        // a Feishu document for the native reader, through lark-cli (lark_docs.go)
 	h.aggregateCursorRoutes(api) // read-only, off unless assistant.aggregate_cursor is on
 	api.HandleFunc("POST /api/v1/error-reports", h.postErrorReports)
+	api.HandleFunc("POST /api/v1/telemetry/web", h.postWebTelemetry) // the web app's own timings (web_telemetry.go)
 	withMachine := func(fn func(http.ResponseWriter, *http.Request, *Machine)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			m := h.localMachine(r.PathValue("mid"))

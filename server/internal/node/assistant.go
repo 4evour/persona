@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/cursor"
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
@@ -26,13 +27,13 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/node/codexspare"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/node/resident"
 	"github.com/nwverse/persona/server/internal/node/steerrest"
 	"github.com/nwverse/persona/server/internal/node/subagentlife"
 	"github.com/nwverse/persona/server/internal/node/turnresume"
 	"github.com/nwverse/persona/server/internal/promptcontent"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/sessionexec"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
@@ -177,7 +178,7 @@ type assistantProc struct {
 	tasksCleaning   int                       // outstanding Codex clean requests
 	tasksSyncDone   chan struct{}
 	tasksSyncAgain  bool
-	taskStopPending bool
+	taskStopPending atomic.Bool
 
 	context       int // tokens in the conversation's context at its last request (claude), or after a compaction
 	compactIdleAt int
@@ -231,9 +232,8 @@ type assistantProc struct {
 	// (workingLocked).
 	lifecycle bool
 
-	// owner: the Node that started it, or the one that took it over from an earlier connection of a resident node
-	// (assistant_keep.go); nil in synthetic tests that never went through spawn.
-	owner sessionexec.ConnectionRef[*Node]
+	// owner routes via the stable Resident Router: one shared per resident process, rebound on reconnect, or private per proc standalone (#4259); zero in synthetic tests.
+	owner resident.Owner[*Node]
 	// stopped: stop() has been invoked on this process, so its exit waiter sweeps any straggler descendants from its
 	// process group before dropping it from liveAssistants and closing exited.
 	stopped atomic.Bool
@@ -327,9 +327,7 @@ func assistantPIDStart(cmd *exec.Cmd) string {
 // the current recovery is this exit's; nil: none).
 func (n *Node) detachReaped(p *assistantProc, id, key string, ownsRecovery func() bool) (owner *Node, wasSpare bool, recovery *assistantTurnRecovery) {
 	p.reaped.Store(true)
-	if n.keeper() != nil {
-		n.keeper().forget(p) // exited between two connections
-	}
+	n.retireAuthority(true, p, false) // exited between two connections
 	owner = p.ownerOr(n)
 	owner.mu.Lock()
 	defer owner.mu.Unlock()
@@ -338,12 +336,6 @@ func (n *Node) detachReaped(p *assistantProc, id, key string, ownsRecovery func(
 		owner.spare = nil
 	}
 	if current {
-		if owner.recoveryClosed && owner.keeper() != nil {
-			owner.keeper().mu.Lock()
-			owner.keeper().rememberPendingTaskStopLocked(p)
-			owner.keeper().mu.Unlock()
-		}
-
 		keepLaunch(&owner.policy, p) // a crash keeps it too (launchWritePolicy)
 		if ownsRecovery == nil || ownsRecovery() {
 			recovery = owner.recoveryReg().Lookup(id)
@@ -933,7 +925,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 				defaultAgent, _ = n.assistantAgent(ctx, launcherOr(requestedLauncher, "claude"))
 			}
 			if defaultAgent == "claude" || defaultAgent == traexAgent ||
-				(!resume && defaultAgent == cursorAgent && cursorACPPermissionModes.Has(requested.DefaultPermissionMode)) {
+				(!resume && defaultAgent == cursorAgent && cursor.ECursorACPPermissionModes.Has(requested.DefaultPermissionMode)) {
 				mode = requested.DefaultPermissionMode
 			}
 		}
@@ -1520,6 +1512,12 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		p.mu.Unlock()
 		if idle {
 			mcpSchemaStale = n.staleCatalog(ctx, p)
+			// Registering the owner after an empty start can change the visible tools.
+			// Until Codex writes a rollout, this process is the only copy of the thread.
+			// Defer just the catalog restart and keep the launch digest for the next idle send.
+			if mcpSchemaStale && st.AwaitingFirstMessage && p.agent == "codex" && p.cx != nil && p.alive() {
+				_, mcpSchemaStale = n.codexAssistantResumeSource(id, nil)
+			}
 		}
 	}
 	// Pin only a process this send can actually retain. A restart for tools, permissions, instructions, categories or recovery must

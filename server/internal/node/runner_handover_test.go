@@ -34,7 +34,7 @@ func resetRunnerHandover(t *testing.T) {
 		runnerHandover.dataDir, runnerHandover.armed, runnerHandover.armedID, runnerHandover.frozen = "", false, "", false
 		runnerHandover.tx, runnerHandover.pending, runnerHandover.adopting, runnerHandover.report = nil, nil, false, nil
 		runnerHandover.Unlock()
-		runnerRecords.Get().Clear()
+		runnerRecords.Clear()
 	}
 	reset()
 	t.Cleanup(reset)
@@ -321,7 +321,7 @@ func killNodeOf(f *cliFixture, q *assistantProc) {
 	f.n.mu.Lock()
 	f.n.processes.Forget(q.id, "", f.n.processes.Session(q.id))
 	f.n.mu.Unlock()
-	runnerRecords.Get().Clear()
+	runnerRecords.Clear()
 }
 
 // A conversation the old image counted but cut, or that it handed over and the new one failed to take over, keeps
@@ -830,7 +830,7 @@ func TestRunnerHandoverFailedRestoreReleasesExactlyOnce(t *testing.T) {
 	n.keeperState = newAssistantKeeper()
 	h := &failedAdoption{}
 	e := sessionhost.Hosted{Conv: "missing", Runtime: "unsupported", HostImpl: sessionhost.ImplNodeRunner}
-	if n.restoreRunner(t.Context(), h, e, failedStream{owner: h}) || h.closed != 1 || h.released != 1 || len(n.keeper().procs) != 0 {
-		t.Fatalf("closed %d, released %d, kept %d", h.closed, h.released, len(n.keeper().procs))
+	if n.restoreRunner(t.Context(), h, e, failedStream{owner: h}) || h.closed != 1 || h.released != 1 || n.keeper().sessions.Len() != 0 {
+		t.Fatalf("closed %d, released %d, kept %d", h.closed, h.released, n.keeper().sessions.Len())
 	}
 }

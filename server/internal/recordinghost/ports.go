@@ -101,13 +101,9 @@ type FleetPort interface {
 	LastSeq(ctx context.Context, machine, sid string) int
 }
 
-// GuestOriginPort is guest conversations and the conversations' origins.
-type GuestOriginPort interface {
-	GuestOf(ctx context.Context, machine, session string) ([]string, bool, error)
-	RoomOf(ctx context.Context, machine, session string) (string, bool, error)
-	GuestSetRoom(ctx context.Context, machine, id, recording string, tools ...string) error
-	GuestDrop(ctx context.Context, id string) error
-	IsRoom(session string) bool
+// OriginPort is the conversations' origins. Guest and room membership lives in SessionPort, the one session-domain
+// port.
+type OriginPort interface {
 	ConversationOrigins() (map[string]Origin, bool)
 	OriginsOf(ctx context.Context, origin string) []Origin
 	OriginSet(ctx context.Context, machine, id, origin, ref, ext string)
@@ -132,6 +128,38 @@ type SpacePort interface {
 	SpaceRecordingStates(ctx context.Context) (kept []recordingwire.RecordingState, deleted []string)
 }
 
+// SessionPort is the authoritative in-process meeting-session book the core owns (internal/meetingsession): turns,
+// Just-me marks, guests and rooms all reach the one resident service the assistant wires, so the core and the module
+// share a single state instance. Calls are local (no RPC, no serialization). The stopped row stays the core-neutral
+// proto session row the module already names.
+type SessionPort interface {
+	// SessionTurnSent marks a meeting batch about to start in machine's session and returns the mark time; a book
+	// that cannot be read fails the send. domain is the linked recording id.
+	SessionTurnSent(ctx context.Context, machine, session, domain string, persona bool) (time.Time, error)
+	// SessionTurnUnsent takes back a mark sent at when the send was refused and the turn never started.
+	SessionTurnUnsent(machine, session string, at time.Time)
+	// SessionTurnStopped applies a shown stopped session row to an open mark; reports whether it ended a turn.
+	SessionTurnStopped(machine, session string, row proto.Session, restarted bool) bool
+	// SessionTurnRunning reports whether a meeting turn may be open now; a read error asks for conservative refusal.
+	SessionTurnRunning(ctx context.Context, machine, session string) (bool, error)
+	// SessionTurnAgentRunning reports whether an open non-Persona Agent turn runs on machine.
+	SessionTurnAgentRunning(ctx context.Context, machine string) (bool, error)
+	// SessionJustMeMark marks a provisional Just-me turn and returns the rollback the send path runs when it did not
+	// deliver and the turn never started.
+	SessionJustMeMark(machine, session string) func()
+	// GuestOf reports machine's session is a guest and returns its granted tools; an unreadable book errors.
+	GuestOf(ctx context.Context, machine, session string) ([]string, bool, error)
+	// RoomOf returns the recording whose room machine's session is; false when it is no room, an error when unreadable.
+	RoomOf(ctx context.Context, machine, session string) (string, bool, error)
+	// GuestSetRoom registers machine's session as recording's room with the given tools; no tools means the host's
+	// default room tool list.
+	GuestSetRoom(ctx context.Context, machine, id, recording string, tools ...string) error
+	// GuestDrop forgets a guest or room conversation and its runtime mirrors.
+	GuestDrop(ctx context.Context, id string) error
+	// IsRoom reports whether session is a meeting room on any machine; what cannot be told is no room.
+	IsRoom(session string) bool
+}
+
 // Host is what the recording module asks of the core: the same methods as the module's own Host, segmented by domain.
 type Host interface {
 	RuntimePort
@@ -142,7 +170,8 @@ type Host interface {
 	TodoPort
 	ModelPort
 	FleetPort
-	GuestOriginPort
+	OriginPort
 	TranscriptionPort
 	SpacePort
+	SessionPort
 }

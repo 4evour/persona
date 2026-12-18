@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/convattention"
 	"github.com/nwverse/persona/server/internal/assistant/convtags"
 	"github.com/nwverse/persona/server/internal/assistant/convwork/convworkapply"
+	"github.com/nwverse/persona/server/internal/assistant/donealert"
 	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/assistant/fleetstate"
 	"github.com/nwverse/persona/server/internal/assistant/fleetview"
@@ -82,7 +83,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 		}
 		// The turn stopped on background work and its report woke it again within one of the node's list ticks: the stop never showed, only the woken flag turning on. It is held work all the same (#4187, #4419). By the background seen during the turn, not only in the last list: the list's background and its woken flag are not always read together.
 		if wasWorking && sess.WokeByTask && !was.WokeByTask {
-			s.turnsBook().holdIfBackground(key)
+			s.turnsBook().HoldIfBackground(key)
 		}
 		switch {
 		case sess.Status == proto.StatusWorking && prev != proto.StatusWorking:
@@ -95,7 +96,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 			}
 			s.takeTaskAnswerRetry(machine, sess.SessionID)
 			s.suggestDrop(machine, sess.SessionID) // a new turn: the last one's suggestion goes, a call on its way is cancelled
-			s.turnsBook().working(key, now)
+			s.turnsBook().Working(key, now)
 			s.replyWorked(machine, sess.SessionID) // answered: a question it asks next is a new one (agents_reply.go)
 			ref, row := SessionRef{MachineID: machine, SessionID: sess.SessionID}, startRow{Rev: sess.Rev, At: sess.UpdatedAt, NativeLoop: sess.Loop != nil || was.NativeLoop, GoalTurn: sess.GoalTurn() || was.GoalTurn}
 			// Every non-working -> working edge except unblocking an interactive blocked turn (StatusBlocked) or recovering from a transient Unknown blip during the same turn (wasWorking) starts a new clarification answer turn, including reaped/stopped/reopened StatusOffline sessions.
@@ -161,7 +162,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 			}
 		}
 		if sess.Status == proto.StatusWorking && backgroundRunning(sess) && !s.meetingTurnNow(machine, sess.SessionID) {
-			s.turnsBook().sawBackground(key, now)
+			s.turnsBook().SawBackground(key, now)
 		}
 	}
 	s.availability().AvailSweep(machine, list, now) // the waits of conversations no longer listed (availability/availability.go)
@@ -235,7 +236,7 @@ func (s *Service) turnEndSeen(machine string, sess proto.Session, now time.Time)
 	background := backgroundRunning(sess)
 	s.onAutopullTurnEndSeen(machine, sess.SessionID, background)
 	end := s.endSupervisionTurn(ctx, sess.SessionID, now, background || limitTakenUp(sess, now))
-	s.notifyFinished(machine, sess.SessionID, s.turnsBook().ended(machine+"/"+sess.SessionID, now, background), end)
+	s.notifyFinished(machine, sess.SessionID, s.turnsBook().Ended(machine+"/"+sess.SessionID, now, background), end)
 	s.suggestTurnEnded(machine, sess) // the next message, when nothing else suggests it (suggest_next.go)
 	// A new assistant conversation is named after its first turn; a task from one may be done. After the items of the turn (a channel's answer is read from them). Advance approval clarification turn state synchronously inside inOrder so a delayed TurnEnded goroutine (for example blocked in A2AReady) cannot race out of order against a subsequent turn-start.
 	endCtx := context.WithValue(context.WithValue(ctx, supervisionEndKey{}, end), approvalEndHandledKey{}, true)
@@ -401,11 +402,11 @@ func (s *Service) fleetKeep(machine string, list []proto.Session, conn time.Time
 	s.fleet.prevConn[machine] = conn
 }
 
-func (s *Service) turnsBook() *turnTracker {
+func (s *Service) turnsBook() *donealert.Turns {
 	s.fleet.mu.Lock()
 	defer s.fleet.mu.Unlock()
 	if s.fleet.turns == nil {
-		s.fleet.turns = newTurnTracker()
+		s.fleet.turns = donealert.NewTurns()
 	}
 	return s.fleet.turns
 }
@@ -877,7 +878,9 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 	s.decorateSubagents(context.Background(), machine, list)
 	fleetinventory.BackfillSpawnParents(machine, list, s.sameMachine, s.canonical)
 	s.decorateTodos(machine, list)
-	s.applySupervisedQuietUnread(machine, list)
+	if len(list) > 0 && s.supervisedQuietUnreadEnabled() {
+		fleetinventory.ApplySupervisedQuietUnread(machine, list, s.supervisedSessionDigested)
+	}
 	s.schedule().ApplyQuietRunUnread(list) // a scheduled run with nothing to report (schedule_quiet.go)
 	for i := range list {
 		if list[i].ForegroundStalledSince != 0 && taskprojection.ForegroundStallSince(&list[i], time.Now()).IsZero() {
@@ -1055,35 +1058,4 @@ func (s *Service) supervisedSessionDigested(machine, session string) bool {
 
 func clearStoppedAgentFromAssistant(row *proto.Session) {
 	fleetstate.ClearStoppedAgentFromAssistant(row)
-}
-
-// applySupervisedQuietUnread keeps opt-in supervisor-digested task sessions out of Unread while preserving Needs you escalations, awaiting-reply questions, and sessions the owner personally replied to.
-func (s *Service) applySupervisedQuietUnread(mid string, list []proto.Session) {
-	if len(list) == 0 || !s.supervisedQuietUnreadEnabled() {
-		return
-	}
-	for i := range list {
-		row := &list[i]
-		if row.Assistant || row.SessionID == "" {
-			continue
-		}
-		if row.State == proto.StateNeedsYou || row.PendingInteractions > 0 || row.Status == proto.StatusBlocked || row.AwaitsReply {
-			continue
-		}
-		if !s.supervisedSessionDigested(mid, row.SessionID) {
-			continue
-		}
-		if row.State == proto.StateUnread {
-			row.State = proto.StateIdle
-		}
-		if row.Todo != nil {
-			t := *row.Todo
-			t.Supervised = true
-			row.Todo = &t
-		} else if ct := row.CompletedTodo(); ct != nil {
-			t := *ct
-			t.Supervised = true
-			row.SetCompletedTodo(&t)
-		}
-	}
 }

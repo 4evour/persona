@@ -15,13 +15,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/builtin"
 	"github.com/nwverse/persona/server/internal/agentexec/terminaldetectors"
 	"github.com/nwverse/persona/server/internal/clitext"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/node"
 	"github.com/nwverse/persona/server/internal/node/modelrunreg"
-	"github.com/nwverse/persona/server/internal/node/tailcatnode"
+	"github.com/nwverse/persona/server/internal/node/netdiag"
 	"github.com/nwverse/persona/server/internal/nodeupdate"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/runtimepkg"
@@ -210,7 +211,7 @@ func runResident(ctx context.Context, b Build, supervised, macService bool) erro
 	node.StartClaudePlugin(ctx, logger) // keeps the Persona plugin for Claude Code installed (node/claudeplugin.go)
 	tctx, tstop := context.WithCancel(context.Background())
 	defer tstop()
-	conns, stopped, err := tailcatnode.ServeTailcat(tctx, logger, askTailcatRestart)
+	conns, stopped, err := netdiag.ServeTailcat(tctx, logger, askTailcatRestart)
 	if err != nil {
 		logger.Printf("tailcat: %v (serving relays over ssh only)", err)
 	}
@@ -271,7 +272,16 @@ func runResident(ctx context.Context, b Build, supervised, macService bool) erro
 	if err := terminaldetectors.RegisterBuiltinTerminalDetectors(driverRegistry); err != nil {
 		return fmt.Errorf("register builtin terminal detectors: %w", err)
 	}
+	// The four built-in driver descriptors own their canonical keys as
+	// built-in slots, so a relay runtime claiming the same family is arbitrated
+	// to the built-in instead of overwriting it (W7-2c).
+	if err := builtin.Register(driverRegistry); err != nil {
+		return fmt.Errorf("register builtin driver descriptors: %w", err)
+	}
 	runtimeHost := node.NewRuntimeHost(b.Version, dataDir, local.RuntimePath)
+	// Share the process registry so hello'd extension runtimes bridge into the
+	// same dynamic tables the Node and model.run resolve (W7-2c).
+	runtimeHost.SetDriverRegistry(driverRegistry)
 	configureResidentRuntimeHost(runtimeHost, handoverPipe)
 	runtimeHost.EnableAutoCompanions()
 	err = node.AttachWithTransport(ctx, func() (*node.Node, error) {
@@ -471,7 +481,7 @@ func runNodeTailcat(ctx context.Context, args []string) error {
 		if err := noExtraArgs("tailcat addr", args[1:]); err != nil {
 			exitNodeUsage(err)
 		}
-		addr, err := tailcatnode.TailcatAddr()
+		addr, err := netdiag.TailcatAddr()
 		if err != nil {
 			return err
 		}
@@ -562,7 +572,7 @@ func runSysmon(ctx context.Context, n int) {
 	began := time.Now()
 	var took, health time.Duration
 	home, _ := os.UserHomeDir()
-	paths := node.HealthPaths(home, identity.DataDir(home), nil)
+	paths := netdiag.HealthPaths(home, identity.DataDir(home), nil)
 	taken := sysmonSamples(ctx, n, 10*time.Second, func() {
 		t := time.Now()
 		s := c.Sample(t)

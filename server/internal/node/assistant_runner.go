@@ -556,7 +556,7 @@ func (p *assistantProc) registered() bool {
 	}
 	o.keeper().mu.Lock()
 	defer o.keeper().mu.Unlock()
-	return o.keeper().procs[p.id] == p
+	return o.keeper().sessions.Has(p.id, p)
 }
 
 // snapshot is p's record now, with cursor as its applied sequence.
@@ -719,7 +719,7 @@ func (claudeRunner) handOff(dataDir string, p *assistantProc, cursor uint64, gp 
 	if err != nil {
 		return nil, err
 	}
-	runnerRecords.Get().Forget(string(rec.Conv)) // the final word, written whatever was written before
+	runnerRecords.Forget(string(rec.Conv)) // the final word, written whatever was written before
 	if err := writeRunnerRecord(dataDir, rec, nil); err != nil {
 		log.Printf("node: runner conv=%s: handover record: %v", short(p.id), err)
 	}
@@ -795,7 +795,7 @@ func (claudeRunner) restore(ctx context.Context, n *Node, entry sessionhost.Host
 	}
 	p.partial.WriteString(rec.Partial)
 	p.started() // its CLI started long ago, in the earlier process
-	p.owner.Bind(n)
+	n.bindOwner(p)
 	liveAssistants.Store(p, struct{}{})
 	if cacheProxy != nil {
 		n.cacheWarmPool().put(id, cacheProxy, rec.Launcher, rec.Model, n.executionFingerprint(rec.Launcher, modelExecution{}))
@@ -830,9 +830,7 @@ func (n *Node) restoreRunner(ctx context.Context, host sessionhost.Host, e sessi
 		}
 		return false
 	}
-	n.keeper().mu.Lock()
-	n.keeper().procs[p.id] = p
-	n.keeper().mu.Unlock()
+	n.publishSession(p) // W6-3a F6: keyed view + Resident authority in one direct birth
 	n.logf("runner conv=%s: taken over at seq %d", short(p.id), e.OutSeq)
 	return true
 }

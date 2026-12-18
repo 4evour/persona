@@ -41,12 +41,12 @@ import (
 	"github.com/nwverse/persona/server/internal/node/codexqueue"
 	"github.com/nwverse/persona/server/internal/node/compactbeforeinput"
 	"github.com/nwverse/persona/server/internal/node/hubwatch"
-	"github.com/nwverse/persona/server/internal/node/machdiag"
+	"github.com/nwverse/persona/server/internal/node/netdiag"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/resident"
 	"github.com/nwverse/persona/server/internal/node/screenport"
+	"github.com/nwverse/persona/server/internal/node/startreceipt"
 	"github.com/nwverse/persona/server/internal/node/steerrest"
-	"github.com/nwverse/persona/server/internal/node/tailcatnode"
 	"github.com/nwverse/persona/server/internal/node/turnresume"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/nodeupdate"
@@ -144,6 +144,8 @@ type Node struct {
 	// firstPromptParent owns background delivery checks in an isolated fixture. Nil keeps the normal detached
 	// lifetime: a start's request may end before its first message reaches the transcript.
 	firstPromptParent context.Context
+	// serveCtx ends queued terminal work when this node connection is replaced.
+	serveCtx context.Context
 
 	// doctorAt replaces the places node.doctor looks at (tests; doctor_rpc.go).
 	doctorAt func() DoctorOptions
@@ -157,13 +159,15 @@ type Node struct {
 	// usageMap is the disk usage map's scans, cache and trash record (machine_storage_usage.go), made on first use.
 	usageMap usageMapState
 
-	home          string
-	listHomeAlias listHomeAlias
-	sessionScope  *nodeSessionScope
-	dir           string // ~/.persona
-	exe           string // this program's file, links followed: what an update replaces ("" in tests: bin)
-	bin           string // the spelling of this program handed to the processes it starts (selfprogram.go)
-	uid           string // the computer's own id (machineuid.go); empty when it could not be read or made
+	home                string
+	allowTempCodexHomes bool   // tests with short-lived fixture homes only; production leaves this false
+	pruneBeforeRelock   func() // test seam: mutate liveness/configuration after disk checks and before relocking
+	listHomeAlias       listHomeAlias
+	sessionScope        *nodeSessionScope
+	dir                 string // ~/.persona
+	exe                 string // this program's file, links followed: what an update replaces ("" in tests: bin)
+	bin                 string // the spelling of this program handed to the processes it starts (selfprogram.go)
+	uid                 string // the computer's own id (machineuid.go); empty when it could not be read or made
 
 	// signingOnce caches the darwin code-signing probe behind node.info (#21415); signingProbe is a test seam.
 	signingOnce   sync.Once
@@ -597,11 +601,16 @@ type Node struct {
 	// herdrBlockedIDs: session ID -> named herdr session for sessions seen inside a blocked herdr session (herdrsessions.go)
 	herdrBlockedIDs map[string]string
 
-	restores       restoreMarks     // "back to the configured model" asked, until newer model evidence (model_restore.go)
-	hookFlights    hookFlights      // hook calls in progress by session: their process waits on them (model_restore.go)
-	activeAsks     hooks.ActiveAsks // blocking interaction.create RPCs in progress by session and question call (hooks.go)
-	outsideListed  map[string]bool  // sessions last listed by claudeSessions (guarded by mu; claudebg.go)
-	outsideListGen atomic.Uint64    // bumped when outside approval state changes so pollAgents drops stale snapshots
+	restores    restoreMarks     // "back to the configured model" asked, until newer model evidence (model_restore.go)
+	hookFlights hookFlights      // hook calls in progress by session: their process waits on them (model_restore.go)
+	activeAsks  hooks.ActiveAsks // blocking interaction.create RPCs in progress by session and question call (hooks.go)
+	// activeAsksShared is the process-long table bound from Resident for a
+	// resident Node. When set, production ask/status paths use it so a reconnect
+	// generation observes the same pending questions; nil keeps the per-Node
+	// activeAsks value for standalone and test Nodes.
+	activeAsksShared *hooks.ActiveAsks
+	outsideListed    map[string]bool // sessions last listed by claudeSessions (guarded by mu; claudebg.go)
+	outsideListGen   atomic.Uint64   // bumped when outside approval state changes so pollAgents drops stale snapshots
 
 	// dialogWait: first messages waiting for the dialog that kept them out to be answered (firstprompt.go).
 	dialogWait sync.WaitGroup
@@ -622,6 +631,16 @@ type Node struct {
 	phones      *phoneScreens
 	methodsOnce sync.Once
 	rpcMethods  Methods
+}
+
+// activeAskTable returns the process-long ask table for a resident Node, or the
+// Node-private table for standalone/test Nodes. It is nil-safe: a zero Node
+// still gets a usable value table.
+func (n *Node) activeAskTable() *hooks.ActiveAsks {
+	if n != nil && n.activeAsksShared != nil {
+		return n.activeAsksShared
+	}
+	return &n.activeAsks
 }
 
 // nodeRPC adapts domains that still live on Node. Each connection binds its
@@ -701,11 +720,15 @@ func New(version string, bindings ...func(*Methods, string, string, *log.Logger)
 		modes:    map[string]sessionModes{},
 		driving:  map[string]bool{},
 		events:   newHerdrEvents(),
-		cdirs:    newClaudeDirs(),
-		hooks:    newHookTurns(),
-		codices:  newCodexRegistry(),
-		runtimes: newRuntimeRegistry(),
-		screens:  newScreenLogins(),
+		// Only the opt-in out-of-process resident-upgrade E2E enables this: its
+		// isolated Codex fixture lives under the short /tmp root for socket length.
+		// Production keeps the temporary-home protection (#34815).
+		allowTempCodexHomes: os.Getenv("PERSONA_NODE_E2E_ALLOW_TEMP_CODEX_HOMES") == "1",
+		cdirs:               newClaudeDirs(),
+		hooks:               newHookTurns(),
+		codices:             newCodexRegistry(),
+		runtimes:            newRuntimeRegistry(),
+		screens:             newScreenLogins(),
 	}
 	for _, bind := range bindings {
 		bind(n.methods(), home, dir, n.logger)
@@ -810,6 +833,7 @@ func (n *Node) prepareAgentFiles() {
 func (n *Node) Serve(ctx context.Context, r io.Reader, w io.Writer, local *localServices) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	n.serveCtx = ctx
 	if n.keeper() != nil {
 		defer n.handOverAssistants() // last, once nothing of this connection runs (assistant_keep.go)
 	}
@@ -1259,9 +1283,9 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 	}
 	switch method { // the machine page's diagnosis and cache cleanup (machdiag/)
 	case proto.MethodMachineDiagnose:
-		return machdiag.Diagnose(ctx, params)
+		return netdiag.Diagnose(ctx, params)
 	case proto.MethodMachineCleanup:
-		return machdiag.Cleanup(ctx, params)
+		return netdiag.Cleanup(ctx, params)
 	case proto.MethodMachineStorageCleanup:
 		return n.machineStorageCleanup(ctx, params)
 	}
@@ -1612,6 +1636,28 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 	route, hasRoute := parseRouteParam(params)
 	if !hasRoute {
 		route, hasRoute = sessionRouteFrom(ctx)
+	}
+	if method == "session.modes" {
+		var pick struct {
+			Queue  bool `json:"queue"`
+			Cancel bool `json:"cancel_queued_model"`
+		}
+		if err := json.Unmarshal(params, &pick); err != nil {
+			return nil, fmt.Errorf("bad params: %w", err)
+		}
+		if pick.Queue || pick.Cancel {
+			if pick.Queue && pick.Cancel || p.PermissionMode != "" || p.Launcher != "" ||
+				pick.Cancel && (p.Model != "" || p.Effort != "") || !p.Orchestrator.Empty() {
+				return nil, i18n.Err("model-queue.separate_request")
+			}
+			if hasRoute && route.Kind != proto.SessionRouteTerminal {
+				return nil, routeUnavailable(route)
+			}
+			if hasRoute {
+				ctx = withSessionRoute(ctx, route)
+			}
+			return n.queuedModelModes(ctx, p.SessionID, p.Model, p.Effort, pick.Cancel)
+		}
 	}
 	// Runtime sessions accept their current launcher and keep their normal mode dispatch. For a terminal session,
 	// picking its current launcher drops a pending switch. Picking another launcher records a switch before dispatch.
@@ -2016,7 +2062,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			// nil (an older hub, a call that says nothing of it) leaves PATH as it is, [] takes them out.
 			ExtraPath *[]string `json:"extra_path"`
 			// PrivateNetwork: the hub is in office network mode (hub.json security.private_network_only), so this node's
-			// tailcat endpoint stops (tailcatnode.StopTailcat); nil or false (an older hub) leaves it as it is.
+			// tailcat endpoint stops (netdiag.StopTailcat); nil or false (an older hub) leaves it as it is.
 			PrivateNetwork *bool `json:"private_network"`
 			// AgyIdleCompaction: proactive idle auto-compaction policy for Antigravity sessions (agy_idle_compact.go);
 			// nil leaves the current policy (or defaults) unchanged.
@@ -2065,7 +2111,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			n.recordHeldWriteBoundary()
 		}
 		if c.PrivateNetwork != nil && *c.PrivateNetwork {
-			tailcatnode.StopTailcat()
+			netdiag.StopTailcat()
 		}
 		if c.ExtraPath != nil { // before herdr_autostart: a herdr server the node starts next has them too
 			n.setExtraPath(*c.ExtraPath)
@@ -2391,20 +2437,17 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			if p.ResumeSessionID != "" || p.InPane != "" {
 				return nil, refusal("invalid_params", "idempotency_key requires a new Agent", nil)
 			}
-			receipt, finish, err := n.beginStartRequest(ctx, startKey)
+			replay, finish, err := n.switches().starts.Begin(ctx, n.dir, startKey)
 			if err != nil {
 				return nil, err
 			}
-			if receipt != nil {
-				if receipt.Error != nil {
-					return nil, receipt.Error
-				}
-				return receipt.Result, nil
+			if finish == nil {
+				return replay, nil
 			}
 			defer func() {
 				if err := finish(result, &resultErr); err != nil {
 					n.logf("could not finalize Agent start receipt: %v", err)
-					result, resultErr = nil, unknownStartOutcome()
+					result, resultErr = nil, startreceipt.UnknownOutcome()
 				}
 			}()
 		}
@@ -2645,7 +2688,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			tab = *p.TabName
 		}
 		rp = runtimeStartParams{Cwd: p.Cwd, Prompt: taskFallback(taskFallback(p.Prompt, p.TaskInstructions), p.TaskAttachments), Launcher: p.Launcher, Model: p.Model, PermissionMode: p.PermissionMode,
-			Effort: p.Effort, PlanThen: p.PlanThen, Orchestrator: p.Orchestrator, WorkspaceID: p.WorkspaceID, DesktopProjectID: p.DesktopProjectID, Resume: p.ResumeSessionID, AgentType: p.AgentType, ClientMsgID: p.ClientMsgID, Images: runtimeImages, RequireLauncher: p.RequireLauncher, DeferMCP: p.DeferMCP}
+			Effort: p.Effort, PlanThen: p.PlanThen, EnforceReadonly: p.EnforceReadonly, Orchestrator: p.Orchestrator, WorkspaceID: p.WorkspaceID, DesktopProjectID: p.DesktopProjectID, Resume: p.ResumeSessionID, AgentType: p.AgentType, ClientMsgID: p.ClientMsgID, Images: runtimeImages, RequireLauncher: p.RequireLauncher, DeferMCP: p.DeferMCP}
 		if (isDesktopLauncher(p.Launcher) || isCodexAppLauncher(p.Launcher)) &&
 			strings.TrimSpace(p.Prompt) == "" && strings.TrimSpace(p.TaskAttachments) == "" {
 			// Platform instructions configure a task; they are not a desktop conversation's first message.
@@ -2729,6 +2772,10 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		// The terminal worker owns the echo, including when the RPC returns before it starts.
 		terminalEcho := echo
 		echo = nil
+		if n.startAgentType(p.Launcher, p.AgentType) == agyAgent &&
+			(p.EnforceReadonly || (p.ResumeSessionID != "" && n.isDispatchReadonly(p.ResumeSessionID))) {
+			return nil, readonlyStartUnsupported()
+		}
 		if p.Async && p.ResumeSessionID == "" && n.startAgentType(p.Launcher, p.AgentType) == "claude" {
 			s, err := n.startAsyncIn(p.Host, p.SessionID, p.Cwd, p.Launcher, p.Prompt, p.WorkspaceID, p.PermissionMode, p.Effort, tab, modelExecution{startEcho: terminalEcho, ModelAliases: modelAliases, ExplicitModel: p.ExplicitModel, CodexEffortFallback: p.CodexEffortFallback, Source: p.ModelSource, InPane: p.InPane, PlanThen: p.PlanThen, EnforceReadonly: p.EnforceReadonly, Model: p.Model, Effort: p.Effort, Orchestrator: p.Orchestrator, UseEffort: p.ModelFingerprint != "", Fingerprint: p.ModelFingerprint, Ultracode: p.Ultracode, SecretTicket: p.SecretTicket, Goal: goal, Speed: p.Speed, TaskInstructions: p.TaskInstructions, TaskAttachments: p.TaskAttachments, taskSpace: taskSpace})
 			return n.creationResultWithTodo(s, err, p.ResumeSessionID, p.CreationID, p.Incarnation, p.TodoCreationID, taskSpace)
@@ -2961,7 +3008,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			QueueEffort bool `json:"queue_effort"`
 		}
 		_ = json.Unmarshal(params, &options)
-		pending, changed, applied, err := n.setModelAndModes(ctx, p.SessionID, p.Model, p.PermissionMode, p.Effort, options.QueueEffort)
+		pending, changed, applied, err := n.setModelAndModes(ctx, p.SessionID, p.Model, p.PermissionMode, p.Effort, options.QueueEffort, nil)
 		if err != nil {
 			return nil, err
 		}

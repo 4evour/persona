@@ -767,9 +767,19 @@ func (d *DB) ResolveConversationPreparation(ctx context.Context, machine, sessio
 	})
 }
 
+// RejectUnclaimedConversationPreparation rejects a switch preparation only while the operation still owns
+// preparation at its expected epoch and no executor has claimed start_claimed yet. If another executor already
+// claimed preparation (and may have dispatched assistant.segment.prepare), it returns ErrConversationEpoch.
+func (d *DB) RejectUnclaimedConversationPreparation(ctx context.Context, machine, session, operation, reason string) error {
+	return conversationTransaction(ctx, d, func(ctx context.Context, tx pgx.Tx) error {
+		return resolveConversationSwitch(ctx, tx, machine, session, operation, "rejected", reason, switchSettlement{preparationOnly: true, unclaimedOnly: true})
+	})
+}
+
 type switchSettlement struct {
 	keepHandoff     bool
 	preparationOnly bool
+	unclaimedOnly   bool
 	manual          bool
 }
 
@@ -782,10 +792,14 @@ func resolveConversationSwitch(ctx context.Context, tx pgx.Tx, machine, session,
 	}
 	var source, target, phase string
 	var expected int64
-	if err := tx.QueryRow(ctx, `SELECT source_segment,coalesce(target_segment,''),phase,expected_epoch FROM conversation_switches WHERE logical_machine=$1 AND logical_session=$2 AND operation_id=$3`, machine, session, operation).Scan(&source, &target, &phase, &expected); err != nil {
+	var startClaimed bool
+	if err := tx.QueryRow(ctx, `SELECT source_segment,coalesce(target_segment,''),phase,expected_epoch,start_claimed FROM conversation_switches WHERE logical_machine=$1 AND logical_session=$2 AND operation_id=$3 FOR UPDATE`, machine, session, operation).Scan(&source, &target, &phase, &expected, &startClaimed); err != nil {
 		return err
 	}
 	if settlement.preparationOnly && (epoch != expected || phase != "preparing" && phase != "in_doubt") {
+		return ErrConversationEpoch
+	}
+	if settlement.unclaimedOnly && startClaimed {
 		return ErrConversationEpoch
 	}
 	if phase == outcome {
@@ -887,6 +901,33 @@ func (d *DB) NoteConversationSwitchError(ctx context.Context, machine, session, 
 	 WHERE s.logical_machine=$1 AND s.logical_session=$2 AND s.operation_id=$3 AND s.phase IN ('preparing','prepared','in_doubt')
 	 AND c.machine_id=s.logical_machine AND c.session_id=s.logical_session AND c.epoch=s.expected_epoch`, machine, session, operation, reason)
 	return err
+}
+
+// FreshSessionBoundary marks a deliberate restart, excluding ordinary execution switches.
+type FreshSessionBoundary struct {
+	Ordinal   int       `json:"ordinal"`
+	AfterSeq  int       `json:"after_seq"`
+	Kind      string    `json:"kind"`
+	StartedAt time.Time `json:"started_at"`
+}
+
+// FreshSessionBoundaries reads the committed offsets, including empty sessions with equal offsets.
+// Manual switches are visible on activation. Automatic switches wait for acceptance.
+func (d *DB) FreshSessionBoundaries(ctx context.Context, machine, session string, floor, active int) ([]FreshSessionBoundary, error) {
+	rows, err := d.pool.Query(ctx, `SELECT seg.ordinal,seg.seq_offset,
+	 CASE WHEN req->'auto_fresh_segment' = 'true'::jsonb THEN 'auto' ELSE req->>'carry' END,op.created_at
+	 FROM conversation_switches op JOIN conversation_segments seg ON seg.id=op.target_segment
+	 CROSS JOIN LATERAL (SELECT convert_from(op.request,'UTF8')::jsonb AS req) AS intent
+	 WHERE op.logical_machine=$1 AND op.logical_session=$2
+	 AND seg.state IN ('active','retired') AND seg.ordinal > $3 AND seg.ordinal <= $4
+	 AND ((op.phase='accepted' AND req->'auto_fresh_segment' = 'true'::jsonb)
+	      OR (op.phase IN ('active','accepted') AND req->'fresh_segment' = 'true'::jsonb
+	          AND req->>'carry' IN ('reference','summary','none')))
+	 ORDER BY seg.ordinal`, machine, session, floor, active)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[FreshSessionBoundary])
 }
 
 // LastAutoFreshSegment is the last automatically opened and accepted section still in the visible history.

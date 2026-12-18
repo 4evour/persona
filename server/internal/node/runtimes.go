@@ -10,9 +10,12 @@ package node
 // sessions and interactions.
 
 import (
+	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +27,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/transcript"
+	"github.com/nwverse/persona/server/internal/writeboundary"
 )
 
 // RuntimeProtocol is the runtime wire's version, answered to runtime.hello; it grows only for changes old runtimes misread.
@@ -117,6 +121,8 @@ type runtimeHello struct {
 		AssistantEnvironment   bool `json:"assistant_environment"`
 		AssistantWriteBoundary bool `json:"assistant_write_boundary,omitempty"`
 		AssistantWriteProfiles bool `json:"assistant_write_profiles,omitempty"`
+		// EnforceReadonly reports whether a local Antigravity runtime enforces OS-sandboxed read-only sessions.
+		EnforceReadonly bool `json:"enforce_readonly,omitempty"`
 		// Execution reports the actual per-session execution environment via session.execution.
 		Execution bool `json:"execution"`
 		// Modes: the phone's permission mode and effort for its sessions go to it (session.modes).
@@ -151,10 +157,12 @@ type runtimeHello struct {
 		VerifySession bool `json:"verify_session,omitempty"`
 		// ResolveCall: session.resolve_call correlates an active tool call to one live session when MCP _meta/OS env is unavailable; fails closed on zero/multiple matches.
 		ResolveCall bool `json:"resolve_call,omitempty"`
+		DriverSPI   bool `json:"driver_spi,omitempty"` // W7 driver.* namespace (invoke/usage/checkpoint/restore)
 	} `json:"caps"`
 	// CodexClaims are the Codex app-server instances the runtime serves itself, which the node leaves to it
 	// (codex_instance_claims.go): a runtime on the socket's, never a daemon's.
-	CodexClaims []runtimeCodexClaim `json:"codex_claims,omitempty"`
+	CodexClaims []runtimeCodexClaim         `json:"codex_claims,omitempty"`
+	Driver      *proto.DriverDescriptorWire `json:"driver,omitempty"` // optional W7 driver descriptor block
 }
 
 // runtimeConn is one connected runtime.
@@ -544,6 +552,63 @@ func (h *runtimeConn) assistantEnvironment() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.hello.Caps.Assistant && h.hello.Caps.AssistantEnvironment && !h.hello.Caps.RemoteAgent && h.daemon == ""
+}
+
+func (h *runtimeConn) supportsEnforcedReadonlyLocked() bool {
+	return h != nil && h.hello.Agent == agyAgent && h.daemon == "" && !h.hello.Caps.RemoteAgent &&
+		h.hello.Caps.EnforceReadonly && writeboundary.AgyReadonlySandboxSupported()
+}
+
+func (n *Node) runtimeSupportsEnforcedReadonly(h *runtimeConn) bool {
+	if n == nil || h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.supportsEnforcedReadonlyLocked()
+}
+
+func (n *Node) applyAgySessionParams(ctx context.Context, h *runtimeConn, sid, launcher string, params map[string]any, forceRO, setChannel bool) error {
+	if h == nil || h.agent() != agyAgent {
+		return nil
+	}
+	enforceRO := forceRO || (sid != "" && n.isDispatchReadonly(sid))
+	if enforceRO && !n.runtimeSupportsEnforcedReadonly(h) {
+		return readonlyStartUnsupported()
+	}
+	var ch *agyChannelSpec
+	if launcher != "" && (setChannel || enforceRO) {
+		var err error
+		if ch, err = n.agyChannelForRuntime(ctx, h, launcher); err != nil {
+			return err
+		}
+		if ch != nil && setChannel {
+			params["channel"] = ch
+		}
+	}
+	if enforceRO {
+		sb, err := n.agyReadonlySandbox(ch)
+		if err != nil {
+			return readonlyStartUnsupported()
+		}
+		params["enforce_readonly"] = true
+		params["readonly_sandbox"] = sb
+	}
+	return nil
+}
+
+func (b *runtimeRegistry) supportsEnforcedReadonly(agent string) bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	conns := slices.Collect(maps.Values(b.conns))
+	b.mu.Unlock()
+	return slices.ContainsFunc(conns, func(h *runtimeConn) bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return h.hello.Agent == agent && h.supportsEnforcedReadonlyLocked()
+	})
 }
 
 // label is what the apps call the runtime.
