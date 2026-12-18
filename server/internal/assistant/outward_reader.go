@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 
+	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/kb"
 )
 
@@ -38,10 +39,8 @@ func (s *Service) outwardReader(ctx context.Context, machine, session string) bo
 	return !known || outwardOrigin(o) || o == nil && s.assistantStarting(machine) || s.visitor(ctx, machine, session)
 }
 
-// visitor says whether conversation session is a visitor's (larkxdm/visitor.go): one noted someone else's
-// (convOrigin.Visitor: a private-DM visitor's full session, and what a conversation not the owner's opens or schedules),
-// one larkx's book holds as a visitor's full session before that, or a DM guest's. A guest book that cannot be read
-// counts it one. It reads like the conversations above, and the owner's private surfaces are closed to it.
+// visitor says whether conversation session is a visitor's (larkxdm/visitor.go): noted someone else's (convOrigin.Visitor),
+// a full session in larkx's book, or a DM guest's (also when the book cannot be read). It reads like those above.
 func (s *Service) visitor(ctx context.Context, machine, session string) bool {
 	o, _ := s.originOf(ctx, session)
 	_, guest, err := larkxDMGuestOf(s, ctx, machine, session)
@@ -78,18 +77,8 @@ func (s *Service) assistantStarting(machine string) bool {
 	return s.startingAssistants.Active(machine)
 }
 
-// outwardReaderKey marks the context of a tool call from a conversation that writes to other people (Tool).
-type outwardReaderKey struct{}
-
-func withOutwardReader(ctx context.Context) context.Context {
-	return context.WithValue(ctx, outwardReaderKey{}, true)
-}
-
-// isOutwardReader says whether ctx is that of a tool call from a conversation that writes to other people.
-func isOutwardReader(ctx context.Context) bool {
-	v, _ := ctx.Value(outwardReaderKey{}).(bool)
-	return v
-}
+// withOutwardReader marks the context of a tool call from such a conversation (Tool); isOutwardReader reads the mark.
+var withOutwardReader, isOutwardReader = requestrole.WithOutward, requestrole.Outward
 
 // outwardText is text as a tool gives it to the conversation: without the private parts of profiles when outward.
 func outwardText(outward bool, text string) string {
