@@ -96,7 +96,7 @@ func TestNotifySessionsSoonFoldsAsks(t *testing.T) {
 }
 
 // A message under a once_id goes in once: the manager tries a relay again under the same id when no answer came in its
-// time, and that try writes nothing more and leaves queued out, since it cannot tell. The id is no client_msg_id: no
+// time, and that try writes nothing more and answers with its first send's receipt. The id is no client_msg_id: no
 // line is tied to it (it would read as the owner's). Another id goes in as usual; written into the busy turn: queued.
 func TestAssistantSendWithAOnceIDGoesOnce(t *testing.T) {
 	fakeClaudeHomeBash(t, testkit.BusyClaude("2.1.200"))
@@ -122,8 +122,8 @@ func TestAssistantSendWithAOnceIDGoesOnce(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if q, said := out.(map[string]any)["queued"]; out.(map[string]any)["session_id"] != id || said == repeat || said && q != true {
-			t.Fatalf("answered %v, want the conversation %s and queued: true, left out on a repeat (%v)", out, id, repeat)
+		if out.(map[string]any)["session_id"] != id || out.(map[string]any)["queued"] != true {
+			t.Fatalf("answered %v, want the conversation %s and queued: true, a repeat's its first send's (%v)", out, id, repeat)
 		}
 	}
 	send("relayed once", "relay-1", false)
