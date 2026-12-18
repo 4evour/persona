@@ -11,6 +11,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/machineops/local/fileinfo"
 )
 
 const (
@@ -125,7 +127,7 @@ func SettledFileInfo(info os.FileInfo, at time.Time) bool {
 	if info == nil {
 		return false
 	}
-	changed := FileChangeTime(info)
+	changed := fileinfo.ChangeTime(info)
 	return !changed.IsZero() && at.Sub(changed) > PollExistsSettle &&
 		at.Sub(info.ModTime()) > PollExistsSettle
 }
@@ -134,7 +136,7 @@ func SettledFileInfo(info os.FileInfo, at time.Time) bool {
 func SamePollDir(cached, current os.FileInfo, checkedAt, at time.Time) bool {
 	age := at.Sub(checkedAt)
 	return age >= 0 && age < PollExistsMaxAge && os.SameFile(cached, current) &&
-		cached.ModTime().Equal(current.ModTime()) && FileChangeTime(cached).Equal(FileChangeTime(current))
+		cached.ModTime().Equal(current.ModTime()) && fileinfo.ChangeTime(cached).Equal(fileinfo.ChangeTime(current))
 }
 
 // ReadDirNames enumerates an already stat'ed directory in sorted order, the same way filepath.Glob does.

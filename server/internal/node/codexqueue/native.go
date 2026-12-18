@@ -47,6 +47,21 @@ func (c *NativeCache) Has(home string) bool {
 	return ok
 }
 
+// PickLatestCodexQueueDB returns the highest-numbered queue_<N>.sqlite path inside home from directory entry names.
+func PickLatestCodexQueueDB(home string, names []string) string {
+	db, version := "", -1
+	for _, name := range names {
+		if !strings.HasPrefix(name, "queue_") || !strings.HasSuffix(name, ".sqlite") {
+			continue
+		}
+		v, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(name, "queue_"), ".sqlite"))
+		if err == nil && v > version {
+			db, version = filepath.Join(home, name), v
+		}
+	}
+	return db
+}
+
 // LatestDB returns the highest-numbered queue_*.sqlite path inside home.
 func LatestDB(home string) string {
 	paths, _ := filepath.Glob(filepath.Join(home, "queue_*.sqlite"))

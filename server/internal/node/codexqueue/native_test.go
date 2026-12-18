@@ -75,3 +75,21 @@ func TestNativeCacheByFileStamp(t *testing.T) {
 		t.Fatalf("removed db = %v hasDB=%v err=%v calls=%d", texts4, hasDB4, err, calls.Load())
 	}
 }
+
+func TestPickLatestCodexQueueDB(t *testing.T) {
+	home := filepath.Join("/tmp", "codex-home")
+	got := codexqueue.PickLatestCodexQueueDB(home, []string{
+		"queue_2.sqlite",
+		"queue_10.sqlite",
+		"queue_10.sqlite-wal",
+		"queue_bad.sqlite",
+		"state_99.sqlite",
+	})
+	want := filepath.Join(home, "queue_10.sqlite")
+	if got != want {
+		t.Fatalf("PickLatestCodexQueueDB = %q, want %q", got, want)
+	}
+	if empty := codexqueue.PickLatestCodexQueueDB(home, []string{"state_5.sqlite"}); empty != "" {
+		t.Fatalf("PickLatestCodexQueueDB without queue db = %q, want empty", empty)
+	}
+}

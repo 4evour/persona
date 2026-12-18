@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexstart"
 	"github.com/nwverse/persona/server/internal/agentexec/cursor"
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -1795,7 +1796,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		p.cx.mu.Lock()
 		raw, model := p.cx.threadID, p.cx.speedModel
 		p.cx.mu.Unlock()
-		if err := nodekit.PrepareScheduledCodex(ctx, raw, model, p.cx.call, codexMethodMissing, func() bool {
+		if err := codexstart.PrepareScheduledCodex(ctx, raw, model, p.cx.call, codexMethodMissing, func() bool {
 			_, ok := n.codexAssistantResumeSource(id, nil)
 			return ok
 		}); err != nil {
