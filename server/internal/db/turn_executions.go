@@ -198,6 +198,9 @@ func (d *DB) recordTurnInput(ctx context.Context, machine, session, clientMsgID 
 
 // TurnExecutionExists reports whether one durable owner-turn row was recorded.
 func (d *DB) TurnExecutionExists(ctx context.Context, machine, session, clientMsgID string) (bool, error) {
+	if d == nil || d.pool == nil {
+		return false, nil
+	}
 	var ok bool
 	err := d.pool.QueryRow(ctx, `SELECT EXISTS(
 	  SELECT 1 FROM conversation_turn_executions
