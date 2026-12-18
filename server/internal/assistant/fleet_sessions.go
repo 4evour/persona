@@ -91,6 +91,9 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 			newTurn := prev == proto.StatusDone || prev == proto.StatusIdle || prev == proto.StatusInterrupted
 			s.deliveryFollowupTurnStarted(sess.SessionID, newTurn)
 			s.justMeStarted(machine, sess.SessionID, newTurn, sess.WokeByTask) // meeting_justme.go
+			if prev != proto.StatusBlocked && !wasWorking {
+				s.autonomyEngine().NoteExternalDataTurnListed(s.canonical(machine), sess.SessionID, newTurn) // a meeting's batch's too (autonomy/taint.go)
+			}
 			if s.meetingTurnStarted(machine, sess.SessionID, newTurn) {
 				break // a meeting's batch: a side exchange, neither the turn tracker's nor a task's or the Agents' (meeting_turns.go)
 			}
@@ -103,7 +106,6 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 			approvalStart := prev != proto.StatusBlocked && !wasWorking
 			if approvalStart {
 				s.onAutopullTurnWorking(machine, sess.SessionID, sess.WokeByTask)
-				s.autonomyEngine().NoteExternalDataTurnListed(s.canonical(ref.MachineID), ref.SessionID, newTurn)
 			}
 			s.inOrder(func() {
 				if approvalStart {

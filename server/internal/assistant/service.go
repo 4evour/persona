@@ -1705,11 +1705,11 @@ func (s *Service) userSpokeMessage(ctx context.Context, r SessionRef, text, clie
 // TurnStarted: one of a task's agents is working; what was going to be done about an agent's last turn is off.
 func (s *Service) TurnStarted(ctx context.Context, r SessionRef) {
 	s.todoListResponses.sessions.Invalidate(r.MachineID)
+	s.autonomyEngine().NoteExternalDataTurnStarted(s.canonical(r.MachineID), r.SessionID)
 	if s.meetingTurnStarted(r.MachineID, r.SessionID, true) {
 		return // a meeting's batch started it: a side exchange (meeting_turns.go)
 	}
 	s.approvalAnswerTurnStarted(r)
-	s.autonomyEngine().NoteExternalDataTurnStarted(s.canonical(r.MachineID), r.SessionID)
 	s.turnStartedObserved(ctx, r, true, startRow{})
 }
 

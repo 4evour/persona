@@ -61,8 +61,8 @@ type handledHumanMsgEntry struct {
 //     line under its id (its client_msg_id, or a relay's once_id); the same id sent again keeps its place, and a
 //     quote with no id always gets a mark of its own. Sent while no turn is seen running and with no mark ahead of
 //     it, the mark waits out one turn start: a turn whose start was not seen yet may be running ahead of the message.
-//     A new conversation's first message (NoteFirstTurn) has no turn ahead of it and waits out none. A meeting's
-//     batch, and a shared message with no id (nothing names it), taint the running turn instead, as tools do.
+//     A new conversation's first message (NoteFirstTurn) has no turn ahead of it and waits out none. A shared
+//     message with no id (nothing names it) taints the running turn instead, as tools do.
 //   - Answered (TrackSendAnswer): queued, the message waits behind a running turn, so its mark (taken back from a turn
 //     that took it meanwhile, or made again if that turn already ended) waits out one start when no turn is seen
 //     running and no mark is ahead of it. Taken at once, a wait ends: no turn runs ahead of it. Refused before the
@@ -127,8 +127,8 @@ func lineIndex(line []externalDataMark, machine, id string) int {
 	return -1
 }
 
-// TrackTurnSource inspects a dispatched turn payload and records its external-data mark: a meeting's batch taints the
-// turn it is sent into, any other third-party message gets a message mark under its client_msg_id or once_id.
+// TrackTurnSource inspects a dispatched turn payload and gives a third-party message (a meeting's batch too) a message
+// mark under its client_msg_id or once_id.
 func (e *Engine) TrackTurnSource(machine string, p map[string]any, source *proto.MessageSource, isMeeting bool, now time.Time) {
 	if e == nil || p == nil {
 		return
@@ -138,11 +138,7 @@ func (e *Engine) TrackTurnSource(machine string, p map[string]any, source *proto
 		return
 	}
 	text, _ := p["text"].(string)
-	switch reason := DetectExternalDataTurn(text, source, isMeeting); reason {
-	case "":
-	case reasonMeetingTurn:
-		e.MarkExternalDataTurn(machine, id, reason, now)
-	default:
+	if reason := DetectExternalDataTurn(text, source, isMeeting); reason != "" {
 		e.markMessage(machine, id, turnMessageID(p), reason, false, now)
 	}
 }
@@ -167,7 +163,7 @@ func (e *Engine) TrackSendAnswer(machine string, p map[string]any, res json.RawM
 	session, machine = strings.TrimSpace(session), strings.TrimSpace(machine)
 	text, _ := p["text"].(string)
 	source, _ := p["message_source"].(*proto.MessageSource)
-	reason := DetectExternalDataTurn(text, source, false)
+	reason := DetectExternalDataTurn(text, source, source != nil && source.Kind == proto.SourceMeeting)
 	if session == "" || reason == "" {
 		return
 	}
