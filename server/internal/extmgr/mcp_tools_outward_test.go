@@ -221,7 +221,6 @@ func TestOutwardWriteChecksItsWholeTextAgainstTheCardLint(t *testing.T) {
 	}
 }
 
-// mcpWriteArgs keeps one canonical encoding of a write's arguments and refuses a name written twice at any depth.
 // An outward write's arguments are checked on the way to each text it sends and canonically encoded; any other write's
 // pass as written.
 func TestMCPOutwardArgs(t *testing.T) {

@@ -1262,6 +1262,7 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 	laterTaken(err == nil)
 	if sent, ok := params.(map[string]any); ok && method == DeviceAssistantSend {
 		s.northStar().RecordManagerSend(device, sent, res, err) // the north star's availability (northstar/north_star.go)
+		s.autonomyEngine().TrackTurnQueued(s.canonical(device), sent, res, err != nil && !sendNotTaken(err), time.Now())
 	}
 	if err != nil || out == nil || len(res) == 0 {
 		return err
@@ -1726,8 +1727,9 @@ func (s *Service) TurnEnded(ctx context.Context, r SessionRef) {
 	s.todoListResponses.sessions.Invalidate(r.MachineID)
 	s.clearDeliveryFollowupTurn(r.SessionID)
 	s.a2aRecipientIdle(ctx, a2aRef{r.MachineID, r.SessionID})
-	if ctx.Value(approvalEndHandledKey{}) == nil {
+	if ctx.Value(approvalEndHandledKey{}) == nil { // turnEndSeen did both already (fleet_sessions.go)
 		s.approvalAnswerTurnEnded(r)
+		s.autonomyEngine().ClearExternalDataTurnOnTurnEnded(s.canonical(r.MachineID), r.SessionID)
 	}
 	meeting := s.meetingTurnEnded(r.MachineID, r.SessionID)
 	if !meeting && ctx.Value(supervisionEndKey{}) == nil {
@@ -1740,9 +1742,6 @@ func (s *Service) TurnEnded(ctx context.Context, r SessionRef) {
 // turnEnded is TurnEnded; meeting: the turn was a meeting's batch's (meeting_turns.go), a side exchange that is
 // neither a task's progress nor triaged, mirrored or a reason to name the conversation.
 func (s *Service) turnEnded(ctx context.Context, r SessionRef, meeting bool) {
-	if ctx.Value(approvalEndHandledKey{}) == nil {
-		s.autonomyEngine().ClearExternalDataTurnOnTurnEnded(s.canonical(r.MachineID), r.SessionID)
-	}
 	s.stopTurnEnded(r.MachineID, r.SessionID, time.Now()) // the turn a Stop interrupted, if one did (silent_turns.go)
 	s.clearToolLoop([2]string{r.MachineID, r.SessionID}, loopTurnChanged)
 	go s.viewsComp().RegisterInlineTurn(context.WithoutCancel(ctx), r)

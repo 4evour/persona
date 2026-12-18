@@ -169,23 +169,37 @@ func TurnTaint(ctx context.Context, owner any, name string, m ExternalDataMarker
 
 // PrepareCard readies the prepared card ix of a tool for its owner, op being what their answer applies: an outward
 // write's card is linted over everything the write sends (OutwardLintText, outboundvoice.LintOutwardIngress, in mode
-// and lang), and the approved result of a tool declaring external_data is quoted as third-party content
-// (prompts.RenderUntrustedQuotedContent). The owner may answer after the card detached; that result then reaches the
-// conversation as a message of its own, and the quote marks the turn it starts as holding external data
-// (autonomy.DetectExternalDataTurn), as the card's text keeps it however late the answer and whatever the tool is by
-// then.
+// and lang), and what the approved call of a tool declaring external_data returns, its result or its error alike, is
+// quoted as third-party content (prompts.RenderUntrustedQuotedContent, quotedError). The owner may answer after the
+// card detached; that outcome then reaches the conversation as a message of its own, and the quote marks the turn it
+// starts as holding external data (autonomy.DetectExternalDataTurn), as the card's text keeps it however late the
+// answer and whatever the tool is by then.
 func PrepareCard(owner any, ix *proto.Interaction, op *approval.Operation, mode proto.OutboundVoiceGateMode, lang i18n.Lang) {
 	outboundvoice.LintOutwardIngress(ix, op, mode, lang, OutwardLintText(owner, ix.ToolName, ix.ToolInput))
 	if apply := op.Apply; apply != nil && TaintsTurn(owner, ix.ToolName) {
 		op.Apply = func(ctx context.Context, res proto.Resolution) (string, error) {
 			text, err := apply(ctx, res)
-			if err == nil && strings.TrimSpace(text) != "" {
+			if err != nil {
+				return text, quotedError{err}
+			}
+			if strings.TrimSpace(text) != "" {
 				text = prompts.RenderUntrustedQuotedContent(text)
 			}
-			return text, err
+			return text, nil
 		}
 	}
 }
+
+// quotedError is an error a tool declaring external_data returned, its text quoted as third-party content wherever
+// it is told (prompts.RenderUntrustedQuotedContent): an approval's outcome carries the text of the error that ended it
+// (internal/assistant approval_resolve.go). errors.Is and errors.As see the error it quotes, so a stale card or a
+// change that was not applied (approval.ErrStale, approval.ErrNotApplied) still reads as one.
+type quotedError struct{ err error }
+
+func (e quotedError) Error() string { return prompts.RenderUntrustedQuotedContent(e.err.Error()) }
+
+// Unwrap is the error quoted.
+func (e quotedError) Unwrap() error { return e.err }
 
 // OutwardWriter is the manager's live view of the offered outward writes, the write tools whose manifest declares
 // audience human_external (internal/extmgr.Manager.OutwardWrite): whether name is one and, when it also declares

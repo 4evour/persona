@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 
@@ -30,8 +31,8 @@ type externalDataKey struct {
 }
 
 // untrustedQuoteTag opens quoted or forwarded third-party content a channel wrapped with
-// prompts.RenderUntrustedQuotedContent; a turn carrying it is tainted as reasonUntrustedQuote, and its mark waits in
-// the pending slot until that turn starts.
+// prompts.RenderUntrustedQuotedContent; a turn carrying it is tainted as reasonUntrustedQuote, and its mark waits with
+// the pending marks until that turn starts.
 const (
 	untrustedQuoteTag    = "<untrusted_quoted_content>"
 	reasonUntrustedQuote = "untrusted_quote"
@@ -48,6 +49,10 @@ type handledHumanMsgEntry struct {
 	count int
 }
 
+// externalDataMark is one message's or turn's mark. clientMsgID names the message: its client_msg_id, or the once_id
+// of a relay (internal/assistant relay_once.go), which has none. awaitingEcho holds a pending mark back from the next
+// turn to start: the node took the message but has not run it yet (an accepted session.echo with no line, or an
+// assistant.send it queued behind a running turn).
 type externalDataMark struct {
 	reason       string
 	clientMsgID  string
@@ -56,28 +61,45 @@ type externalDataMark struct {
 	at           time.Time
 }
 
+// externalDataTurnState is one conversation's marks: the running turn's, the marks of messages whose turns have not
+// started yet, oldest first, each one waiting for a turn of its own, and the last mark a turn's end cleared before
+// its message was confirmed.
 type externalDataTurnState struct {
 	active               *externalDataMark
-	pending              *externalDataMark
+	pending              []externalDataMark
 	lastUnconfirmedClear *externalDataMark
 }
 
 func (st externalDataTurnState) empty() bool {
-	return st.active == nil && st.pending == nil && st.lastUnconfirmedClear == nil
+	return st.active == nil && len(st.pending) == 0 && st.lastUnconfirmedClear == nil
 }
 
 func (st externalDataTurnState) latestAt() time.Time {
 	var latest time.Time
-	for _, m := range []*externalDataMark{st.active, st.pending, st.lastUnconfirmedClear} {
+	for _, m := range []*externalDataMark{st.active, st.lastUnconfirmedClear} {
 		if m != nil && m.at.After(latest) {
+			latest = m.at
+		}
+	}
+	for _, m := range st.pending {
+		if m.at.After(latest) {
 			latest = m.at
 		}
 	}
 	return latest
 }
 
+// pendingOf is the index of the pending mark of the message clientMsgID, or -1.
+func (st externalDataTurnState) pendingOf(clientMsgID string) int {
+	if clientMsgID == "" {
+		return -1
+	}
+	return slices.IndexFunc(st.pending, func(m externalDataMark) bool { return m.clientMsgID == clientMsgID })
+}
+
 // TrackTurnSource inspects a dispatched turn payload and records any external-data mark,
-// preserving client_msg_id on untrusted quoted-content dispatches so session.echo can arm it precisely.
+// preserving client_msg_id (or, for a relay, its once_id) on untrusted quoted-content dispatches so session.echo or the
+// relay's landing can arm it precisely.
 func (e *Engine) TrackTurnSource(machine string, p map[string]any, source *proto.MessageSource, isMeeting bool, now time.Time) {
 	if e == nil || p == nil {
 		return
@@ -89,17 +111,124 @@ func (e *Engine) TrackTurnSource(machine string, p map[string]any, source *proto
 	text, _ := p["text"].(string)
 	if reason := DetectExternalDataTurn(text, source, isMeeting); reason != "" {
 		if reason == reasonUntrustedQuote {
-			clientMsgID, _ := p["client_msg_id"].(string)
-			e.MarkExternalDataTurnForMessage(machine, id, clientMsgID, reason, now)
+			e.MarkExternalDataTurnForMessage(machine, id, turnMessageID(p), reason, now)
 			return
 		}
 		e.MarkExternalDataTurn(machine, id, reason, now)
 	}
 }
 
+// turnMessageID names the message a dispatch p carries: its client_msg_id, else the once_id under which every try of a
+// relay goes.
+func turnMessageID(p map[string]any) string {
+	if id, _ := p["client_msg_id"].(string); strings.TrimSpace(id) != "" {
+		return id
+	}
+	id, _ := p["once_id"].(string)
+	return id
+}
+
+// TrackTurnQueued records how the node answered the assistant.send p, res its answer: when the message carries
+// third-party content (DetectExternalDataTurn) and the node queued it behind a running turn, or the send is in doubt
+// (inDoubt) so it may have, the message's mark is held back from the turns that start before it runs, as a session.echo
+// with no line holds one (NoteExternalDataEchoPending); a mark a turn already took is taken back, and a message with
+// no mark left gets one. NoteExternalDataLanded releases it into the turn that runs it.
+func (e *Engine) TrackTurnQueued(machine string, p map[string]any, res json.RawMessage, inDoubt bool, now time.Time) {
+	if e == nil || p == nil {
+		return
+	}
+	var answer struct {
+		Queued bool `json:"queued"`
+	}
+	if !inDoubt && (json.Unmarshal(res, &answer) != nil || !answer.Queued) {
+		return
+	}
+	session, _ := p["session_id"].(string)
+	text, _ := p["text"].(string)
+	source, _ := p["message_source"].(*proto.MessageSource)
+	reason := DetectExternalDataTurn(text, source, false)
+	if strings.TrimSpace(session) == "" || reason == "" {
+		return
+	}
+	if now.IsZero() {
+		now = e.nowUTC()
+	} else {
+		now = now.UTC()
+	}
+	key := externalDataKey{machine: strings.TrimSpace(machine), session: strings.TrimSpace(session)}
+	id := strings.TrimSpace(turnMessageID(p))
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.holdExternalDataMarkLocked(key, id, now) || e.holdExternalDataMarkLocked(externalDataKey{session: key.session}, id, now) {
+		return
+	}
+	if e.extDataTurns == nil {
+		e.extDataTurns = map[externalDataKey]externalDataTurnState{}
+	}
+	st, exists := e.extDataTurns[key]
+	if !exists && len(e.extDataTurns) >= maxExternalDataMarks {
+		e.pruneExternalDataTurnsLocked(now)
+	}
+	st.pending = append(st.pending, externalDataMark{reason: reason, clientMsgID: id, awaitingEcho: true, at: now})
+	e.extDataTurns[key] = st
+}
+
+// NoteExternalDataLanded records that the message clientMsgID, a relay the node queued (TrackTurnQueued), entered
+// the session transcript: its held mark becomes the mark of the turn running it and clears when that turn ends. A mark
+// not held back waits for the next turn to start as before.
+func (e *Engine) NoteExternalDataLanded(machine, session, clientMsgID string) {
+	if e == nil {
+		return
+	}
+	session, clientMsgID = strings.TrimSpace(session), strings.TrimSpace(clientMsgID)
+	if session == "" || clientMsgID == "" {
+		return
+	}
+	e.forSession(machine, session, func(st *externalDataTurnState) bool {
+		i := st.pendingOf(clientMsgID)
+		if i < 0 || !st.pending[i].awaitingEcho {
+			return false
+		}
+		m := st.pending[i]
+		m.awaitingEcho, m.armedByEcho = false, true
+		st.active = &m
+		st.pending = slices.Delete(st.pending, i, i+1)
+		return true
+	})
+}
+
+// forSession runs f, under e.mu, on the marks of session on machine and on the machine-less key (on every key of
+// session when machine is ""), and stores what f changed.
+func (e *Engine) forSession(machine, session string, f func(*externalDataTurnState) bool) {
+	machine = strings.TrimSpace(machine)
+	apply := func(k externalDataKey) {
+		st, ok := e.extDataTurns[k]
+		if !ok || !f(&st) {
+			return
+		}
+		if st.empty() {
+			delete(e.extDataTurns, k)
+		} else {
+			e.extDataTurns[k] = st
+		}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if machine == "" {
+		for k := range e.extDataTurns {
+			if k.session == session {
+				apply(k)
+			}
+		}
+		return
+	}
+	apply(externalDataKey{machine: machine, session: session})
+	apply(externalDataKey{machine: "", session: session})
+}
+
 // MarkExternalDataTurn taints session on machine as currently processing untrusted external content
 // until a verified owner turn starts, TurnEnded fires, or ExternalDataTurnTTL elapses.
-// Pre-delivery untrusted quoted-content dispatch marks wait in the pending slot until their turn starts
+// Pre-delivery untrusted quoted-content dispatch marks wait with the pending marks until their turn starts
 // so neither a running turn's TurnEnded nor an in-turn tool mark can erase them.
 func (e *Engine) MarkExternalDataTurn(machine, session, reason string, now time.Time) {
 	isPending := strings.TrimSpace(reason) == reasonUntrustedQuote
@@ -109,7 +238,7 @@ func (e *Engine) MarkExternalDataTurn(machine, session, reason string, now time.
 // MarkExternalDataTurnForMessage taints session on machine and associates the mark with clientMsgID
 // (when non-empty) so a concurrent or delayed session.user_spoke event for the same indirect message
 // does not clear the external-data mark. Marks associated with a clientMsgID (such as Siri, share
-// sheet, or voice via handovers) or untrusted quoted content are stored in the pending slot so an
+// sheet, or voice via handovers) or untrusted quoted content wait with the pending marks so an
 // in-flight previous turn's tool mark or TurnEnded cannot overwrite or clear them before their own
 // turn starts and ends.
 func (e *Engine) MarkExternalDataTurnForMessage(machine, session, clientMsgID, reason string, now time.Time) {
@@ -143,18 +272,19 @@ func (e *Engine) markExternalDataTurn(machine, session, clientMsgID, reason stri
 		e.pruneExternalDataTurnsLocked(now)
 	}
 	if isPending {
-		awaitingEcho := false
-		if clientMsgID == "" && st.pending != nil && st.pending.clientMsgID != "" && now.Sub(st.pending.at) <= ExternalDataTurnTTL {
-			clientMsgID = st.pending.clientMsgID
-			awaitingEcho = st.pending.awaitingEcho
-		} else if clientMsgID != "" && st.pending != nil && st.pending.clientMsgID == clientMsgID && now.Sub(st.pending.at) <= ExternalDataTurnTTL {
-			awaitingEcho = st.pending.awaitingEcho
+		// A mark for a message already pending refreshes it in place, keeping its hold and its place in line; an id-less
+		// mark joins the newest pending message, the one being dispatched (TrackTurnSource after NoteSendTurn). Any other
+		// message's mark waits in line behind the earlier ones, so it never takes their turn nor they its.
+		i := st.pendingOf(clientMsgID)
+		if n := len(st.pending); clientMsgID == "" && n > 0 && now.Sub(st.pending[n-1].at) <= ExternalDataTurnTTL {
+			i = n - 1
 		}
-		st.pending = &externalDataMark{
-			reason:       reason,
-			clientMsgID:  clientMsgID,
-			awaitingEcho: awaitingEcho,
-			at:           now,
+		m := externalDataMark{reason: reason, clientMsgID: clientMsgID, at: now}
+		if i >= 0 {
+			m.clientMsgID, m.awaitingEcho = st.pending[i].clientMsgID, st.pending[i].awaitingEcho
+			st.pending[i] = m
+		} else {
+			st.pending = append(st.pending, m)
 		}
 	} else {
 		// Merge into the active slot without clobbering any queued pending mark.
@@ -223,48 +353,45 @@ func (e *Engine) NoteExternalDataEchoPending(machine, session, clientMsgID strin
 		now = now.UTC()
 	}
 	machine = strings.TrimSpace(machine)
-	hold := func(k externalDataKey) {
-		st, ok := e.extDataTurns[k]
-		if !ok {
-			return
-		}
-		changed := false
-		if st.pending != nil && st.pending.clientMsgID == clientMsgID {
-			if !st.pending.awaitingEcho {
-				m := *st.pending
-				m.awaitingEcho = true
-				st.pending = &m
-				changed = true
-			}
-		} else if st.active != nil && st.active.clientMsgID == clientMsgID && !st.active.armedByEcho {
-			m := *st.active
-			m.awaitingEcho = true
-			st.pending = &m
-			st.active = nil
-			changed = true
-		} else if st.pending == nil && st.lastUnconfirmedClear != nil && st.lastUnconfirmedClear.clientMsgID == clientMsgID && now.Sub(st.lastUnconfirmedClear.at) <= ExternalDataTurnTTL {
-			m := *st.lastUnconfirmedClear
-			m.awaitingEcho = true
-			st.pending = &m
-			st.lastUnconfirmedClear = nil
-			changed = true
-		}
-		if changed {
-			e.extDataTurns[k] = st
-		}
-	}
 	e.mu.Lock()
+	defer e.mu.Unlock()
 	if machine == "" {
 		for k := range e.extDataTurns {
 			if k.session == session {
-				hold(k)
+				e.holdExternalDataMarkLocked(k, clientMsgID, now)
 			}
 		}
-	} else {
-		hold(externalDataKey{machine: machine, session: session})
-		hold(externalDataKey{machine: "", session: session})
+		return
 	}
-	e.mu.Unlock()
+	e.holdExternalDataMarkLocked(externalDataKey{machine: machine, session: session}, clientMsgID, now)
+	e.holdExternalDataMarkLocked(externalDataKey{machine: "", session: session}, clientMsgID, now)
+}
+
+// holdExternalDataMarkLocked holds the mark of the message clientMsgID on k back from the turns that start before the
+// message runs: its pending mark, or the mark a turn took (active) or cleared (lastUnconfirmedClear) before the
+// message was confirmed, which goes back in line ahead of the later messages' marks. False: k has no mark of it.
+func (e *Engine) holdExternalDataMarkLocked(k externalDataKey, clientMsgID string, now time.Time) bool {
+	st, ok := e.extDataTurns[k]
+	if !ok || clientMsgID == "" {
+		return false
+	}
+	if i := st.pendingOf(clientMsgID); i >= 0 {
+		st.pending[i].awaitingEcho = true
+	} else if st.active != nil && st.active.clientMsgID == clientMsgID && !st.active.armedByEcho {
+		m := *st.active
+		m.awaitingEcho = true
+		st.pending = slices.Insert(st.pending, 0, m)
+		st.active = nil
+	} else if st.lastUnconfirmedClear != nil && st.lastUnconfirmedClear.clientMsgID == clientMsgID && now.Sub(st.lastUnconfirmedClear.at) <= ExternalDataTurnTTL {
+		m := *st.lastUnconfirmedClear
+		m.awaitingEcho = true
+		st.pending = slices.Insert(st.pending, 0, m)
+		st.lastUnconfirmedClear = nil
+	} else {
+		return false
+	}
+	e.extDataTurns[k] = st
+	return true
 }
 
 // NoteExternalDataEchoSeen records that clientMsgID entered the session transcript (session.echo with
@@ -278,19 +405,14 @@ func (e *Engine) NoteExternalDataEchoSeen(machine, session, clientMsgID string) 
 	if session == "" || clientMsgID == "" {
 		return
 	}
-	machine = strings.TrimSpace(machine)
-	arm := func(k externalDataKey) {
-		st, ok := e.extDataTurns[k]
-		if !ok {
-			return
-		}
+	e.forSession(machine, session, func(st *externalDataTurnState) bool {
 		changed := false
-		if st.pending != nil && st.pending.clientMsgID == clientMsgID {
-			m := *st.pending
+		if i := st.pendingOf(clientMsgID); i >= 0 {
+			m := st.pending[i]
 			m.awaitingEcho = false
 			m.armedByEcho = true
 			st.active = &m
-			st.pending = nil
+			st.pending = slices.Delete(st.pending, i, i+1)
 			changed = true
 		} else if st.active != nil && st.active.clientMsgID == clientMsgID && !st.active.armedByEcho {
 			m := *st.active
@@ -302,31 +424,13 @@ func (e *Engine) NoteExternalDataEchoSeen(machine, session, clientMsgID string) 
 			st.lastUnconfirmedClear = nil
 			changed = true
 		}
-		if changed {
-			if st.empty() {
-				delete(e.extDataTurns, k)
-			} else {
-				e.extDataTurns[k] = st
-			}
-		}
-	}
-	e.mu.Lock()
-	if machine == "" {
-		for k := range e.extDataTurns {
-			if k.session == session {
-				arm(k)
-			}
-		}
-	} else {
-		arm(externalDataKey{machine: machine, session: session})
-		arm(externalDataKey{machine: "", session: session})
-	}
-	e.mu.Unlock()
+		return changed
+	})
 }
 
-// NoteExternalDataTurnStarted records that a turn has started on (machine, session) so a pre-delivery
-// pending mark not waiting on an accepted-but-unseen session.echo promotes into the active turn and
-// clears when that turn ends.
+// NoteExternalDataTurnStarted records that a turn has started on (machine, session) so the oldest pre-delivery
+// pending mark not held back (an accepted-but-unseen session.echo, or a queued relay, TrackTurnQueued) promotes into
+// the active turn and clears when that turn ends; the later messages' marks wait for turns of their own.
 func (e *Engine) NoteExternalDataTurnStarted(machine, session string) {
 	if e == nil {
 		return
@@ -335,29 +439,16 @@ func (e *Engine) NoteExternalDataTurnStarted(machine, session string) {
 	if session == "" {
 		return
 	}
-	machine = strings.TrimSpace(machine)
-	arm := func(k externalDataKey) {
-		st, ok := e.extDataTurns[k]
-		if !ok || st.pending == nil || st.pending.awaitingEcho {
-			return
+	e.forSession(machine, session, func(st *externalDataTurnState) bool {
+		i := slices.IndexFunc(st.pending, func(m externalDataMark) bool { return !m.awaitingEcho })
+		if i < 0 {
+			return false
 		}
-		m := *st.pending
+		m := st.pending[i]
 		st.active = &m
-		st.pending = nil
-		e.extDataTurns[k] = st
-	}
-	e.mu.Lock()
-	if machine == "" {
-		for k := range e.extDataTurns {
-			if k.session == session {
-				arm(k)
-			}
-		}
-	} else {
-		arm(externalDataKey{machine: machine, session: session})
-		arm(externalDataKey{machine: "", session: session})
-	}
-	e.mu.Unlock()
+		st.pending = slices.Delete(st.pending, i, i+1)
+		return true
+	})
 }
 
 // ClearExternalDataTurnOnTurnEnded clears the active turn's external-data mark while leaving any
@@ -512,9 +603,7 @@ func (e *Engine) ClearExternalDataTurnForUserSpoke(ctx context.Context, machine,
 		if st.active != nil && !(clientMsgID != "" && st.active.clientMsgID == clientMsgID) {
 			st.active = nil
 		}
-		if st.pending != nil && !(clientMsgID != "" && st.pending.clientMsgID == clientMsgID) {
-			st.pending = nil
-		}
+		st.pending = slices.DeleteFunc(st.pending, func(m externalDataMark) bool { return !(clientMsgID != "" && m.clientMsgID == clientMsgID) })
 		if st.lastUnconfirmedClear != nil && !(clientMsgID != "" && st.lastUnconfirmedClear.clientMsgID == clientMsgID) {
 			st.lastUnconfirmedClear = nil
 		}
@@ -619,9 +708,9 @@ func (e *Engine) hasActiveExternalDataMarkLocked(key externalDataKey, now time.T
 		st.active = nil
 		changed = true
 	}
-	if st.pending != nil && now.Sub(st.pending.at) > ExternalDataTurnTTL {
-		st.pending = nil
-		changed = true
+	if n := len(st.pending); n > 0 {
+		st.pending = slices.DeleteFunc(st.pending, func(m externalDataMark) bool { return now.Sub(m.at) > ExternalDataTurnTTL })
+		changed = changed || len(st.pending) != n
 	}
 	if st.lastUnconfirmedClear != nil && now.Sub(st.lastUnconfirmedClear.at) > ExternalDataTurnTTL {
 		st.lastUnconfirmedClear = nil
@@ -634,7 +723,7 @@ func (e *Engine) hasActiveExternalDataMarkLocked(key externalDataKey, now time.T
 	if changed {
 		e.extDataTurns[key] = st
 	}
-	return st.active != nil || st.pending != nil
+	return st.active != nil || len(st.pending) > 0
 }
 
 // HasExternalDataTurn reports whether (machine, session) has an active external-data-turn taint mark.
