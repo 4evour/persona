@@ -70,8 +70,11 @@ func TestPrepareOutwardWriteCardAndAuditRow(t *testing.T) {
 	if row.Authored != proto.SentAuthoredModelEdited || row.OriginKind != connectorwire.SentOriginMain {
 		t.Fatalf("audit row authorship/origin = %q/%q, want model_edited/main", row.Authored, row.OriginKind)
 	}
-	var through map[string]string
-	if err := json.Unmarshal(row.LetThrough, &through); err != nil || through["interaction_id"] != ix.ID || through["edited_from"] != "Agree with plan B." {
+	var through struct { // the fields this card sets; the row carries others besides
+		InteractionID string `json:"interaction_id"`
+		EditedFrom    string `json:"edited_from"`
+	}
+	if err := json.Unmarshal(row.LetThrough, &through); err != nil || through.InteractionID != ix.ID || through.EditedFrom != "Agree with plan B." {
 		t.Fatalf("audit row let_through = %s (err %v), want the card and the draft the owner changed", row.LetThrough, err)
 	}
 }

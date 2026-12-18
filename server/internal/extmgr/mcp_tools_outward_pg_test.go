@@ -259,12 +259,14 @@ func TestOutwardWriteAuditsEveryVisibleTextField(t *testing.T) {
 	if !strings.Contains(edited.Text, "Quick sync today") {
 		edited = rows[1]
 	}
-	var through map[string]string
+	var through struct { // the draft before the edit; the row carries other fields besides
+		EditedFrom string `json:"edited_from"`
+	}
 	if err := json.Unmarshal(edited.LetThrough, &through); err != nil {
 		t.Fatalf("let_through: %v", err)
 	}
 	if !strings.Contains(edited.Text, "Quick sync today") || !strings.Contains(edited.Text, body) ||
-		!strings.Contains(through["edited_from"], "Quick sync\n") || !strings.Contains(through["edited_from"], body) {
-		t.Fatalf("edited row text=%q edited_from=%q, want both fields after and before the edit", edited.Text, through["edited_from"])
+		!strings.Contains(through.EditedFrom, "Quick sync\n") || !strings.Contains(through.EditedFrom, body) {
+		t.Fatalf("edited row text=%q edited_from=%q, want both fields after and before the edit", edited.Text, through.EditedFrom)
 	}
 }
