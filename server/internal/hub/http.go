@@ -29,6 +29,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/hub/artifactrules"
 	"github.com/nwverse/persona/server/internal/hub/clientop"
 	"github.com/nwverse/persona/server/internal/hub/extterminal"
 	"github.com/nwverse/persona/server/internal/hub/httpauth"
@@ -385,7 +386,11 @@ type statusWriter struct {
 	why             string // what the hub's own server error said, for its request line (NoteError)
 }
 
-func (s *statusWriter) WriteHeader(code int) { s.status = code; s.ResponseWriter.WriteHeader(code) }
+func (s *statusWriter) WriteHeader(code int) {
+	s.status = code
+	httpauth.NoteHubAuthStatus(s.Header(), code, s.securityFailure)
+	s.ResponseWriter.WriteHeader(code)
+}
 
 // NoteError captures the hub's own error details without inspecting a relayed response.
 func (s *statusWriter) NoteError(status int, body map[string]any) {
@@ -487,7 +492,7 @@ func requestLogPath(p string) (path string, hideQuery bool) {
 	for _, prefix := range []string{"/s/", "/p/"} {
 		if rest, ok := strings.CutPrefix(p, prefix); ok {
 			tok, _, _ := strings.Cut(rest, "/")
-			if isWellFormedArtifactToken(tok) {
+			if artifactrules.WellFormedToken(tok) {
 				return prefix + "<capability>", true
 			}
 		}

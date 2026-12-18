@@ -164,9 +164,12 @@ var movedClusters = []struct {
 	// Session search prefilter and snippet rendering moved whole (#31825); sessions_search.go,
 	// sessions_search_codexapp.go and sessions_search_scan.go stay as the root scan wiring.
 	{"node", "node/sessionsearch", []string{"sessions_search_prefilter.go", "sessions_search_snippet.go"}, nil},
-	// The tailcat reader moved whole as tailcat.go into tailcatnode (#32156); no root tailcat*.go remains and node.go
-	// is the caller.
-	{"node", "node/tailcatnode", []string{"tailcat"}, nil},
+	// The network/diagnostics coarse domain (W8-1c #33387) absorbs the former node/machdiag micro-package whole (the
+	// bounded machine diagnosis / cache-cleanup catalog), the former node/tailcatnode micro-package (the tailcat
+	// endpoint reader), and the node root's low-coupling port/proxy/expose/tunnel/health/doctor pure cores. The root
+	// keeps the *Node-coupled watchers, RPC sockets and launch wiring as thin forwarders. The automatic export check
+	// locks every netdiag export out of the root.
+	{"node", "node/netdiag", nil, nil},
 	// The display inventory moved whole as displays.go into displays (#32156); browser.go, computer.go and
 	// lcu_status.go stay as root callers.
 	{"node", "node/displays", []string{"displays"}, nil},
@@ -206,8 +209,9 @@ var movedClusters = []struct {
 	// locks every secgate export out of the root.
 	{"node", "node/secgate", nil, nil},
 	// PATH de-duplication/strip (#32493) extracted; toolpath.go stays as the retained root file, so the toolpath prefix is
-	// deliberately not used.
-	{"node", "node/toolpath", nil, nil},
+	// deliberately not used. W8-1a (#33387) folded the flat node/toolpath micro-package into the coarse
+	// node/workspace domain; the row now locks its exports against node/workspace.
+	{"node", "node/workspace", nil, nil},
 	// Transcript index store (#33309) and tail reader (#8026) extracted while the root transcript files remain callers.
 	{"node", "node/transcriptindex", nil, nil},
 	{"node", "node/transcripttail", nil, nil},
@@ -226,9 +230,10 @@ var movedClusters = []struct {
 	{"node", "node/codexspare", nil, nil},
 	// Echo matching (#34102), git hunk staging (#33223), exact batch-approval gate (#33796), optional launch hook
 	// (#31362) and permission-mode runtime extras (#30756) each extracted from retained send/scan, git-tool, lark
-	// message, launch and runtimehost/runtimes root files.
+	// message, launch and runtimehost/runtimes root files. W8-1a (#33387) folded the flat node/githunk micro-package
+	// into the coarse node/workspace domain; the row now locks its exports against node/workspace.
 	{"node", "node/echomatch", nil, nil},
-	{"node", "node/githunk", nil, nil},
+	{"node", "node/workspace", nil, nil},
 	{"node", "node/actionbatchgate", nil, nil},
 	{"node", "node/launchhook", nil, nil},
 	{"node", "node/runtimeextras", nil, nil},
@@ -967,6 +972,22 @@ var movedClusters = []struct {
 		"ValidateClarifyQuestion", "DraftAgeNotice", "ApplyStalenessNotice",
 		"WaitingResolution", "DetachedContinuationText",
 	}},
+	// The clean Inbox soft-match equivalence/strength rules and the legacy Task-2 reply-policy schema validation and
+	// route table (#34788, Lane I1) moved into the already-registered inboxcontext library beside its SoftNormalize/
+	// SoftPhrase/CompileReplyPolicyFields rules. The root keeps lowercase one-line forwarders (softStrong,
+	// softEquivalent, softPlace, legacyReplyPolicyConfig, validReplyPolicyConfig, replyRoute's legacy branch) so
+	// call sites and root white-box/integration tests stay untouched; inbox_soft_match.go and inbox_reply_policy.go
+	// remain and match no file prefix. SoftItem/SoftMessage carry only unexported fields plus constructors. The row
+	// lists the exported names that left under the old root spellings; the root's historical ReplyRoute* constants
+	// stay as the wire-value aliases and are not in the list.
+	{"assistant", "assistant/inboxcontext", nil, []string{
+		"SoftMessage", "NewSoftMessage", "SoftItem", "NewSoftItem",
+		"SoftPlace", "SoftStrong", "SoftEquivalent",
+		"LegacyReplyRouteOwnerDraft", "LegacyReplyRouteBot", "LegacyReplyRouteOwnerOnly", "LegacyReplyRouteNoReply",
+		"LegacyReplyPolicyCategories", "ForcedLegacyReplyRoutes",
+		"ReplyPolicyConfigOf", "IsLegacyReplyPolicyConfig",
+		"ValidLegacyReplyRoute", "ValidLegacyReplyPolicyConfig", "LegacyReplyRouteFor",
+	}},
 	// The uploaded-look package projection (#34788, Lane H1): the pure image/metadata projection that turns validated
 	// upload frames into the persona package file set (avatar PNGs, .edit APNG masters, per-state dot frames and the
 	// persona.json manifest) moved to hub/lookupload, a library with no Host. look_uploads.go stays in the root for the
@@ -1008,18 +1029,62 @@ var movedClusters = []struct {
 	{"assistant", "assistant/logicalrow", nil, []string{
 		"InputDeadlineDefault", "InputDeadlineMin", "InputDeadlineMax", "ParseInputDeadline",
 	}},
+	// The public conversation/agent-share pure rules (#34788, Lane H3): Origin canonicalization and public-address
+	// classification/ranking, Host matching, share path/route predicates, anonymous credential stripping, the
+	// 48-byte capability token shape, response framing/error-code mapping, first-share eligibility and the HTML
+	// meta sanitizer/injector moved into the existing hub/publicshare package. sharing_http.go and sharing_site.go
+	// stay in the root for the HTTP handlers, *Hub state/Store/locks, routing and origin-target orchestration, and
+	// call the package through its exported CanonicalOrigin/IsPublicOrigin/ShareHeaders/InjectPageMeta/... entry
+	// points. The shared public-IP classifier moved with the origin rule as PublicIP; private_network.go calls it.
+	// The wire prefix stays as the root publicSharePrefix alias of publicshare.AgentSharePrefix, so it is not in
+	// the locked name list. The row lists the top-level names that left under their old names.
+	{"hub", "hub/publicshare", nil, []string{
+		"canonicalShareOrigin", "isPublicShareOrigin", "originFromPublicURL", "shareOriginRank",
+		"normalizeSharingSite", "matchesShareOriginHost", "isSharePath", "exactPublicShare",
+		"isAssistantShareRoute", "publicShareAPIRequest", "wellFormedShareToken", "shareHeaders",
+		"shareNotFound", "shareNotFoundResponse", "shareErrorKey", "shareCSP", "sanitizeShareMetaTitle",
+		"injectSharePageMeta", "indexASCIICaseInsensitiveBytes", "shareOGDefaultTitle", "shareOGDescription",
+		"shareTitleTagRe", "shareSocialTagRe", "firstShareEligible", "publicIP", "sharedCarrier",
+	}},
+	// The published-artifact pure rules (#34788, Lane H4): platform-path/method/write-route predicates, owner
+	// cookie naming/filtering/extraction/writing, response security headers and JSON framing, the state list /
+	// If-Match / key query parsers and their bounds, ReturnTo validation, online-status and document-navigation
+	// predicates, the caller permission rules, the state JSON projections, the HTML head-insertion runtime injector
+	// and the secret-content scanner moved from artifacts_state.go, artifacts_inject.go and artifacts_scan.go into
+	// hub/artifactrules, a library with no Host. artifacts_inject.go and artifacts_scan.go are deleted outright, so
+	// their file prefixes are locked too. artifacts_state.go stays in the root for the HTTP handlers, *Hub state,
+	// Store/Bus, rate limiters, wire DTOs and routing, and calls the package through its exported entry points. The
+	// bundle pipeline keeps its own root artifactFileInput record; only the pure scan boundary takes artifactrules.File.
+	{"hub", "hub/artifactrules", []string{"artifacts_inject", "artifacts_scan"}, []string{
+		"isArtifactPlatformPath", "artifactPublishingMethodAllowed", "artifactPublishingWriteRoute",
+		"artifactOwnerCookieName", "onlyArtifactOwnerCookie", "artifactOwnerSID", "setArtifactOwnerCookie",
+		"artifactOwnerCookie", "artifactOwnerDevCookie", "artifactStateHeader",
+		"artifactStateHeaders", "writeArtifactStateJSON", "artifactStateErrKeys", "artifactAuthHeaders",
+		"artifactStateListDefault", "artifactStateListMax", "artifactStateValuesMax", "artifactStateValuesBytes",
+		"parseArtifactStateList", "parseArtifactIfMatch", "artifactStateKeyParam",
+		"artifactModeOwner", "artifactModeVisitor", "artifactModePreview", "artifactStateCaller",
+		"artifactOnline", "artifactReturnTo", "artifactDocumentNavigation",
+		"isWellFormedArtifactToken",
+		"injectArtifactRuntime", "injectArtifactHeadScript", "artifactHeadInsertAt",
+		"artifactSecretRule", "artifactSecretRules", "isArtifactTextFile", "isPlaceholderSecret",
+		"maskSecretSnippet", "scanArtifactSecrets",
+	}},
 }
 
 const clusterHint = "put the code in the subpackage instead (docs/server/architecture.md, tracking issue #7891)"
 
-// nodeChildPackageCeiling is the W8-0 measured number of direct child production packages under
-// internal/node (the same admission scan TestInternalPackagesAdmission uses: 53). W8-1d #33387 folds node/readonlyguard
-// and node/vizguard into the coarse node/secgate domain and adds secgate itself (net -1 for the two absorbed leaves).
-// That reduction lands against a main that concurrently gained the node/startreceipt split (#33341, +1), so the merged
-// tree holds at 53, exactly this ceiling: the secgate fold offsets the concurrent addition and keeps the W8-0 red line.
-// Wave 4-7 scattered the node root's execution domains into these fifty-odd one-off flat children, many under 300
-// lines; Plan X+ (docs/architecture/control-plane-evolution.md, section 3, "Domain-convergence guardrails") forbids
-// growing that scatter further.
+// nodeChildPackageCeiling is the measured number of direct child production packages under
+// internal/node (the same admission scan TestInternalPackagesAdmission uses). W8-0 measured 53.
+// Main then added startreceipt (#33358, +1) while W8-1d folded readonlyguard and vizguard into
+// the coarse node/secgate domain and added secgate (net -1), holding main at 53. Two Wave 8
+// convergence cuts then landed together: W8-1a (#33387) added coarse node/workspace and folded
+// the flat githunk, toolpath and diskmap micro-packages into it (-3 leaves, +1 domain, net -2);
+// W8-1c (#33387) added coarse node/netdiag and folded node/machdiag and node/tailcatnode into
+// it (-2 leaves, +1 domain, net -1). The merged tree is 50, two below the W8-0 line, so the
+// ceiling is lowered to 50 in this coordinated change.
+// Wave 4-7 scattered the node root's execution domains into these fifty-odd one-off flat children,
+// many under 300 lines; Plan X+ (docs/architecture/control-plane-evolution.md, section 3,
+// "Domain-convergence guardrails") forbids growing that scatter further.
 //
 // The number is a ceiling, not a target: the count may only fall. Wave 8's coarse domain convergence (the planned
 // workspace / localext / runtime / host domains) is allowed only when a new coarse domain package is landed together
@@ -1029,7 +1094,7 @@ const clusterHint = "put the code in the subpackage instead (docs/server/archite
 // route is refused; converge it into an existing bounded context or land the coarse domain with the old children
 // folded in. When a convergence change actually lowers the count, lower this ceiling in the same coordinated change;
 // never raise it on its own.
-const nodeChildPackageCeiling = 53
+const nodeChildPackageCeiling = 50
 
 // nodeChildPackages returns the scanned admission packages that are direct children of internal/node. The root
 // package internal/node itself is not counted: only the flat children the micro-package ratchet guards.
