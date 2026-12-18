@@ -224,10 +224,21 @@ func (b *t3codeBridge) sendSteer(ctx context.Context, threadID, text string) (qu
 		}
 		return false, true, nil
 	}
-	if code, ok := t3codeSteerDefiniteRefusal(err); ok {
-		return false, false, refusal(code, err.Error(), nil)
+	if t3codeSteerDefiniteRefusal(err) {
+		return false, false, t3codeSteerNotDelivered(err)
 	}
 	return false, false, uncertain(err)
+}
+
+// t3codeSteerNotDelivered states delivered: "none" on a missing or archived thread's refusal: T3 Code refused it before
+// dispatching anything, and since #35029 a send error without that mark counts as maybe delivered (#35240). The other
+// definite refusals stay as they are.
+func t3codeSteerNotDelivered(err error) error {
+	var te *t3codeToolError
+	if errors.As(err, &te) && (te.Code == "thread_not_found" || te.Code == "thread_not_sendable") {
+		return refusal(te.Code, err.Error(), nil)
+	}
+	return err
 }
 
 // t3codeSteerFallsBackToQueue reports whether err proves T3 Code refused t3_thread_send(mode: "steer") before
@@ -277,19 +288,19 @@ func t3codeIsParamRefusal(msg string) bool {
 }
 
 // t3codeSteerDefiniteRefusal reports a pre-dispatch refusal where falling back to `t3 thread send` would not help
-// (such as a deleted, archived, or disabled thread) while nothing was delivered, returning its error code.
-func t3codeSteerDefiniteRefusal(err error) (string, bool) {
+// (such as a deleted, archived, or disabled thread) while nothing was delivered.
+func t3codeSteerDefiniteRefusal(err error) bool {
 	var te *t3codeToolError
 	if !errors.As(err, &te) {
-		return "", false
+		return false
 	}
 	switch te.Code {
 	case "thread_not_found", "parent_not_active", "provider_unavailable", "model_unavailable":
-		return te.Code, true
+		return true
 	case "thread_not_sendable":
-		return te.Code, strings.Contains(strings.ToLower(te.Message), "archived")
+		return strings.Contains(strings.ToLower(te.Message), "archived")
 	}
-	return "", false
+	return false
 }
 
 // known is the Persona session id and T3 thread id of id, a Persona session id or a T3 thread id.

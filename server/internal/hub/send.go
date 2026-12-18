@@ -204,8 +204,7 @@ func (h *Hub) sendMessage(w http.ResponseWriter, r *http.Request, m *Machine) {
 		p = said
 	}
 	id, _ := p["client_msg_id"].(string)
-	timing := hubttft.NewTiming(h.logger, proto.SendTraceID(id), started)
-	r = r.WithContext(hubttft.WithTiming(r.Context(), timing))
+	timing, r := hubttft.Begin(r, h.logger, proto.SendTraceID(id), started) // a client operation's goes on (clientops.go)
 	timing.Mark("hub_received", true)
 	if id == "" {
 		h.sendMessageOnce(w, r, m, p)
@@ -910,7 +909,7 @@ func (h *Hub) keepUndeliveredWithBody(ctx context.Context, m *Machine, sid strin
 	defer cancel()
 	tried := time.Time{}
 	if code == assistantwire.CodeDeliveryUnknown {
-		tried = hubttft.TimingOf(ctx).Start()
+		tried = hubttft.TimingOf(ctx).Sent() // the send handler's start, not an admission before it
 	}
 	p := principalOf(ctx)
 	originDev := originDeviceID(ctx)
