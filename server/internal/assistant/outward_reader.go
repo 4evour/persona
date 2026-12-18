@@ -35,7 +35,17 @@ func (s *Service) outwardReader(ctx context.Context, machine, session string) bo
 		return false
 	}
 	o, known := s.originOf(ctx, session)
-	return !known || outwardOrigin(o) || o == nil && s.assistantStarting(machine)
+	return !known || outwardOrigin(o) || o == nil && s.assistantStarting(machine) || s.visitor(ctx, machine, session)
+}
+
+// visitor says whether conversation session is a visitor's (larkxdm/visitor.go): one noted someone else's
+// (convOrigin.Visitor: a private-DM visitor's full session, and what a conversation not the owner's opens or schedules),
+// one larkx's book holds as a visitor's full session before that, or a DM guest's. A guest book that cannot be read
+// counts it one. It reads like the conversations above, and the owner's private surfaces are closed to it.
+func (s *Service) visitor(ctx context.Context, machine, session string) bool {
+	o, _ := s.originOf(ctx, session)
+	_, guest, err := larkxDMGuestOf(s, ctx, machine, session)
+	return session != "" && (o != nil && o.Visitor || larkxComponent(s).HasFullSession(ctx, session) || guest || err != nil)
 }
 
 // outwardOrigin says whether o is the origin of a conversation that writes to other people: one of outwardOrigins, or
@@ -54,7 +64,7 @@ func (s *Service) notOwnerSession(ctx context.Context, machine, session string) 
 	if visitor, starting := s.pageRoutine().StartingVisitor(ctx, machine, session); starting && o == nil {
 		o = &convOrigin{Origin: OriginTask, Visitor: visitor}
 	}
-	return o != nil && o.Visitor || isOutwardReader(ctx) || outwardOrigin(o) || larkxComponent(s).HasFullSession(ctx, session), known || session == ""
+	return o != nil && o.Visitor || isOutwardReader(ctx) || outwardOrigin(o) || s.visitor(ctx, machine, session), known || session == ""
 }
 
 // assistantStarting says whether a conversation is being started on machine (beginAssistantStart).

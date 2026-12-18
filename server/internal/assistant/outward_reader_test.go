@@ -1,13 +1,22 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/assistant/knowledge"
+	"github.com/nwverse/persona/server/internal/assistant/larkxdm"
+	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // Outward conversations may read facts and commitments but never private profile notes or sync warnings.
@@ -16,19 +25,7 @@ func TestOutwardConversationsReadNoPrivateProfile(t *testing.T) {
 	f := newFakeHub()
 	f.inbox = newFakeInbox()
 	s := newKBServiceOn(t, f, st)
-	e := kbEng(t, s)
-	if err := e.Store.PutPerson(&kb.Person{ID: "p1", Name: "Example Person"}); err != nil {
-		t.Fatal(err)
-	}
-	profile := &kb.PersonProfile{
-		Facts:       []kb.ProfileItem{{Text: "leads the sample project", Sources: []string{"chats/dm-a"}}},
-		Views:       []kb.ProfileItem{{Text: "too slow to answer", Sources: []string{"user"}}},
-		Inferences:  []kb.ProfileItem{{Text: "may be leaving soon", Basis: "asked about other teams", Sources: []string{"chats/dm-a"}}},
-		Commitments: []kb.ProfileCommitment{{Text: "send the sample notes", Owes: "user", Sources: []string{"chats/dm-a"}}},
-	}
-	if _, err := e.ApplyExtension(kb.KindPerson, "p1", kb.Update{Profile: profile}, kb.ExtensionWrite{Extension: "people"}); err != nil {
-		t.Fatal(err)
-	}
+	platformtest.SeedVisitorKB(t, kbEng(t, s), time.Now())
 	ctx := context.Background()
 	s.originSet(ctx, "mac", "twin", OriginInbox, "item-1", "")
 	s.originSet(ctx, "mac", "lark", OriginLarkAgent, "lark", "lark")
@@ -37,8 +34,8 @@ func TestOutwardConversationsReadNoPrivateProfile(t *testing.T) {
 	s.originSet(ctx, "mac", "chan", OriginChannel, "feishu", "")
 	s.originSet(ctx, "mac", "mine", OriginUser, "", "")
 
-	private := []string{"too slow to answer", "may be leaving soon", "asked about other teams", "[用户原话]", "[推断·仅供参考]"}
-	shared := []string{"[事实] leads the sample project", "send the sample notes"}
+	private := []string{"VIEW-PRIVATE", "GUESS-PRIVATE", "a guess", "[用户原话]", "[推断·仅供参考]"}
+	shared := []string{"[事实] FACT-SHARED", "COMMIT-SHARED"}
 	read := func(self string) (get, search string) {
 		t.Helper()
 		get, err := runTool(s, self, "kb_get", map[string]any{"kind": "people", "id": "p1"})
@@ -79,11 +76,11 @@ func TestOutwardConversationsReadNoPrivateProfile(t *testing.T) {
 
 	// A conversation not noted yet while a start is under way on its machine might be one: it reads less.
 	done := s.beginAssistantStart("mac")
-	if get, _ := read("starting"); strings.Contains(get, "too slow to answer") {
+	if get, _ := read("starting"); strings.Contains(get, "VIEW-PRIVATE") {
 		t.Errorf("a conversation starting read a view:\n%s", get)
 	}
 	done()
-	if get, _ := read("starting"); !strings.Contains(get, "too slow to answer") {
+	if get, _ := read("starting"); !strings.Contains(get, "VIEW-PRIVATE") {
 		t.Errorf("the user's conversation lost the view once no start was under way:\n%s", get)
 	}
 
@@ -92,7 +89,7 @@ func TestOutwardConversationsReadNoPrivateProfile(t *testing.T) {
 	s.origins.loaded = false
 	s.origins.mu.Unlock()
 	st.FailSettings(errors.New("down"))
-	if _, err := runTool(s, "mine", "kb_get", map[string]any{"kind": "people", "id": "p1"}); err == nil || strings.Contains(err.Error(), "too slow") {
+	if _, err := runTool(s, "mine", "kb_get", map[string]any{"kind": "people", "id": "p1"}); err == nil || strings.Contains(err.Error(), "VIEW-PRIVATE") {
 		t.Errorf("origins unreadable: %v", err)
 	}
 }
@@ -107,4 +104,106 @@ func TestOutwardTextDropsQuotedPrivateLines(t *testing.T) {
 	if got := outwardText(false, quoted); got != quoted {
 		t.Fatalf("the user's: %q", got)
 	}
+}
+
+// visitorEnv is the owner's hub over real Postgres with the owner's private data seeded (platformtest), and the owner's
+// conversations (main, a Lark chat), a Lark /agent and an Inbox one, and a DM visitor's full session, child and guest.
+type visitorEnv struct {
+	t                                        *testing.T
+	f                                        *fakeHub
+	db                                       *db.DB
+	devs                                     *fleetDevs
+	ext                                      *platformtest.VisitorExt
+	s                                        *Service
+	full, readOnly, child, lark, inbox, chat string
+}
+
+func newVisitorEnv(t *testing.T) *visitorEnv {
+	ctx, now := t.Context(), time.Now().UTC().Truncate(time.Second)
+	e := &visitorEnv{t: t, f: newFakeHub().withMachine(), db: todoTestDB(t), devs: newFleetDevs(), ext: &platformtest.VisitorExt{}}
+	e.f.hello.KB, e.f.items = &KBSettings{}, platformtest.VisitorTranscript(now)
+	e.f.settings = &Settings{MachineID: "server", Main: "owner-main", Rulebooks: []assistantwire.RulebookConfig{{Slug: "private-rules", Title: "Rules"}}}
+	e.f.setSessions("server", proto.Session{SessionID: "agent-1", MachineID: "server", Title: "Agent", Agent: "claude", Status: proto.StatusIdle})
+	e.devs.add("server", "OwnerMac").call = func(method string, params json.RawMessage) (any, error) { // the fake hub's node
+		return e.f.DeviceCall(context.Background(), DeviceCall{Device: "server", Method: method, Params: params})
+	}
+	e.devs.setSessions("server", slices.Clone(e.f.sessions["server"]))
+	e.f.onAssistantSend = func(f *fakeHub, a map[string]any) { // a start: its computer lists it from now on
+		id, _ := a["new_session_id"].(string) // or the one the fake gives a start that asks for none
+		f.sessions["server"] = append(f.sessions["server"], proto.Session{SessionID: cmp.Or(id, fmt.Sprint("s", f.made+1)), MachineID: "server",
+			Cwd: "/home/u/.persona/assistant", Assistant: true, Status: proto.StatusIdle})
+		e.devs.setSessions("server", slices.Clone(f.sessions["server"]))
+	}
+	for _, a := range platformtest.VisitorApps() {
+		e.f.answerApp(a.App, a.Method, a.Answer)
+	}
+	platformtest.SeedVisitorStore(t, e.db, now)
+	e.s = e.service(t.TempDir())
+	mustDo(t, e.s.ensureTodosLoaded(ctx))
+	_, err := e.s.saveTaskLink(ctx, "todo_visitor", assistantwire.TaskLinkInput{Kind: "doc", ExternalRef: "d1", Role: "reference", Label: "LINK-PRIVATE", URL: "https://example.com/private"}, true)
+	mustDo(t, err)
+	start := func(p StartParams) string {
+		p.Text, p.MachineID = "hi", "server"
+		sess, err := e.s.Start(ctx, p)
+		mustDo(t, err)
+		return sess.SessionID
+	}
+	start(StartParams{NewSessionID: "owner-main", Main: true, Origin: OriginUser})
+	e.lark, e.inbox = start(StartParams{NewSessionID: "lark-agent", Origin: OriginLarkAgent, OriginRef: "oc_group"}), start(StartParams{NewSessionID: "inbox-twin", Origin: OriginInbox, OriginRef: "ibx_1"})
+	e.chat = start(StartParams{NewSessionID: "owner-lark-chat", Origin: OriginChannel, OriginRef: "larkx"}) // the owner's own, as /agent opens it
+	visit := func(sender string, full, readOnly bool) string {                                              // a DM from an allowlisted sender, as larkx hands it over
+		mustDo(t, larkxComponent(e.s).Start(ctx, assistantwire.LarkxDMGuestTurn{RequestID: assistantwire.LarkxDMRequestID("req_" + sender),
+			MessageID: assistantwire.LarkxDMRequestID("req_" + sender), ChatID: assistantwire.LarkxDMRequestChatID("oc_" + sender), SenderID: assistantwire.LarkxDMSenderID(sender),
+			Question: "How is the project?", Mode: "auto", FullSession: full, ReadOnlyTools: readOnly, Review: "rules", MaxAnswer: 1000, ExpiresAt: now.Add(time.Hour)}))
+		return e.started()
+	}
+	e.full, e.readOnly = visit("ou_full", true, false), visit("ou_ro", false, true)
+	if out, refused := e.on("full session", e.full).Call("conversation_new", `{"text":"look into the project"}`); refused {
+		t.Fatalf("the full session could not open a conversation: %s", out)
+	}
+	e.child = e.started()
+	return e
+}
+
+// started is the conversation started last.
+func (e *visitorEnv) started() string {
+	e.f.mu.Lock()
+	defer e.f.mu.Unlock()
+	return e.f.sessions["server"][len(e.f.sessions["server"])-1].SessionID
+}
+
+// service is a Service over the database and the knowledge base in dir: a second one on the same is a restart.
+func (e *visitorEnv) service(dir string) *Service {
+	s := newServiceOnOpts(e.t, e.f, e.db, Options{KB: &knowledge.Options{Dir: dir}, Devices: e.devs})
+	e.t.Cleanup(s.knowledge.End)
+	s.SetExtensions(e.ext)
+	platformtest.SeedVisitorKB(e.t, kbEng(e.t, s), time.Now())
+	return s
+}
+
+// on is conversation session as the checks reach it: through mcp.call and mcp.tools, as its computer sends them.
+func (e *visitorEnv) on(who, session string) platformtest.VisitorConversation {
+	return platformtest.VisitorConversation{Who: who, Todo: "todo_visitor", Tools: func() []string { return sessionToolNames(e.t, e.s, "server", session) },
+		MCP: func(name, args string) proto.ToolResult {
+			return callAssistantMCP(e.t, e.t.Context(), e.s, "server", session, name, args)
+		},
+		PersonalMemory: func() bool { return e.s.canReadPersonalMemory(e.t.Context(), "server", session) }}
+}
+
+// A private-DM visitor's conversations read like outward ones and reach none of the owner's private surfaces, the owner,
+// Lark /agent and the Inbox keep what they had, and so does a restart (platformtest.VisitorBoundary).
+func TestVisitorConversationsReadLikeOutwardOnes(t *testing.T) {
+	e := newVisitorEnv(t)
+	check := func(t *testing.T) {
+		platformtest.VisitorBoundary{Ext: e.ext, Visitors: []platformtest.VisitorConversation{e.on("full session", e.full), e.on("its child", e.child)},
+			Guest: e.on("read-only guest", e.readOnly), Owner: e.on("owner", "owner-main"), Lark: e.on("Lark /agent", e.lark),
+			Inbox: e.on("Inbox", e.inbox), Chat: e.on("owner's Lark chat", e.chat)}.Check(t)
+	}
+	t.Run("before restart", check)
+	t.Run("visitor keeps", func(t *testing.T) {
+		platformtest.CheckVisitorKeeps(t, e.on("full session", e.full), larkxdm.ReplyTool, func() int { return len(e.f.appParams(AppChannels, ChannelsSend)) })
+	})
+	e.s.knowledge.End() // a restart reads the origins and larkx's book back from the database
+	e.s = e.service(e.s.knowledge.Dir())
+	t.Run("after restart", check)
 }

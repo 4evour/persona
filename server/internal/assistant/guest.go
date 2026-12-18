@@ -291,20 +291,27 @@ func (s *Service) guestDrop(ctx context.Context, id string) error {
 // roomOf is the recording whose room machine's conversation session is; false when it is no room; an error when that
 // cannot be told.
 func (s *Service) roomOf(ctx context.Context, machine, session string) (string, bool, error) {
+	g, ok, err := s.guestOfKind(ctx, machine, session, guestKindMeeting)
+	return g.Recording, ok, err
+}
+
+// guestOfKind is machine's guest conversation session when it is one of kind (a copy of its record); false when it is
+// none; an error when that cannot be told.
+func (s *Service) guestOfKind(ctx context.Context, machine, session, kind string) (guestConv, bool, error) {
 	if session == "" {
-		return "", false, nil
+		return guestConv{}, false, nil
 	}
 	b := &s.guests
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if err := s.guestsLocked(ctx); err != nil {
-		return "", false, err
+		return guestConv{}, false, err
 	}
 	g := b.m[session]
-	if g == nil || g.Kind != guestKindMeeting || !s.sameMachine(g.MachineID, machine) {
-		return "", false, nil
+	if g == nil || g.Kind != kind || !s.sameMachine(g.MachineID, machine) {
+		return guestConv{}, false, nil
 	}
-	return g.Recording, true, nil
+	return *g, true, nil
 }
 
 // isRoom: session is a meeting's room on any machine (what does not know cannot tell is no room).
@@ -450,38 +457,14 @@ func (s *Service) guestPrepare(ctx context.Context, machine string, workspace bo
 // handoffOf is the proxy reply machine's conversation session answers; false when it is none; an error when that
 // cannot be told.
 func (s *Service) handoffOf(ctx context.Context, machine, session string) (string, bool, error) {
-	if session == "" {
-		return "", false, nil
-	}
-	b := &s.guests
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if err := s.guestsLocked(ctx); err != nil {
-		return "", false, err
-	}
-	g := b.m[session]
-	if g == nil || g.Kind != guestKindBotHandoff || !s.sameMachine(g.MachineID, machine) {
-		return "", false, nil
-	}
-	return g.Handoff, true, nil
+	g, ok, err := s.guestOfKind(ctx, machine, session, guestKindBotHandoff)
+	return g.Handoff, ok, err
 }
 
 // larkxDMGuestOf returns the visitor key for this session.
 func larkxDMGuestOf(s *Service, ctx context.Context, machine, session string) (string, bool, error) {
-	if session == "" {
-		return "", false, nil
-	}
-	b := &s.guests
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if err := s.guestsLocked(ctx); err != nil {
-		return "", false, err
-	}
-	g := b.m[session]
-	if g == nil || g.Kind != guestKindLarkxDM || !s.sameMachine(g.MachineID, machine) {
-		return "", false, nil
-	}
-	return g.LarkxDM, true, nil
+	g, ok, err := s.guestOfKind(ctx, machine, session, guestKindLarkxDM)
+	return g.LarkxDM, ok, err
 }
 
 func larkxComponent(s *Service) *larkxdm.Service {
@@ -489,33 +472,11 @@ func larkxComponent(s *Service) *larkxdm.Service {
 	return &s.guests.dm
 }
 
-// startLarkxDMGuest accepts one manager-admitted private-DM request.
-func startLarkxDMGuest(s *Service, ctx context.Context, turn assistantwire.LarkxDMGuestTurn) error {
-	return larkxComponent(s).Start(ctx, turn)
-}
-
-// larkxDMDecisionDecided delivers or drops an approved draft.
-func larkxDMDecisionDecided(s *Service, ctx context.Context, ref, option string) {
-	larkxComponent(s).DecisionDecided(ctx, ref, option)
-}
-
 // groupGuestOf is the chat and thread machine's conversation session answers; false when it is none; an error when
 // that cannot be told.
 func (s *Service) groupGuestOf(ctx context.Context, machine, session string) (string, bool, error) {
-	if session == "" {
-		return "", false, nil
-	}
-	b := &s.guests
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if err := s.guestsLocked(ctx); err != nil {
-		return "", false, err
-	}
-	g := b.m[session]
-	if g == nil || g.Kind != guestKindBotGroup || !s.sameMachine(g.MachineID, machine) {
-		return "", false, nil
-	}
-	return g.Group, true, nil
+	g, ok, err := s.guestOfKind(ctx, machine, session, guestKindBotGroup)
+	return g.Group, ok, err
 }
 
 // larkxDMHost is the root-side adapter the larkxdm component needs from Service. It stays in the root package

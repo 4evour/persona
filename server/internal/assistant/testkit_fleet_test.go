@@ -4761,7 +4761,7 @@ func (e *privacyExt) AgentTools(_ context.Context, assistant bool) ([]proto.Tool
 
 func (e *privacyExt) CallTool(ctx context.Context, machine, session, name string, args json.RawMessage, assistant bool) (proto.ToolResult, bool) {
 	if name == "mail_search" {
-		e.called = append(e.called, name)
+		e.Called = append(e.Called, name)
 		return proto.TextResult("mail result", false), true
 	}
 	if !assistant {
@@ -4771,7 +4771,7 @@ func (e *privacyExt) CallTool(ctx context.Context, machine, session, name string
 }
 
 func (e *privacyExt) AssistantLark(context.Context) (proto.AssistantLark, error) {
-	e.called = append(e.called, "assistant.lark")
+	e.Called = append(e.Called, "assistant.lark")
 	return e.lark, nil
 }
 

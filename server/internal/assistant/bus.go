@@ -966,7 +966,7 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 		if err := decode(&p); err != nil {
 			return nil, err
 		}
-		return map[string]any{}, startLarkxDMGuest(s, ctx, p)
+		return map[string]any{}, larkxComponent(s).Start(ctx, p) // a manager-admitted private-DM request
 	case assistantwire.MethodLarkxWorkspaceRevoked:
 		var p assistantwire.LarkxWorkspaceRevoke
 		if err := decode(&p); err != nil {
