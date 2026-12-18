@@ -6,21 +6,21 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/node/transcriptindex"
 )
 
 const (
-	pollExistsMax    = nodekit.PollExistsMax
-	pollDirNamesMax  = nodekit.PollDirNamesMax
-	pollExistsMaxAge = nodekit.PollExistsMaxAge
-	pollExistsSettle = nodekit.PollExistsSettle
-	pollExistsOn     = nodekit.PollExistsOn
+	pollExistsMax    = transcriptindex.PollExistsMax
+	pollDirNamesMax  = transcriptindex.PollDirNamesMax
+	pollExistsMaxAge = transcriptindex.PollExistsMaxAge
+	pollExistsSettle = transcriptindex.PollExistsSettle
+	pollExistsOn     = transcriptindex.PollExistsOn
 )
 
-type pollExistsCache = nodekit.PollExistsCache
-type pollDirNamesCache = nodekit.PollDirNamesCache
+type pollExistsCache = transcriptindex.PollExistsCache
+type pollDirNamesCache = transcriptindex.PollDirNamesCache
 
-var readDirNames = nodekit.ReadDirNames
+var readDirNames = transcriptindex.ReadDirNames
 
 func (n *Node) newPollListPass() *codexListPass {
 	p := newCodexListPass()
@@ -29,7 +29,7 @@ func (n *Node) newPollListPass() *codexListPass {
 		p.pollExistsAt = time.Now()
 		p.lstatPath = os.Lstat
 		p.pollDirNames = &n.pollDirNames
-		p.readDirNames = nodekit.ReadDirNames
+		p.readDirNames = transcriptindex.ReadDirNames
 	}
 	return p
 }
@@ -57,14 +57,14 @@ func (p *codexListPass) pathPresence(path string) (isDir bool, err error) {
 // settledPollParent returns a directory eligible for caching, or reports a missing parent for this pass alone.
 func (p *codexListPass) settledPollParent(path string) (os.FileInfo, bool) {
 	// Splitting a relative or unclean path could check a different directory than the kernel would traverse.
-	if !nodekit.CleanAbsolutePollPath(path) {
+	if !transcriptindex.CleanAbsolutePollPath(path) {
 		return nil, false
 	}
-	dir, err := p.stat(nodekit.PollParentDir(path))
+	dir, err := p.stat(transcriptindex.PollParentDir(path))
 	if err != nil || !dir.IsDir() {
 		return nil, errors.Is(err, os.ErrNotExist)
 	}
-	if !nodekit.SettledFileInfo(dir, p.pollExistsAt) {
+	if !transcriptindex.SettledFileInfo(dir, p.pollExistsAt) {
 		return nil, false
 	}
 	return dir, false
@@ -97,7 +97,7 @@ func (p *codexListPass) archiveStat(path string) (os.FileInfo, error) {
 // dirNames lists sorted entry names, including any read before an error. Treat the returned slice as read-only.
 // Directory stamps can validate the list of names only. File metadata and contents need their own lookups.
 func (p *codexListPass) dirNames(dir string) ([]string, error) {
-	stat, read := os.Stat, nodekit.ReadDirNames
+	stat, read := os.Stat, transcriptindex.ReadDirNames
 	var cache *pollDirNamesCache
 	var at time.Time
 	if p != nil && p.pollExists != nil {

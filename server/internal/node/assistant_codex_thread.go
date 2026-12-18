@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/agentexec/codex/codexstart"
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/node/codexqueue"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -36,7 +36,7 @@ func (c *codexConn) assistantMCPNames() []string {
 }
 
 func (n *Node) codexAssistantConfig(key string, servers []string, opts codexThreadOptions) map[string]any {
-	return codexstart.CodexAssistantConfig(codexstart.CodexThreadConfig(opts.compactLimit, opts.compactPrompt),
+	return codexqueue.CodexAssistantConfig(codexqueue.CodexThreadConfig(opts.compactLimit, opts.compactPrompt),
 		servers, n.bin, assistantMCPEnv(key, n.dir), codexToolTimeout)
 }
 
@@ -103,7 +103,7 @@ func (c *codexConn) start(ctx context.Context, id, cwd string, resume bool, star
 			}
 		}
 		if mainCodex {
-			codexstart.DefaultMainToolOutput(ctx, cwd, config, c.call)
+			codexqueue.DefaultMainToolOutput(ctx, cwd, config, c.call)
 		}
 		params["config"] = config
 	}
@@ -273,7 +273,7 @@ func (c *codexConn) openAssistantThread(ctx context.Context, method string, para
 	if method != "thread/resume" || c.p.agent != "codex" {
 		return err
 	}
-	return codexstart.RetryCodexResume(ctx, err, codexWriterConflict, func(retry context.Context) error {
+	return codexqueue.RetryCodexResume(ctx, err, codexWriterConflict, func(retry context.Context) error {
 		return c.call(retry, method, params, out)
 	})
 }

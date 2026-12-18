@@ -1,4 +1,4 @@
-package nodekit
+package transcriptindex
 
 import (
 	"os"
@@ -6,8 +6,6 @@ import (
 	"runtime"
 	"testing"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/machineops/local/fileinfo"
 )
 
 func TestIsCleanUnixAbsPathAndPollParentDir(t *testing.T) {
@@ -79,7 +77,7 @@ func TestStaleZstDirCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	dirStamp := dirInfo.ModTime()
-	if ct := fileinfo.ChangeTime(dirInfo); ct.After(dirStamp) {
+	if ct := FileChangeTime(dirInfo); ct.After(dirStamp) {
 		dirStamp = ct
 	}
 	// Choose a pass timestamp comfortably after dir/file ctime settles.
@@ -100,7 +98,7 @@ func TestStaleZstDirCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	passNow = dirInfo.ModTime().Add(PollExistsSettle + time.Minute)
-	if ct := fileinfo.ChangeTime(dirInfo); ct.Add(PollExistsSettle + time.Minute).After(passNow) {
+	if ct := FileChangeTime(dirInfo); ct.Add(PollExistsSettle + time.Minute).After(passNow) {
 		passNow = ct.Add(PollExistsSettle + time.Minute)
 	}
 	// Ensure file ctime also settled before passNow.
@@ -109,7 +107,7 @@ func TestStaleZstDirCache(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if ct := fileinfo.ChangeTime(fi); ct.Add(PollExistsSettle + time.Minute).After(passNow) {
+		if ct := FileChangeTime(fi); ct.Add(PollExistsSettle + time.Minute).After(passNow) {
 			passNow = ct.Add(PollExistsSettle + time.Minute)
 		}
 	}
@@ -117,7 +115,7 @@ func TestStaleZstDirCache(t *testing.T) {
 	var cache StaleZstDirCache
 
 	// Unsettled pass (before PollExistsSettle) must not cache anything.
-	unsettledPass := cache.NewPass(fileinfo.ChangeTime(dirInfo).Add(PollExistsSettle/2), window)
+	unsettledPass := cache.NewPass(FileChangeTime(dirInfo).Add(PollExistsSettle/2), window)
 	unsettledPass.Record(oldZst)
 	if cache.Len() != 0 {
 		t.Fatalf("unsettled dir cached %d entries, want 0", cache.Len())
@@ -301,7 +299,7 @@ func TestPollExistsCacheUnsettledFileNotCached(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	settledDirTime := fileinfo.ChangeTime(dirInfo)
+	settledDirTime := FileChangeTime(dirInfo)
 	if dirInfo.ModTime().After(settledDirTime) {
 		settledDirTime = dirInfo.ModTime()
 	}

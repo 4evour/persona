@@ -19,7 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/agentexec/codex/codexask"
 	"github.com/nwverse/persona/server/internal/agentexec/cursor"
 	"github.com/nwverse/persona/server/internal/host"
-	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/node/transcriptindex"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -646,7 +646,7 @@ func (t *codexTail) read() bool {
 			os.SameFile(st, t.file) && st.Size() == t.off &&
 			st.ModTime().Equal(t.file.ModTime()) &&
 			fileChangeTime(st).Equal(fileChangeTime(t.file)) &&
-			nodekit.SettledFileInfo(st, time.Now()) {
+			transcriptindex.SettledFileInfo(st, time.Now()) {
 			return true
 		}
 	}

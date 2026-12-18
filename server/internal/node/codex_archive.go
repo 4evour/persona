@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/node/transcriptindex"
 )
 
 // resolveCodexRolloutPath checks path and, when a .jsonl path is missing on disk, its compressed .jsonl.zst
@@ -88,8 +88,8 @@ func codexPathArchived(home, path string, pass *codexListPass) bool {
 	}
 	archivedDir := filepath.Join(home, "archived_sessions")
 	var dir string
-	if nodekit.CleanAbsolutePollPath(path) {
-		dir = nodekit.PollParentDir(path)
+	if transcriptindex.CleanAbsolutePollPath(path) {
+		dir = transcriptindex.PollParentDir(path)
 	} else {
 		dir = filepath.Dir(path)
 	}
