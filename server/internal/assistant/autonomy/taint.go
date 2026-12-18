@@ -76,12 +76,10 @@ type handledHumanMsgEntry struct {
 //   - Relay retired (RelayRetired): a relay that leaves the queue without landing loses its mark.
 //   - TTL: any mark older than ExternalDataTurnTTL goes.
 
-// relayHold is where a pending mark stands while its message waits behind another turn.
-type relayHold uint8
-
+// A pending mark's hold (externalDataMark.hold) says where it stands while its message waits behind another turn.
 const (
 	// holdNone: the next turn to start takes the mark.
-	holdNone relayHold = iota
+	holdNone = iota
 	// holdBehind: queued while a turn was seen running; that turn's end releases it.
 	holdBehind
 	// holdUnseen: queued while no turn was seen running, so the turn it waits behind was not seen to start. A turn's
@@ -102,7 +100,7 @@ type externalDataMark struct {
 	relay        bool
 	restored     bool
 	awaitingEcho bool
-	hold         relayHold
+	hold         int
 	confirmed    bool
 	at           time.Time
 }
@@ -245,7 +243,7 @@ func (e *Engine) TrackSendAnswer(machine string, p map[string]any, res json.RawM
 // queueMarkLocked holds the mark of the queued message id on k: its pending mark (an id-less message's is the newest
 // id-less one not held, its dispatch's), or the mark the running turn took or whose end set it aside, which goes back
 // in line ahead of the later messages' marks. False: k has no mark of it.
-func (e *Engine) queueMarkLocked(k externalDataKey, id string, hold relayHold, now time.Time) bool {
+func (e *Engine) queueMarkLocked(k externalDataKey, id string, hold int, now time.Time) bool {
 	st, ok := e.extDataTurns[k]
 	if !ok {
 		return false
