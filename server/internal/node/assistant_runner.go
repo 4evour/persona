@@ -551,12 +551,12 @@ func (p *assistantProc) registered() bool {
 	o.mu.Lock()
 	in := o.processes.Session(p.id) == p
 	o.mu.Unlock()
-	if in || o.keeper == nil {
+	if in || o.keeper() == nil {
 		return in
 	}
-	o.keeper.mu.Lock()
-	defer o.keeper.mu.Unlock()
-	return o.keeper.procs[p.id] == p
+	o.keeper().mu.Lock()
+	defer o.keeper().mu.Unlock()
+	return o.keeper().sessions.Has(p.id, p)
 }
 
 // snapshot is p's record now, with cursor as its applied sequence.
@@ -719,9 +719,7 @@ func (claudeRunner) handOff(dataDir string, p *assistantProc, cursor uint64, gp 
 	if err != nil {
 		return nil, err
 	}
-	runnerRecords.Lock()
-	delete(runnerRecords.written, rec.Conv) // the final word, written whatever was written before
-	runnerRecords.Unlock()
+	runnerRecords.Forget(string(rec.Conv)) // the final word, written whatever was written before
 	if err := writeRunnerRecord(dataDir, rec, nil); err != nil {
 		log.Printf("node: runner conv=%s: handover record: %v", short(p.id), err)
 	}
@@ -797,7 +795,7 @@ func (claudeRunner) restore(ctx context.Context, n *Node, entry sessionhost.Host
 	}
 	p.partial.WriteString(rec.Partial)
 	p.started() // its CLI started long ago, in the earlier process
-	p.owner.Bind(n)
+	n.bindOwner(p)
 	liveAssistants.Store(p, struct{}{})
 	if cacheProxy != nil {
 		n.cacheWarmPool().put(id, cacheProxy, rec.Launcher, rec.Model, n.executionFingerprint(rec.Launcher, modelExecution{}))
@@ -832,9 +830,7 @@ func (n *Node) restoreRunner(ctx context.Context, host sessionhost.Host, e sessi
 		}
 		return false
 	}
-	n.keeper.mu.Lock()
-	n.keeper.procs[p.id] = p
-	n.keeper.mu.Unlock()
+	n.publishSession(p) // W6-3a F6: keyed view + Resident authority in one direct birth
 	n.logf("runner conv=%s: taken over at seq %d", short(p.id), e.OutSeq)
 	return true
 }
@@ -858,7 +854,7 @@ func (n *Node) handoverReport() *sessionhost.Report {
 // runnerInventory is node.info's runners: every runner-hosted conversation this resident process reads (nil for a
 // node serving one connection, which keeps no resident keeper).
 func (n *Node) runnerInventory() []proto.NodeRunner {
-	if n.keeper == nil {
+	if n.keeper() == nil {
 		return nil
 	}
 	out := []proto.NodeRunner{}
@@ -897,7 +893,7 @@ func (n *Node) runnerCounts() (before, reattached *int) {
 // the current node no longer announces them. On Windows the gate stays closed while its supervisor's Job Object forbids
 // runner breakaway (fail-closed).
 func (n *Node) announcesHotUpdate() bool {
-	if n.keeper == nil || !runnerHandoverPossible() || n.updater == nil {
+	if n.keeper() == nil || !runnerHandoverPossible() || n.updater == nil {
 		return false
 	}
 	ok, _ := n.updater.Capability()

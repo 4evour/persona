@@ -61,6 +61,7 @@ var RelaySetupCodes = append([]string{
 	proto.CodeClaudeMissing, proto.CodeLauncherMissing, assistantwire.CodeNoDevice,
 	proto.CodeNodeOutdated, proto.CodeLauncherOutOfScope, proto.CodeLauncherOwnService,
 	assistantwire.CodeLauncherOtherKind, "assistant_launcher_profile_switch", "assistant_model_unresolved",
+	proto.CodeAgyNotLoggedIn,
 }, RelayAdapterSetupCodes...)
 
 // RelayToolSetupCodes are refusals from a runtime that could not load Persona's tools for the conversation and so took
@@ -223,13 +224,18 @@ func (t *SetupTracker) Conversations() []string {
 }
 
 // ClearMatching removes tracked setup-failure entries for which match(conv, machine) is true and returns
-// the sorted conversation IDs cleared along with their recorded machine IDs (parallel slice).
-func (t *SetupTracker) ClearMatching(match func(conv, machine string) bool) (convs, machines []string) {
+// the sorted conversation IDs cleared along with their recorded machine IDs (parallel slice). named is the one
+// conversation a change was about, or "" for a broad change (a profile, the machines or a machine's launchers read
+// again). A broad change leaves tool-setup entries (RelayToolSetupCodes) alone: it says nothing about whether the
+// runtime can load its tools now, and clearing restarts their backoff at its first step and retries at once, so
+// changes that keep coming (every 30 s, or every second or two under load) kept a refusing conversation from ever
+// backing off (#34104). Their own backoff, capped at ToolSetupBackoffMax, retries them.
+func (t *SetupTracker) ClearMatching(named string, match func(conv, machine string) bool) (convs, machines []string) {
 	if len(t.entries) == 0 {
 		return nil, nil
 	}
-	for conv := range t.entries {
-		if match(conv, t.entries[conv].machine) {
+	for conv, e := range t.entries {
+		if (conv == named || !ToolSetupCode(e.code)) && match(conv, e.machine) {
 			convs = append(convs, conv)
 		}
 	}
@@ -283,10 +289,16 @@ func ExtractMissingLauncher(err error, code string) string {
 			Launcher string `json:"launcher"`
 		}
 		if json.Unmarshal(re.Data, &d) == nil {
+			if proto.IsAgySignInRefusal(code) {
+				return proto.SignInLauncher(d.Launcher, "Antigravity")
+			}
 			if l := strings.TrimSpace(d.Launcher); l != "" {
 				return l
 			}
 		}
+	}
+	if proto.IsAgySignInRefusal(code) {
+		return "Antigravity"
 	}
 	if err != nil {
 		msg := err.Error()
@@ -338,6 +350,16 @@ func SetupHeldNotice(lang i18n.Lang, machine, conv, convName, code, launcher str
 		// The launcher is there; its tools did not load. Nothing for the owner to fix first: delivery resumes by itself.
 		title = i18n.T(lang, "assistant-conversations.relay_tools_held_title")
 		body = i18n.T(lang, "assistant-conversations.relay_tools_held", i18n.Args{"conversation": convName})
+	} else if proto.IsAgySignInRefusal(code) {
+		title = i18n.T(lang, "assistant-conversations.relay_auth_held_title")
+		if trimmed := proto.SignInLauncher(launcher); trimmed != "" {
+			body = i18n.T(lang, "assistant-conversations.relay_auth_held_launcher", i18n.Args{
+				"conversation": convName,
+				"launcher":     trimmed,
+			})
+		} else {
+			body = i18n.T(lang, "assistant-conversations.relay_auth_held_generic", i18n.Args{"conversation": convName})
+		}
 	} else if strings.TrimSpace(launcher) != "" {
 		body = i18n.T(lang, "assistant-conversations.relay_setup_held_launcher", i18n.Args{
 			"conversation": convName,

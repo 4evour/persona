@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/cursor"
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
@@ -26,13 +27,13 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/node/codexspare"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/node/resident"
 	"github.com/nwverse/persona/server/internal/node/steerrest"
 	"github.com/nwverse/persona/server/internal/node/subagentlife"
 	"github.com/nwverse/persona/server/internal/node/turnresume"
 	"github.com/nwverse/persona/server/internal/promptcontent"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/sessionexec"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
@@ -177,7 +178,7 @@ type assistantProc struct {
 	tasksCleaning   int                       // outstanding Codex clean requests
 	tasksSyncDone   chan struct{}
 	tasksSyncAgain  bool
-	taskStopPending bool
+	taskStopPending atomic.Bool
 
 	context       int // tokens in the conversation's context at its last request (claude), or after a compaction
 	compactIdleAt int
@@ -231,9 +232,8 @@ type assistantProc struct {
 	// (workingLocked).
 	lifecycle bool
 
-	// owner: the Node that started it, or the one that took it over from an earlier connection of a resident node
-	// (assistant_keep.go); nil in synthetic tests that never went through spawn.
-	owner sessionexec.ConnectionRef[*Node]
+	// owner routes via the stable Resident Router: one shared per resident process, rebound on reconnect, or private per proc standalone (#4259); zero in synthetic tests.
+	owner resident.Owner[*Node]
 	// stopped: stop() has been invoked on this process, so its exit waiter sweeps any straggler descendants from its
 	// process group before dropping it from liveAssistants and closing exited.
 	stopped atomic.Bool
@@ -327,9 +327,7 @@ func assistantPIDStart(cmd *exec.Cmd) string {
 // the current recovery is this exit's; nil: none).
 func (n *Node) detachReaped(p *assistantProc, id, key string, ownsRecovery func() bool) (owner *Node, wasSpare bool, recovery *assistantTurnRecovery) {
 	p.reaped.Store(true)
-	if n.keeper != nil {
-		n.keeper.forget(p) // exited between two connections
-	}
+	n.retireAuthority(true, p, false) // exited between two connections
 	owner = p.ownerOr(n)
 	owner.mu.Lock()
 	defer owner.mu.Unlock()
@@ -338,15 +336,9 @@ func (n *Node) detachReaped(p *assistantProc, id, key string, ownsRecovery func(
 		owner.spare = nil
 	}
 	if current {
-		if owner.recoveryClosed && owner.keeper != nil {
-			owner.keeper.mu.Lock()
-			owner.keeper.rememberPendingTaskStopLocked(p)
-			owner.keeper.mu.Unlock()
-		}
-
 		keepLaunch(&owner.policy, p) // a crash keeps it too (launchWritePolicy)
 		if ownsRecovery == nil || ownsRecovery() {
-			recovery = owner.recoveries[id]
+			recovery = owner.recoveryReg().Lookup(id)
 		}
 	}
 	return owner, wasSpare, recovery
@@ -722,7 +714,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 	var recoveryTasksRevision uint64
 	if recovery != nil {
 		n.mu.Lock()
-		valid := n.recoveries[id] == recovery
+		valid := n.recoveryReg().Lookup(id) == recovery
 		recoverySwitched = valid && recovery.switched
 		p := n.processes.Session(id)
 		n.mu.Unlock()
@@ -933,7 +925,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 				defaultAgent, _ = n.assistantAgent(ctx, launcherOr(requestedLauncher, "claude"))
 			}
 			if defaultAgent == "claude" || defaultAgent == traexAgent ||
-				(!resume && defaultAgent == cursorAgent && cursorACPPermissionModes.Has(requested.DefaultPermissionMode)) {
+				(!resume && defaultAgent == cursorAgent && cursor.ECursorACPPermissionModes.Has(requested.DefaultPermissionMode)) {
 				mode = requested.DefaultPermissionMode
 			}
 		}
@@ -1520,6 +1512,12 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		p.mu.Unlock()
 		if idle {
 			mcpSchemaStale = n.staleCatalog(ctx, p)
+			// Registering the owner after an empty start can change the visible tools.
+			// Until Codex writes a rollout, this process is the only copy of the thread.
+			// Defer just the catalog restart and keep the launch digest for the next idle send.
+			if mcpSchemaStale && st.AwaitingFirstMessage && p.agent == "codex" && p.cx != nil && p.alive() {
+				_, mcpSchemaStale = n.codexAssistantResumeSource(id, nil)
+			}
 		}
 	}
 	// Pin only a process this send can actually retain. A restart for tools, permissions, instructions, categories or recovery must
@@ -2796,15 +2794,17 @@ func (n *Node) assistantSessionsIn(pass *codexListPass) []proto.Session {
 	for _, p := range n.processes.Active() {
 		procs = append(procs, p)
 	}
-	recovering := make(map[string]bool, len(n.recoveries))
-	for id, r := range n.recoveries {
+	reg := n.recoveryReg()
+	recovering := make(map[string]bool, reg.Len())
+	reg.Range(func(id string, r *assistantTurnRecovery) bool {
 		recovering[id] = true
 		if running := n.processes.Has(id); !running && r.running && r.proc != nil {
 			// A model switch has already stopped the old process and not registered its replacement yet. Keep the turn
 			// working: an offline row here can fail and rerun a scheduled task while its fallback is still starting.
 			procs = append(procs, r.proc)
 		}
-	}
+		return true
+	})
 	n.mu.Unlock()
 	var out []proto.Session
 	for _, p := range procs {
@@ -2897,7 +2897,8 @@ func (n *Node) notifySessions() {
 	if n.peer == nil {
 		return
 	}
-	n.notifyList(n.sessionList(context.Background(), false))
+	list, incomplete := n.sessionListWithCompleteness(context.Background(), false)
+	n.notifyList(list, incomplete)
 }
 
 // notifySessionsSoon is notifySessions without holding the caller for the list. A message's send returns once its
@@ -2938,7 +2939,8 @@ func (n *Node) scheduleSessionsSoon(notify bool) <-chan struct{} {
 			if notify {
 				n.notifySessions()
 			} else {
-				n.publish(n.sessionList(context.Background(), false))
+				list, incomplete := n.sessionListWithCompleteness(context.Background(), false)
+				n.publish(list, incomplete)
 			}
 			b.mu.Lock()
 			b.pushed++
@@ -2987,18 +2989,19 @@ func awaitList(done <-chan struct{}) {
 }
 
 // notifyList is notifySessions with the list built.
-func (n *Node) notifyList(list []proto.Session) {
+func (n *Node) notifyList(list []proto.Session, incomplete bool) {
 	if !n.canPublishSessionList() {
 		n.noteSessionGateDrop("notify")
 		return
 	}
 	list = n.visibleSessions(list)
 	n.rememberSessionProbeList(list)
+	key := nodekit.ListKeyWithCompleteness(list, 0, incomplete)
 	n.mu.Lock()
-	n.lastList = listKey(list)
+	n.lastList = key
 	n.revsChanged(list)
 	n.mu.Unlock()
-	n.sendSessions(list)
+	n.sendSessions(list, incomplete, false, 0)
 }
 
 // assistantAnswer is what a conversation's row says it last said: its latest turn's answer from the first words on

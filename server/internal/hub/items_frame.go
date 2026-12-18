@@ -14,14 +14,12 @@ const (
 	// its own one-item frame so delivery always makes progress.
 	wsItemsFrameBudgetBytes = 512 << 10
 
-	// wsRewriteBroadcastMaxBytes and wsRewriteBroadcastMaxFrames cap non-backlog
-	// from_seq=0 rewrite broadcasts carrying a history token. An older or
-	// un-upgraded node that replays an entire multi-megabyte transcript on a
-	// history change would otherwise queue dozens of 512 KiB frames in each
-	// subscriber's FIFO outbound channel and delay subsequent sessions updates
-	// (such as status: done). Exceeding either cap downgrades the broadcast to a
-	// single lightweight history-reset frame (items: [], from_seq: to_seq,
-	// to_seq: to_seq) so clients reload only the folded latest window on demand.
+	// wsRewriteBroadcastMaxBytes and wsRewriteBroadcastMaxFrames cap non-backlog from_seq=0 rewrite broadcasts carrying
+	// a history token. An older or un-upgraded node that replays an entire multi-megabyte transcript on a history
+	// change would otherwise queue dozens of 512 KiB frames in each subscriber's FIFO outbound channel and delay
+	// subsequent sessions updates (such as status: done). Exceeding either cap downgrades the broadcast to a single
+	// lightweight history-reset frame (items: [], from_seq: to_seq, to_seq: to_seq) so clients reload only the folded
+	// latest window on demand.
 	wsRewriteBroadcastMaxBytes  = 2 << 20
 	wsRewriteBroadcastMaxFrames = 4
 
@@ -46,12 +44,21 @@ func buildItemsFrameMap(opts itemsFrameOpts, items []proto.Item, span itemSpan, 
 	if items == nil {
 		items = []proto.Item{}
 	}
-	out := span.into(map[string]any{
-		"type":       "items",
-		"machine_id": opts.machineID,
-		"session_id": opts.sessionID,
-		"items":      items,
-	})
+	out := map[string]any{
+		"type": "items", "machine_id": opts.machineID, "session_id": opts.sessionID, "items": items,
+	}
+	if span.History != "" {
+		out["history"] = span.History
+	}
+	if span.FromSeq != nil {
+		out["from_seq"] = *span.FromSeq
+	}
+	if span.ToSeq != nil {
+		out["to_seq"] = *span.ToSeq
+	}
+	if span.ClearFloorSeq != nil {
+		out["clear_floor_seq"] = *span.ClearFloorSeq
+	}
 	if opts.backlog {
 		out["backlog"] = true
 	}

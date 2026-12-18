@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentexec"
+	"github.com/nwverse/persona/server/internal/agentexec/builtin"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -53,6 +54,18 @@ func launcherAgentType(name string) string {
 	return string(agentexec.FamilyForName(name))
 }
 
+// unsupportedAgentTypeError keeps the historical start refusal for a kind no
+// start path handles. For a kind outside the closed family set it also wraps
+// the typed agentexec miss so callers can errors.Is(err, agentexec.ErrUnknownLauncher)
+// instead of matching the message; a known family that merely has no work-agent
+// path keeps the exact original error.
+func unsupportedAgentTypeError(kind string) error {
+	if _, err := agentexec.ParseFamily(kind); err != nil {
+		return fmt.Errorf("unsupported agent type %q: %w", kind, err)
+	}
+	return fmt.Errorf("unsupported agent type %q", kind)
+}
+
 // Managed wrappers need not be named after the CLI they run. An explicit type wins.
 func (n *Node) startAgentType(launcher, declared string) string {
 	if declared != "" {
@@ -76,6 +89,7 @@ func typedLaunchers(list []proto.Launcher) []agentLauncher {
 			if t == "" {
 				t = launcherAgentType(l.Name)
 			}
+			l.Driver = builtin.WireForLauncher(l) // strict family, refined by this launcher's first-message fact
 			out = append(out, agentLauncher{Launcher: l, AgentType: t})
 			seen[l.Name] = true
 		}

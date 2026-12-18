@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/matter/gate"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/stallpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/assistant/supervisors/supervisionstore"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
@@ -1106,6 +1107,9 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		Wait       *assistantwire.TaskWaitState `json:"wait_state"`
 		PR         string                       `json:"delivery_pr"`
 		Watch      *agentParkWatchRequest       `json:"watch"`
+		// QuietUntil is an optional bounded declaration that the Agent expects no progress
+		// output until this RFC 3339 time (a long build/test run). The server caps it.
+		QuietUntil *string `json:"quiet_until"`
 		// The collaboration pipeline's stage contract (role_pipeline.go): the commit this stage produced or
 		Head        string `json:"head"`
 		ArtifactRef string `json:"artifact_ref"`
@@ -1119,6 +1123,8 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 	default:
 		return "", fmt.Errorf("kind must be progress, question, blocked or done")
 	}
+	quietNow := now // receipt time, before ReportID replay moves `now` to reported_at
+
 	if a.Kind == upReportBlocked {
 		taskapp.FillReportedWaitTime(a.Wait)
 	}
@@ -1273,6 +1279,34 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		return "", supervisequeue.NewReportRateLimitError(reportLimit, reportWindow, supervisequeue.RetryAfterSeconds(retryAfter))
 	}
 	reserved = true
+	// Apply the bounded quiet declaration after validation/rate-limit. An expired or
+	// unparseable value is ignored (Apply=false), never rejecting the replayed report.
+	if a.QuietUntil != nil && t.Supervision != nil {
+		if _, _, err := s.updateSupervision(ctx, t.ID, func(v *Supervision) bool {
+			cur := stallpolicy.QuietFromPointers(v.QuietUntil, v.QuietSince)
+			r := stallpolicy.ApplyReport(stallpolicy.NewReportInput(true, *a.QuietUntil, quietNow, cur))
+			if !r.Apply() {
+				return false
+			}
+			if r.Clear() {
+				// Empty declaration ends the window but keeps QuietSince; only a new round clears it.
+				if v.QuietUntil == nil {
+					return false
+				}
+				v.QuietUntil = nil
+				return true
+			}
+			st := r.State()
+			if v.QuietUntil != nil && v.QuietUntil.Equal(st.Until()) && v.QuietSince != nil && v.QuietSince.Equal(st.Since()) {
+				return false
+			}
+			u, sc := st.Until(), st.Since()
+			v.QuietUntil, v.QuietSince = &u, &sc
+			return true
+		}); err != nil {
+			return "", err
+		}
+	}
 	// A blocked update may add findings, but cannot declare a clean completion.
 	if a.Findings != nil && (a.Kind == upReportDone || len(findings) != 0) {
 		version, err := s.recordInvestigationFindings(ctx, t, SessionRef{MachineID: machine, SessionID: session}, findings, now)
@@ -1334,7 +1368,7 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 					return "", errors.Join(err, readErr)
 				}
 				if found && notified {
-					return "", err
+					return "", taskapp.DeliveryPRAgentError(err, t.ID, a.PR)
 				}
 				if writeErr := st.PutSetting(ctx, rejectionKey, true); writeErr != nil {
 					return "", errors.Join(err, writeErr)
@@ -1342,9 +1376,10 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 			}
 			detail, associationPR := err.Error(), ""
 			if errors.Is(err, errRuntimeDeliveryAssociation) {
-				repair, _ := json.Marshal(map[string]any{"id": t.ID, "role": "delivery", "urls": []string{a.PR}})
-				detail = i18n.T(s.lang(ctx), "assistant-tasks.delivery_pr_unlinked") + "\n" + clip(a.PR, 2048) + "\n" + err.Error() + "\ntodo_repository_links_add " + string(repair)
 				associationPR = a.PR
+				if errors.Is(err, taskapp.ErrDeliveryUnbound) {
+					detail = i18n.T(s.lang(ctx), "assistant-tasks.delivery_pr_unlinked") + "\n" + clip(a.PR, 2048) + "\n" + err.Error() + "\n" + taskapp.DeliveryPRRepairCommand(t.ID, a.PR)
+				}
 			}
 			if rejectionKey != "" {
 				ctx = context.WithValue(ctx, queuedReportDeliveryKey{}, rejectionKey)
@@ -1354,7 +1389,7 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 				return "", errors.Join(err, signalErr)
 			}
 		}
-		return "", err
+		return "", taskapp.DeliveryPRAgentError(err, t.ID, a.PR)
 	}
 	receipt := ""
 	if a.PR != "" {

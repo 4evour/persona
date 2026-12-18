@@ -260,11 +260,14 @@ import {
   parseAssistantLeadersResponse,
   parseConversationSwitchReport
 } from '../core/MultiComputerLaunch';
-import type { ClaudeTakeoverCapability, ClaudeTakeoverPlan } from '../core/ClaudeTakeover';
+import type { ClaudeTakeoverCapability, ClaudeTakeoverPlan, SessionTakeoverCapability } from '../core/ClaudeTakeover';
 import {
   canForkFallbackForClaudeTakeover,
+  DRIVER_TAKEOVER_CODEX,
   extractClaudeTakeoverCapability,
+  extractSessionTakeoverCapability,
   isClaudeTakeoverOffered,
+  isSessionTakeoverOffered,
   parseClaudeTakeoverPlan
 } from '../core/ClaudeTakeover';
 import type { CountsManagerRosterEntry, KeptHubCountsViews } from '../core/CountsView';
@@ -6940,15 +6943,26 @@ export class ClientModel {
   private capabilities(row: ResourceRow = this.sessionRow()): EffectiveSessionCapabilities {
     return this.composerSession(row).capabilities;
   }
+  sessionTakeoverCapability(): SessionTakeoverCapability | null {
+    return extractSessionTakeoverCapability(this.sessionRow().data());
+  }
+
   takeoverOffered(): boolean {
     const row = this.sessionRow(), data = row.data();
-    return this.connected && this.selected.kind === 'session' && !!row.machine && !this.capabilities().canSend &&
-      (Wire.text(data, 'agent') === 'codex' || Wire.text(data, 'source_kind').startsWith('codex')) &&
-      Object.keys(Wire.object(Wire.object(data,'capabilities'),'takeover')).length > 0;
+    if (!isSessionTakeoverOffered(this.connected, this.selected.kind, row.machine, this.capabilities().canSend, data)) {
+      return false;
+    }
+    const cap = extractSessionTakeoverCapability(data);
+    // takeOverSession() below implements only the Codex transport (/codex/...).
+    // The generic descriptor-declared driver transport arrives in W7-2; until then
+    // fail closed for kind "driver" (and any unknown kind) so it is never advertised
+    // as a Codex takeover. Claude has its own claudeTakeoverOffered() flow.
+    return !!cap && cap.kind === DRIVER_TAKEOVER_CODEX;
   }
 
   takeoverCanResume(): boolean {
-    return this.takeoverOffered() && Wire.bool(Wire.object(Wire.object(this.sessionRow().data(),'capabilities'),'takeover'),'can_resume');
+    const cap = this.sessionTakeoverCapability();
+    return this.takeoverOffered() && !!cap && cap.can_resume;
   }
 
   claudeTakeoverCapability(): ClaudeTakeoverCapability | null {

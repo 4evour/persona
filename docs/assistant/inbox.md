@@ -105,7 +105,17 @@ association and the external binding's controls to pause or remove ongoing follo
 ### Move existing forwarding rules
 
 The Inbox forwarding option is saved as `inbox.todo_forward.enabled` in Assistant settings. Persona first matches a
-connector's exact object link to a registered task link, then to a task's current wait. A comment on a pull request
+connector's exact object link to a registered task link, then to a task's current wait. A pull request counts only for
+the task delivering it: not one that links it as a reference or has removed its link (the link receipts say so even
+before the stage cleanup after the removal runs), nor one whose supervisor review merely linked it, and an earlier
+high-confidence judgement forwards a pull request's thread only to a task delivering it or made from that item. A wait
+on a pull request event is left to the PR status pass, which wakes it on that event alone; an Agent's own reported
+wait on a pull request has no event to wait for, so that pull request's comments still reach it, unless the task made
+it a reference or removed it, but never its merge conflict notices: those go only to the task delivering it, or to no
+task. An item about one pull request (its connector's
+address or tags, a pull request mail's Message-ID) matches by that pull request alone: a link in its text never sends
+it to another task, and a mail about no such object counts the pull and merge requests its subject and text link, a
+task delivering one of them before any task waiting on it, and never reaches a task through an issue its text links (`docs/assistant/todos.md`, "Parked tasks"). A comment on a pull request
 or a change from another connector reaches the supervisor for verification while the matched task is parked.
 It does not restart the worker or end parking. Active work may receive relevant updates directly; a stopped Agent
 or failed delivery falls back to the supervisor. If neither delivery can be arranged, the item stays in Needs you. Existing Lark topic links keep their verified topic routing.
@@ -436,9 +446,13 @@ a summary up to 40 characters, and a short reason:
     NFKC-normalized and case-folded, as whole words); a reply to, or a message in the topic of, a message the owner wrote
     or a reply in a chain under one (the reply and topic notes the Lark plugin ends each context message with: a message
     runs to its note, whatever its lines start with, so a pasted log line, a forwarded message or the plugin's older form
-    with no time in front stays one message) or a message whose sender carries the @-me note, before the plugin's
+    with no time in front stays one message); a Lark message the plugin names as quoting one of the owner's own messages
+    (`reply_to_me_position` in the item's `lark`: the plugin writes the owner's own lines with no id, so no note can
+    point at one; the position only moves forward while the item is open, one at or before a covered position counts as
+    seen as an @'s does, and nothing in the text stands for it) or a message whose
+    sender carries the @-me note, before the plugin's
     full-width colon or lark-cli's `: ` (a bare `:` may be part of the name; see the tier criteria's markers above); and a
-    message a policy of the owner's puts in Needs you (its newest sender, chat or repository, "Policies" below). Names and
+    message a policy of the owner's puts in Needs you, or holds there (its newest sender, chat or repository, "Policies" below). Names and
     notes are looked for in every line that came since the last sort: the item remembers the hashes of the conversation's
     lines its last sort covered (its newest 1024), in order, and reads them both as edited in place and as a window that
     scrolled, a line either reading finds new being new; so a repeated line does not hide what came between, and an
@@ -709,6 +723,16 @@ On owner Inbox reads, the manager supplies optional projections for clients that
 - `external_entities` lists bindable references from the most specific source entity outward. GitHub and GitLab pull requests and issues offer binding by default and `agent_if_live` delivery. Feishu threads and chats and email threads offer `supervisor_first` delivery with binding opt-in.
 
 The manager reads links in batches and attaches the projection at response time, before computing the Inbox delta. Task-only changes can therefore update a row on the next delta read.
+
+### Reusing a complete list during refresh (#34634)
+
+A cursor still names the rows the client actually received. The manager keeps one complete ordered list for reuse and a bounded set of older cursor hashes. A first page never replaces that complete list. List shape includes language, access role, sources, folded visibility and chain detail. A different shape or an expired cursor cannot recover another view.
+
+The manager records list changes under the Inbox lock. It can reuse the list until the next completed item ages out. A single edit to a visible open row can move that row within the previous order when its source and visibility hold and no duplicate resolution is involved. The reader copies the affected indexes and reuses the other row bytes. Other changes rebuild membership and reuse unchanged row encodings where possible. A reader that finishes encoding after a newer edit cannot publish its earlier list as current.
+
+Task links, external bindings, task summaries, stored source history and triage have their own lifetimes. Each read still checks the relevant dependencies. The manager compares fresh projections before reusing projected bytes. Unchanged refreshes therefore still pay for live lookups. A new list order can also require a linear copy of the indexes.
+
+The Hub scans a normal manager response once for its list and metadata. It localizes rows, stamps manager identity and writes the merged cursor and removals in the same response. Unusual JSON shapes keep the decoded path. Mixed manager versions retain their full-read fallback, and a partial first page is only valid for a single manager.
 
 ## Muting (2026-11-03, connector v2 · V3, #670)
 

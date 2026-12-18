@@ -702,7 +702,9 @@ The assistant's `kb_history_*` tools control the import. It is **off by default*
   a missing estimate or a non-decrease costs one stall. Wait 5, 10, 20, 40 and 60 minutes respectively. A decrease
   is asked again at once the first time; after that every further empty answer at the same checkpoint waits 30 seconds,
   doubled each time up to 30 minutes, so a chat whose estimate keeps falling no longer takes a paced call on every
-  turn. A committed page starts over. Six stalls
+  turn. This progress backoff counts all deferred answers since the last committed page, not only consecutive
+  decreases: a stall followed by a decrease keeps the larger answer count (and the stall count itself resets), while
+  a new stall uses the longer stall schedule above. A committed page starts over. Six stalls
   in a row or 256 retry answers at one checkpoint enter `deferred` with a `stalled:` reason. Deadlines and both
   budgets survive restarts. When all chats wait, the run keeps its backup and checks STOP every 30 seconds.
   `retry_chats` counts active retries and `error_chats` counts failures. A failed chat prevents a completed source label.
@@ -830,10 +832,15 @@ drawn afresh, and the chat order is shuffled each run; after 20–200 pages (dra
 goes next is ranked, not just rotated: direct messages, and the chat a stopped or restarted run left in the middle of its turn
 (a `paused` checkpoint with `stopped` or `source_stop`, or the hashed `turn` reference in `status.json`), come first; the rest by
 messages per page, observed in this run once a chat has had a page, before that what is left of its listed estimate (one page at
-most), and nothing while it waits out deferred answers. Yields are grouped by powers of two (a full page of 32 or more is one
+most; a personal read that only visits anchor windows starts at one message per page because the whole-chat estimate does not
+describe those windows), and nothing while it waits out deferred answers. The turn note survives only a gate or authorization
+refusal, an ended context and a source-requested stop; any other halt clears it before the run exits. Yields are grouped by powers of two (a full page of 32 or more is one
 group), and chats in the same group take turns in the shuffled order. The chat whose turn just ended goes again only when no
 other is ready, `run_last` chats still come after every other ready chat, and a turn that gives under two messages a page ends
-early once a better ranked chat is ready. No pace, quiet period, night pause, threshold or approval changes. Each source keeps two independent pacing tracks:
+early once a better ranked chat is ready. Ranking does not age a low-yield chat: while higher-ranked chats keep becoming ready it can be
+postponed, but it still runs when they finish or wait, and a later run starts again from its checkpoint seed rather than carrying
+this run's observed average. A pace pause, source stop, call stop or other failed outcome is not a page and does not change the
+chat's observed yield; only a committed page or a deferred answer does. No pace, quiet period, night pause, threshold or approval changes. Each source keeps two independent pacing tracks:
 
 - **Remote track** (`profile`, defaulting to `careful`): governs remote calendar-year `connectors.history_anchors`, `connectors.archive_media`, `connectors.history_chats`, and admission for every `connectors.history` read that might contact the source. It is never accelerated by `history_fill: "local"`.
 - **Local track** (`local`): accounts for successful pages marked `local_only: true` without a pace hint. It also governs all page reads while the connector's active fill mode is confirmed `"local"` (from `history_fill: "local"` or a page's `fill`), even when `profile` is set to `careful`, `standard` or `steady` to protect remote calls. When the connector also declares `history_local_anchors` and the anchor cache is not yet done, the local track first runs a fast local-only anchor seed (`connectors.history_anchors` with `fill: "local"`, omitting `chat`/`since`/`until`) persisted under `local_seed` in `history/anchors-<source>.json`, immediately feeding newly discovered hits into incremental personal chat scheduling while the remote track continues completing the calendar-year anchor search. If a local-seed response without error or `pace` omits `fill: "local"`, its duration observation is charged immediately to the remote track and local seeding is disabled for the remainder of the run (without marking `local_seed.done`). Any `connectors.history` response reporting a non-local `fill` immediately routes subsequent `connectors.history` calls back to the remote track.
@@ -1125,6 +1132,7 @@ A project can be deleted from the knowledge list on the web (#4412) and on the i
 - The chats, people and items that named it stop naming it. `.trash/<id>/trash.json` records which ones (`unlinked`, as `<kind>/<id>`), with the slug, the name and `deleted_at`.
 - Restoring moves the directory back, re-adds the project to the recorded entities that still exist, reindexes it and removes the trash entry. A project created with the same slug since then blocks the restore (`409`); nothing is overwritten.
 - Projects merged into it go with it (`.trash/<id>/merged/<slug>`, listed in `merged`) and come back with it, so their unmerge record still points at a project that exists.
+- Relation edges touching the deleted projects are stored in the trash entry's `relations` field and removed from the live ledger; a restore brings them back when their endpoints are still available.
 - Projects under it move up to its parent and are listed in `children`; a restore moves back those still there ("Project parents and milestones").
 - The trash is never searched, and compression running while a project is deleted doesn't link it again. Documents linked only from a project in the trash are kept by document retention, so a restore finds them.
 - Forgetting a source (`ForgetSource`) removes for good every trash entry that holds something the source brought in (its chats, people, items or posts, or timeline lines it wrote), so a restore can't bring forgotten data back.
@@ -1166,6 +1174,47 @@ code is `kb/project_tree.go`.
 
 Read only for extensions in this version: `kb.get` returns the fields in `meta`; `kb.update` does not take them. The
 iOS and Android apps decode the new fields and ignore them for now; moving projects is on the web.
+
+## Relation graph
+
+Projects, people and topics can carry directed statements about one another. The graph is an optional, file-first
+layer beside the entity directories; existing `meta.json`, `summary.md`, search indexes and app detail responses are
+unchanged.
+
+- **Ledger**: `.relations.json` in the knowledge-base root contains `{"version":1,"relations":[...]}`. Writes use a
+  temporary file and an atomic rename. The store keeps a mutex-protected copy and reloads it when the file's modification
+  time or size changes. A read-only store rejects updates, removals and restores.
+- **Kinds**: `owns` and `decides_for` point from people to projects or topics; `reports_to` from people to people;
+  `depends_on` from projects to projects or topics; `consumes_from` between projects; and `overlaps_with` between two
+  projects or two topics. Self-links and other endpoint combinations are invalid. Overlap is stored with the lower
+  reference first and can be read from either endpoint.
+- **Provenance and limits**: origins are `human` and `agent`. An agent statement does not replace a human statement for
+  the same endpoints and space. A basis is one line of at most 160 bytes. Each source reference has at most 64 edges and
+  the ledger at most 20,000; overflow evicts only the lowest-weight, oldest agent edge. Human edges are never evicted
+  automatically.
+- **Spaces**: an empty space is shared. A caller sees its own space and shared edges. Another space is visible only to a
+  known caller when the policy explicitly does not deny that space; missing policy fails closed. Relation writes from
+  an assistant turn require a known space and a writable knowledge-base policy, even when the basis is empty. The usual
+  text-sensitivity check still examines the basis and source.
+- **Deletion and forgetting**: deleting a project removes every edge touching it and any projects deleted with it, and
+  records those edges in the trash entry. Recreating the same slug therefore starts without the old graph. Restore
+  puts the recorded edges back only when both endpoints still exist and are eligible. Forgetting a connector source
+  removes edges with that source and edges touching people or topics physically removed by the operation.
+- **Writing through the assistant**: the deferred `kb_relations` tool accepts `kind` and `id` for the source entity, plus
+  `relations_add` entries with `kind`, `to`, optional `weight`, `basis` and `source`, and `relations_remove` entries with
+  `kind` and `to`. `to` is a full `projects/<id>`, `people/<id>` or `topics/<id>` reference. The call requires a known
+  writable space, validates every complete edge with the same rules as the store, and never runs ordinary entity update,
+  list locking or tree-undo paths.
+- **Reading**: the deferred `kb_graph` tool takes `entity`, optional `depth` 1 or 2, optional relation `kinds`, and
+  `max_bytes` (clamped to 1024–9000). It resolves merged projects, drops dangling endpoints, applies visibility before
+  every count and truncation, and bounds the result to 40 root edges, 8 second-hop edges per node and 100 edges overall.
+  Meeting rooms, guests and outward-facing sessions cannot call it. Its first line is compact JSON with visible node and
+  edge counts and a truncation flag; `more:` reports omitted visible edges.
+- **People folding**: when a project has more than 20 people in the full view or more than 8 in compact view, visible
+  owners and decision makers come first, followed by one-hop managers of those people, then self, previously ranked
+  links and stored order. At most 12 relation-priority seats are used in the full view and 5 in compact view. With no
+  visible key edge, ordering and the explanatory line stay exactly as before. Outward reads receive no relation
+  priority and no graph-read hint.
 
 ## Topics (#3783)
 

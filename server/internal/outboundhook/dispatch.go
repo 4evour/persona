@@ -57,6 +57,20 @@ func WithLogf(logf Logf) Option {
 	}
 }
 
+// WithProviderSource supplies the current providers on every prepare/observe
+// snapshot. It is for a host whose providers come and go (extension processes
+// restart on reconcile): the source re-resolves the live caller each call, so
+// a provider bound to a stopped process is never retained. Static Register
+// providers are kept alongside the sourced ones. The source is called without
+// the dispatcher lock; it must be cheap and safe for concurrent use.
+func WithProviderSource(source func() []outboundhookwire.Provider) Option {
+	return func(x *Dispatcher) {
+		if source != nil {
+			x.source = source
+		}
+	}
+}
+
 // registeredProvider pairs a provider with the identity captured once at
 // registration. The id is immutable and is the only identity the fault paths
 // use, so a provider whose ID blocks or panics can never be re-entered on a
@@ -80,6 +94,7 @@ type registeredProvider struct {
 type Dispatcher struct {
 	mu             sync.RWMutex
 	providers      []registeredProvider
+	source         func() []outboundhookwire.Provider
 	enforceTimeout time.Duration
 	shadowTimeout  time.Duration
 	observeTimeout time.Duration
@@ -128,12 +143,24 @@ func (d *Dispatcher) Providers() []outboundhookwire.Provider {
 	return out
 }
 
-// entries returns a snapshot of the registered providers with their cached ids.
+// entries returns a snapshot of the registered providers with their cached ids,
+// followed by the current providers from the optional source. The source runs
+// outside the lock so a slow or re-entrant source cannot block registration.
 func (d *Dispatcher) entries() []registeredProvider {
 	d.mu.RLock()
-	defer d.mu.RUnlock()
 	out := make([]registeredProvider, len(d.providers))
 	copy(out, d.providers)
+	source := d.source
+	d.mu.RUnlock()
+	if source == nil {
+		return out
+	}
+	for _, p := range source() {
+		if p == nil {
+			continue
+		}
+		out = append(out, registeredProvider{id: outboundhookwire.ProviderID(p.ID()), provider: p})
+	}
 	return out
 }
 
@@ -143,6 +170,15 @@ func (d *Dispatcher) entries() []registeredProvider {
 // never blocks beyond the per-provider budget.
 func (d *Dispatcher) Prepare(ctx context.Context, req outboundhookwire.PrepareRequest) []outboundhookwire.PrepareResult {
 	return d.prepare(contextOrBackground(ctx), req, d.enforceTimeout)
+}
+
+// PrepareWithTimeout runs every provider under timeout (falling back to the
+// dispatcher's configured enforce timeout when timeout <= 0).
+func (d *Dispatcher) PrepareWithTimeout(ctx context.Context, req outboundhookwire.PrepareRequest, timeout time.Duration) []outboundhookwire.PrepareResult {
+	if timeout <= 0 {
+		timeout = d.enforceTimeout
+	}
+	return d.prepare(contextOrBackground(ctx), req, timeout)
 }
 
 // PrepareShadow runs every provider under the shorter shadow budget. It has the
@@ -169,9 +205,14 @@ func (d *Dispatcher) prepare(parent context.Context, req outboundhookwire.Prepar
 }
 
 // prepareOutcome carries one provider call's result across the worker boundary.
+//
+// fault is the sanitized, fixed classification computed inside the worker. It
+// is a plain string so the caller goroutine never invokes provider-controlled
+// error methods (errors.Is/Unwrap) that could block or panic outside the
+// worker's timeout and recovery. An empty fault means the call succeeded.
 type prepareOutcome struct {
 	res      outboundhookwire.PrepareResult
-	err      error
+	fault    string
 	panicked bool
 }
 
@@ -194,7 +235,15 @@ func (d *Dispatcher) callPrepare(parent context.Context, entry registeredProvide
 		if err == nil && res.ProviderID == "" {
 			res.ProviderID = entry.id
 		}
-		outcomeCh <- prepareOutcome{res: res, err: err}
+		// Classify inside the worker: faultClass calls errors.Is, which can
+		// invoke provider-controlled Is/Unwrap. Computing it here keeps a
+		// blocking or panicking classifier inside the timeout/recovery
+		// boundary rather than on the caller goroutine.
+		fault := ""
+		if err != nil {
+			fault = faultClass(err)
+		}
+		outcomeCh <- prepareOutcome{res: res, fault: fault}
 	}()
 
 	timer := time.NewTimer(timeout)
@@ -205,8 +254,10 @@ func (d *Dispatcher) callPrepare(parent context.Context, entry registeredProvide
 		if out.panicked {
 			return outboundhookwire.PrepareResult{}, false
 		}
-		if out.err != nil {
-			d.logf("outboundhook: provider %q prepare failed: %s", string(entry.id), faultClass(out.err))
+		if out.fault != "" {
+			// out.fault is already a pure, sanitized string; the caller never
+			// touches the provider error object or its Is/Unwrap methods.
+			d.logf("outboundhook: provider %q prepare failed: %s", string(entry.id), out.fault)
 			return outboundhookwire.PrepareResult{}, false
 		}
 		return out.res, true

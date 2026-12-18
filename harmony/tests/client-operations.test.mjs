@@ -41,7 +41,7 @@ registerHooks({
     }
     if((context.parentURL?.endsWith('/SessionArchive.ets') || context.parentURL?.endsWith('/SessionRelations.ets')||context.parentURL?.endsWith('/NavigationContext.ets')||context.parentURL?.endsWith('/ChatDraftStore.ets')||context.parentURL?.endsWith('/Compatibility.ets'))&&specifier==='./Wire')return {url:new URL('./Wire.ets',context.parentURL).href,shortCircuit:true};
     if(context.parentURL?.endsWith('/QuestionWorkspace.ets') && specifier==='./Wire')return {url:new URL('./Wire.ets',context.parentURL).href,shortCircuit:true};
-    if (context.parentURL?.endsWith('.ets') && (specifier === '../core/OutboundSenders' || specifier === '../core/ItemsLoadRecovery' || specifier === '../core/SupervisionFleet')) return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
+    if (context.parentURL?.endsWith('.ets') && (specifier === '../core/OutboundSenders' || specifier === '../core/ItemsLoadRecovery' || specifier === '../core/SupervisionFleet' || specifier === '../core/DriverDescriptor')) return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
     if(context.parentURL?.endsWith('/AgentAttention.ets') || context.parentURL?.endsWith('/AgentViews.ets') || context.parentURL?.endsWith('/InteractionDecision.ets')&&specifier.startsWith('.'))return {url:new URL(specifier+'.ets',context.parentURL).href,shortCircuit:true};
     return next(specifier, context);
   },
@@ -3063,6 +3063,42 @@ test('Codex takeover uses a fresh plan, confirms an active turn, and never sends
     assert.deepEqual(prompts, action === 'continue' ? [['carry this context','machine-one','/tmp','codex']] : []);
     assert.equal(result?.id, action==='accept' ? 'resumed' : action==='continue' ? 'new' : undefined);
   }
+});
+
+test('generic takeover stays fail-closed for descriptor driver kind until the driver transport lands', async () => {
+  const {model} = fixture();
+  const row = model.selected;
+  const calls = [];
+  model.repository.call = async (path, method) => { calls.push([path, method]); return {}; };
+
+  // A descriptor-declared generic driver takeover must not be advertised through
+  // the Codex-only takeOverSession() transport (W7-2 adds the driver route).
+  row.raw = JSON.stringify({
+    agent: 'acme/bot',
+    driver: { family: 'acme/bot', takeover: { supported: true, kind: 'driver' } },
+    capabilities: { read: true, takeover: { running: false, can_resume: true } }
+  });
+  assert.equal(model.takeoverOffered(), false);
+  assert.equal(model.takeoverCanResume(), false);
+  assert.equal(await model.takeOverSession(false, async () => true, () => true), undefined);
+  assert.deepEqual(calls, []);
+
+  // The wired Codex transport remains advertised and usable.
+  row.raw = JSON.stringify({
+    agent: 'codex', source_kind: 'codex_history',
+    capabilities: { read: true, takeover: { running: false, can_resume: true } }
+  });
+  assert.equal(model.takeoverOffered(), true);
+  assert.equal(model.takeoverCanResume(), true);
+
+  // A descriptor explicitly kinded driver but supported via the codex family is
+  // still not routed through the generic Codex offer unless kind is codex.
+  row.raw = JSON.stringify({
+    agent: 'codex',
+    driver: { family: 'codex', takeover: { supported: true, kind: 'driver' } },
+    capabilities: { read: true, takeover: { running: false, can_resume: true } }
+  });
+  assert.equal(model.takeoverOffered(), false);
 });
 
 test('the Codex start catalog exposes a named default and forwards the exact chosen ID', async () => {

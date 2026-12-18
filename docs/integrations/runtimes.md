@@ -49,7 +49,7 @@ through that path. Decline if the session was manually stopped or archived.
 
 ## What to implement
 
-With the SDK (`integrations/runtime-sdk`, Node 22+, no dependencies) you only write a driver. Two methods are required:
+With the JavaScript SDK (`integrations/runtime-sdk`, Node 22+, no dependencies) or the standalone Go client (`integrations/runtime-sdk-go`, Go 1.24+, standard library only) you only write a driver. Two methods are required:
 
 | Driver method | Returns |
 | --- | --- |
@@ -920,7 +920,8 @@ agy can defer background completion notices until the next user turn (#25468). A
 completed foreground reply and unfinished background entries goes offline when the node confirms CLI exit, even
 if agy still reports it working. The node keeps the live status and task count while the lock is held, a possible
 CLI owner is alive, the companion is still working on the conversation, or the required evidence is unreadable.
-The companion reports its own work on external rows with `agy_acp_active`, independently of the native summary.
+The companion reports on every row with `agy_acp_active` whether it has the conversation loaded or runs a turn on it,
+independently of the native summary. Exit detection reads it on `agy_native` rows only.
 An ACP process outside the node keeps the row in place because it may belong to another companion. With an older
 companion, a running ACP worker also keeps the row in place when the node has no per-conversation activity report.
 The offline row can be archived in Persona. Completed task outcomes still come from agy's records.
@@ -969,6 +970,30 @@ and abuse controls. Each managed profile still uses its own credential file and 
 The scheduler ranks eligible accounts by headroom for the selected model family, then by fewest active sessions and
 configured priority. Duplicate bindings are excluded from the automatic candidate pool. Changing the account for
 an existing Assistant conversation creates a new segment with a summary handoff.
+
+An API purpose that runs on an Antigravity account through `model.run` follows the same modes
+(`server/internal/assistant/models/agy_run_rotation.go`). In either cross-account mode, a run that finds its account's
+quota used up is sent again to the best-ranked other account on the same computer, at most once per account. The
+used-up account cools down until the reset its CLI named, or for 30 minutes when it named none, and at most 7 days.
+While it cools, runs that name it start on the next account, and conversations' automatic fallbacks skip it. A
+successful run on it ends the cooldown early. Explicit isolation never moves a run, and a run that fails for any
+other reason, such as a sign-out, is not retried elsewhere. The cooldowns live in the manager's memory, so a restart
+forgets them until the next limit. Each account keeps its own warm `agy acp` worker, keyed by the profile and its
+sign-in, so moving a run never touches another account's worker or a token refresh in progress there.
+
+An account already signed in to agy's file storage can become a profile without a browser:
+`personad node agy-profile import <id> --token-file <path> [--replace]` copies a token in the format agy writes to
+`~/.gemini/antigravity-cli/antigravity-oauth-token`, including a copy another tool kept, into the profile's private
+sign-in. The source must be an absolute path to a regular file you own with mode 0600. A symlink, a file others can
+read, one larger than 1 MiB, or one that is not an agy token is refused. The command reads the source once and never
+changes it. It writes a 0600 staging file and renames it into place under the profile's sign-in lock, which `login`
+also takes, so a concurrent import or login is refused rather than interleaved. A profile that already has a sign-in
+is overwritten only with `--replace`. A profile on agy's newer unified sign-in is never overwritten; use `login`
+instead. From then on, the profile's agy refreshes its own copy. A tool that keeps swapping
+`~/.gemini/antigravity-cli/antigravity-oauth-token` among accounts changes only agy's own sign-in (`agy`), never a
+profile's. Signing an account out with `agy logout` in either place can revoke the refresh token both copies share.
+On macOS, agy's own sign-in normally lives in the keychain, which Persona never reads or writes. Profiles always use
+file storage, so add such an account with `login`.
 
 Removal first disables the profile and tries to stop its active workers currently connected to the node.
 If the node cannot confirm they stopped, the profile stays disabled and keeps its local credential files so you can retry.
@@ -1041,6 +1066,17 @@ The node reads the conversation's `.system_generated/swarm/members.json` and add
 roster to that response. A running worker in `working` or `mentions` wake mode shows as Working or Waiting,
 respectively. Stopped and killed workers show as Stopped. The overview shows the worker count and an expandable
 roster. The coordinator and board messages are outside that count.
+
+A coordinator ends its own turn while its workers go on, and is woken when one posts to it. So the node lists each
+`working` worker in the coordinator's `background` (kind `agent`, id `<conversation>/swarm/<name>`), for panes and local
+Antigravity runtime rows alike (`server/internal/node/agyswarm/working.go`, #34430). The session then stays Working and its
+finished notice waits, as for a subagent. Waiting, stopped and killed workers are not listed. agy writes
+`members.json` only when a member changes state, and a killed agy or a failed turn leaves `working` in it. A worker
+therefore counts for 20 minutes after its last sign of life, the limit native subagents have: the roster that put it to
+work, or a write to its own database or transcript. The brain is shared, but a worker on a managed profile keeps its
+database in that profile's data directory, so the node looks there too. A row that is offline lists none, and neither
+does one the companion reports with `agy_acp_active: false` while no terminal holds its presence lock, since the
+workers run in their coordinator's agy. Idle compaction and replacing an assistant conversation's segment wait for working workers too.
 
 The companion sends a live Assistant snapshot as an embedded whole-file ACP resource
 (`file:///.persona-snapshot`). No file is created. agy puts the editor buffer in `ADDITIONAL_METADATA`.
@@ -1382,7 +1418,7 @@ and the keychain item's dates for the same account, and stamping those replaced 
 companion reads the item's dates without its secret, and reads the secret (`-w`) only after the dates changed; it keeps
 only the hash. A secret that cannot be read falls back to `cdat` initially and recovers once `-w` succeeds; while `cdat`
 is unchanged, transient `-w` read failures preserve an already-resolved identity without advancing the cached dates and retry `-w` after a bounded cooldown (60 seconds). The warm model.run worker's key uses the same
-identity (`server/internal/agentexec/agy/account.go`, delegated by `server/internal/node/modelrun_agy_account.go`). The
+identity (`server/internal/agentexec/agy/account.go`; the node-only GOOS/keychain composition `agyEffectiveSignInStamp` lives in `server/internal/node/launchercheck.go`). The
 companion compares the stamp every 15 seconds while a process runs and before each call; a change makes the processes
 that started under the old stamp stale. A turn that fails with a quota or sign-in error (`RESOURCE_EXHAUSTED`,
 `usage_limit`, "please sign in") makes every running process stale too, at most once every five minutes, so a fresh
@@ -1459,14 +1495,25 @@ the `persona` server's `mcpServers` entry; an older, unknown or unreported versi
 Ordinary local sessions get an ACP identity before their first Persona MCP discovery. A managed prompt requires
 the current ACP worker and a nonempty tool list from its Persona proxy. A preload timeout or failed discovery
 triggers up to two resumes on the same worker within a 15-second recovery budget, then a retryable setup error.
+Before each reconnect the companion polls the current receipt for up to two seconds (25 ms interval); under a
+loaded host after a cutover, spawning `mcp-proxy` and completing `tools/list` can take several seconds, so the
+first check is immediate and a late pid confirms without another resume. Reconnect backoff is 500/1000/2000 ms
+(last entry reused), capped by the remaining budget.
 agy starts no MCP server while it cannot fetch its account settings from Google, so when the failed preload's native
 log shows `failed to get load code assist response`, the reason is `google_unreachable`: each retry first waits for
 agy's next successful settings fetch (`loadCodeAssist Trace`) or an even share of the remaining budget, and the final
 error says Antigravity can't reach Google (data `reason: "google_unreachable"`, worded by the hub in every language,
 #31745). An agy process that started offline logs `Plugins disabled by admin controls: true` and never starts the
 session's MCP server later, even after a later `…: false` line (agy 1.5.32): such a worker's unconfirmed discovery
-marks it stale for the idle replacement path, as a warm worker's does (#33248, #34285). The next independent turn
-after compaction checks a fresh list. Guest and Inbox workers complete attestation
+marks it stale for the idle replacement path, as a warm worker's does (#33248, #34285). A cold worker with no loaded
+session on the shared process (the pool reuses one worker per channel+cwd across sessions) and no plugin-control line
+is also flagged once after its bounded recovery, so the same bad process cannot keep failing every later resume; the
+marker is consumed by the existing idle/busy-guarded replacement path. If another session is already loaded on that
+worker, the cold marker is withheld to avoid dropping its live MCP connection. To avoid an unbounded replace loop
+when tools genuinely cannot start, at most two distinct cold generations are flagged, after which new generations
+wait ten minutes before another round; successful discovery resets the budget. The newest admin-control line still
+saying plugins are disabled always withholds the cold marker. The next
+independent turn after compaction checks a fresh list. Guest and Inbox workers complete attestation
 before MCP attachment. A completed model turn can also resume native OAuth recovery from its outage pause
 (#21466). If interactive authentication times out, the companion replaces that worker.
 
@@ -1735,3 +1782,12 @@ in `integrations/pi/test/assistant.test.js`. Tests use fake runtimes/models.
 Unproven supervision channels (plugin paths, DSH, Grok, Cursor ACP and TRAE)
 remain refused by the isolation rules. Their refusal does
 not imply that Codex or a verified pi companion is ineligible.
+
+## Driver SPI (optional)
+
+An out-of-process driver can advertise its capability descriptor and optional driver-level methods over `runtime.sock` using the additive `driver.*` namespace specified in `docs/protocol/protocol.md` ("Optional driver SPI namespace (`driver.*`)").
+
+- **Pure Go client (`integrations/runtime-sdk-go`)**: standalone Go module (`github.com/nwverse/persona/integrations/runtime-sdk-go`) with zero dependency on `server/internal` or `sdk/go`. It exports `Client`, strongly typed `DriverDescriptor` DTOs aligned field-by-field with `server/internal/proto/driver.go`, `runtime.hello` negotiation, automatic reconnect, request-response correlation, event deduplication, and `client_msg_id` send deduplication.
+- **Handshake negotiation**: pass a `DriverDescriptor` and optional `DriverSPIHandlers` in `runtime.hello` (`driver` field + `caps.driver_spi: true`). The node advertises `"driver_spi"` in `runtime.hello`'s `features` array when it supports the namespace.
+- **Optional `driver.*` methods**: `driver.descriptor` (on-demand descriptor fetch), `driver.descriptor.changed` (runtime → node push event), `driver.health`, `driver.models`, `driver.invoke`, and `driver.takeover`. Any optional method a driver does not implement returns `code: unsupported`.
+- **Backward compatibility**: if an older node omits `"driver_spi"` from `runtime.hello` `features`, the client never emits any `driver.*` request or event on the wire and returns `ErrDriverSPIUnsupported` (`code: unsupported`) locally. Likewise, if a runtime omits `caps.driver_spi`, the node never calls `driver.*` methods on that connection. A descriptor is presentation and capability metadata only and never grants execution authority.

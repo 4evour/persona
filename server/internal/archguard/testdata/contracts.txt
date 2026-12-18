@@ -10,6 +10,11 @@ extensions/lark/larkauth/internal/wire
 extensions/lark/syncalgo/internal/wire
 extensions/knowledge-history/bgjobwire
 extensions/mail/internal/wire
+extensions/recording/echo/wire
+extensions/recording/livealgo/wire
+extensions/recording/materialalgo/wire
+extensions/recording/minutesalgo/wire
+extensions/recording/recapalgo/wire
 internal/agentexec
 internal/agentexec/builtin
 internal/agentexec/termhost/orcahost/orcawire
@@ -39,6 +44,7 @@ internal/larkmeetingwire
 internal/larksyncwire
 internal/linkwire
 internal/mailwire
+internal/meetingsessionwire
 internal/meetingwire
 internal/modapi
 internal/nodegraphwire
@@ -55,5 +61,6 @@ internal/sessionhistory/historywire
 internal/sessionhost
 internal/wireids
 github.com/nwverse/persona/sdk/go/history
+github.com/nwverse/persona/sdk/go/kbdoc
 github.com/nwverse/persona/sdk/go/mailwire
 github.com/nwverse/persona/sdk/go/wire

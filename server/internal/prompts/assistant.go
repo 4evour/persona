@@ -1074,6 +1074,9 @@ type SuperviseInbox struct {
 	// #7346), "unhandled" when its bounded retry failed, "" when only the supervisor is told.
 	URL, ToAgent    string
 	AfterAcceptance bool // new feedback on a still-open PR of an accepted task
+	// PRs is the pull or merge requests the item is about, as comparison keys, kept with the signal so a restart or the
+	// item leaving memory cannot lose whose they are; absent before they were kept.
+	PRs []string `json:",omitempty"`
 }
 
 // InboxToAgent is the note a task's agent gets when someone else writes on the task's GitHub thread (#7346): who,
@@ -1146,9 +1149,12 @@ func RenderEstimateDue(p EstimateDue) string { return render("assistant/estimate
 // SuperviseReviewed is the independent review of a task waiting for review: State clean (nothing blocking), blocking
 // (blocking findings left once the rework rounds ran out) or failed (Error says why), its counts and report.
 type SuperviseReviewed struct {
-	State           string
-	Count, Blocking int
-	Findings, Error string
+	State            string
+	Count, Blocking  int
+	Findings, Error  string
+	SameModelWarning bool
+	ReviewerModel    string
+	WorkerModel      string
 }
 
 // SuperviseRework is what a task's agent is sent when its supervisor sends the work back.

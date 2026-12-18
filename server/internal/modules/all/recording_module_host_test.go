@@ -18,10 +18,44 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/modules/recording"
 	"github.com/nwverse/persona/server/internal/modules/recording/writers"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/recordinghost"
 	"github.com/nwverse/persona/server/internal/recordingwire"
+)
+
+// Wave A PR-A5 (#34532): the module's and the core seam's Host must stay the same wide interface, segmented into the
+// same domain ports. These bidirectional compile-time assertions fail the build if a port gains, loses or changes a
+// method on only one side.
+var (
+	_ recordinghost.Host = recording.Host(nil)
+	_ recording.Host     = recordinghost.Host(nil)
+
+	_ recordinghost.RuntimePort       = recording.RuntimePort(nil)
+	_ recording.RuntimePort           = recordinghost.RuntimePort(nil)
+	_ recordinghost.ContextPort       = recording.ContextPort(nil)
+	_ recording.ContextPort           = recordinghost.ContextPort(nil)
+	_ recordinghost.KBPort            = recording.KBPort(nil)
+	_ recording.KBPort                = recordinghost.KBPort(nil)
+	_ recordinghost.SettingsPort      = recording.SettingsPort(nil)
+	_ recording.SettingsPort          = recordinghost.SettingsPort(nil)
+	_ recordinghost.NotifyPort        = recording.NotifyPort(nil)
+	_ recording.NotifyPort            = recordinghost.NotifyPort(nil)
+	_ recordinghost.TodoPort          = recording.TodoPort(nil)
+	_ recording.TodoPort              = recordinghost.TodoPort(nil)
+	_ recordinghost.ModelPort         = recording.ModelPort(nil)
+	_ recording.ModelPort             = recordinghost.ModelPort(nil)
+	_ recordinghost.FleetPort         = recording.FleetPort(nil)
+	_ recording.FleetPort             = recordinghost.FleetPort(nil)
+	_ recordinghost.OriginPort        = recording.OriginPort(nil)
+	_ recording.OriginPort            = recordinghost.OriginPort(nil)
+	_ recordinghost.SessionPort       = recording.SessionPort(nil)
+	_ recording.SessionPort           = recordinghost.SessionPort(nil)
+	_ recordinghost.TranscriptionPort = recording.TranscriptionPort(nil)
+	_ recording.TranscriptionPort     = recordinghost.TranscriptionPort(nil)
+	_ recordinghost.SpacePort         = recording.SpacePort(nil)
+	_ recording.SpacePort             = recordinghost.SpacePort(nil)
 )
 
 const (
@@ -129,10 +163,12 @@ func (m *recordingModule) MeetingStore(context.Context) (recordingwire.MeetingSt
 	return m.engine(), nil
 }
 
-func (m *recordingModule) KBWake()                                            {}
-func (m *recordingModule) KBConnected() bool                                  { return true }
-func (m *recordingModule) KBReadOnly(context.Context) bool                    { return m.readOnly }
-func (m *recordingModule) SpeakerTurnsImport() bool                           { return m.speakerTurnsImport }
+func (m *recordingModule) KBWake()                         {}
+func (m *recordingModule) KBConnected() bool               { return true }
+func (m *recordingModule) KBReadOnly(context.Context) bool { return m.readOnly }
+func (m *recordingModule) MeetingPolicy(context.Context) recordingwire.MeetingPolicy {
+	return recordingwire.MeetingPolicy{SpeakerTurnsImport: m.speakerTurnsImport}
+}
 func (m *recordingModule) InSpaceRecording(_ context.Context, id string) bool { return m.track == id }
 func (m *recordingModule) SpaceRecordingStates(context.Context) ([]recordingwire.RecordingState, []string) {
 	return nil, nil
@@ -143,11 +179,7 @@ func (m *recordingModule) DeleteSpaceRecording(http.ResponseWriter, *http.Reques
 }
 
 func (m *recordingModule) TranscriptionReadyAwait() bool { return true }
-func (m *recordingModule) MeetingGuard(context.Context) (time.Duration, time.Duration, bool) {
-	return 0, 0, false
-}
 
-func (m *recordingModule) MeetingGlossary(context.Context) []string     { return nil }
 func (m *recordingModule) MainSession(context.Context) (string, string) { return "server", "main" }
 func (m *recordingModule) WebBase(context.Context) string               { return "" }
 func (m *recordingModule) Owner(context.Context) string                 { return m.owner }

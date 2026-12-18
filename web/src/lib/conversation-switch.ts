@@ -9,7 +9,8 @@ import { MANAGER_HEADER } from "./manager-choice";
 import { executionMachineId } from "./mesh";
 import type { Launcher, ModelPick, Session } from "./types";
 
-export const ASSISTANT_SEGMENTS_FEATURE = "assistant_segments";
+import { ASSISTANT_SEGMENTS_FEATURE } from "./compaction";
+export { ASSISTANT_SEGMENTS_FEATURE };
 export interface ConversationSwitchRequest {
   operation_id: string;
   expected_epoch: number;
@@ -32,7 +33,10 @@ export interface ConversationSwitchOperationStatus {
   error?: string;
 }
 export const conversationAPIPath = (session: Pick<Session, "session_id">) => `/assistant/conversations/${encodeURIComponent(session.session_id)}`;
+export type FreshSessionBoundary = { ordinal: number; after_seq: number; started_at?: string; kind: "auto" | "summary" | "reference" | "none" };
 export interface ConversationSwitchState {
+  reference_carry?: boolean;
+  fresh_sessions?: FreshSessionBoundary[];
   enabled: boolean;
   epoch: number;
   supervision_required?: boolean;

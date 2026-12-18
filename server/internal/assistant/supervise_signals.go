@@ -7,9 +7,11 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/closeoutgate"
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
 	"github.com/nwverse/persona/server/internal/assistant/custody"
+	"github.com/nwverse/persona/server/internal/assistant/leaderdown"
 	"github.com/nwverse/persona/server/internal/assistant/matter/truth"
 	"github.com/nwverse/persona/server/internal/assistant/reportline"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistant/stallpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	taskprojection "github.com/nwverse/persona/server/internal/assistant/task/projection"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
@@ -61,6 +63,11 @@ const (
 	// sigLeaderStuck: a leader's task is stuck (leader_reports.go): the main conversation says so in one line, no push
 	// (the owner's ruling after H1, #3609). Detail is the direction's name and where it is stuck.
 	sigLeaderStuck = "leader_stuck"
+	// sigLeaderDown: a direction lead's launcher cannot fall back (#33594); the kind and wording live in leaderdown.
+	sigLeaderDown = leaderdown.Kind
+	// sigDirectionIdle: a direction's round left nothing that will wake it and it has sat idle past
+	// assistant.direction_idle_hours (leader_reports.go, #33595): one line in main, no push. Direction-level, no to-do.
+	sigDirectionIdle = "direction_idle"
 	// sigCheck: a recurring schedule linked to the task (schedule_todo.go) has news of it, the hub's and never its
 	// Agent's (#11587). Report says which: its check saw no progress, could not save what it saw, or the owner
 	// answered the decision it raised (checkDecided), which did not go to the Agent.
@@ -108,10 +115,6 @@ var (
 	// superviseNeedsAfter is how long an agent waits for an answer before the supervisor hears of it (the user was
 	// pushed; a quiet task's at once: the user was not).
 	superviseNeedsAfter = 3 * time.Minute
-	// superviseStallMin is the least time without progress that counts as stuck (or 1.5× what the task should take).
-	superviseStallMin = 20 * time.Minute
-	// superviseSilentMin is the least time with nothing new in an agent's transcript, in any state, that is told.
-	superviseSilentMin = 2 * time.Hour
 	// superviseTick is how often the tasks are looked at.
 	superviseTick = 30 * time.Second
 	// superviseHoldMax bounds how long a supervision message can hold a conversation's pushes.
@@ -238,6 +241,7 @@ type superviseSignal struct {
 	// a persisted relay payload: once admitted, the existing queue owns delivery.
 	batchTo    string
 	batchUntil time.Time
+	hold       supervisequeue.Hold // a put-back's wait before it is taken again; the same Key raised again keeps it
 	// digestUrgency is the in-memory fail-open urgency verdict for an optional digest Notice. Empty means not judged;
 	// routine permits the window, immediate releases at once. It is deliberately not persisted or sent to briefings.
 	digestUrgency string
@@ -337,6 +341,9 @@ func (g superviseSignal) id() string {
 	if g.Kind == truth.Escalated {
 		return g.Kind + "@" + g.Key
 	}
+	if g.Kind == sigLeaderDown {
+		return leaderdown.ID(g.Machine, g.Session)
+	}
 	if g.Kind == sigForegroundStalled {
 		return g.Todo + "|" + g.Kind + "@" + g.Machine + "/" + g.Session
 	}
@@ -400,6 +407,10 @@ func (g superviseSignal) id() string {
 	if g.Kind == sigNeedsUserExternalInfo {
 		// The key includes the source event ID and the decision round, so feedback can share a digest.
 		return g.Todo + "|" + g.Kind + "@" + g.Key
+	}
+	if g.Kind == sigDirectionIdle {
+		// Direction-level (no to-do): the key already names the lead and the idle stretch, so leads never collide.
+		return g.Kind + "@" + g.Key
 	}
 	return g.Todo + "|" + g.Kind
 }
@@ -1174,7 +1185,7 @@ func digestWaitWithUrgency(now, last time.Time, pending []superviseSignal, p sup
 	}
 	for _, g := range pending {
 		atOnce := g.immediate() || (digestEnabled && g.digestAtOnce())
-		due.Add(superviseGatherAt(g, p.gather), g.NotBefore, cooldown, g.batchUntil, atOnce)
+		due.Add(superviseGatherAt(g, p.gather), g.hold.Due(g.NotBefore), cooldown, g.batchUntil, atOnce)
 	}
 	return due.Wait(now)
 }
@@ -1388,6 +1399,9 @@ func (s *Service) queueSignalReplacing(old *superviseSignal, g superviseSignal) 
 		} else if g.Key == cur.Key || (g.Kind != sigParkedSummary && g.Kind != sigAgentSendReplies) {
 			g.At = cur.At // still waiting: it keeps its place; a new summary day or batch keeps its own date
 		}
+		if g.Key == cur.Key {
+			g.hold = cur.hold
+		}
 		if g.Ask == "" {
 			g.Ask = cur.Ask
 		}
@@ -1463,6 +1477,20 @@ func (s *Service) queueSignalReplacing(old *superviseSignal, g superviseSignal) 
 	s.scheduleDigestLocked(time.Now())
 	b.mu.Unlock()
 	return persisted
+}
+
+// releaseHolds lets the signals held for a recipient's turn go once list shows it out of that turn.
+func (s *Service) releaseHolds(list []proto.Session) {
+	b := &s.supervise
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for id, g := range b.pending {
+		if h, ok := g.hold.Release(list); ok {
+			g.hold = h
+			b.pending[id] = g
+			s.scheduleDigestLocked(time.Now())
+		}
+	}
 }
 
 // scheduleDigestLocked sets the timer for when the pending signals are due; s.supervise.mu is held.
@@ -1612,6 +1640,9 @@ func watchSignals(t Todo, agents []proto.Session, now time.Time, groups ...super
 		return nil
 	}
 	var out []superviseSignal
+	// An Agent-declared quiet window (a long build or test run) pauses only the working-Agent
+	// stall signals until it ends; needs_you and the other wait signals above still fire.
+	quiet := stallpolicy.Active(v.QuietUntil, now)
 	// An agent the task was handed over from is not watched: it would raise stalled from its last update forever (#6483).
 	for _, c := range currentTaskAgents(agents, supersededAgents(t, agents)) {
 		base := superviseSignal{Todo: t.ID, Machine: c.MachineID, Session: c.SessionID}
@@ -1630,22 +1661,26 @@ func watchSignals(t Todo, agents []proto.Session, now time.Time, groups ...super
 				continue
 			}
 			moved := taskprojection.LastSessionProgress(c)
+			// Quiet covers only a working-but-silent Agent; idle/offline keep the #5124 fallback.
+			quietWorking := quiet && c.State == proto.StateWorking
 			// Unresolved waits and unreachable agents still use the silentAfter fallback (#5124).
 			after := silentAfter(v.ExpectMinutes)
 			if c.State == proto.StateWorking {
 				after = stallAfter(v.ExpectMinutes)
 			}
-			if still := v.activeTimeSince(moved, now); !moved.IsZero() && still >= after {
+			if still := v.activeTimeSince(moved, now); !quietWorking && !moved.IsZero() && still >= after {
 				g := base
 				g.Kind, g.Key, g.Minutes = sigStalled, stalledSignalKey(c.SessionID, moved), int(still.Minutes())
 				g.Detail = strings.TrimSpace(c.Activity)
 				out = append(out, g)
-			} else if since := taskprojection.ForegroundStallSince(&c, now); !since.IsZero() &&
-				(v.state(t) == "" || v.state(t) == reviewRework) {
-				g := base
-				g.Kind, g.Key, g.Minutes = sigForegroundStalled, stalledSignalKey(c.SessionID, since), int(now.Sub(since).Minutes())
-				g.Detail = "The Agent may be stuck. Its terminal and work history have stopped changing. Let the owner know and leave the Agent running."
-				out = append(out, g)
+			} else if !quietWorking {
+				if since := taskprojection.ForegroundStallSince(&c, now); !since.IsZero() &&
+					(v.state(t) == "" || v.state(t) == reviewRework) {
+					g := base
+					g.Kind, g.Key, g.Minutes = sigForegroundStalled, stalledSignalKey(c.SessionID, since), int(now.Sub(since).Minutes())
+					g.Detail = "The Agent may be stuck. Its terminal and work history have stopped changing. Let the owner know and leave the Agent running."
+					out = append(out, g)
+				}
 			}
 		}
 	}
@@ -1673,15 +1708,14 @@ func ordinaryReviewKey(at time.Time) string {
 	return "review@" + at.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano)
 }
 
-// stallAfter is how long without progress counts as stuck for a task that should take expect minutes.
-func stallAfter(expect int) time.Duration {
-	return max(superviseStallMin, time.Duration(expect)*time.Minute*3/2)
-}
+// stallAfter / silentAfter are the root names for the shared stallpolicy thresholds.
+const (
+	superviseStallMin  = stallpolicy.MinStall
+	superviseSilentMin = stallpolicy.MinSilent
+)
 
-// silentAfter is the transcript silence threshold for unresolved waits and unreachable agents (#5124).
-func silentAfter(expect int) time.Duration {
-	return max(superviseSilentMin, time.Duration(expect)*time.Minute*3/2)
-}
+func stallAfter(expect int) time.Duration  { return stallpolicy.StallAfter(expect) }
+func silentAfter(expect int) time.Duration { return stallpolicy.SilentAfter(expect) }
 
 // superviseLoop looks at the supervised tasks every superviseTick, and lets the supervision messages go out.
 func (s *Service) superviseLoop(ctx context.Context) {

@@ -257,9 +257,9 @@ function foldMayHideReply(f: Item, hasOrphanResultAfter = false): boolean {
   const fo = f.fold;
   if (!fo || typeof fo.items !== "number") return false;
   const tools = fo.tools ?? 0;
-  const thoughts = fo.thoughts ?? 0;
-  if (fo.items > tools * 2 + thoughts) return true;
-  return hasOrphanResultAfter && fo.items > tools + thoughts;
+  const extra = (fo.thoughts ?? 0) + (fo.images?.filter((img) => img.item_id).length ?? 0);
+  if (fo.items > tools * 2 + extra) return true;
+  return hasOrphanResultAfter && fo.items > tools + extra;
 }
 
 /** Folds that either span across a real user follow-up boundary or sit right before one with no newer visible reply
@@ -496,6 +496,9 @@ export function parseUserText(raw: string): { text: string; inlineTrailer?: stri
     contexts.push({ kind: kind ?? "context", title, url, text: kind === "forward" ? splitInlineTrailer(words).text : words, ...(Object.keys(rest).length ? { attrs: rest } : {}) });
     return "";
   });
+  // Block-outer text may carry the same ContextBody escaping the hub applies to untrusted lines (e.g. a visitor
+  // question moved after the folded protocol block): restore it losslessly so no "&lt;persona-context" leaks in the bubble.
+  text = unescapeContextBody(text);
   text = text.replace(FILE_RE, (_, attrs: string) => {
     const a = tagAttrs(attrs);
     if (!a.path) return "";

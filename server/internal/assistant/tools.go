@@ -53,6 +53,7 @@ import (
 	"github.com/nwverse/persona/server/internal/healthhost"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/kb/kbrel"
 	"github.com/nwverse/persona/server/internal/knowledgeuihost"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -112,7 +113,7 @@ func (s *Service) Tools(ctx context.Context) []proto.Tool {
 	if ownerReplyApprovalOn(cfg) {
 		tools = append(tools, toolsNamed([]string{ownerActionPrepareTool})...)
 	}
-	tools = append(tools, toolsNamed([]string{"todo_split", "todo_merge", "todo_external_run", "todo_evidence_add", "bgjob_register", "bgjob_update", "bgjob_status", "bgjob_ack"})...)
+	tools = append(tools, toolsNamed([]string{"todo_split", "todo_merge", "todo_external_run", "todo_evidence_add", "bgjob_register", "bgjob_update", "bgjob_status", "bgjob_ack", "kb_graph", "kb_relations"})...)
 	tools = append(tools, toolsNamed(toolfold.TaskKernelToolNames)...)
 	if s.urgentcall().On(ctx) {
 		tools = append(tools, toolsNamed([]string{"urgent_call"})...)
@@ -231,13 +232,14 @@ func (s *Service) appTool(ctx context.Context, app string, call ToolCall, args j
 
 func (s *Service) runTool(ctx context.Context, machine, self, name string, args json.RawMessage) (res string, err error) {
 	defer func() { s.tasks.sendFailures.ObserveToolCall(self, name, args, res, err, time.Now()) }()
+	defer func() { res = s.directionIdleReceiptHint(ctx, self, name, args, res, err) }() // #33595 A
 	if slices.Contains(healthToolNames, name) && s.agentCallerSpace(ctx, machine, self) != SpaceHealth {
 		return "", errors.New(name + " is only available in a known Health conversation")
 	}
 	// What is said in a space stays there (docs/assistant/health.md "How directories and memory are isolated"): a space
 	// whose policy says so writes nothing to the knowledge base, nor changes or starts what is imported into it
 	// (kb_history_status only reads).
-	if name == "kb_update" || strings.HasPrefix(name, "kb_history_") && name != "kb_history_status" {
+	if name == "kb_update" || name == "kb_relations" || strings.HasPrefix(name, "kb_history_") && name != "kb_history_status" {
 		if err := s.borrow().KBWrite(ctx, self); err != nil { // a turn that holds a private space's borrow (#29609)
 			return "", err
 		}
@@ -354,10 +356,15 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			return "", errors.New("remote knowledge folders are only available in private sessions")
 		}
 		return s.knowledge.FolderTool(ctx, name, args)
-	case "kb_search", "kb_list", "kb_get", "kb_update":
+	case "kb_search", "kb_list", "kb_get", "kb_update", "kb_graph", "kb_relations":
+		space, spaceKnown := s.selfSpace(ctx, self)
+		_, guest, guestErr := s.guestOf(ctx, machine, self)
+		policy := s.trackPolicy(ctx, space)
+		ctx = kbrel.WithCaller(ctx, kbrel.Caller{Space: space, Known: spaceKnown && guestErr == nil, Guest: guest || guestErr != nil, NoKBWrite: policy.NoKBWrite,
+			SpaceDenyMainRead: func(target string) bool { return s.trackPolicy(ctx, target).DenyMainRead }})
 		// What kb_update writes carries its own categories (info_use.go exitPolicy): a sensitive text is not written
 		// either, judged once the update is valid and about to be written.
-		ctx = withKBWriteCheck(ctx, func(text string) error {
+		ctx = knowledge.WithKBWriteCheck(ctx, func(text string) error {
 			if space, _ := s.selfSpace(ctx, self); s.exitPolicy(ctx, text, self, space).NoKBWrite {
 				return errors.New("this isn't written to the knowledge base: it carries sensitive information, which stays in " +
 					"its conversation and memory. Nothing was saved")
@@ -707,9 +714,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		}
 		resume := ""
 		// A same-session resume onto the agent's own still-open to-do (#13192): non-empty only while the link is
-		var resumeUndo resumeTodoUndo
-		var pendingReopenTodo Todo
-		needsReopen := false
+		var resumeUndo, pendingReopenTodo, needsReopen = resumeTodoUndo{}, Todo{}, false
 		rollbackResume := func() {
 			if resumeUndo.todoID != "" {
 				s.rollbackResumeState(context.WithoutCancel(ctx), resumeUndo)
@@ -735,6 +740,9 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			}
 			if a.Task != nil && strings.TrimSpace(a.ResumeTodoID) != "" {
 				return "", errors.New("task and todo_id are alternatives: task adopts the agent as a new task, todo_id resumes it onto its existing to-do")
+			}
+			if _, err := s.placeStart(ctx, &PlanTask{Machine: am.ID, Cwd: c.Cwd, Launcher: c.Launcher, noRecommendation: true}, placementPreflight); err != nil {
+				return "", err
 			}
 			if strings.TrimSpace(a.ResumeTodoID) != "" {
 				todo, _, reopen, err := s.checkResumeTodo(ctx, self, am, c, a.ResumeTodoID)
@@ -884,6 +892,16 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 				rollbackResume()
 				return "", fmt.Errorf("%w; nothing was sent", err)
 			}
+		}
+		// Every check and the final address lookup passed; hold the fixed machine's memory only from here, so a
+		// rejected resume and its approval wait leave no startup reservation.
+		if resume != "" {
+			release, err := s.placeStart(ctx, &PlanTask{Machine: am.ID, Cwd: c.Cwd, Launcher: c.Launcher, noRecommendation: true}, placementReserve)
+			if err != nil {
+				rollbackResume()
+				return "", err
+			}
+			defer release()
 		}
 		var task *handedTask
 		if a.Task != nil {
@@ -1136,18 +1154,11 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		}
 		a.Pool = strings.TrimSpace(a.Pool)
 		var rolePipeline *assistantwire.RolePipelineStartRequest
+		var preview *assistantwire.RolePipeline
 		if a.RolePipeline != nil && a.RolePipeline.Enabled && s.rolePipelineOn(ctx) {
-			in, enabled := rolepipeline.StartRequest(a.RolePipeline, s.collaborationRoles(ctx))
-			if enabled {
-				preview, err := rolepipeline.Normalize("agent-start", a.Prompt, in, maxReworkRoundsOf(s.settings(ctx)), time.Now(), s.collaborationRoles(ctx))
-				if err != nil {
-					return "", fmt.Errorf("the role pipeline is not valid; no agent was started: %w", err)
-				}
-				if preview.Stages[0].PersonalAgent != nil {
-					return "", errors.New("use a task plan or the task pipeline to start with a personal Agent; no terminal was started")
-				}
-				a.Prompt = preview.Stages[0].Prompt
-				rolePipeline = &in
+			rolePipeline, preview, err = rolepipeline.PreviewDirect(&a.AgentStartInput, s.collaborationRoles(ctx), maxReworkRoundsOf(s.settings(ctx)), time.Now())
+			if err != nil {
+				return "", err
 			}
 		}
 		origin := s.callerOrigin(ctx, self)
@@ -1356,7 +1367,11 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if a.Pool != "" {
 			params["require_launcher"] = true // as fitted above: the node does not swap the pool's launcher either
 		}
-		prompt := s.withRoleInstruction(ctx, fit.Agent, a.Prompt, tierChoice)
+		prompt := a.Prompt
+		if preview != nil {
+			prompt = rolepipeline.StageMessage(preview, 0, string(s.lang(ctx)), "", prompt)
+		}
+		prompt = s.withRoleInstruction(ctx, fit.Agent, prompt, tierChoice)
 		if a.Ultracode {
 			params["ultracode"] = true
 		}
@@ -1572,7 +1587,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 				err = start()
 			}
 		}
-		if companionAway(err, companion) {
+		if companionAway(err, companion) && params["permission_mode"] != "plan" && params["enforce_readonly"] != true {
 			// The companion went away before the start reached it: nothing ran, and it starts in the default host instead.
 			delete(params, "host")
 			s.logf("agent_start: the Antigravity companion is not connected on %s; starting in its default host", am.ID)
@@ -2278,33 +2293,54 @@ func (s *Service) machineByName(ctx context.Context, id string) (Device, bool) {
 	return machineNamed(s.devices(ctx), id)
 }
 
-// machineNamed is machineByName in a machine list already read.
+// machineNamed is machineByName in a machine list already read. Empty and ambiguous queries match nothing.
 func machineNamed(devices []Device, id string) (Device, bool) {
 	return assistantwire.FindMachine(devices, id)
 }
 
 func (s *Service) machineIDs(ctx context.Context) string {
-	devices := s.devices(ctx)
-	ids := make([]string, 0, len(devices))
-	for _, m := range devices {
-		ids = append(ids, m.ID)
-	}
-	return strings.Join(ids, ", ")
+	return assistantwire.MachineIDs(s.devices(ctx))
 }
 
 // agentCallerSpace uses the calling conversation on its own machine. Calls without
 // a snapshot use only the node-attested launch directory, if available.
 func (s *Service) agentCallerSpace(ctx context.Context, machine, self string) string {
+	space, _ := s.callerSpaceKnown(ctx, machine, self, false)
+	return space
+}
+
+// callerSpaceKnown is agentCallerSpace and whether it could be told: a space seat's, its session's or an attested cwd's;
+// with notice, an offline logical placeholder with no space is told by its noted space alone (#35196).
+func (s *Service) callerSpaceKnown(ctx context.Context, machine, self string, notice bool) (string, bool) {
 	if seat, _ := s.activeSupervisor(ctx, self); seat.IsSpace() {
-		return seat.Space
+		return seat.Space, true
 	}
 	if self != "" && machine != "" {
 		if c, ok := s.callerSpaceSession(ctx, machine, self); ok {
-			return runSpace(c) // a space's subdirectories count for the tools' access boundary
+			if notice && runSpace(c) == "" && s.isLogicalOfflineRow(c) {
+				return s.logicalRowSpace(ctx, c) // unknown without one
+			}
+			return runSpace(c), true // a space's subdirectories count for the tools' access boundary
 		}
-		return runSpace(proto.Session{Cwd: s.callerCwd(ctx, machine, self)})
+		cwd := s.callerCwd(ctx, machine, self)
+		return runSpace(proto.Session{Cwd: cwd}), cwd != ""
 	}
-	return ""
+	return "", false
+}
+
+// noticePrivate: lead's notice in space slug is masked; with none (a direction seat), its conversation's, unknown private.
+func (s *Service) noticePrivate(ctx context.Context, slug, lead string) bool {
+	if slug != "" {
+		return s.privateSupervisor(ctx, slug)
+	}
+	machine, id := s.directionMachineNow(ctx, lead), lead
+	if d := s.directionOf(lead); d != nil && d.Outside != nil { // no conversation: its outside session's, main with none
+		if machine, id = d.Outside.MachineID, d.Outside.SessionID; id == "" {
+			return false
+		}
+	}
+	space, known := s.callerSpaceKnown(ctx, machine, id, true)
+	return !known || s.privateSupervisor(ctx, space)
 }
 
 // findAgent resolves a full id, prefix, or exact session alias without a specific caller scope (for internal manager
@@ -2938,20 +2974,6 @@ func agentsListLabel(c proto.Session) string {
 		return "被停下了，没做完" // i18n-ignore: agents_list output for the model, as the lines around it
 	}
 	return "中断了，没做完" // i18n-ignore: agents_list output for the model, as the lines around it
-}
-
-// kbWriteCheckKey carries what a knowledge-base write from a conversation is checked against (withKBWriteCheck).
-type kbWriteCheckKey struct{}
-
-// withKBWriteCheck gives toolKB the check of the words a kb_update writes, for the conversation that calls it.
-func withKBWriteCheck(ctx context.Context, check func(text string) error) context.Context {
-	return context.WithValue(ctx, kbWriteCheckKey{}, check)
-}
-
-// kbWriteCheckOf is the check withKBWriteCheck gave ctx, nil for none.
-func kbWriteCheckOf(ctx context.Context) func(text string) error {
-	check, _ := ctx.Value(kbWriteCheckKey{}).(func(text string) error)
-	return check
 }
 
 var healthToolNames = []string{healthhost.Tool, healthhost.StrengthTool}
