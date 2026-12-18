@@ -261,17 +261,17 @@ func TestQueuedRelayMarkWaitsForItsOwnTurn(t *testing.T) {
 			e.TrackTurnSource("srv", relay("relay-1"), nil, false, t0)
 			switch ordering {
 			case "answer-before-running-turn-starts":
-				e.TrackTurnQueued("srv", relay("relay-1"), queued, false, t0)
+				e.TrackSendAnswer("srv", relay("relay-1"), queued, true, t0)
 				e.NoteExternalDataTurnStarted("srv", "c-main")
 				e.ClearExternalDataTurnOnTurnEnded("srv", "c-main")
 			case "answer-while-running":
 				e.NoteExternalDataTurnStarted("srv", "c-main")
-				e.TrackTurnQueued("srv", relay("relay-1"), queued, false, t0)
+				e.TrackSendAnswer("srv", relay("relay-1"), queued, true, t0)
 				e.ClearExternalDataTurnOnTurnEnded("srv", "c-main")
 			case "answer-after-running-turn-ended":
 				e.NoteExternalDataTurnStarted("srv", "c-main")
 				e.ClearExternalDataTurnOnTurnEnded("srv", "c-main")
-				e.TrackTurnQueued("srv", relay("relay-1"), queued, false, t0)
+				e.TrackSendAnswer("srv", relay("relay-1"), queued, true, t0)
 			}
 			e.NoteExternalDataTurnStarted("srv", "c-main") // the relay's own turn
 			if !tainted(e) {
@@ -288,21 +288,24 @@ func TestQueuedRelayMarkWaitsForItsOwnTurn(t *testing.T) {
 		})
 	}
 
-	t.Run("in-doubt", func(t *testing.T) {
+	t.Run("in-doubt-holds-nothing", func(t *testing.T) {
 		e := NewEngine().WithClock(func() time.Time { return t0 })
 		e.TrackTurnSource("srv", relay("relay-1"), nil, false, t0)
-		e.TrackTurnQueued("srv", relay("relay-1"), nil, true, t0)
+		e.TrackSendAnswer("srv", relay("relay-1"), nil, false, t0) // no answer: it may have gone in, or not
 		e.NoteExternalDataTurnStarted("srv", "c-main")
-		e.ClearExternalDataTurnOnTurnEnded("srv", "c-main")
 		if !tainted(e) {
-			t.Fatal("a turn that started while the relay was in doubt took its mark")
+			t.Fatal("the turn after a relay that may have gone in is not tainted")
+		}
+		e.ClearExternalDataTurnOnTurnEnded("srv", "c-main")
+		if tainted(e) {
+			t.Fatal("a relay in doubt kept its conversation tainted after the turn that took its mark")
 		}
 	})
 
 	t.Run("not-queued", func(t *testing.T) {
 		e := NewEngine().WithClock(func() time.Time { return t0 })
 		e.TrackTurnSource("srv", relay("relay-1"), nil, false, t0)
-		e.TrackTurnQueued("srv", relay("relay-1"), json.RawMessage(`{"session_id":"c-main"}`), false, t0)
+		e.TrackSendAnswer("srv", relay("relay-1"), json.RawMessage(`{"session_id":"c-main"}`), true, t0)
 		e.NoteExternalDataLanded("", "c-main", "relay-1") // a relay not held back keeps waiting for the next turn
 		e.ClearExternalDataTurnOnTurnEnded("srv", "c-main")
 		if !tainted(e) {
@@ -320,7 +323,7 @@ func TestQueuedRelayMarkWaitsForItsOwnTurn(t *testing.T) {
 		event := map[string]any{"session_id": "c-main", "once_id": "relay-2", "text": "A new event", "message_source": &proto.MessageSource{Kind: proto.SourceExtension}}
 		e.TrackTurnSource("srv", event, event["message_source"].(*proto.MessageSource), false, t0)
 		e.ClearExternalDataTurnOnTurnEnded("srv", "c-main") // the running turn's end
-		e.TrackTurnQueued("srv", event, queued, false, t0)
+		e.TrackSendAnswer("srv", event, queued, true, t0)
 		e.NoteExternalDataTurnStarted("srv", "c-main")
 		if !tainted(e) {
 			t.Fatal("a queued extension event whose mark the running turn's end cleared left its own turn trusted")
@@ -334,7 +337,7 @@ func TestQueuedRelayMarkWaitsForItsOwnTurn(t *testing.T) {
 
 	t.Run("owner-message-not-held", func(t *testing.T) {
 		e := NewEngine().WithClock(func() time.Time { return t0 })
-		e.TrackTurnQueued("srv", map[string]any{"session_id": "c-main", "client_msg_id": "o1", "text": "What is on today?"}, queued, false, t0)
+		e.TrackSendAnswer("srv", map[string]any{"session_id": "c-main", "client_msg_id": "o1", "text": "What is on today?"}, queued, true, t0)
 		if tainted(e) {
 			t.Fatal("a queued message without third-party content was marked")
 		}

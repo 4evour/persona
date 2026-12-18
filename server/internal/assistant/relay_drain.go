@@ -442,6 +442,7 @@ func (s *Service) takeRelayHeadLocked(id string, msg relayMsg, replayOK bool) (r
 	delete(b.placeholderGone, msgID)
 	delete(b.permanentFails, msgID)
 	b.clearMsgFailedLocked(id, msgID)
+	s.autonomyEngine().RelayRetired(id, msgID)
 	if len(b.st.Queue[id]) == 0 {
 		delete(b.st.Queue, id)
 		delete(b.msgFailedAt, id)

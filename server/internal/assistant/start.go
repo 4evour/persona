@@ -1451,9 +1451,7 @@ func (s *Service) launchAppConversation(ctx context.Context, app appConversation
 	if err != nil {
 		return appConversationStarted{}, err
 	}
-	if app.Via != "" {
-		s.autonomyEngine().NoteSendTurn(s.canonical(firstNonEmpty(sess.MachineID, p.MachineID)), sess.SessionID, p.ClientMsgID, p.Text, true, time.Now())
-	}
+	s.autonomyEngine().NoteSendTurn(s.canonical(firstNonEmpty(sess.MachineID, p.MachineID)), sess.SessionID, p.ClientMsgID, p.Text, app.Via != "", time.Now())
 	if owner {
 		// The node runs the first message with the start, and no owner message is seen for it (AvailOwnerSpoke): without
 		// this its round would be RoundOther, and a usage limit or gateway failure on it would wait instead of falling back.
@@ -1743,7 +1741,7 @@ func (s *Service) messageParams(ctx context.Context, p SendParams, owner bool) (
 		marked = false // a mark of any other kind still marks it
 	}
 	delete(p.Params, "via")
-	if (!p.Human && !p.ReplyInput) || marked {
+	if id != "" && ((!p.Human && !p.ReplyInput) || marked) { // before the node's session.echo can look for it; noted once more below
 		s.autonomyEngine().NoteSendTurn(s.canonical(p.MachineID), p.SessionID, id, sent, marked, time.Now())
 	}
 	params, own, err := s.sendParamsOwn(ctx, p)

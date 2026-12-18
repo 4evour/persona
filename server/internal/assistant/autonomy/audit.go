@@ -292,6 +292,8 @@ type Engine struct {
 	mu               sync.Mutex
 	inFlight         map[assistantwire.AutonomousAuditID]bool
 	extDataTurns     map[externalDataKey]externalDataTurnState
+	extDataRunning   map[string]time.Time // conversations with a turn seen running, since when
+	extDataRelays    map[string]time.Time // relays (once_id) this process marked (RestoreRelayMark), when
 	handledHumanMsgs map[handledHumanMsgKey]handledHumanMsgEntry
 	nowFn            func() time.Time
 	idFn             func() assistantwire.AutonomousAuditID
@@ -302,6 +304,8 @@ func NewEngine() *Engine {
 	return &Engine{
 		inFlight:         map[assistantwire.AutonomousAuditID]bool{},
 		extDataTurns:     map[externalDataKey]externalDataTurnState{},
+		extDataRunning:   map[string]time.Time{},
+		extDataRelays:    map[string]time.Time{},
 		handledHumanMsgs: map[handledHumanMsgKey]handledHumanMsgEntry{},
 	}
 }

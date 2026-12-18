@@ -317,27 +317,46 @@ func TestOutwardWriteCardIsLintedOverEveryVisibleField(t *testing.T) {
 
 // relayHub is the test hub noting each message the assistant sends into a conversation (assistant.send).
 // relayHub hands the text of every assistant.send to sent; with queued, the node answers each as queued behind a turn
-// already running in its conversation.
+// already running in its conversation, and with fail, it fails each with that error (an answer lost in doubt). With
+// queuedLine, the transcript shows the last message sent as a line still queued (Claude Code's queued_command).
 type relayHub struct {
 	*autonomyTestHub
-	sent   chan string
-	queued bool
+	sent       chan string
+	queued     bool
+	fail       error
+	queuedLine bool
+	mu         sync.Mutex
+	last       string
 }
 
 func (h *relayHub) DeviceCall(ctx context.Context, call assistant.DeviceCall) (json.RawMessage, error) {
-	if call.Method == assistant.DeviceAssistantSend {
+	switch call.Method {
+	case assistant.DeviceAssistantSend:
 		var p struct {
 			SessionID string `json:"session_id"`
 			Text      string `json:"text"`
 		}
 		if json.Unmarshal(call.Params, &p) == nil {
+			h.mu.Lock()
+			h.last = p.Text
+			h.mu.Unlock()
 			select {
 			case h.sent <- p.Text:
 			default:
 			}
 		}
+		if h.fail != nil {
+			return nil, h.fail
+		}
 		if h.queued {
 			return json.Marshal(map[string]any{"session_id": p.SessionID, "queued": true})
+		}
+	case assistant.DeviceSessionItems:
+		h.mu.Lock()
+		last := h.last
+		h.mu.Unlock()
+		if h.queuedLine && last != "" {
+			return json.Marshal(map[string]any{"items": []proto.Item{{Seq: 20, Role: "user", Kind: proto.KindText, Queued: true, Text: last, TS: time.Now().UTC()}}, "has_more": false})
 		}
 	}
 	return h.autonomyTestHub.DeviceCall(ctx, call)
