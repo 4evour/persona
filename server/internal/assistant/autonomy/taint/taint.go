@@ -40,12 +40,12 @@ type Tracker struct {
 // New makes a Tracker reading the time from now (the wall clock when nil).
 func New(now func() time.Time) *Tracker {
 	e := &Tracker{}
-	e.UseClock(now)
+	e.SetClock(now)
 	return e
 }
 
-// UseClock makes the tracker read the time from now (the wall clock when nil); call it before the tracker is used.
-func (e *Tracker) UseClock(now func() time.Time) { e.now = now }
+// SetClock makes the tracker read the time from now (the wall clock when nil); call it before the tracker is used.
+func (e *Tracker) SetClock(now func() time.Time) { e.now = now }
 
 // nowUTC is the tracker's clock in UTC.
 func (e *Tracker) nowUTC() time.Time {
@@ -580,8 +580,8 @@ func handledHumanToken(clientMsgID, text string) string {
 
 // ownerSpokeLocked ends, when the owner spoke in session, the marks of the messages the owner's devices shared
 // (reasonShareVia), but not the spoken message's own (keep, when non-empty), and the marks tools left there while no
-// turn is seen running. The other marks stay: the owner's words do not run a message sent
-// before them, nor take third-party text out of the turn running it, a tool's included, which ends with that turn.
+// turn is seen running. The other marks stay: the owner's words do not run a message sent before them, nor take
+// third-party text out of the turn running it, a tool's included, which ends with that turn.
 func (e *Tracker) ownerSpokeLocked(machine, session, keep string) {
 	ends := func(m externalDataMark) bool { return m.reason == reasonShareVia && (keep == "" || m.id != keep) }
 	if _, running := e.extDataRunning[session]; !running {

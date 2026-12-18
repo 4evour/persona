@@ -306,7 +306,7 @@ func NewEngine() *Engine {
 func (e *Engine) WithClock(fn func() time.Time) *Engine {
 	e.mu.Lock()
 	e.nowFn = fn
-	e.extData.UseClock(fn)
+	e.extData.SetClock(fn)
 	e.mu.Unlock()
 	return e
 }
