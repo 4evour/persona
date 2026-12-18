@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/prfacts"
 )
 
 const (
@@ -393,11 +395,11 @@ func (f *prFeedback) candidates(ctx context.Context, status TodoPRStatus, g gith
 	for _, item := range items {
 		author := strings.TrimSpace(item.User.Login)
 		if reviews && item.commitID != status.HeadOID || author == "" || strings.EqualFold(author, f.author) ||
-			isBotReviewAuthor(author, item.User.Type) || !reviewAuthorHasWriteAssociation(item.AuthorAssociation) {
+			prfacts.BotReviewAuthor(author, item.User.Type) || !prfacts.WriteAssociation(item.AuthorAssociation) {
 			continue
 		}
 		body := strings.TrimSpace(item.Body)
-		if prFeedbackNoWake.MatchString(body) {
+		if prfacts.FeedbackNoWake(body) {
 			continue
 		}
 		if !f.viewerChecked {
@@ -408,7 +410,7 @@ func (f *prFeedback) candidates(ctx context.Context, status TodoPRStatus, g gith
 			continue
 		}
 		anchor := "#issuecomment-"
-		substantive, failure := !commentedReviewLooksInformational(body), prFeedbackReportsFailure(body)
+		substantive, failure := !prfacts.ReviewLooksInformational(body), prfacts.FeedbackReportsFailure(body)
 		if reviews {
 			inline, err := g.prReviewComments(ctx, f.pullPath, item.ID)
 			if err != nil {
@@ -558,16 +560,16 @@ func combinedPRReview(body string, inline []githubPRInlineComment) (preview stri
 	if body = strings.TrimSpace(body); body != "" {
 		parts = append(parts, body)
 	}
-	substantive, failure = !commentedReviewLooksInformational(body), prFeedbackReportsFailure(body)
+	substantive, failure = !prfacts.ReviewLooksInformational(body), prfacts.FeedbackReportsFailure(body)
 	seen := make(map[int64]bool)
 	for _, c := range inline {
 		body := strings.TrimSpace(c.Body)
-		if body == "" || prFeedbackNoWake.MatchString(body) || c.ID > 0 && seen[c.ID] {
+		if body == "" || prfacts.FeedbackNoWake(body) || c.ID > 0 && seen[c.ID] {
 			continue
 		}
 		seen[c.ID] = true
-		substantive = substantive || !commentedReviewLooksInformational(body)
-		failure = failure || prFeedbackReportsFailure(body)
+		substantive = substantive || !prfacts.ReviewLooksInformational(body)
+		failure = failure || prfacts.FeedbackReportsFailure(body)
 		location := oneLine(c.Path)
 		if line := cmp.Or(c.Line, c.OriginalLine); location != "" && line > 0 {
 			location += ":" + strconv.Itoa(line)

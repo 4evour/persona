@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/phonetools"
 	"github.com/nwverse/persona/server/internal/assistant/pushgrade"
+	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistant/secondopinionadapt"
 	"github.com/nwverse/persona/server/internal/assistant/spacereview"
 	"github.com/nwverse/persona/server/internal/assistant/toolscope"
@@ -282,10 +283,10 @@ func (s *Service) sessionMCPToolsVisible(ctx context.Context, machine, session s
 			tools = roundTools(tools)
 		}
 		tools = foldadapt.FilterBaselineIfFolding(s.ToolFoldingOn(ctx), tools, s.toolFoldingScene(ctx, machine, session, assistant, false, tools), s.ToolFoldingSensitiveMode(ctx), s.ext, visibility.Allowlist)
-		if s.visitor(ctx, machine, session) { // the owner's private surfaces stay closed to it (outward_reader.go)
-			tools = larkxdm.VisitorTools(tools, func(name string) bool { return exttools.IsExtensionTool(s.ext, true, name) })
+		if tools = s.origins.publishing.WithNative(ctx, tools, visibility); s.visitor(ctx, machine, session) {
+			tools = larkxdm.VisitorTools(tools, assistant) // a visitor's has only its own (outward_reader.go)
 		}
-		return s.origins.publishing.WithNative(ctx, tools, visibility), resultErr
+		return tools, resultErr
 	}
 	// A plain guest's persisted allowlist names connector tools as they were when the guest was created. Intersect
 	// the listed tools with the connectors that currently offer each name, so a connector removed or a name rebound
@@ -362,8 +363,9 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 	if res, refused := s.inboxModelRefusal(ctx, machine, session, origin, name); refused {
 		return res
 	}
-	if s.visitor(ctx, machine, session) && larkxdm.VisitorWithholds(name, exttools.IsExtensionTool(s.ext, true, name)) {
-		return larkxdm.VisitorRefusal(name) // the owner's private surfaces (outward_reader.go)
+	visitor := s.visitor(ctx, machine, session) // a visitor's has only its own tools, never as the owner (outward_reader.go)
+	if ctx = requestrole.WithVisitor(ctx, visitor); visitor && !larkxdm.VisitorAllows(name, assistant) {
+		return larkxdm.VisitorRefusal(name)
 	}
 	if meetings.OwnerOnly(name) && (origin != "" && origin != OriginUser || s.isBackgroundSession(ctx, session) || !s.ownerTurnCaller(ctx, machine, session) ||
 		(shareTurnHost{s}).Unattended(ctx, machine, session) || !s.verifiedOwnerRequestTurn(ctx, machine, session)) {
@@ -430,7 +432,6 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 	// its own atomic offer resolution (extmgr/serve.go), so the assistant's discovery-time lookup and the manager's
 	// dispatch are not two independent authorization decisions a registry rebind can race.
 	_, callerGuest, guestErr := s.guestOf(ctx, machine, session)
-	visitor := s.visitor(ctx, machine, session) // never the owner's call, nor one from the owner's main space
 	ctx = connector.WithToolCallScope(ctx, callerSpace == "" && !callerGuest && !visitor, callerGuest)
 	extTool, extResult, extRefused := exttools.BeforeCall(s.ext, assistant, name, callerSpace)
 	if extRefused {
@@ -440,11 +441,10 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 	if s.ext != nil { // the connectors', Cua's, ego's: ctx is the node's call (its caller going away withdraws a card)
 		if s.ext.ConnectorTool(name) || extTool || name == secondopinionadapt.Alias { // a connector or an extension mcp_tools call is told where it comes from (connector_context.go)
 			cc := s.connectorCallContext(ctx, session)
-			owner := assistant && machine != "" && session != "" && !s.isRoom(session) && guestErr == nil && !callerGuest
-			if owner && !s.isBackgroundSession(ctx, session) && (ctx.Value(asideCallerKey{}) == nil || connector.WorkspaceOperation(name) == "") {
-				cc.ConversationID = session
-			}
-			if owner && !visitor {
+			if assistant && machine != "" && session != "" && !s.isRoom(session) && guestErr == nil && !callerGuest && !visitor {
+				if !s.isBackgroundSession(ctx, session) && (ctx.Value(asideCallerKey{}) == nil || connector.WorkspaceOperation(name) == "") {
+					cc.ConversationID = session
+				}
 				ctx = connector.WithOwnerCaller(ctx)
 			} else {
 				ctx = connector.WithoutOwnerCaller(ctx)

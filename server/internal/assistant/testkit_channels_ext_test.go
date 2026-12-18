@@ -2126,18 +2126,3 @@ type sourceSyncFixture struct {
 func (f *sourceSyncFixture) SourceSyncIncidents(context.Context) ([]connectorwire.SyncIncident, error) {
 	return f.health, f.err
 }
-
-func sessionToolNames(t *testing.T, s *Service, machine, session string) []string {
-	t.Helper()
-	raw, _ := json.Marshal(map[string]any{"assistant": true, "session_id": session})
-	out, handled, err := s.NodeRequest(context.Background(), machine, "mcp.tools", raw)
-	if err != nil || !handled {
-		t.Fatal(err, handled)
-	}
-	tools, _ := out.(map[string]any)["tools"].([]proto.Tool)
-	var got []string
-	for _, tool := range tools {
-		got = append(got, tool.Name)
-	}
-	return got
-}

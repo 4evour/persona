@@ -31,7 +31,7 @@ func (s *Service) outwardReader(ctx context.Context, machine, session string) bo
 	if session == "" {
 		return false
 	}
-	if _, pending := s.pendingPageRoutineStartBound(machine, session); pending {
+	if _, pending := s.pendingPageRoutineStartBound(machine, session); pending && !s.visitor(ctx, machine, session) {
 		// The hub created this exact page-routine start. Its origin is task-internal even before originSet can record it.
 		return false
 	}
@@ -39,12 +39,49 @@ func (s *Service) outwardReader(ctx context.Context, machine, session string) bo
 	return !known || outwardOrigin(o) || o == nil && s.assistantStarting(machine) || s.visitor(ctx, machine, session)
 }
 
-// visitor says whether conversation session is a visitor's (larkxdm/visitor.go): noted someone else's (convOrigin.Visitor),
-// a full session in larkx's book, or a DM guest's (also when the book cannot be read). It reads like those above.
+// visitor says whether conversation or Agent session on machine is a visitor's (larkxdm/visitor.go), from where it came,
+// however far back: a private-DM visitor's full session (larkx's book) or guest, one noted a visitor's (convOrigin.DM,
+// one of theirs opened or scheduled), a conversation conversation_new opened from one of these, and an Agent one of
+// these started (its custody, its to-do's origin). It reads like those above, and fails closed: so is one while a book
+// cannot be read, and one nothing tells the origin of while a visitor's start is under way on its machine.
 func (s *Service) visitor(ctx context.Context, machine, session string) bool {
-	o, _ := s.originOf(ctx, session)
-	_, guest, err := larkxDMGuestOf(s, ctx, machine, session)
-	return session != "" && (o != nil && o.Visitor || larkxComponent(s).HasFullSession(ctx, session) || guest || err != nil)
+	next, seen := [][2]string{{machine, session}}, map[string]bool{}
+	for ; len(next) > 0 && len(seen) < 8*custodyDepth; next = next[1:] {
+		m, id := s.canonical(next[0][0]), next[0][1]
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		o, known := s.originOf(ctx, id)
+		_, guest, err := larkxDMGuestOf(s, ctx, m, id)
+		full, ferr := larkxComponent(s).FullSession(ctx, id)
+		if !known || guest || full || err != nil || ferr != nil || o != nil && o.DM {
+			return true
+		}
+		from := len(next)
+		if o != nil && o.Origin == OriginSpawned {
+			next = append(next, [2]string{o.MachineID, o.Ref})
+		} else if o == nil { // an Agent (or a conversation not noted yet): what started it
+			for _, r := range s.custodyRows(ctx, m, id) {
+				next = append(next, [2]string{r.ParentMachine, r.ParentSession})
+			}
+			if t, ok := s.taskOf(ctx, m, id); ok {
+				next = append(next, [2]string{"", t.Origin})
+			}
+		}
+		if s.startingAssistants.Visitor(m, id, o == nil && len(next) == from) {
+			return true
+		}
+	}
+	return len(next) > 0 // too far back to tell
+}
+
+// visitorTodo says whether what a call hands an Agent for to-do id is a visitor's: the call's (requestrole.Visitor), or
+// the to-do's, made by a visitor's conversation.
+func (s *Service) visitorTodo(ctx context.Context, id any) bool {
+	name, _ := id.(string)
+	t, ok := s.todoNow(name)
+	return requestrole.Visitor(ctx) || ok && s.visitor(ctx, "", t.Origin)
 }
 
 // outwardOrigin says whether o is the origin of a conversation that writes to other people: one of outwardOrigins, or

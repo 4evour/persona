@@ -7,28 +7,34 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// A visitor's conversation keeps what it works with the owner's projects through and its own reply, and none of the
-// owner's private surfaces; an extension's own tool is withheld whatever its name.
-func TestVisitorWithholdsTheOwnersPrivateSurfaces(t *testing.T) {
-	for _, name := range []string{"mail_search", "mail_send", "mail_save_attachment", "lark_chats", "lark_messages", "larkcli_messages",
-		"lark_agent_reply", "phone_contacts_search", "phone_clipboard_get", "phone_notify", "persona_settings", "list_places", "save_place",
-		"inbox_folders", "inbox_replay", "inbox_reconcile", "inbox_post", "message_send", "file_transfer", "a2a_sessions", "a2a_send",
-		"kb_folder_search", "kb_folder_read"} {
-		if !VisitorWithholds(name, false) {
+// A visitor's conversation and Agent keep what they work with the owner's projects through, and nothing else: the
+// owner's own surfaces, a connector's or an extension's tool and a tool nobody listed are all off the allow-list.
+func TestVisitorKeepsOnlyItsOwnTools(t *testing.T) {
+	closed := []string{"mail_list", "mail_save_attachment", "lark_chats", "larkcli_messages", "lark_agent_reply", "imessage_chats",
+		"imessage_send", "message_send", "phone_contacts_search", "iphone_look", "iphone_do", "computer_state", "computer_run",
+		"browser_look", "browser_run", "persona_settings", "list_places", "save_place", "inbox_folders", "inbox_replay",
+		"inbox_reconcile", "file_transfer", "a2a_sessions", "a2a_send", "kb_folder_read", "kb_agent_search", "kb_agent_read",
+		"subscription_list", "meeting_start", "cloud_host_action", "orca_status", "calendar_events", "extx_notes",
+		"owner_messages", "decisions_query", "rulebook_read", "task_links", "kb_update", "personal_todo_list", "secret_run", "a_new_tool"}
+	for _, name := range closed {
+		if VisitorAllows(name, true) || VisitorAllows(name, false) {
 			t.Errorf("%s is open to a visitor", name)
 		}
 	}
-	for _, name := range []string{ReplyTool, "kb_get", "kb_search", "conversations_list", "conversation_read", "conversation_send",
-		"conversation_new", "agents_list", "agent_read", "agent_start", "task_plan", "task_get", "todo_list", "calendar_events"} {
-		if VisitorWithholds(name, false) {
-			t.Errorf("%s is closed to a visitor", name)
+	for _, name := range []string{ReplyTool, "kb_get", "kb_search", "kb_list", "conversations_list", "conversation_read",
+		"conversation_send", "conversation_new", "agents_list", "agent_read", "agent_start", "task_plan", "task_get", "todo_list",
+		"schedule_followup", "workspace_code_read"} {
+		if !VisitorAllows(name, true) {
+			t.Errorf("%s is closed to a visitor's conversation", name)
 		}
 	}
-	if !VisitorWithholds("calendar_events", true) || VisitorWithholds(ReplyTool, true) {
-		t.Error("an extension's own tool must be withheld, the reply tool never")
+	for _, name := range []string{"report_to_supervisor", "todo_decisions", "wait_until", "resource_acquire", "task_spawn", "dispatch_start"} {
+		if !VisitorAllows(name, false) || name != "task_spawn" && name != "dispatch_start" && VisitorAllows(name, true) {
+			t.Errorf("%s is not an Agent's alone", name)
+		}
 	}
 	tools := []proto.Tool{{Name: "kb_get"}, {Name: "mail_search"}, {Name: ReplyTool}, {Name: "extx_notes"}}
-	kept := VisitorTools(tools, func(name string) bool { return name == "extx_notes" })
+	kept := VisitorTools(tools, true)
 	if len(kept) != 2 || !slices.Equal([]string{kept[0].Name, kept[1].Name}, []string{"kb_get", ReplyTool}) || tools[1].Name != "mail_search" {
 		t.Fatalf("VisitorTools = %v (input now %v)", kept, tools)
 	}

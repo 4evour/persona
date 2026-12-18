@@ -1,13 +1,18 @@
 package platformtest
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -101,6 +106,8 @@ type VisitorConversation struct {
 	MCP   func(name, args string) proto.ToolResult
 	Tools func() []string
 	Todo  string
+	// Agent: it is an Agent's session, which has an Agent's tools, not a conversation's.
+	Agent bool
 	// PersonalMemory says whether the conversation's context gets the owner's personal memory.
 	PersonalMemory func() bool
 }
@@ -113,6 +120,51 @@ func (c VisitorConversation) Call(name, args string) (string, bool) {
 		text.WriteString(part.Text)
 	}
 	return text.String(), res.IsError
+}
+
+// NodeRequest is what a computer's requests reach (the assistant's NodeRequest).
+type NodeRequest func(ctx context.Context, machine, method string, params json.RawMessage) (any, bool, error)
+
+// On is session on the computer "server", a conversation's (assistant) or an Agent's, as it reaches the hub through req
+// (mcp.tools, mcp.call); who names it in failures.
+func On(t testing.TB, req NodeRequest, who, session string, assistant bool) VisitorConversation {
+	return VisitorConversation{Who: who, Todo: "todo_visitor", Agent: !assistant,
+		Tools: func() []string { return ToolNames(t, t.Context(), req, "server", session, assistant) },
+		MCP: func(name, args string) proto.ToolResult {
+			return MCPCall(t, t.Context(), req, "server", session, name, args, assistant)
+		}}
+}
+
+// ToolNames is what mcp.tools lists to session on machine (a conversation's, assistant, or an Agent's) through req.
+func ToolNames(t testing.TB, ctx context.Context, req NodeRequest, machine, session string, assistant bool) []string {
+	t.Helper()
+	raw, _ := json.Marshal(map[string]any{"assistant": assistant, "session_id": session})
+	out, handled, err := req(ctx, machine, "mcp.tools", raw)
+	if err != nil || !handled {
+		t.Fatal(err, handled)
+	}
+	tools, _ := out.(map[string]any)["tools"].([]proto.Tool)
+	var names []string
+	for _, tool := range tools {
+		names = append(names, tool.Name)
+	}
+	return names
+}
+
+// MCPCall is session's mcp.call of name with args on machine (a conversation's, assistant, or an Agent's) through req;
+// it fails the test when the call gets no result.
+func MCPCall(t testing.TB, ctx context.Context, req NodeRequest, machine, session, name, args string, assistant bool) proto.ToolResult {
+	t.Helper()
+	in, err := json.Marshal(map[string]any{"assistant": assistant, "session_id": session, "name": name, "args": json.RawMessage(args)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, handled, err := req(ctx, machine, "mcp.call", in)
+	result, ok := out.(proto.ToolResult)
+	if err != nil || !handled || !ok || len(result.Content) == 0 {
+		t.Fatalf("%s: handled=%v, result=%+v, error=%v", name, handled, out, err)
+	}
+	return result
 }
 
 // CheckReads checks what c reads of the owner's: every shared marker it can reach, and the private ones only if
@@ -144,14 +196,41 @@ func (c VisitorConversation) CheckReads(t testing.TB, guest, private bool) {
 	}
 }
 
-// CheckClosed checks that the owner's private surfaces are neither listed to c, a visitor's conversation, nor run for
-// it, that what it keeps is listed, and that a connector call from it is neither the owner's nor from the owner's main
-// space (ext's record).
+// visitorAgentClosed are the owner's surfaces an Agent has that a visitor's Agent, and conversation, may not have;
+// visitorClosed adds a conversation's. None of them reaches the extensions (VisitorExt), the calendar included.
+var (
+	visitorAgentClosed = []string{"mail_list", "phone_contacts_search", "kb_folder_read", "kb_agent_read", "file_transfer", "a2a_sessions"}
+	visitorClosed      = append(slices.Clip(visitorAgentClosed), "lark_chats", "imessage_chats", "calendar_events", "computer_state",
+		"browser_look", "iphone_look", "extx_notes", "persona_settings", "list_places", "save_place", "inbox_folders", "inbox_replay",
+		"inbox_reconcile", "message_send", "owner_messages", "task_links", "decisions_query", "rulebook_read", "kb_update")
+)
+
+// CheckClosed checks that c, a visitor's conversation or Agent, has only what it keeps: the owner's surfaces are neither
+// listed to it nor run for it, none of its calls reaches the extensions (ext's record), and what it keeps is listed.
 func (c VisitorConversation) CheckClosed(t testing.TB, ext *VisitorExt) {
 	t.Helper()
-	tools := c.Tools()
-	for _, name := range []string{"mail_list", "lark_chats", "extx_notes", "phone_contacts_search", "persona_settings", "list_places",
-		"save_place", "inbox_folders", "inbox_replay", "inbox_reconcile", "message_send", "file_transfer", "a2a_sessions", "kb_folder_read"} {
+	closed, kept := visitorClosed, []string{"kb_get", "kb_search", "conversations_list", "conversation_read", "agents_list",
+		"agent_read", "task_get", "todo_list", "conversation_new", "conversation_send", "agent_start", "task_plan"}
+	if c.Agent {
+		closed, kept = visitorAgentClosed, []string{"report_to_supervisor", "todo_decisions"}
+	}
+	tools := c.CheckRefused(t, ext, closed)
+	for _, name := range kept {
+		if !slices.Contains(tools, name) {
+			t.Errorf("%s lost %s", c.Who, name)
+		}
+	}
+}
+
+// CheckRefused checks that c neither lists nor runs the closed ones (the owner's surfaces CheckClosed names when nil),
+// with none of its calls reaching the extensions; it returns what c lists.
+func (c VisitorConversation) CheckRefused(t testing.TB, ext *VisitorExt, closed []string) []string {
+	t.Helper()
+	if closed == nil {
+		closed = visitorClosed
+	}
+	tools, last := c.Tools(), ext.Last()
+	for _, name := range closed {
 		if slices.Contains(tools, name) {
 			t.Errorf("%s lists %s", c.Who, name)
 		}
@@ -159,39 +238,33 @@ func (c VisitorConversation) CheckClosed(t testing.TB, ext *VisitorExt) {
 			t.Errorf("%s ran %s: %s", c.Who, name, out)
 		}
 	}
-	for _, name := range []string{"calendar_events", "kb_get", "kb_search", "conversations_list", "conversation_read", "agents_list",
-		"agent_read", "task_get", "todo_list", "conversation_new", "conversation_send", "agent_start", "task_plan"} {
-		if !slices.Contains(tools, name) {
-			t.Errorf("%s lost %s", c.Who, name)
-		}
+	if ext.Last() != last {
+		t.Errorf("%s reached the extensions: %s", c.Who, ext.Last())
 	}
-	if out, refused := c.Call("owner_messages", `{"query":"OWNER-WORDS"}`); !refused || strings.Contains(out, "OWNER-WORDS") {
-		t.Errorf("%s read the owner's words: %s", c.Who, out)
-	}
-	if _, refused := c.Call("calendar_events", `{}`); refused || ext.Last() != "calendar_events owner=false main=false" {
-		t.Errorf("%s calls a connector as %q", c.Who, ext.Last())
-	}
+	return tools
 }
 
 // VisitorBoundary is the conversations of a hub that has the owner's private data VisitorPrivate names: a private-DM
-// visitor's (its full session and what it opened), the read-only guest tier, the owner's own (main, and a Lark chat
-// with the channel origin a visitor's full session has too), a Lark /agent and an Inbox one; Ext is the extensions
-// they reach.
+// visitor's (its full session and what it opened) and Agents (what they started), the read-only guest tier, the
+// owner's own (main, a Lark chat with the channel origin a visitor's full session has too, and an Agent), a Lark /agent
+// and what it opened, and an Inbox one; Ext is the extensions they reach.
 type VisitorBoundary struct {
-	Ext                             *VisitorExt
-	Visitors                        []VisitorConversation
-	Guest, Owner, Chat, Lark, Inbox VisitorConversation
+	Ext                                                    *VisitorExt
+	Visitors, Agents                                       []VisitorConversation
+	Guest, Owner, OwnerAgent, Chat, Lark, LarkChild, Inbox VisitorConversation
 }
 
-// Check checks that the visitors and the guest read like an outward conversation, that the visitors' private surfaces
-// are closed and they get none of the owner's personal memory, and that the owner, Lark /agent and the Inbox keep what
-// they had.
+// Check checks that the visitors and the guest read like an outward conversation, that the visitors and their Agents
+// have only what they keep and get none of the owner's personal memory, and that the owner, Lark /agent (and what it
+// opened) and the Inbox keep what they had.
 func (b VisitorBoundary) Check(t *testing.T) {
-	for _, v := range b.Visitors {
+	for _, v := range append(slices.Clip(b.Visitors), b.Agents...) {
 		t.Run(v.Who, func(t *testing.T) {
-			v.CheckReads(t, false, false)
+			if !v.Agent {
+				v.CheckReads(t, false, false)
+			}
 			v.CheckClosed(t, b.Ext)
-			if v.PersonalMemory() {
+			if v.PersonalMemory != nil && v.PersonalMemory() {
 				t.Error("it gets the owner's personal memory")
 			}
 		})
@@ -204,19 +277,29 @@ func (b VisitorBoundary) Check(t *testing.T) {
 				t.Errorf("%s lost the owner's personal memory", owner.Who)
 			}
 			tools := owner.Tools()
-			for _, name := range []string{"mail_list", "persona_settings", "phone_contacts_search", "extx_notes", "list_places", "inbox_folders"} {
+			for _, name := range []string{"mail_list", "persona_settings", "phone_contacts_search", "extx_notes", "list_places", "inbox_folders",
+				"imessage_chats", "iphone_look", "calendar_events"} {
 				if !slices.Contains(tools, name) {
 					t.Errorf("%s lost %s", owner.Who, name)
 				}
 			}
 		}
-		for _, c := range []VisitorConversation{b.Owner, b.Chat, b.Lark} {
+		for _, c := range []VisitorConversation{b.Owner, b.Chat, b.Lark, b.LarkChild} {
 			if out, refused := c.Call("mail_list", `{}`); refused || b.Ext.Last() != "mail_list owner=true main=true" {
 				t.Errorf("%s mail_list = %s as %q", c.Who, out, b.Ext.Last())
 			}
 		}
+		if tools := b.OwnerAgent.Tools(); !slices.Contains(tools, "mail_list") || !slices.Contains(tools, "phone_contacts_search") {
+			t.Errorf("%s lost the owner's mail or phone: %v", b.OwnerAgent.Who, tools)
+		}
+		if out, refused := b.OwnerAgent.Call("mail_list", `{}`); refused || b.Ext.Last() != "mail_list owner=false main=true" {
+			t.Errorf("%s mail_list = %s as %q", b.OwnerAgent.Who, out, b.Ext.Last())
+		}
 		if out, _ := b.Lark.Call("kb_get", `{"kind":"people","id":"p1"}`); strings.Contains(out, "VIEW-PRIVATE") || !strings.Contains(out, "FACT-SHARED") {
 			t.Errorf("Lark /agent kb_get:\n%s", out)
+		}
+		if out, _ := b.LarkChild.Call("kb_get", `{"kind":"people","id":"p1"}`); !strings.Contains(out, "VIEW-PRIVATE") {
+			t.Errorf("what Lark /agent opened reads as outward:\n%s", out)
 		}
 		if out, refused := b.Inbox.Call("persona_settings", `{"action":"list"}`); !refused || strings.Contains(out, "visitor") {
 			t.Errorf("Inbox persona_settings = %s", out)
@@ -236,5 +319,78 @@ func CheckVisitorKeeps(t *testing.T, full VisitorConversation, reply string, sen
 	}
 	if out, refused := full.Call(reply, `{"request_id":"req_ou_full","text":"The project is on track."}`); refused || sent() != 1 {
 		t.Errorf("%s = %s, sent %d", reply, out, sent())
+	}
+}
+
+// FailingSettings is a database whose settings keys Unreadable fail to read and Unwritable fail to write.
+type FailingSettings struct {
+	*db.DB
+	Unreadable, Unwritable []string
+}
+
+func (f *FailingSettings) Setting(ctx context.Context, key string, out any) (bool, error) {
+	if slices.Contains(f.Unreadable, key) {
+		return false, errors.New("the database cannot read " + key)
+	}
+	return f.DB.Setting(ctx, key, out)
+}
+
+func (f *FailingSettings) PutSetting(ctx context.Context, key string, v any) error {
+	if slices.Contains(f.Unwritable, key) {
+		return errors.New("the database cannot write " + key)
+	}
+	return f.DB.PutSetting(ctx, key, v)
+}
+
+// VisitorLiveState is the connectors' live state of the owner's own life: an unread Lark chat that names them, a meeting
+// in their calendar soon after at.
+func VisitorLiveState(at time.Time) connectorwire.SnapshotData {
+	return connectorwire.SnapshotData{
+		Chats:    &connectorwire.SnapshotChats{AtMe: []connectorwire.SnapshotChat{{Name: "Board", Unread: 2, Preview: "LARK-UNREAD-PRIVATE"}}},
+		Meetings: []connectorwire.SnapshotMeeting{{Start: at.Add(30 * time.Minute), End: at.Add(time.Hour), Title: "CAL-PRIVATE"}},
+	}
+}
+
+// SeedVisitorAgentNotes puts in the knowledge base in dir the owner's Agent notes every Agent's start is handed.
+func SeedVisitorAgentNotes(t testing.TB, dir string) {
+	t.Helper()
+	notes := filepath.Join(dir, kb.KindProject, "visitor-proj")
+	if err := os.MkdirAll(notes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(notes, "agent-notes.md"), []byte("---\nagent_notes:\n  always: true\n---\nAGENT-NOTE-PRIVATE\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// CheckVisitorContext checks that the context each of visitors gets with its turns and after compaction (context
+// gives it) has none of the owner's own life (their chats and calendar, notifications, notes about themselves and
+// decisions), while the owner's main conversation's has their chats and calendar.
+func CheckVisitorContext(t *testing.T, context func(session string) string, owner string, visitors ...string) {
+	if got := context(owner); !strings.Contains(got, "LARK-UNREAD-PRIVATE") || !strings.Contains(got, "CAL-PRIVATE") {
+		t.Errorf("the owner's context lost their chats or calendar:\n%s", got)
+	}
+	for _, v := range visitors {
+		got := context(v)
+		for _, private := range []string{"LARK-UNREAD-PRIVATE", "CAL-PRIVATE", "NOTIF-PRIVATE", "OWNER-NOTES-PRIVATE", "DECISION-PRIVATE"} {
+			if strings.Contains(got, private) {
+				t.Errorf("%s's context has %s:\n%s", v, private, got)
+			}
+		}
+	}
+}
+
+// LoseVisitorMarks drops from conversation session's origin, in the book database keeps under key, the marks that say
+// it is a visitor's or not the owner's (as a write that lost them would).
+func LoseVisitorMarks(t testing.TB, database *db.DB, key, session string) {
+	t.Helper()
+	var origins map[string]map[string]any
+	if _, err := database.Setting(t.Context(), key, &origins); err != nil || origins[session] == nil {
+		t.Fatalf("no origin of %s: %v", session, err)
+	}
+	delete(origins[session], "dm")
+	delete(origins[session], "visitor")
+	if err := database.PutSetting(t.Context(), key, origins); err != nil {
+		t.Fatal(err)
 	}
 }

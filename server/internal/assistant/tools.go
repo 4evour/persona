@@ -202,7 +202,8 @@ func (s *Service) tool(ctx context.Context, call ToolCall) (ret proto.ToolResult
 	ctx = withToolCaller(ctx, call.MachineID, call.SessionID)
 	outward := s.outwardReader(ctx, call.MachineID, call.SessionID)
 	if outward {
-		ctx = withOutwardReader(ctx)
+		ctx = withOutwardReader(ctx) // and what a visitor's call starts is a visitor's, handed none of the owner's memory
+		ctx = requestrole.WithVisitor(ctx, s.visitor(ctx, call.MachineID, call.SessionID))
 	}
 	res, err := s.runTool(ctx, call.MachineID, call.SessionID, call.Name, args)
 	if err != nil {

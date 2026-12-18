@@ -957,6 +957,11 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 			return beforeNodeWrite(method, rpc.NotSent(err))
 		}
 	}
+	if p, _ := params.(map[string]any); method == DeviceSessionStart && s.visitorTodo(ctx, cmp.Or(p["todo_creation_id"], p["creation_id"])) {
+		machine := s.canonical(device) // an Agent a visitor's starts: one until its custody and to-do say so (outward_reader.go)
+		defer s.startingAssistants.BeginVisitor(machine)()
+		defer func() { s.startingAssistants.StartedVisitor(machine, sessionauth.StartedSession(out)) }()
+	}
 	sessionSend := method == DeviceSessionSend || method == DeviceSessionSendOnce || a2aDeliveryMethod(method)
 	// A write is checked and counted under conversationWrites; the lock is not held across the node call (#18578,
 	// conversation_inflight.go).
@@ -1391,6 +1396,7 @@ type startParams struct {
 	LegacyTaskExecution bool
 	PromptSelections    bool
 	Visitor             bool                 // not the owner's (StartParams.Visitor): a task a conversation not the owner's scheduled
+	DMVisitor           bool                 // a private-DM visitor's (StartParams.DMVisitor): a task one of theirs scheduled
 	Text                string               `json:"text"`
 	PermissionMode      string               `json:"permission_mode,omitempty"`
 	Purpose             string               `json:"purpose,omitempty"` // the model configuration's purpose; "" is the assistant's

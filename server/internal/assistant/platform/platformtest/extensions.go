@@ -65,29 +65,41 @@ func (e *GuestExt) MailAttachment(_ context.Context, req proto.MailAttachmentReq
 	return proto.MailAttachment{Filename: "statement.pdf", Mime: "application/pdf", Size: 4, Data: []byte("%PDF")}, nil
 }
 
-// VisitorExt is an extension offering the owner's mail and Lark chats (mail_list, lark_chats), a calendar connector
-// (calendar_events) and an extension's own read tool (extx_notes). It notes of each call whether it came as the
-// owner's and from the owner's main space. Its zero value is ready.
+// VisitorExt is the extensions' tools a visitor check reaches: the owner's mail (mail_list, an Agent's too), chats
+// (lark_chats, imessage_chats) and calendar (calendar_events), Cua's and the phone's views of the owner's computer,
+// browser and iPhone (computer_state, browser_look, iphone_look: the manager's own, neither a connector's nor an
+// extension's) and an extension's own read tool (extx_notes). It notes of each call whether it came as the owner's
+// and from the owner's main space. Its zero value is ready.
 type VisitorExt struct {
 	GuestExt
 	mu    sync.Mutex
 	calls []string
 }
 
-var visitorExtTools = []string{"mail_list", "lark_chats", "calendar_events", "extx_notes"}
+var (
+	visitorExtTools      = []string{"lark_chats", "imessage_chats", "calendar_events", "computer_state", "browser_look", "iphone_look", "extx_notes"}
+	visitorExtConnectors = []string{"mail_list", "lark_chats", "imessage_chats", "calendar_events"}
+)
 
-func (e *VisitorExt) AgentTools(context.Context, bool) (agents, assistantOnly []proto.Tool) {
+func (e *VisitorExt) AgentTools(_ context.Context, assistant bool) (agents, assistantOnly []proto.Tool) {
 	for _, name := range visitorExtTools {
-		assistantOnly = append(assistantOnly, proto.Tool{Name: name})
+		if assistant {
+			assistantOnly = append(assistantOnly, proto.Tool{Name: name})
+		}
 	}
-	return nil, assistantOnly
+	return []proto.Tool{{Name: "mail_list"}}, assistantOnly
 }
-func (e *VisitorExt) ExtensionAssistantTool(name string) bool  { return name == "extx_notes" }
-func (e *VisitorExt) ConnectorTool(name string) bool           { return name != "extx_notes" }
-func (e *VisitorExt) ToolAccess(string) (known, readOnly bool) { return true, true }
+
+func (e *VisitorExt) ExtensionAssistantTool(name string) bool { return name == "extx_notes" }
+func (e *VisitorExt) ConnectorTool(name string) bool {
+	return slices.Contains(visitorExtConnectors, name)
+}
+func (e *VisitorExt) ToolAccess(name string) (known, readOnly bool) {
+	return name == "mail_list" || slices.Contains(visitorExtTools, name), true
+}
 
 func (e *VisitorExt) CallTool(ctx context.Context, _, _, name string, _ json.RawMessage, _ bool) (proto.ToolResult, bool) {
-	if !slices.Contains(visitorExtTools, name) {
+	if name != "mail_list" && !slices.Contains(visitorExtTools, name) {
 		return proto.ToolResult{}, false
 	}
 	main, _, _ := connector.ToolCallScopeOf(ctx)

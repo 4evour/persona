@@ -64,8 +64,10 @@ type convOrigin struct {
 	// Ext is the extension whose token opened it (SessionView.OpenedBy): noted by the start only, never backfilled, so
 	// one opened before it was noted has none.
 	Ext string `json:"ext,omitempty"`
-	// Visitor: someone else holds it (StartParams.Visitor); noted by the start only, and kept once noted.
+	// Visitor: someone else holds it (StartParams.Visitor); DM: a private-DM visitor's, or one of theirs opened or
+	// scheduled (StartParams.DMVisitor, outward_reader.go). Noted by the start only, and kept once noted.
 	Visitor bool `json:"visitor,omitempty"`
+	DM      bool `json:"dm,omitempty"`
 }
 
 type originBook struct {
@@ -120,23 +122,24 @@ func (s *Service) originSet(ctx context.Context, machine, id, origin, ref, ext s
 	s.noteOrigin(ctx, id, convOrigin{MachineID: machine, Origin: origin, Ref: ref, Ext: ext})
 }
 
-// noteOrigin is originSet of n (its machine, origin, ref, ext and visitor), which keeps a visitor noted before.
-func (s *Service) noteOrigin(ctx context.Context, id string, n convOrigin) {
+// noteOrigin is originSet of n (its machine, origin, ref, ext and visitor), which keeps a visitor noted before. The
+// error says it is not noted for good (the book could not be read or saved).
+func (s *Service) noteOrigin(ctx context.Context, id string, n convOrigin) error {
 	if id == "" {
-		return
+		return nil
 	}
 	n.Origin = firstNonEmpty(n.Origin, OriginUser)
 	b := &s.origins
 	b.mu.Lock()
 	if !s.originsLocked(ctx) {
 		b.mu.Unlock()
-		return
+		return errors.New("the conversations' origins could not be read")
 	}
 	o := b.m[id]
-	n.Visitor = n.Visitor || o != nil && o.Visitor
-	if o != nil && o.By == originByStart && o.Origin == n.Origin && o.Ref == n.Ref && o.Ext == n.Ext && o.Visitor == n.Visitor {
+	n.Visitor, n.DM = n.Visitor || o != nil && o.Visitor, n.DM || o != nil && o.DM
+	if o != nil && o.By == originByStart && o.Origin == n.Origin && o.Ref == n.Ref && o.Ext == n.Ext && o.Visitor == n.Visitor && o.DM == n.DM {
 		b.mu.Unlock()
-		return
+		return nil
 	}
 	n.By, n.At = originByStart, time.Now().UTC()
 	b.m[id] = &n
@@ -155,6 +158,7 @@ func (s *Service) noteOrigin(ctx context.Context, id string, n convOrigin) {
 			}
 		}
 	}
+	return err
 }
 
 // originMadeMain drops the extension that opened conversation id, which becomes the main one: it is the user's from

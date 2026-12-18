@@ -2,36 +2,48 @@ package larkxdm
 
 import (
 	"slices"
-	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/guestworkspace"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// A visitor's conversation is the full Persona session a private-DM visitor holds, and every conversation or scheduled
-// run it opens (the assistant notes each of them not the owner's, and keeps that across restarts). It works with the
-// owner's projects, to-dos, conversations and Agents, reading them as an outward conversation does, but the owner's
-// private surfaces are neither listed to it nor run for it: mail and the owner's other chats (the mail and Lark
-// connector tools and message_send; ReplyTool stays, as its own way back to the visitor), the owner's phone, Persona's
-// settings, saved places, the Inbox, file transfers between the owner's computers, A2A peers, remote knowledge folders
-// and the extensions' own tools, which the manager runs only for the owner's main space.
-var (
-	visitorWithheldPrefixes = []string{"mail_", "lark", "phone_", "inbox_", "a2a_", "kb_folder_"}
-	visitorWithheld         = []string{"persona_settings", "list_places", "save_place", "message_send", "file_transfer"}
-)
+// A visitor's conversation is the full Persona session a private-DM visitor holds, and every conversation it opens or
+// schedules; a visitor's Agent is one such a conversation, or another visitor's Agent, started. The assistant tells
+// them by where they came from, and keeps that across restarts (outward_reader.go). They work with the owner's
+// projects, to-dos, conversations and Agents, reading them as an outward conversation does, and they have only the
+// tools for that: an allow-list, so a tool not on it is neither listed to them nor run for them, whatever adds it.
+// Off it are all of the owner's own surfaces: mail and the owner's chats (Lark, iMessage, message_send; ReplyTool is
+// the conversation's way back to the visitor), the owner's phone and computers (phone_, iphone_, computer_, browser_),
+// Persona's settings and saved places, the Inbox, the knowledge base's private folders and Agent notes, file
+// transfers, A2A peers, and every tool the extensions and connectors serve, the calendar included.
 
-// VisitorWithholds says whether a visitor's conversation is denied tool name; extension says it is an extension's own
-// tool.
-func VisitorWithholds(name string, extension bool) bool {
-	return name != ReplyTool && (extension || slices.Contains(visitorWithheld, name) ||
-		slices.ContainsFunc(visitorWithheldPrefixes, func(prefix string) bool { return strings.HasPrefix(name, prefix) }))
+// visitorConversationTools are what a visitor's conversation keeps: the reply to the visitor and the read-only tier
+// (and a guest's granted workspace reads), the owner's main-space conversations, Agents started for the work and
+// planned tasks, and follow-ups of its own.
+var visitorConversationTools = []string{"conversations_list", "conversation_read", "conversation_new", "conversation_send",
+	"agent_start", "task_plan", "task_plan_withdraw", "schedule_followup", "list_followups", "cancel_followup", "expand_event"}
+
+// visitorAgentTools are what a visitor's Agent keeps besides those every Agent reports with (AgentToolNames):
+// coordinating with the Agents on its machine and spawning or dispatching its own.
+var visitorAgentTools = []string{"resource_status", "resource_acquire", "resource_get", "resource_renew", "resource_release",
+	"resource_cancel", "expand_event", "task_spawn", "dispatch_start", "dispatch_read", "task_plan", "task_review"}
+
+// VisitorAllows says whether a visitor's conversation (assistant) or Agent may have tool name.
+func VisitorAllows(name string, assistant bool) bool {
+	if !assistant {
+		return slices.Contains(assistantwire.AgentToolNames, name) || slices.Contains(visitorAgentTools, name)
+	}
+	return name == ReplyTool || IsReadOnlyTool(name) || slices.Contains(guestworkspace.Names(), name) ||
+		slices.Contains(visitorConversationTools, name)
 }
 
-// VisitorTools is a copy of tools without those VisitorWithholds; extension says whether a name is an extension's own.
-func VisitorTools(tools []proto.Tool, extension func(string) bool) []proto.Tool {
-	return slices.DeleteFunc(slices.Clone(tools), func(t proto.Tool) bool { return VisitorWithholds(t.Name, extension(t.Name)) })
+// VisitorTools is a copy of tools with only those a visitor's conversation (assistant) or Agent may have.
+func VisitorTools(tools []proto.Tool, assistant bool) []proto.Tool {
+	return slices.DeleteFunc(slices.Clone(tools), func(t proto.Tool) bool { return !VisitorAllows(t.Name, assistant) })
 }
 
-// VisitorRefusal is the answer to a visitor's conversation calling one of them.
+// VisitorRefusal is the answer to a visitor's conversation or Agent calling a tool it may not have.
 func VisitorRefusal(name string) proto.ToolResult {
-	return proto.TextResult(name+" is not available in a visitor's conversation: it reaches the owner's private data", true)
+	return proto.TextResult(name+" is not available in a visitor's conversation: it is the owner's own, reaching their data or acting for them", true)
 }

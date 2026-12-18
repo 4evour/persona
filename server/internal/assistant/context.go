@@ -337,6 +337,9 @@ func (s *Service) contextSnapshotRev(ctx context.Context, scope string, backgrou
 	if out.NoOverview && cs.phone.Active(machine, self, out.Now) && (!background || backgroundKeepsContext(cfg)) {
 		out.NoPhone, out.Apps = false, snap.Apps
 	}
+	if s.visitor(ctx, machine, self) {
+		out = livesnapshot.Visitor(out) // a visitor's: none of the owner's own life (outward_reader.go)
+	}
 	return livesnapshot.Fit(out, autonomy.SnapshotBudget(s.settings(ctx).OrchestrationPolicy, snapshotBudget)), rev
 }
 

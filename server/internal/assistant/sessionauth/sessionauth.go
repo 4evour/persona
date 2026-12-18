@@ -5,6 +5,7 @@
 package sessionauth
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -33,6 +34,73 @@ type Starts struct {
 	aside map[string]map[string]int
 	// pageRoutines correlates fresh page-routine starts with their first node discovery.
 	pageRoutines PageRoutineStartBook
+	// visitors counts the in-flight starts a private-DM visitor's conversation or Agent asked for, per machine, and
+	// visitorStarted holds the sessions they started (BeginVisitor, Visitor).
+	visitors       map[string]int
+	visitorStarted map[[2]string]bool
+}
+
+// visitorStartedMost bounds visitorStarted: past it the oldest notes go, whose sessions' custody, to-do link or origin
+// says where they came from by then.
+const visitorStartedMost = 4096
+
+// BeginVisitor records an in-flight start a private-DM visitor's conversation or Agent asked for (a conversation, an
+// Agent) on canonical machine and returns an idempotent release function: until the start is noted, a session on
+// machine that nothing says the origin of is taken for a visitor's (Visitor).
+func (b *Starts) BeginVisitor(machine string) func() {
+	b.mu.Lock()
+	if b.visitors == nil {
+		b.visitors = map[string]int{}
+	}
+	b.visitors[machine]++
+	b.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			b.mu.Lock()
+			if b.visitors[machine]--; b.visitors[machine] <= 0 {
+				delete(b.visitors, machine)
+			}
+			b.mu.Unlock()
+		})
+	}
+}
+
+// StartedVisitor notes session on canonical machine as one a visitor's start made: the start's answer comes back
+// before what records where the session came from (its custody, its to-do link), so it is noted before the start's
+// window closes.
+func (b *Starts) StartedVisitor(machine, session string) {
+	if session == "" {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.visitorStarted == nil || len(b.visitorStarted) >= visitorStartedMost {
+		b.visitorStarted = map[[2]string]bool{}
+	}
+	b.visitorStarted[[2]string{machine, session}] = true
+}
+
+// Visitor says whether session on canonical machine is one a visitor's start made (StartedVisitor) or, when untold
+// (nothing says where it came from), whether a visitor's start is in flight on machine.
+func (b *Starts) Visitor(machine, session string, untold bool) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.visitorStarted[[2]string{machine, session}] || untold && b.visitors[machine] > 0
+}
+
+// StartedSession is the session a session.start answer names, read from out, what the answer was decoded into (a
+// struct with the answer's "session"); "" when it names none.
+func StartedSession(out any) string {
+	var answer struct {
+		Session struct {
+			SessionID string `json:"session_id"`
+		} `json:"session"`
+	}
+	if raw, err := json.Marshal(out); err != nil || json.Unmarshal(raw, &answer) != nil {
+		return ""
+	}
+	return answer.Session.SessionID
 }
 
 // Begin records an in-flight assistant start on canonical machine (optional space and pre-assigned sessionID)

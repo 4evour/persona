@@ -272,3 +272,30 @@ func TestIsAssistantSessionExcludesSubagentsAndUnownedAgentIntroduced(t *testing
 		}
 	}
 }
+
+// A visitor's in-flight start makes an untold session on its machine a visitor's until it ends, and the sessions it
+// started stay noted; a told session, another machine and the zero Starts are unaffected.
+func TestStartsVisitor(t *testing.T) {
+	var s sessionauth.Starts
+	if s.Visitor("mac", "s1", true) {
+		t.Fatal("zero Starts takes a session for a visitor's")
+	}
+	end := s.BeginVisitor("mac")
+	if !s.Visitor("mac", "s1", true) || s.Visitor("mac", "s1", false) || s.Visitor("pc", "s1", true) {
+		t.Fatal("an in-flight visitor's start is not limited to untold sessions on its machine")
+	}
+	s.StartedVisitor("mac", "s1")
+	end()
+	end()
+	if s.Visitor("mac", "s2", true) || !s.Visitor("mac", "s1", false) {
+		t.Fatal("the window outlived its start, or the started session was not kept")
+	}
+	if got := sessionauth.StartedSession(&struct {
+		Session proto.Session `json:"session"`
+	}{proto.Session{SessionID: "s9"}}); got != "s9" {
+		t.Fatalf("StartedSession = %q", got)
+	}
+	if sessionauth.StartedSession(nil) != "" || sessionauth.StartedSession(func() {}) != "" {
+		t.Fatal("StartedSession names a session for no answer")
+	}
+}
