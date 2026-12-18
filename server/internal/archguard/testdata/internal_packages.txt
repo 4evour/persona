@@ -156,6 +156,7 @@ internal/assistant/handoffstats legacy
 internal/assistant/healthtell legacy
 internal/assistant/histguard legacy
 internal/assistant/hometerm legacy
+internal/assistant/idleclose refactor-split extracted the idle and completed-session retirement timing and safety predicates from the assistant root package tasks_idle.go and tasks_close.go
 internal/assistant/idleness legacy
 internal/assistant/inboxage legacy
 internal/assistant/inboxautoagent legacy
@@ -165,6 +166,7 @@ internal/assistant/inboxlark legacy
 internal/assistant/inboxoffer legacy
 internal/assistant/inboxreconcile legacy
 internal/assistant/inboxread refactor-split Inbox read-only snapshot deep-copy kernel and follow/brief projections extracted from the assistant root package (#34262)
+internal/assistant/inboxrun refactor-split extracted the command-source and run-script automation loops from the assistant root package; the root keeps thin wiring only
 internal/assistant/inboxsend refactor-split Inbox send version, repeat, doubt and failure-retention coordination rules extracted from the assistant root package (#34262)
 internal/assistant/inboxtranslate legacy
 internal/assistant/inboxview legacy
@@ -180,6 +182,7 @@ internal/assistant/inturn legacy
 internal/assistant/isolatedreview legacy
 internal/assistant/kblark legacy
 internal/assistant/kbsent legacy
+internal/assistant/kbgraph core-capability issue-34275
 internal/assistant/kbtools legacy
 internal/assistant/keptwatch legacy
 internal/assistant/kernel legacy
@@ -460,6 +463,8 @@ internal/mcptoolgolden legacy
 internal/mcpwait legacy
 internal/mdns legacy
 internal/meetings legacy
+internal/meetingsession core-capability domain-neutral meeting-session hot-state core (turn, just-me, room marks and the pure expiry state machine) approved in issue #34719 Wave B
+internal/meetingsessionwire core-capability domain-neutral meeting-session contract and frozen settings rows split from the recording and assistant books in issue #34719 Wave B
 internal/meetingwire legacy
 internal/memguard legacy
 internal/memtrim legacy
@@ -510,7 +515,9 @@ internal/node/modelrunreg refactor-split extracted the stateless claude/codex/ag
 internal/node/nodekit legacy
 internal/node/opencodeusage legacy
 internal/node/readonlyguard legacy
+internal/node/resident refactor-split process-long resident kernel skeleton, injectable Handle/Table containers and the extracted private record store moved from the node root hot-upgrade globals in issue-33387 Wave6-1
 internal/node/runtimeextras legacy
+internal/node/runtimerelay core-capability W7-2b (#33387) per-plugin 0600 runtime.sock relay, short-lived run tickets and ext-namespace identity extracted so the node root stays line-neutral
 internal/node/screenport legacy
 internal/node/sessionsearch legacy
 internal/node/steerrest legacy
