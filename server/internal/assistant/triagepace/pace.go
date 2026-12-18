@@ -155,11 +155,31 @@ func (m Move) replied() string {
 }
 
 // repliesOwner says the newest activity quotes one of the owner's own messages: the Lark plugin names the newest such
-// message (ReplyToMePosition, kept while the item is open, as an @ is), and no committed sort or keep covered its
-// position (covered). As with an @, one the Book holds nothing about (the hub restarted) is new.
+// message (ReplyToMePosition, kept while the item is open, as an @ is), and it is after the position a committed sort
+// or keep covered (covered). One at or before it is not new: a newer reply was recalled, or a restarted plugin no
+// longer knows it. As with an @, one the Book holds nothing about (the hub restarted) is new.
 func (m Move) repliesOwner(covered string) bool {
 	at := m.replied()
-	return at != "" && at != covered
+	return at != "" && replyAfter(at, covered)
+}
+
+// replyAfter says reply position at is after covered: by number when both are decimal (Lark's are), else when they
+// differ.
+func replyAfter(at, covered string) bool {
+	if decimal(at) && decimal(covered) {
+		return inboxcontext.PositionAfter(at, covered)
+	}
+	return at != covered
+}
+
+// coveredReply is the reply position a committed sort or keep leaves covered: seen, the one it was given, unless that
+// is empty or not after covered, the one covered before. The mark only moves forward, so a reply older than one already
+// covered is never asked about again.
+func coveredReply(covered, seen string) string {
+	if seen != "" && replyAfter(seen, covered) {
+		return seen
+	}
+	return covered
 }
 
 // atOwner says the newest activity @s the owner. A Lark item keeps at_me while it is open, so its @ counts as old only
@@ -274,7 +294,9 @@ func (b *Book) Sorted(id, context string, now time.Time) { b.sorted(id, Saw(cont
 func (b *Book) sorted(id string, seen Seen, now time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.sorts.put(id, sorting{at: now, lines: hashLines(seen.context), mention: seen.mention, reply: seen.reply})
+	last, _ := b.sorts.get(id)
+	b.sorts.put(id, sorting{at: now, lines: hashLines(seen.context), mention: seen.mention,
+		reply: coveredReply(last.reply, seen.reply)})
 }
 
 // Seen is what the model was shown about an item when it was asked: its conversation, and the @ of the owner and the
@@ -290,7 +312,8 @@ func Saw(context string, lark *assistantwire.InboxLark) Seen {
 }
 
 // Sort is the commit of the model's answer about item id, given what it was shown (Saw): run once the item's row is
-// saved, it records the sort at the time it runs, the conversation it covered and the @ of the owner it saw.
+// saved, it records the sort at the time it runs, the conversation it covered, and the @ of the owner and the reply to
+// the owner's own message it saw.
 func (b *Book) Sort(id string, seen Seen) (commit func()) {
 	return func() { b.sorted(id, seen, Now()) }
 }
@@ -304,7 +327,7 @@ func (b *Book) Keep(id string, m Move) (commit func()) {
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		last, _ := b.sorts.get(id)
-		b.sorts.put(id, sorting{at: last.at, lines: lines, mention: mention, reply: reply})
+		b.sorts.put(id, sorting{at: last.at, lines: lines, mention: mention, reply: coveredReply(last.reply, reply)})
 	}
 }
 

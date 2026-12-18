@@ -448,7 +448,8 @@ a summary up to 40 characters, and a short reason:
     runs to its note, whatever its lines start with, so a pasted log line, a forwarded message or the plugin's older form
     with no time in front stays one message); a Lark message the plugin names as quoting one of the owner's own messages
     (`reply_to_me_position` in the item's `lark`: the plugin writes the owner's own lines with no id, so no note can
-    point at one; its position counts as seen as an @'s does, and nothing in the text stands for it) or a message whose
+    point at one; the position only moves forward while the item is open, one at or before a covered position counts as
+    seen as an @'s does, and nothing in the text stands for it) or a message whose
     sender carries the @-me note, before the plugin's
     full-width colon or lark-cli's `: ` (a bare `:` may be part of the name; see the tier criteria's markers above); and a
     message a policy of the owner's puts in Needs you, or holds there (its newest sender, chat or repository, "Policies" below). Names and
