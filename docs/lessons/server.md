@@ -1,5 +1,23 @@
 # Lessons: hub / node and networking
 
+## Only an atomic complete session snapshot may prune state marks (#34506)
+
+A session list published right after a node reconnect, during warm/reload grace, while a ready runtime has not yet pushed
+its first list, or while a Codex home is unreadable is a partial view, not proof that unlisted sessions disappeared.
+Coupling "publish marks for listed rows" with "prune every unlisted mark" in `fleetstate.Book.Fill` turned transient
+reconnect partial lists into repeated bulk mark deletions and recreations.
+
+- Read the session list and its completeness verdict under the same machine lock (`Devices.SessionsSnapshot`): checking
+  completeness in a second call after reading the list opens a TOCTOU window where a newer complete list lets an older
+  partial snapshot prune live marks.
+- Store a session list's own completeness separately from `initialListDone` and combine them on read: if a complete
+  `sessions.changed` arrives before the initial `sessions.list` reply and fences that reply by revision, coupling the
+  two on write leaves the machine stuck incomplete until another change arrives.
+- On the node, capture unlisted ready runtimes and the registry's initial-list generation under the same lock as
+  `appendSessions`, then recheck both after assembly so a runtime that either was unlisted during the copy or connected
+  and delivered its first list afterward cannot mark a partial snapshot complete; keep incomplete lists off the
+  `sessions.patch` base, and log state transitions so chronically unavailable sources remain visible.
+
 ## Compare an applied Inbox delta with a fresh read (#34634)
 
 A tiny reply can still involve sorting the entire list, hashing each row and encoding the result twice at the Hub. Measure the first page, catch-up, idle refresh and edits separately. Check both bytes and CPU. Test a task change without an Inbox write, an item aging out without a write, and an edit between the first page and catch-up. Compare the resulting rows with a fresh list, including removals and manager identity. A fast empty reply can otherwise hide a missed update.
@@ -264,6 +282,16 @@ under the same lock used to read the replay tail (`docs/operations/node-update.m
 A resident assistant can report its first failure between disconnect and adoption. Publish the recovery table
 before handing off the processes, even when the table is empty. Allocating it on the first failure can leave
 the next connection holding an empty copy and lose the only recovery record (#33387).
+
+The same handover window needs the owner rechecked under the keeper lock. A result handler can read the old
+owner, then block on `keeper.mu` while adoption binds the new owner and snapshots `pending == nil`; releasing
+and writing the failure afterwards parks it in a table no adoption will resume. Re-read the owner after taking
+the lock and forward to the new owner, unlocking before the cross-node call so the `n.mu -> keeper.mu ->
+registry.mu` order never inverts. When a kept process is discarded — `forget` before adoption or the
+`installAdoptedLocked` false branch — delete only the recovery row whose `proc` (or exact chain pointer) is
+that process. Leaving the row makes the next generation falsely report the session `recovering` and reject
+model restore/rewind until a later send cancels it; matching by identity, not session id, preserves a newer
+process's replacement chain (#33387 W5-5b).
 
 ## `IN (SELECT … LIMIT n)` over a range is quadratic once the statistics miss the rows (2026-12-01, #19453)
 

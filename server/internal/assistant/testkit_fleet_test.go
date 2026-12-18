@@ -96,6 +96,7 @@ type fleetNode struct {
 	// has given no list on this connection yet (Shown's Listed false).
 	shownUntil time.Time
 	unlisted   bool
+	incomplete bool
 	// call answers the node's methods (nil: {}); calls are the ones it got.
 	call  func(method string, params json.RawMessage) (any, error)
 	calls []fleetCall
@@ -107,6 +108,18 @@ type fleetCall struct {
 }
 
 func newFleetDevs() *fleetDevs { return &fleetDevs{machines: map[string]*fleetNode{}} }
+
+// boxInventory is a service on one computer, box (home /home/u), with an in-memory fleet store.
+func boxInventory() (*Service, *fakeHub, *fleetDevs) {
+	f := newFakeHub()
+	f.hello.Assistant.MachineID = "box"
+	f.hello.Assistant.Machines = []string{"box"}
+	f.devices = []Device{{ID: "box", Home: "/home/u"}}
+	d := newFleetDevs()
+	d.add("box", "Computer")
+	st := newFleetMem()
+	return New(Options{Hub: f, Devices: d, Store: func() Store { return st }}), f, d
+}
 
 // add puts a machine on the devices.
 func (d *fleetDevs) add(id, name string) *fleetNode {
@@ -255,26 +268,32 @@ func (d *fleetDevs) Shown(id string) (devices.Shown, bool) {
 	return devices.Shown{Listed: !n.unlisted, Until: n.shownUntil}, true
 }
 
-func (d *fleetDevs) Sessions(id string) ([]proto.Session, bool) {
+func (d *fleetDevs) AtomicSessionsSnapshot(dst []proto.Session, id string) ([]proto.Session, bool, bool) {
+	return d.snapshot(dst, id, dst == nil)
+}
+
+func (d *fleetDevs) snapshot(dst []proto.Session, id string, count bool) ([]proto.Session, bool, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	n := d.machines[id]
 	if n == nil {
-		return nil, false
+		return dst, false, false
 	}
-	n.lists++
-	return append([]proto.Session(nil), n.sessions...), true
+	if count {
+		n.lists++
+	}
+	return append(dst, n.sessions...), true, !n.away && !n.unlisted && n.shownUntil.IsZero() && !n.incomplete
+}
+
+func (d *fleetDevs) Sessions(id string) ([]proto.Session, bool) {
+	list, ok, _ := d.snapshot(nil, id, true)
+	return list, ok
 }
 
 // AppendSessions copies the list into dst's array, as the devices do.
 func (d *fleetDevs) AppendSessions(dst []proto.Session, id string) ([]proto.Session, bool) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	n := d.machines[id]
-	if n == nil {
-		return dst, false
-	}
-	return append(dst, n.sessions...), true
+	list, ok, _ := d.snapshot(dst, id, false)
+	return list, ok
 }
 
 // SessionsWhere copies out only what keep accepts, as the devices do: a benchmark of a view then counts no copy of the
@@ -1181,6 +1200,15 @@ func (o *devsOver) Follow(ctx context.Context, machine, session string, on bool)
 }
 func (o *devsOver) List() []devices.Summary                    { return o.list() }
 func (o *devsOver) Sessions(id string) ([]proto.Session, bool) { return o.sessions(id) }
+func (o *devsOver) AtomicSessionsSnapshot(dst []proto.Session, id string) ([]proto.Session, bool, bool) {
+	_, _, complete := o.fleetDevs.snapshot(nil, id, false)
+	if dst == nil {
+		list, ok := o.sessions(id)
+		return list, ok, ok && complete
+	}
+	list, ok := o.appendSessions(dst, id)
+	return list, ok, ok && complete
+}
 func (o *devsOver) UsageAccounts(ctx context.Context) []proto.UsageAccount {
 	return o.usageAccounts(ctx)
 }
