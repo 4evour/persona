@@ -401,20 +401,33 @@ func TestRestoredAndNewMarksShareOneLine(t *testing.T) {
 }
 
 // R5-MF-4a and the owner's parity with main: the node refused the outcome before taking it, so its mark is withdrawn
-// and the owner's next turn writes outward as the owner set it.
+// and the owner's next turn writes outward as the owner set it. The outcome stays queued and is tried again when the
+// owner's turn comes; while that try is out its mark rightly taints the conversation (it may land), so the check
+// waits for the try, whose refusal withdraws the mark again.
 func TestRefusedRelayLeavesNoMarkOnTheOwnersTurn(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	svc, hub, r, database := relayService(t, relayAnswers{fail: &rpc.Error{Code: "unknown_conversation_mode", Message: "refused before acceptance", Data: json.RawMessage(`{"delivered":"none"}`)}})
+	clock := &testClock{now: time.Now().UTC()}
+	svc, hub, r, database := relayService(t, relayAnswers{clock: clock.Now, fail: &rpc.Error{Code: "unknown_conversation_mode", Message: "refused before acceptance", Data: json.RawMessage(`{"delivered":"none"}`)}})
 	deliverFeedOutcome(t, ctx, svc, hub, r)
-	waitRelayRows(t, ctx, database, "the refused outcome dropped", func(rows []relayRow) bool { return len(rows) == 0 })
+	waitRelayRows(t, ctx, database, "the refused outcome kept for a later try", func(rows []relayRow) bool { return len(rows) == 1 && !rows[0].DeliveryQueued })
 	if _, err := svc.SendParams(ctx, assistant.SendParams{MachineID: "server", SessionID: "main-sess", Human: true,
 		Params: map[string]any{"client_msg_id": "owner-after-refusal", "text": "Send the weekly update"}}); err != nil {
 		t.Fatalf("SendParams: %v", err)
 	}
 	svc.TurnStarted(ctx, mainRef)
-	if askOutward(t, ctx, svc, hub, "main-sess", "ix_owner_after_refusal") {
-		t.Fatal("a refused outcome's mark asked the owner on their own turn")
+	select {
+	case <-r.sent: // tried again, and refused again
+	case <-ctx.Done():
+		t.Fatal("the refused outcome was not tried again")
+	}
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for i := 0; askOutward(t, ctx, svc, hub, "main-sess", fmt.Sprintf("ix_owner_after_refusal_%d", i)); i++ {
+		if i == 20 {
+			t.Fatal("a refused outcome's mark asked the owner on their own turn")
+		}
+		<-tick.C
 	}
 }
 
