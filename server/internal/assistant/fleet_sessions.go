@@ -102,7 +102,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 			approvalStart := prev != proto.StatusBlocked && !wasWorking
 			if approvalStart {
 				s.onAutopullTurnWorking(machine, sess.SessionID, sess.WokeByTask)
-				s.autonomyEngine().NoteExternalDataTurnStarted(s.canonical(ref.MachineID), ref.SessionID)
+				s.autonomyEngine().NoteExternalDataTurnListed(s.canonical(ref.MachineID), ref.SessionID, newTurn)
 			}
 			s.inOrder(func() {
 				if approvalStart {
@@ -149,6 +149,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 			// An interruption can stop the node without a done edge.
 			if wasWorking && sess.Status == proto.StatusInterrupted {
 				s.endSupervisionTurn(context.Background(), sess.SessionID, now, false)
+				s.autonomyEngine().ClearExternalDataTurnOnTurnEnded(s.canonical(machine), sess.SessionID) // its turn is over (autonomy/taint.go)
 			}
 			// Stopped with no end seen (a restart, an interrupt, a card): a meeting turn there is over (meeting_turns.go).
 			s.clearDeliveryFollowupTurn(sess.SessionID)

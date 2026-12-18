@@ -28,6 +28,12 @@ import (
 // main-sess. The service talks to the hub wrap makes of the test hub, when given one.
 func seedPGService(t *testing.T, tier string, extra map[string]any, wrap ...func(*autonomyTestHub) assistant.Hub) (*assistant.Service, *autonomyTestHub, *db.DB) {
 	t.Helper()
+	return seedPGServiceWith(t, tier, extra, nil, wrap...)
+}
+
+// seedPGServiceWith is seedPGService with opts (when given) adjusting the service's options.
+func seedPGServiceWith(t *testing.T, tier string, extra map[string]any, opts func(*assistant.Options), wrap ...func(*autonomyTestHub) assistant.Hub) (*assistant.Service, *autonomyTestHub, *db.DB) {
+	t.Helper()
 	base := os.Getenv(dbtest.Env)
 	if base == "" {
 		t.Skip(dbtest.Env + " not set")
@@ -78,7 +84,7 @@ func seedPGService(t *testing.T, tier string, extra map[string]any, wrap ...func
 	for _, w := range wrap {
 		asHub = w(hub)
 	}
-	svc := assistant.New(assistant.Options{
+	o := assistant.Options{
 		ID:      "assistant",
 		Hub:     asHub,
 		Devices: &autonomyTestDevices{hub: hub},
@@ -91,8 +97,11 @@ func seedPGService(t *testing.T, tier string, extra map[string]any, wrap ...func
 				t.Logf(format, args...)
 			}
 		},
-	})
-	return svc, hub, database
+	}
+	if opts != nil {
+		opts(&o)
+	}
+	return assistant.New(o), hub, database
 }
 
 // outwardExt offers examplefeed_read (a read declaring external_data) and two outward writes, exampleim_send (one
@@ -353,9 +362,9 @@ func (h *relayHub) DeviceCall(ctx context.Context, call assistant.DeviceCall) (j
 		}
 	case assistant.DeviceSessionItems:
 		h.mu.Lock()
-		last := h.last
+		last, queuedLine := h.last, h.queuedLine
 		h.mu.Unlock()
-		if h.queuedLine && last != "" {
+		if queuedLine && last != "" {
 			return json.Marshal(map[string]any{"items": []proto.Item{{Seq: 20, Role: "user", Kind: proto.KindText, Queued: true, Text: last, TS: time.Now().UTC()}}, "has_more": false})
 		}
 	}

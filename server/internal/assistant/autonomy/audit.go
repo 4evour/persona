@@ -291,9 +291,9 @@ func NewRollbackHooks(
 type Engine struct {
 	mu               sync.Mutex
 	inFlight         map[assistantwire.AutonomousAuditID]bool
-	extDataTurns     map[externalDataKey]externalDataTurnState
-	extDataRunning   map[string]time.Time // conversations with a turn seen running, since when
-	extDataRelays    map[string]time.Time // relays (once_id) this process marked (RestoreRelayMark), when
+	extDataTurns     map[externalDataKey]externalDataMark // the running turn's mark (taint.go)
+	extDataLines     map[string][]externalDataMark        // a conversation's messages' marks, oldest first (taint.go)
+	extDataRunning   map[string]time.Time                 // conversations with a turn seen running, since when
 	handledHumanMsgs map[handledHumanMsgKey]handledHumanMsgEntry
 	nowFn            func() time.Time
 	idFn             func() assistantwire.AutonomousAuditID
@@ -303,9 +303,9 @@ type Engine struct {
 func NewEngine() *Engine {
 	return &Engine{
 		inFlight:         map[assistantwire.AutonomousAuditID]bool{},
-		extDataTurns:     map[externalDataKey]externalDataTurnState{},
+		extDataTurns:     map[externalDataKey]externalDataMark{},
+		extDataLines:     map[string][]externalDataMark{},
 		extDataRunning:   map[string]time.Time{},
-		extDataRelays:    map[string]time.Time{},
 		handledHumanMsgs: map[handledHumanMsgKey]handledHumanMsgEntry{},
 	}
 }

@@ -56,7 +56,6 @@ func (s *Service) nodeEvent(machine, event string, params json.RawMessage) bool 
 		s.topics().ItemsChanged(machine, params)
 		s.observeToolItems(machine, params, SessionItems{})
 	}
-	s.autonomyEngine().NoteExternalDataEchoJSON(s.canonical(machine), event, params)
 	if !s.fleetOn() {
 		return true
 	}

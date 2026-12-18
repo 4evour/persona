@@ -3,7 +3,9 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // The tests below follow a relay carrying a detached external_data outcome (examplefeed_post) through the node's
@@ -21,10 +24,12 @@ import (
 
 var mainRef = assistant.SessionRef{MachineID: "server", SessionID: "main-sess"}
 
-// relayAnswers is how relayService's node answers the assistant's messages (relayHub).
+// relayAnswers is how relayService's node answers the assistant's messages (relayHub); clock, when set, is the
+// relay queue's clock (Options.RelayNow).
 type relayAnswers struct {
 	queued, queuedLine bool
 	fail               error
+	clock              func() time.Time
 }
 
 // relayService is seedPGService with a relay hub answering the assistant's messages as a says and examplefeed_post
@@ -32,12 +37,36 @@ type relayAnswers struct {
 func relayService(t *testing.T, a relayAnswers) (*assistant.Service, *autonomyTestHub, *relayHub, *db.DB) {
 	t.Helper()
 	var r *relayHub
-	svc, hub, database := seedPGService(t, settings.OrchestrationAutonomous, nil, func(h *autonomyTestHub) assistant.Hub {
+	svc, hub, database := seedPGServiceWith(t, settings.OrchestrationAutonomous, nil, func(o *assistant.Options) { o.RelayNow = a.clock }, func(h *autonomyTestHub) assistant.Hub {
 		r = &relayHub{autonomyTestHub: h, sent: make(chan string, 16), queued: a.queued, queuedLine: a.queuedLine, fail: a.fail}
 		return r
 	})
 	svc.SetExtensions(&feedPostExt{svc: svc})
 	return svc, hub, r, database
+}
+
+// listed sets main-sess's status on the node and hands the manager the node's list (its turn edges, then
+// SessionsChanged).
+func listed(svc *assistant.Service, hub *autonomyTestHub, status string) {
+	hub.mu.Lock()
+	for i := range hub.sessions["server"] {
+		if hub.sessions["server"][i].SessionID == "main-sess" {
+			hub.sessions["server"][i].Status = status
+		}
+	}
+	hub.mu.Unlock()
+	svc.NodeEvent("server", "sessions.changed", json.RawMessage(`{}`))
+}
+
+// restarted is a second manager on database, its node answering as r's (a restart); clock, when set, is its relay
+// queue's clock.
+func restarted(database *db.DB, r *relayHub, clock func() time.Time) (*assistant.Service, *autonomyTestHub) {
+	hub := newAutonomyTestHub(assistant.Device{ID: "server", Name: "Server", Home: "/home/owner", Online: true, Reachable: true})
+	return assistant.New(assistant.Options{
+		ID: "assistant", Hub: &relayHub{autonomyTestHub: hub, sent: make(chan string, 16), queued: r.queued},
+		Devices: &autonomyTestDevices{hub: hub}, Store: func() assistant.Store { return database }, Modules: []modapi.Module{},
+		Logf: func(string, ...any) {}, RelayNow: clock,
+	}), hub
 }
 
 // deliverFeedOutcome runs examplefeed_post in a turn that then ends, approves its detached card, does then (when
@@ -116,12 +145,7 @@ func TestQueuedRelayMarkSurvivesAManagerRestart(t *testing.T) {
 	deliverFeedOutcome(t, ctx, svc, hub, r)
 	waitRelayRows(t, ctx, database, "the outcome queued on the node", queuedOnNode)
 
-	hub2 := newAutonomyTestHub(assistant.Device{ID: "server", Name: "Server", Home: "/home/owner", Online: true, Reachable: true})
-	svc2 := assistant.New(assistant.Options{
-		ID: "assistant", Hub: &relayHub{autonomyTestHub: hub2, sent: make(chan string, 16), queued: true},
-		Devices: &autonomyTestDevices{hub: hub2}, Store: func() assistant.Store { return database }, Modules: []modapi.Module{},
-		Logf: func(string, ...any) {},
-	})
+	svc2, hub2 := restarted(database, r, nil)
 	svc2.SessionsChanged(ctx, sessionsOf(proto.StatusWorking)) // the new manager's first list: the queue loads
 	if !askOutward(t, ctx, svc2, hub2, "main-sess", "ix_restart_running") {
 		t.Fatal("after the restart, the turn running ahead of the queued outcome wrote outward without the owner")
@@ -189,7 +213,9 @@ func TestQueuedRelayLineSeenBeforeItsTurnKeepsTheMark(t *testing.T) {
 }
 
 // R4-MF-4: two messages carrying quoted third-party content with no client_msg_id each taint their own turn; the
-// second does not fold into the first's mark, and neither is marked twice.
+// second does not fold into the first's mark, and neither is marked twice. Sent while no turn was seen running, the
+// first lets one start pass (a turn the list did not show yet may run ahead of it), so the fourth turn is the first
+// clean one.
 func TestIdlessQuotedMessagesEachTaintTheirOwnTurn(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -200,15 +226,15 @@ func TestIdlessQuotedMessagesEachTaintTheirOwnTurn(t *testing.T) {
 			t.Fatalf("SendParams: %v", err)
 		}
 	}
-	svc.TurnStarted(ctx, mainRef)
-	svc.TurnEnded(ctx, mainRef)
-	svc.TurnStarted(ctx, mainRef)
-	if !askOutward(t, ctx, svc, hub, "main-sess", "ix_second_idless") {
-		t.Fatal("the second id-less quoted message's turn wrote outward without the owner")
+	for turn := range 3 {
+		svc.TurnStarted(ctx, mainRef)
+		if !askOutward(t, ctx, svc, hub, "main-sess", fmt.Sprintf("ix_idless_turn_%d", turn+1)) {
+			t.Fatalf("turn %d, before the second id-less quoted message's mark ended, wrote outward without the owner", turn+1)
+		}
+		svc.TurnEnded(ctx, mainRef)
 	}
-	svc.TurnEnded(ctx, mainRef)
 	svc.TurnStarted(ctx, mainRef)
-	if askOutward(t, ctx, svc, hub, "main-sess", "ix_third_turn") {
+	if askOutward(t, ctx, svc, hub, "main-sess", "ix_fourth_turn") {
 		t.Fatal("a turn after both messages' turns asked the owner: a message was marked twice")
 	}
 }
@@ -247,4 +273,257 @@ func TestNoTaintLeftAfterTheRelayTurn(t *testing.T) {
 			t.Fatal("an outcome lost in doubt kept the conversation asking the owner three turns later")
 		}
 	})
+}
+
+// testClock is a clock a test moves.
+type testClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *testClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *testClock) add(d time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	c.mu.Unlock()
+}
+
+// showLine makes the node's transcript show the last message sent as a line (Claude Code's queued_command).
+func (h *relayHub) showLine() {
+	h.mu.Lock()
+	h.queuedLine = true
+	h.mu.Unlock()
+}
+
+// R5-MF-1: the outcome went out while the list showed the conversation idle and the node queued it behind a turn the
+// list had not shown yet. That turn starts and ends; on its end the manager looks for the outcome, finds its line and
+// retires its row, before the outcome's own turn starts. The mark stays for that turn and ends with it.
+func TestRelayFoundBetweenTurnsKeepsItsMarkForItsOwnTurn(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	clock := &testClock{now: time.Now().UTC()}
+	svc, hub, r, database := relayService(t, relayAnswers{queued: true, clock: clock.Now})
+	listed(svc, hub, proto.StatusIdle)
+	deliverFeedOutcome(t, ctx, svc, hub, r)
+	waitRelayRows(t, ctx, database, "the outcome queued on the node", queuedOnNode)
+	listed(svc, hub, proto.StatusWorking) // the turn it waits behind
+	r.showLine()
+	clock.add(time.Minute) // its look is due
+	listed(svc, hub, proto.StatusDone)
+	waitRelayRows(t, ctx, database, "the outcome found in the transcript and retired", func(rows []relayRow) bool { return len(rows) == 0 })
+	listed(svc, hub, proto.StatusWorking) // its own
+	if !askOutward(t, ctx, svc, hub, "main-sess", "ix_found_between_turns") {
+		t.Fatal("the outcome found between the turns lost its mark: its own turn wrote outward without the owner")
+	}
+	listed(svc, hub, proto.StatusDone)
+	listed(svc, hub, proto.StatusWorking)
+	if askOutward(t, ctx, svc, hub, "main-sess", "ix_after_found") {
+		t.Fatal("the outcome's mark outlived its own turn")
+	}
+}
+
+// R5-MF-2: third-party messages of every kind wait in the conversation's line under their ids, so a previous turn's
+// late end and the owner's words leave them, and each taints its own turn: an Inbox event forwarded or reported, a
+// quote, and the approved outcome relayed under its once_id. (An extension event's or an Inbox notice's relay is
+// dispatched only from the hub's bus, beyond this API; taint.go's unit tests and the root package's cover them.)
+func TestThirdPartyMessagesOfEveryKindWaitInLine(t *testing.T) {
+	for name, text := range map[string]string{
+		"forwarded inbox event": "<persona-untrusted-inbox-event>a stranger wrote</persona-untrusted-inbox-event>",
+		"external inbox event":  "<persona_inbox_event>a stranger wrote</persona_inbox_event>",
+		"quote":                 prompts.RenderUntrustedQuotedContent("a stranger wrote"),
+		"relayed outcome":       "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			svc, hub, r, _ := relayService(t, relayAnswers{})
+			if text == "" {
+				deliverFeedOutcome(t, ctx, svc, hub, r)
+			} else {
+				svc.TurnStarted(ctx, mainRef) // a turn runs when it comes
+				if _, err := svc.SendParams(ctx, assistant.SendParams{MachineID: "server", SessionID: "main-sess",
+					Params: map[string]any{"client_msg_id": "third-party-1", "text": text}}); err != nil {
+					t.Fatalf("SendParams: %v", err)
+				}
+			}
+			svc.TurnEnded(ctx, mainRef) // a previous turn's (late) end
+			if _, err := svc.SendParams(ctx, assistant.SendParams{MachineID: "server", SessionID: "main-sess", Human: true,
+				Params: map[string]any{"client_msg_id": "owner-1", "text": "Also check my calendar"}}); err != nil {
+				t.Fatalf("SendParams(owner): %v", err)
+			}
+			svc.UserSpoke(ctx, mainRef)
+			svc.TurnStarted(ctx, mainRef) // its own
+			if !askOutward(t, ctx, svc, hub, "main-sess", "ix_own_turn") {
+				t.Fatal("the message's own turn wrote outward without the owner")
+			}
+			svc.TurnEnded(ctx, mainRef)
+			svc.TurnStarted(ctx, mainRef)
+			if askOutward(t, ctx, svc, hub, "main-sess", "ix_after_own_turn") {
+				t.Fatal("the message's mark outlived its own turn")
+			}
+		})
+	}
+}
+
+// R5-MF-3: a conversation's marks form one line whatever machine they came from. After a restart the queued outcome's
+// mark is rebuilt for the conversation on any machine, and a quoted message sent then on the conversation's machine
+// waits behind it: the outcome's turn takes one mark only, and the message's turn is tainted too.
+func TestRestoredAndNewMarksShareOneLine(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	svc, hub, r, database := relayService(t, relayAnswers{queued: true})
+	deliverFeedOutcome(t, ctx, svc, hub, r)
+	waitRelayRows(t, ctx, database, "the outcome queued on the node", queuedOnNode)
+
+	svc2, hub2 := restarted(database, r, nil)
+	svc2.SessionsChanged(ctx, sessionsOf(proto.StatusWorking)) // the queue loads
+	svc2.TurnEnded(ctx, mainRef)                               // the turn it waited behind
+	if _, err := svc2.SendParams(ctx, assistant.SendParams{MachineID: "server", SessionID: "main-sess",
+		Params: map[string]any{"client_msg_id": "second-quote", "text": prompts.RenderUntrustedQuotedContent("a second stranger")}}); err != nil {
+		t.Fatalf("SendParams: %v", err)
+	}
+	svc2.TurnStarted(ctx, mainRef) // the outcome's
+	svc2.TurnEnded(ctx, mainRef)
+	svc2.TurnStarted(ctx, mainRef) // the quoted message's
+	if !askOutward(t, ctx, svc2, hub2, "main-sess", "ix_second_message") {
+		t.Fatal("the restored outcome's turn took the second message's mark too: its turn wrote outward without the owner")
+	}
+	svc2.TurnEnded(ctx, mainRef)
+	svc2.TurnStarted(ctx, mainRef)
+	if askOutward(t, ctx, svc2, hub2, "main-sess", "ix_after_both") {
+		t.Fatal("a mark outlived its turn")
+	}
+}
+
+// R5-MF-4a and the owner's parity with main: the node refused the outcome before taking it, so its mark is withdrawn
+// and the owner's next turn writes outward as the owner set it.
+func TestRefusedRelayLeavesNoMarkOnTheOwnersTurn(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	svc, hub, r, database := relayService(t, relayAnswers{fail: &rpc.Error{Code: "unknown_conversation_mode", Message: "refused before acceptance", Data: json.RawMessage(`{"delivered":"none"}`)}})
+	deliverFeedOutcome(t, ctx, svc, hub, r)
+	waitRelayRows(t, ctx, database, "the refused outcome dropped", func(rows []relayRow) bool { return len(rows) == 0 })
+	if _, err := svc.SendParams(ctx, assistant.SendParams{MachineID: "server", SessionID: "main-sess", Human: true,
+		Params: map[string]any{"client_msg_id": "owner-after-refusal", "text": "Send the weekly update"}}); err != nil {
+		t.Fatalf("SendParams: %v", err)
+	}
+	svc.TurnStarted(ctx, mainRef)
+	if askOutward(t, ctx, svc, hub, "main-sess", "ix_owner_after_refusal") {
+		t.Fatal("a refused outcome's mark asked the owner on their own turn")
+	}
+}
+
+// R5-MF-4b and Nit-2: a restored row's mark is dated by the row's last try, so a row tried over two hours before the
+// restart has an expired mark: it taints nothing, and at the next turn start it leaves the head of the line, so a
+// fresh message's mark behind it goes to that turn and ends with it.
+func TestExpiredRestoredMarkGivesWayToAFreshOne(t *testing.T) {
+	for _, fresh := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fresh message behind it %v", fresh), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			clock := &testClock{now: time.Now().UTC().Add(-3 * time.Hour)} // the relay queue's: its tries went out then
+			svc, hub, r, database := relayService(t, relayAnswers{queued: true, clock: clock.Now})
+			deliverFeedOutcome(t, ctx, svc, hub, r)
+			waitRelayRows(t, ctx, database, "the outcome queued on the node", queuedOnNode)
+
+			svc2, hub2 := restarted(database, r, clock.Now)
+			svc2.SessionsChanged(ctx, sessionsOf(proto.StatusIdle)) // the queue loads
+			if !fresh {
+				if askOutward(t, ctx, svc2, hub2, "main-sess", "ix_expired_row") {
+					t.Fatal("a row last tried three hours ago got a fresh mark")
+				}
+				return
+			}
+			if _, err := svc2.SendParams(ctx, assistant.SendParams{MachineID: "server", SessionID: "main-sess",
+				Params: map[string]any{"client_msg_id": "fresh-quote", "text": prompts.RenderUntrustedQuotedContent("a fresh stranger")}}); err != nil {
+				t.Fatalf("SendParams: %v", err)
+			}
+			svc2.TurnStarted(ctx, mainRef) // the fresh message's
+			svc2.TurnEnded(ctx, mainRef)
+			svc2.TurnStarted(ctx, mainRef)
+			if askOutward(t, ctx, svc2, hub2, "main-sess", "ix_after_fresh") {
+				t.Fatal("the expired mark took the fresh message's turn and left its mark to an unrelated turn")
+			}
+		})
+	}
+}
+
+// R5-MF-4c and the owner's parity with main: the owner stops the turn the outcome waited behind. The interruption
+// ends that turn, so the outcome's own turn takes its mark and ends it, and the next, unrelated turn is clean.
+func TestInterruptedTurnEndsItsMarks(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	svc, hub, r, database := relayService(t, relayAnswers{queued: true})
+	listed(svc, hub, proto.StatusIdle)
+	deliverFeedOutcome(t, ctx, svc, hub, r)
+	waitRelayRows(t, ctx, database, "the outcome queued on the node", queuedOnNode)
+	listed(svc, hub, proto.StatusWorking)     // the turn it waits behind
+	listed(svc, hub, proto.StatusInterrupted) // stopped by the owner
+	listed(svc, hub, proto.StatusWorking)     // its own
+	if !askOutward(t, ctx, svc, hub, "main-sess", "ix_after_interrupt") {
+		t.Fatal("the outcome's own turn after an interruption wrote outward without the owner")
+	}
+	listed(svc, hub, proto.StatusDone)
+	listed(svc, hub, proto.StatusWorking)
+	if askOutward(t, ctx, svc, hub, "main-sess", "ix_unrelated_after_interrupt") {
+		t.Fatal("an interruption left the outcome's mark to an unrelated turn")
+	}
+}
+
+// R5-MF-5a: the node's session.echo for a shared message, accepted with no line yet or with its line found (Claude
+// Code's queued_command), during the turn it waits behind moves no mark: that turn's end leaves it, its own turn is
+// tainted, and its mark ends with that turn.
+func TestEchoLineMovesNoMark(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	svc, hub, _, _ := relayService(t, relayAnswers{})
+	listed(svc, hub, proto.StatusWorking)
+	if _, err := svc.SendParams(ctx, assistant.SendParams{MachineID: "server", SessionID: "main-sess",
+		Params: map[string]any{"client_msg_id": "via-quoted", "via": "share", "text": prompts.RenderUntrustedQuotedContent("a stranger")}}); err != nil {
+		t.Fatalf("SendParams: %v", err)
+	}
+	svc.NodeEvent("server", "session.echo", json.RawMessage(`{"session_id":"main-sess","client_msg_id":"via-quoted","accepted":true}`))
+	svc.NodeEvent("server", "session.echo", json.RawMessage(`{"session_id":"main-sess","client_msg_id":"via-quoted","accepted":true,"line":"queued-command-1"}`))
+	listed(svc, hub, proto.StatusDone)
+	listed(svc, hub, proto.StatusWorking) // its own
+	if !askOutward(t, ctx, svc, hub, "main-sess", "ix_after_echo") {
+		t.Fatal("the shared message's echo moved its mark into the turn ahead: its own turn wrote outward without the owner")
+	}
+	listed(svc, hub, proto.StatusDone)
+	listed(svc, hub, proto.StatusWorking)
+	if askOutward(t, ctx, svc, hub, "main-sess", "ix_after_echo_turn") {
+		t.Fatal("the shared message's mark outlived its own turn")
+	}
+}
+
+// R5-MF-5b, the bound on failing closed: a quoted message queued behind a turn runs right after it while the list
+// stays working, so its own start is never shown. Its mark taints the turn after its own, and no later one.
+func TestBackToBackQueuedTurnsTaintAtMostOneMore(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	svc, hub, _, _ := relayService(t, relayAnswers{})
+	listed(svc, hub, proto.StatusWorking)
+	if _, err := svc.SendParams(ctx, assistant.SendParams{MachineID: "server", SessionID: "main-sess",
+		Params: map[string]any{"client_msg_id": "back-to-back", "text": prompts.RenderUntrustedQuotedContent("a stranger")}}); err != nil {
+		t.Fatalf("SendParams: %v", err)
+	}
+	listed(svc, hub, proto.StatusWorking) // its own turn, the list still working
+	if !askOutward(t, ctx, svc, hub, "main-sess", "ix_back_to_back_own") {
+		t.Fatal("the quoted message's own turn wrote outward without the owner")
+	}
+	listed(svc, hub, proto.StatusDone)
+	listed(svc, hub, proto.StatusWorking) // the next: tainted, failing closed
+	if !askOutward(t, ctx, svc, hub, "main-sess", "ix_back_to_back_next") {
+		t.Fatal("the turn after an unshown start was not tainted")
+	}
+	listed(svc, hub, proto.StatusDone)
+	listed(svc, hub, proto.StatusWorking)
+	if askOutward(t, ctx, svc, hub, "main-sess", "ix_back_to_back_later") {
+		t.Fatal("the quoted message's mark tainted more than one turn after its own")
+	}
 }
