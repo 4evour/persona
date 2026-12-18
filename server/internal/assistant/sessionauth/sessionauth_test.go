@@ -280,13 +280,13 @@ func TestStartsVisitor(t *testing.T) {
 	if s.Visitor("mac", "s1", true) {
 		t.Fatal("zero Starts takes a session for a visitor's")
 	}
-	end := s.BeginVisitor("mac")
+	end := s.BeginVisitor("mac", func() string { return "s1" })
 	if !s.Visitor("mac", "s1", true) || s.Visitor("mac", "s1", false) || s.Visitor("pc", "s1", true) {
 		t.Fatal("an in-flight visitor's start is not limited to untold sessions on its machine")
 	}
-	s.StartedVisitor("mac", "s1")
 	end()
 	end()
+	s.BeginVisitor("mac", nil)()
 	if s.Visitor("mac", "s2", true) || !s.Visitor("mac", "s1", false) {
 		t.Fatal("the window outlived its start, or the started session was not kept")
 	}

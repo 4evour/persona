@@ -34,11 +34,39 @@ func TestVisitorKeepsOnlyItsOwnTools(t *testing.T) {
 		}
 	}
 	tools := []proto.Tool{{Name: "kb_get"}, {Name: "mail_search"}, {Name: ReplyTool}, {Name: "extx_notes"}}
-	kept := VisitorTools(tools, true)
+	if got := VisitorTools(tools, true, false); len(got) != len(tools) {
+		t.Fatalf("VisitorTools changed another's tools: %v", got)
+	}
+	kept := VisitorTools(tools, true, true)
 	if len(kept) != 2 || !slices.Equal([]string{kept[0].Name, kept[1].Name}, []string{"kb_get", ReplyTool}) || tools[1].Name != "mail_search" {
 		t.Fatalf("VisitorTools = %v (input now %v)", kept, tools)
 	}
 	if res := VisitorRefusal("mail_search"); !res.IsError || res.Content[0].Text == "" {
 		t.Fatalf("VisitorRefusal = %+v", res)
+	}
+}
+
+// VisitorOf walks back from a session through what it came from, once per session, and fails closed past its depth; a
+// session nothing tells the origin of is a visitor's only while starting says one of theirs is under way.
+func TestVisitorOfWalksBack(t *testing.T) {
+	from := map[string][]string{"agent": {"child"}, "child": {"full"}, "loop": {"loop2"}, "loop2": {"loop"}, "owners": {"main"}}
+	step := func(_, id string) VisitorStep {
+		st := VisitorStep{Visitor: id == "full", Untold: id == "untold"}
+		for _, f := range from[id] {
+			st.From = append(st.From, [2]string{"m", f})
+		}
+		return st
+	}
+	none := func(string, string, bool) bool { return false }
+	if !VisitorOf("m", "agent", step, none) || VisitorOf("m", "owners", step, none) || VisitorOf("m", "loop", step, none) {
+		t.Error("the walk back is wrong")
+	}
+	starting := func(_, _ string, untold bool) bool { return untold }
+	if VisitorOf("m", "untold", step, none) || !VisitorOf("m", "untold", step, starting) || VisitorOf("m", "owners", step, starting) {
+		t.Error("a start under way is not limited to untold sessions")
+	}
+	deep := func(_, id string) VisitorStep { return VisitorStep{From: [][2]string{{"m", id + "+"}}} }
+	if !VisitorOf("m", "x", deep, none) {
+		t.Error("a chain too long to walk does not fail closed")
 	}
 }

@@ -117,6 +117,17 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, owns f
 					rows = nil
 				}
 				out = n.receipts.Observe(in, rows, out)
+				if events, noRef := larkgateport.PostToolDocWriteEvents(in.ToolName, toolInput, []byte(in.ToolResponse), sid); n.peer != nil {
+					if len(events) > 0 {
+						gp := n.gates()
+						for _, sent := range events {
+							go gp.reportSent(n, sent, nil, false, nil)
+						}
+					}
+					if noRef {
+						n.logf("assistant: doc_cli_write_no_ref")
+					}
+				}
 			}
 			if attach != nil && in.HookEventName == "PostToolUse" && in.AgentID == "" && !req.Resume && n.peer != nil {
 				out = attach(sid, in.ToolName, out)
@@ -549,11 +560,10 @@ func paneKindOK(n *Node, pane string) bool {
 	return true
 }
 
-func (n *Node) dispatchReadonlyDecision(ctx context.Context, req sockRequest, in hookInput) (any, bool) {
-	sid, stCwd := string(in.SessionID), ""
+func (n *Node) dispatchReadonlyClassifier(ctx context.Context, sid string, fallbackCwd func() string) func(string, []string, string) (bool, bool) {
 	var cfg proto.AssistantLark
 	loaded, known := false, false
-	classify := func(cmd string, args []string, cwd string) (bool, bool) {
+	return func(cmd string, args []string, cwd string) (bool, bool) {
 		if !loaded {
 			cfg, known = n.assistantLarkKnown(ctx)
 			loaded = true
@@ -562,7 +572,11 @@ func (n *Node) dispatchReadonlyDecision(ctx context.Context, req sockRequest, in
 		if i := gateOf(cfg.Gates, cmd); i >= 0 {
 			if gateUsageRequested(args) {
 				_, launch := n.assistantOriginCwd(sid)
-				return true, secgate.GateUsageAllowed(valid, larkgateport.LocalQuery(cfg.Gates[i].Command, args, nil, literal), launch, stCwd, func(dir string) bool { return n.hasGateUsageWrapper(dir, cfg.Gates[i]) })
+				fb := ""
+				if fallbackCwd != nil {
+					fb = fallbackCwd()
+				}
+				return true, secgate.GateUsageAllowed(valid, larkgateport.LocalQuery(cfg.Gates[i].Command, args, nil, literal), launch, fb, func(dir string) bool { return n.hasGateUsageWrapper(dir, cfg.Gates[i]) })
 			}
 			return true, valid && proveGateReadOnlyArgs(cfg, i, args, cwd, literal)
 		}
@@ -571,6 +585,11 @@ func (n *Node) dispatchReadonlyDecision(ctx context.Context, req sockRequest, in
 		}
 		return true, valid && proveLarkCLIReadOnlyArgs(cfg, args, n.larkCLIRiskIn(ctx, cfg, true), n.isRemoteRuntimeSession(sid), false) == ""
 	}
+}
+
+func (n *Node) dispatchReadonlyDecision(ctx context.Context, req sockRequest, in hookInput) (any, bool) {
+	sid, stCwd := string(in.SessionID), ""
+	classify := n.dispatchReadonlyClassifier(ctx, sid, func() string { return stCwd })
 	lookup := func() (string, bool, bool) {
 		st, ok := n.state.get(sid)
 		stCwd = st.Cwd
@@ -702,7 +721,7 @@ func (n *Node) askOnce(ctx context.Context, ix proto.Interaction) (proto.Resolut
 // refresh once the last active interaction for that session finishes.
 func (n *Node) enterActiveAsk(ctx context.Context, ix proto.Interaction) func() {
 	id := ix.SessionID
-	first, leave := n.activeAsks.Enter(ctx, ix)
+	first, leave := n.activeAskTable().Enter(ctx, ix)
 	if first && n.isOutsideListed(id) {
 		n.outsideListGen.Add(1)
 		n.flushOutsideSessions(ctx)

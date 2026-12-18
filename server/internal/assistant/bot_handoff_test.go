@@ -102,6 +102,11 @@ func TestHandoffDecisionIsTheBotsOwn(t *testing.T) {
 	s.handoffDecided(ctx, "extension:someone", "handoff:bh_one", "Post the reply")
 }
 
+func sessionToolNames(t *testing.T, s *Service, machine, session string) []string {
+	t.Helper()
+	return privacyTools(t, s, machine, session, true)
+}
+
 func botHandoffCall(session, name string) []byte {
 	raw, _ := json.Marshal(map[string]any{"session_id": session, "name": name, "args": map[string]any{}})
 	return raw

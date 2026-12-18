@@ -1214,12 +1214,7 @@ func conversationSwitchTestPreparationFor(t *testing.T, r *conversationSwitchTes
 // guestExt is the extensions' tools for the guest tests (platformtest.GuestExt); the tools' arguments are platformtest's.
 type guestExt = platformtest.GuestExt
 
-var testParkEvidence, parkEvidenceArgs, planArgsWithOverrides = platformtest.ParkEvidence, platformtest.ParkEvidenceArgs, platformtest.PlanArgs
-
-// sessionToolNames is what mcp.tools lists to conversation session on machine.
-func sessionToolNames(t *testing.T, s *Service, machine, session string) []string {
-	return platformtest.ToolNames(t, context.Background(), s.NodeRequest, machine, session, true)
-}
+var testParkEvidence, parkEvidenceArgs, planArgsWithOverrides, ownerActionPoll = platformtest.ParkEvidence, platformtest.ParkEvidenceArgs, platformtest.PlanArgs, platformtest.Poll
 
 // callAssistantMCP is conversation session's mcp.call of name with args on machine.
 func callAssistantMCP(t *testing.T, ctx context.Context, s *Service, machine, session, name, args string) proto.ToolResult {
@@ -1768,27 +1763,6 @@ func (e *ownerActionConnector) executions() []string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return append([]string(nil), e.sent...)
-}
-
-func ownerActionPoll(t *testing.T, timeout time.Duration, check func() bool) bool {
-	t.Helper()
-	timer := time.NewTimer(timeout)
-	ticker := time.NewTicker(5 * time.Millisecond)
-	defer timer.Stop()
-	defer ticker.Stop()
-	for {
-		if check() {
-			return true
-		}
-		select {
-		case <-t.Context().Done():
-			t.Fatalf("owner-action poll: %v", t.Context().Err())
-			return false
-		case <-timer.C:
-			return check()
-		case <-ticker.C:
-		}
-	}
 }
 
 func putOwnerReplyPending(s *Service, ix proto.Interaction) {

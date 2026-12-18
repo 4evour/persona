@@ -46,8 +46,9 @@ const visitorStartedMost = 4096
 
 // BeginVisitor records an in-flight start a private-DM visitor's conversation or Agent asked for (a conversation, an
 // Agent) on canonical machine and returns an idempotent release function: until the start is noted, a session on
-// machine that nothing says the origin of is taken for a visitor's (Visitor).
-func (b *Starts) BeginVisitor(machine string) func() {
+// machine that nothing says the origin of is taken for a visitor's (Visitor). The release first notes the session
+// started names (nil for none) as one the start made (StartedVisitor).
+func (b *Starts) BeginVisitor(machine string, started func() string) func() {
 	b.mu.Lock()
 	if b.visitors == nil {
 		b.visitors = map[string]int{}
@@ -57,6 +58,9 @@ func (b *Starts) BeginVisitor(machine string) func() {
 	var once sync.Once
 	return func() {
 		once.Do(func() {
+			if started != nil {
+				b.StartedVisitor(machine, started())
+			}
 			b.mu.Lock()
 			if b.visitors[machine]--; b.visitors[machine] <= 0 {
 				delete(b.visitors, machine)
@@ -231,6 +235,19 @@ func (b *Starts) Aside(machine string, recorded bool) (parent string, known bool
 		return p, true
 	}
 	return "", false
+}
+
+// AsideStarting reports whether the manager has a side-chat start in flight on canonical machine, whatever its source.
+// A conversation that appears there without an origin meanwhile may be that side under the id its runtime chose. The
+// origin backfill leaves it unjudged, so the start's own record is the first the book holds: a guess noted before it
+// would make the id a recorded non-side, and Aside would refuse the side's first discovery (#35008).
+func (b *Starts) AsideStarting(machine string) bool {
+	if machine == "" {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.aside[machine]) > 0
 }
 
 // Space reports the target space of an in-flight start on canonical machine (and sessionID when pre-assigned).

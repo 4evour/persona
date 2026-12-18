@@ -790,7 +790,7 @@ func (s *Service) startConversationOn(ctx context.Context, p StartParams, main b
 		}
 	}
 	if p.DMVisitor { // a visitor's: noted before its first tool call (one under another id waits on the window), or not started
-		defer s.startingAssistants.BeginVisitor(s.canonical(machine))()
+		defer s.startingAssistants.BeginVisitor(s.canonical(machine), nil)()
 		p.NewSessionID = cmp.Or(p.NewSessionID, newGuestSessionID())
 		if err := s.noteOrigin(ctx, p.NewSessionID, convOrigin{MachineID: machine, Origin: p.Origin, Ref: p.OriginRef, Visitor: p.Visitor, DM: true}); err != nil {
 			return proto.Session{}, err
@@ -1787,7 +1787,7 @@ func (s *Service) messageParams(ctx context.Context, p SendParams, owner bool) (
 		}
 	}
 	if err == nil && said {
-		if owner && (p.Human || p.ReplyInput) && !marked && id != "" {
+		if owner && (p.Human || p.ReplyInput || p.ChannelOwner) && !marked && id != "" {
 			sharedelegation.RecordAssistantOwnerText(ctx, s.store(), p.MachineID, p.SessionID, id, text)
 			finalText, _ := params["text"].(string)
 			s.turnResumeComponent().RecordOwner(ctx, p.MachineID, p.SessionID, id, finalText, params)

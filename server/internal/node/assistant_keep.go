@@ -140,13 +140,10 @@ type assistantKeeper struct {
 
 	// gp is the process's gate proxy: the conversations kept hold their addresses at it (Node.gates, gateproxy.go).
 	gp *gateProxy
-
-	// hot is the injectable container of the eight process-long hot-upgrade globals (runner_handover.go).
-	hot *processHotUpgrade
 }
 
 func newAssistantKeeper() *assistantKeeper {
-	return &assistantKeeper{sessions: resident.NewSessions[*assistantProc](), router: resident.NewRouter[*Node](), recovery: assistantrecovery.NewRegistry[*assistantTurnRecovery](), hot: defaultHotUpgrade}
+	return &assistantKeeper{sessions: resident.NewSessions[*assistantProc](), router: resident.NewRouter[*Node](), recovery: assistantrecovery.NewRegistry[*assistantTurnRecovery]()}
 }
 
 // keeper returns the process-long compat view; a standalone/test Node has none (nil).
@@ -166,7 +163,7 @@ func (k *assistantKeeper) registerSession(p *assistantProc) { // nil-keeper safe
 }
 func (n *Node) publishSession(p *assistantProc) {
 	n.mu.Lock()
-	n.processes.Register(p.id, "", p)
+	n.installAdoptedLocked(p.id, p) // keyed view+owner bind for normal starts and W6-3a direct restores (F6)
 	n.keeper().registerSession(p)
 	n.mu.Unlock()
 }
@@ -192,8 +189,7 @@ func (k *assistantKeeper) keep(owner *Node, procs map[string]*assistantProc) (st
 	return stop
 }
 
-// keepFallbacks takes an ended connection's holds on a fallback, and the models found unavailable, for the next one:
-// a hub restart does not move the conversations back onto a model that refused them or does not exist. The caller holds the owner's mu (the order keep takes them in).
+// keepFallbacks takes an ended connection's holds on a fallback and the models found unavailable for the next one: a hub restart must not move conversations back onto a model that refused or does not exist. Caller holds owner.mu (the order keep takes them in).
 func (k *assistantKeeper) keepFallbacks(fallbacks map[string]*assistantFallback, unavailable map[string]time.Time) {
 	if len(fallbacks) == 0 && len(unavailable) == 0 {
 		return
@@ -224,7 +220,7 @@ func (k *assistantKeeper) adopt(n *Node) []*assistantProc {
 	snapshot := k.policy
 	k.policy = nil
 	k.mu.Unlock()
-	k.router.Bind(n) // one binding for every resident session; no per-proc traversal (#34694)
+	resident.BindIfCurrent(k.router, n) // W6-3a: direct birth bound n once; reconnect (other n) rebinds (#34694)
 	if snapshot != nil {
 		n.policy.Handover(*snapshot)
 	}
@@ -262,6 +258,7 @@ func (k *assistantKeeper) adopt(n *Node) []*assistantProc {
 				k.sessions.Delete(id)
 				reg.DeleteIf(id, func(r *assistantTurnRecovery) bool { return r.proc == p }, nil)
 			}
+			n.processes.ForgetProc(id, p) // W6-3a: direct birth may hold this view entry
 			k.mu.Unlock()
 			n.mu.Unlock()
 			continue
@@ -308,8 +305,7 @@ func (k *assistantKeeper) adopt(n *Node) []*assistantProc {
 	}
 	n.mu.Lock()
 	k.mu.Lock()
-	// Last, so a process that exited while this ran (forget) is in it too.
-	// The keeper's, from this process's own connections, goes first over what the new Node read from the record.
+	// Last, so a process that exited while this ran (forget) is in it too; the keeper's own-connection launches go first over what the new Node read from the record.
 	n.policy.Adopt(&k.launches)
 	k.mu.Unlock()
 	n.adoptedFailures = append(n.adoptedFailures, resume...)
@@ -322,7 +318,8 @@ func (n *Node) installAdoptedLocked(id string, p *assistantProc) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	n.bindOwner(p)
-	if p.stopped.Load() || !p.attributable() { // recheck the claim-to-install stop gap
+	if p.stopped.Load() || !p.attributable() { // recheck the claim-to-install stop gap; drop a direct-birth entry already in view
+		n.processes.ForgetProc(id, p)
 		return false
 	}
 	var key string
@@ -468,10 +465,11 @@ func (n *Node) handOverAssistants() {
 	for _, id := range recovering {
 		for {
 			n.mu.Lock()
-			r := n.recoveryReg().Lookup(id)
+			reg := n.recoveryReg()
+			r := reg.Lookup(id)
 			var done chan struct{}
 			if r != nil {
-				done = r.done
+				done = turnRecoveryDone(reg, r)
 			}
 			n.mu.Unlock()
 			if r == nil || done == nil {

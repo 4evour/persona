@@ -108,15 +108,13 @@ func (s *Service) startPlanWithOptions(ctx context.Context, id string, edits []P
 type automaticPlanRelease struct {
 	replacement   *TaskPlan
 	checkStanding bool
+	worker        bool
 }
 
 func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, edits []PlanTask, remember bool, automatic *automaticPlanRelease, opts planStartOptions) (_ *TaskPlan, err error) {
 	// An automatic start and a delayed tap must share one admission and its saved result.
 	s.tasks.planStarts.acquire(id)
 	defer s.tasks.planStarts.release(id)
-	if err := s.ensureTodosLoaded(ctx); err != nil {
-		return nil, err
-	}
 	p, err := s.loadPlan(ctx, id)
 	if err != nil {
 		return nil, err
@@ -127,6 +125,13 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 	from := p.State
 	if from != planOpen && (automatic == nil || automatic.replacement == nil || !failedAutomaticRelease(p)) {
 		return nil, errPlanNotOpen
+	}
+	// Decide from the original assignment, before edits or overlap overrides.
+	if p.directWorkerPlan() && (automatic == nil || !automatic.worker) {
+		return s.resolveLegacyWorkerPlan(ctx, p)
+	}
+	if err := s.ensureTodosLoaded(ctx); err != nil {
+		return nil, err
 	}
 	var retryVersion *time.Time
 	admitted := false
@@ -357,7 +362,7 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 		for attempt := 0; attempt < 2; attempt++ {
 			blocked, curRev := standingRevocationBlocksAutoStart(ctx, s, p.Tasks)
 			if blocked {
-				if from == planOpen {
+				if from == planOpen && !automatic.worker {
 					persistOpenPlanStandingConfirmedScopes(ctx, s, id, p.Tasks)
 				}
 				return nil, planInvalid{errStandingRequiresCard}
@@ -516,7 +521,7 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 		// A plan that asked for a collaboration-role pipeline creates its durable document as part of the same start.
 		// A newly launched Stage 0 uses that stage's prompt, runtime and model as the Agent's first message; a reused,
 		// already linked to-do gets the prompt through the production dispatch path.
-		if spec, enabled := rolepipeline.StartRequest(t.RolePipeline, s.collaborationRoles(ctx)); enabled && s.rolePipelineOn(ctx) {
+		if spec, enabled := rolepipeline.StartRequest(t.RolePipeline, s.collaborationRoles(ctx), dispatchcap.ReadonlyIntent(t.Readonly, t.Permission, t.Capability)); enabled && s.rolePipelineOn(ctx) {
 			var saved *assistantwire.RolePipeline
 			if t.ReuseTodo == "" || len(spec.Stages) > 0 && spec.Stages[0].PersonalAgent != nil {
 				saved, err = s.createRolePipelineDocument(ctx, todo, spec, time.Now())
@@ -536,7 +541,7 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 			if t.ReuseTodo == "" && saved != nil && len(saved.Stages) > 0 {
 				stage := saved.Stages[0]
 				if stage.PersonalAgent == nil {
-					s.prepareRolePlanStart(ctx, t, stage, stage.Prompt)
+					s.prepareRolePlanStart(ctx, t, stage, rolepipeline.StageMessage(saved, 0, string(s.lang(ctx)), t.Title, t.Prompt))
 				}
 			}
 		}
@@ -694,6 +699,22 @@ func (s *Service) recordAutomaticStartFailure(ctx context.Context, plan *TaskPla
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), taskFailTimeout)
 	defer cancel()
+	if plan.directWorkerPlan() {
+		// Admission may have committed even when its caller saw cancellation.
+		// Re-read on a fresh deadline and only decide the exact saved draft.
+		current, err := s.loadPlan(ctx, plan.ID)
+		if err != nil || current.State != planOpen || current.Conversation != plan.Conversation || len(current.Tasks) != len(plan.Tasks) ||
+			!current.UpdatedAt.Truncate(time.Microsecond).Equal(plan.UpdatedAt.Truncate(time.Microsecond)) {
+			return
+		}
+		if slices.ContainsFunc(current.Tasks, func(t PlanTask) bool {
+			return t.TodoID != "" || t.StartOpID != "" || t.LaunchClaimID != "" || t.startAttempt != nil || t.Queue != nil || t.run != nil
+		}) {
+			return
+		}
+		version := current.UpdatedAt
+		plan, previous = current, &version
+	}
 	from := plan.State
 	plan.State = planStarted
 	reason := automaticStartFailureText(s.lang(ctx), cause)
@@ -1629,25 +1650,31 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 		}
 	})
 	defer release()
-	if startsWithPersonalAgent(t) {
+	restoreStage := t.Queue != nil && !t.roleInitial && t.ReuseTodo == "" && t.RolePipeline != nil && t.RolePipeline.Enabled && s.rolePipelineOn(ctx)
+	if startsWithPersonalAgent(t) || restoreStage {
 		p, err := s.loadRolePipeline(ctx, t.TodoID)
-		if err != nil || p == nil || !s.rolePipelineOn(ctx) {
+		todo, ok := s.todoNow(t.TodoID)
+		if err != nil || p == nil || !ok || !s.rolePipelineOn(ctx) {
 			return
 		}
 		if rolepipeline.PersonalStage(p) {
-			if todo, ok := s.todoNow(t.TodoID); ok {
-				s.dispatchRoleStage(ctx, todo, p)
+			s.dispatchRoleStage(ctx, todo, p)
+			return
+		}
+		_, bound := rolepipeline.StageSessionFor(p, p.Current)
+		if p.Delivery != nil || restoreStage && bound || p.State != assistantwire.RolePipelineRunning && p.State != assistantwire.RolePipelineStateRework {
+			if restoreStage && s.replaceTaskQueue(ctx, t, nil, queueCAS) && p.State == assistantwire.RolePipelineCancelled {
+				if _, err := s.failTodoIf(ctx, t.TodoID, i18n.T(s.lang(ctx), "assistant-tasks.request_new_plan"), unstartedTodo, t.run); err != nil {
+					s.logf("task %s: settle cancelled role start: %v", t.TodoID, err)
+				}
 			}
 			return
 		}
-		if p.State != assistantwire.RolePipelineRunning && p.State != assistantwire.RolePipelineStateRework {
-			return
+		if restoreStage && !startsWithPersonalAgent(t) {
+			t.roleInitial, t.rolePrompt = true, rolepipeline.StageMessage(p, p.Current, string(s.lang(ctx)), t.Title, t.Prompt)
+		} else {
+			s.prepareRolePlanStart(ctx, &t, p.Stages[p.Current], s.roleStageMessage(ctx, todo, p, p.Current))
 		}
-		todo, ok := s.todoNow(t.TodoID)
-		if !ok {
-			return
-		}
-		s.prepareRolePlanStart(ctx, &t, p.Stages[p.Current], s.roleStageMessage(ctx, todo, p, p.Current))
 	}
 	placed, placedWhy, placedPermission := t.Machine, t.Why, t.Permission
 	if t.Role == roleLeader { // legacy one-shot tool discovery may wait for this link (task_leader.go)
@@ -2857,18 +2884,11 @@ func failedStart(err error) bool {
 // A plan may reach its first terminal after one or more personal Agent turns.
 func (s *Service) prepareRolePlanStart(ctx context.Context, t *PlanTask, stage assistantwire.RolePipelineStage, prompt string) {
 	t.rolePrompt, t.roleInitial = prompt, true
-	// The stage's @role goes through the live /model-roles candidate chain, like every task dispatch:
-	// its real launcher, runtime, channel, model, effort and ordered candidates reach the first start.
-	t.Tier = ""
-	if pick, perr := s.models().PickTierCandidate(ctx, string(stage.Role), models.TierFacts{Machine: t.Machine}); perr == nil {
-		t.Tier, t.Launcher, t.Runtime, t.Model = pick.Name, pick.Tier.Launcher, pick.Tier.Runtime, pick.Tier.Model
-		t.Effort, t.Channel, t.Speed = pick.Tier.Effort, pick.Tier.Channel, pick.Tier.Speed
-	} else {
-		t.Launcher, t.Runtime, t.Model = stage.Launcher, stage.Runtime, stage.Model
-		t.Effort, t.Channel, t.Speed = "", "", ""
-	}
+	// Keep the role as the request. Placement resolves its live candidates on the target.
+	t.Tier, t.Launcher, t.Channel, t.Model, t.Effort, t.Speed = strings.TrimPrefix(string(stage.Role), "@"), "", "", "", "", ""
+	t.callerPick, t.Resolved = nil, nil
 	if stage.ReadOnly {
-		t.Readonly, t.Permission = true, "plan"
+		t.Readonly, t.Permission, t.Capability = true, "plan", "readonly"
 	}
 	if stage.Worktree && !t.usesPreparedWorkspace() && (t.Workspace == nil || t.Workspace.Mode != workspaceNew) {
 		t.Workspace = &TaskWorkspace{Mode: workspaceNew}
