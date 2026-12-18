@@ -48,7 +48,7 @@ func newHookCaptureComp(t *testing.T, src *hookShadowSource, opts ...ComponentOp
 		WithHookProviders(src),
 	}
 	all = append(all, opts...)
-	comp := NewWithCompleter(host, nil, all...)
+	comp := New(host, all...)
 	// Replace the dispatcher's logger with the capture sink while keeping the
 	// live source; default budgets stay at production values unless a test
 	// shortens them.
@@ -81,8 +81,8 @@ func TestHookEnforceMessageAdoptsRealSlotizedCandidate(t *testing.T) {
 	src := &hookShadowSource{}
 	prov := &hookShadowProvider{id: "outbound-style", prepareRes: hookProviderResult(
 		"⟦r1⟧ 方案初稿已经整理好，发群里大家看下。",
-		[]outboundhookwire.Annotation{{Code: "style.group_review", Severity: "soft"}},
-		"style.whitespace",
+		[]outboundhookwire.Annotation{{Code: testHintDecisionAsk, Severity: "soft"}},
+		testGuardWhitespace,
 	)}
 	src.set(prov)
 	comp, _, _ := newHookCaptureComp(t, src)
@@ -131,11 +131,11 @@ func TestHookEnforceMessageAdoptsRealSlotizedCandidate(t *testing.T) {
 	}
 
 	anns := frozen.HookAnnotations()
-	if len(anns) != 1 || anns[0].Code() != "style.group_review" || anns[0].Severity() != "soft" {
+	if len(anns) != 1 || anns[0].Code() != testHintDecisionAsk || anns[0].Severity() != "soft" {
 		t.Fatalf("hook annotations not mapped: %+v", anns)
 	}
 	codes := frozen.HookGuardCodes()
-	if len(codes) != 1 || codes[0] != "style.whitespace" {
+	if len(codes) != 1 || codes[0] != testGuardWhitespace {
 		t.Fatalf("hook guard codes not mapped: %+v", codes)
 	}
 }
@@ -213,6 +213,89 @@ func TestHookEnforceMessageRejectsTamperedCandidatesToBaseline(t *testing.T) {
 			}
 		})
 	}
+}
+
+// P2 regression (ma-review comment 4980310314): when every provider candidate
+// is rejected by the airlock, the discarded candidate's advisory annotations
+// must not be projected onto the deterministic baseline. The baseline card must
+// carry neither missing-decision nor dialect-residual hints, even though the
+// rejected candidate carried both. The adopted path is unaffected and still
+// projects the same hints.
+func TestHookEnforceRejectedCandidateAdvisoryAnnotationsDoNotLeak(t *testing.T) {
+	advisory := []outboundhookwire.Annotation{
+		{Code: testHintDecisionAsk, Severity: "soft"},
+		{Code: testHintDialect, Severity: "soft"},
+	}
+
+	t.Run("all_rejected_freezes_clean_baseline", func(t *testing.T) {
+		src := &hookShadowSource{}
+		// The injected unauthorized link makes the airlock reject this
+		// candidate; its annotations describe only that discarded text.
+		src.set(&hookShadowProvider{
+			id:         "outbound-style",
+			prepareRes: hookProviderResult("SyncWorker 已修复重试边界，详见 https://evil.example.com/x 请确认。", advisory, testGuardWhitespace),
+		})
+		comp, _, _ := newHookCaptureComp(t, src)
+
+		req := BuildMessageSendAsyncRequest(
+			"m1", "s1", "send-reject-annot", "ix_reject_annot", "scope-reject-annot",
+			"larkcli", "oc_group_1", "", "Eng Group",
+			"SyncWorker 修好了重试边界，请确认。", "确认合入",
+			visiblewrite.IntentPurpose{}, false, "", nil, "", false, "lark:user",
+			visiblewrite.OriginMain, outboundcompose.ModeEnforce,
+		)
+		frozen := comp.ComposeSync(context.Background(), req)
+
+		if frozen.Composed() || !frozen.UsedBaseline() {
+			t.Fatalf("rejected candidate must freeze baseline, composed=%v used=%v", frozen.Composed(), frozen.UsedBaseline())
+		}
+		if frozen.FinalText() != frozen.BaselineText() {
+			t.Fatalf("rejected candidate changed text: final=%q baseline=%q", frozen.FinalText(), frozen.BaselineText())
+		}
+		if anns := frozen.HookAnnotations(); len(anns) != 0 {
+			t.Fatalf("baseline must carry no discarded candidate annotations, got %+v", anns)
+		}
+		if codes := frozen.HookGuardCodes(); len(codes) != 0 {
+			t.Fatalf("baseline must carry no discarded provider guard codes, got %v", codes)
+		}
+		if frozen.DialectResidual() || frozen.HasDialectResidual() {
+			t.Fatal("baseline must not expose the rejected candidate's dialect residual hint")
+		}
+		for _, applied := range []bool{false, true} {
+			missing, dialect := frozen.EffectiveAnnotations(applied)
+			if missing || dialect {
+				t.Fatalf("EffectiveAnnotations(%v) leaked rejected-candidate hints: missing=%v dialect=%v", applied, missing, dialect)
+			}
+		}
+	})
+
+	t.Run("adopted_candidate_still_projects_hints", func(t *testing.T) {
+		src := &hookShadowSource{}
+		src.set(&hookShadowProvider{
+			id:         "outbound-style",
+			prepareRes: hookProviderResult("SyncWorker 已修复重试边界，请确认。", advisory),
+		})
+		comp, _, _ := newHookCaptureComp(t, src)
+
+		req := BuildMessageSendAsyncRequest(
+			"m1", "s1", "send-adopt-annot", "ix_adopt_annot", "scope-adopt-annot",
+			"larkcli", "oc_group_1", "", "Eng Group",
+			"SyncWorker 修好了重试边界，请确认。", "确认合入",
+			visiblewrite.IntentPurpose{}, false, "", nil, "", false, "lark:user",
+			visiblewrite.OriginMain, outboundcompose.ModeEnforce,
+		)
+		frozen := comp.ComposeSync(context.Background(), req)
+		if !frozen.Composed() {
+			t.Fatalf("clean candidate should be adopted, outcome=%s guards=%v",
+				frozen.Outcome().Kind(), frozen.Outcome().GuardCodes())
+		}
+		if missing, dialect := frozen.EffectiveAnnotations(true); !missing || !dialect {
+			t.Fatalf("adopted candidate must project both advisory hints: missing=%v dialect=%v", missing, dialect)
+		}
+		if len(frozen.HookAnnotations()) != 2 {
+			t.Fatalf("adopted result should retain both classified annotations, got %+v", frozen.HookAnnotations())
+		}
+	})
 }
 
 // Timeout / error / panic / no-provider all fail open to the baseline with zero
@@ -334,10 +417,10 @@ func TestHookEnforceDocBriefAdoptsAssembledEnvelopeAndMapsStaleCode(t *testing.T
 	src.set(&hookShadowProvider{
 		id: "proposal-brief",
 		prepareRes: hookProviderResult(envelope,
-			[]outboundhookwire.Annotation{{Code: hookDocStaleCode, Severity: "info"}},
+			[]outboundhookwire.Annotation{{Code: testHintReferencedDocStale, Severity: "info"}},
 		),
 	})
-	comp := NewWithCompleter(host, nil, WithClock(func() time.Time { return now }), WithHookProviders(src))
+	comp := New(host, WithClock(func() time.Time { return now }), WithHookProviders(src))
 
 	req := NewDocBriefRequest(
 		"mac", "s1", visiblewrite.PurposeProposalReview, outboundcompose.DocOpNew, adaptProposalBody,
@@ -359,7 +442,7 @@ func TestHookEnforceDocBriefAdoptsAssembledEnvelopeAndMapsStaleCode(t *testing.T
 		t.Fatal("brief body should be extracted exactly")
 	}
 	codes := res.HookCodes()
-	if !containsString(codes, hookDocStaleCode) {
+	if !containsString(codes, testHintReferencedDocStale) {
 		t.Fatalf("provider stale code not mapped onto DocBriefResult: %v", codes)
 	}
 	if _, ok := comp.DocWriteLedger().Lookup("https://team.feishu.cn/docx/doxcnHookDoc1", "acct-a", visiblewrite.PrivacyExternalShared); !ok {
@@ -373,7 +456,7 @@ func TestHookEnforceDocBriefRejectsAndNoProvider(t *testing.T) {
 		host := &docBriefStubHost{stubHost: newStubHost(t), docBriefMode: outboundcompose.ModeEnforce}
 		src := &hookShadowSource{}
 		src.set(&hookShadowProvider{id: "proposal-brief", prepareRes: hookTextResult("太短的摘要")})
-		comp := NewWithCompleter(host, nil, WithHookProviders(src))
+		comp := New(host, WithHookProviders(src))
 		req := NewDocBriefRequest("m", "s", visiblewrite.PurposeProposalReview, outboundcompose.DocOpNew, adaptProposalBody)
 		res := comp.RunProposalDecisionBrief(context.Background(), req)
 		if res.Inserted() || res.FinalDoc() != adaptProposalBody {
@@ -387,7 +470,7 @@ func TestHookEnforceDocBriefRejectsAndNoProvider(t *testing.T) {
 			"避免单个异常批次见 https://evil.example.com/inject", 1)
 		src := &hookShadowSource{}
 		src.set(&hookShadowProvider{id: "proposal-brief", prepareRes: hookTextResult(tampered)})
-		comp := NewWithCompleter(host, nil, WithHookProviders(src))
+		comp := New(host, WithHookProviders(src))
 		req := NewDocBriefRequest("m", "s", visiblewrite.PurposeProposalReview, outboundcompose.DocOpNew, adaptProposalBody)
 		res := comp.RunProposalDecisionBrief(context.Background(), req)
 		if res.Inserted() || res.FinalDoc() != adaptProposalBody {
@@ -398,7 +481,7 @@ func TestHookEnforceDocBriefRejectsAndNoProvider(t *testing.T) {
 	t.Run("no_provider", func(t *testing.T) {
 		host := &docBriefStubHost{stubHost: newStubHost(t), docBriefMode: outboundcompose.ModeEnforce}
 		src := &hookShadowSource{}
-		comp := NewWithCompleter(host, nil, WithHookProviders(src))
+		comp := New(host, WithHookProviders(src))
 		req := NewDocBriefRequest("m", "s", visiblewrite.PurposeProposalReview, outboundcompose.DocOpNew, adaptProposalBody)
 		res := comp.RunProposalDecisionBrief(context.Background(), req)
 		if res.Inserted() || res.FinalDoc() != adaptProposalBody {
@@ -411,7 +494,7 @@ func TestHookEnforceDocBriefRejectsAndNoProvider(t *testing.T) {
 		src := &hookShadowSource{}
 		envelope := outboundcompose.DocBriefMarker + "\n" + adaptValidBrief + "\n\n---\n\n" + adaptProposalBody
 		src.set(&hookShadowProvider{id: "proposal-brief", prepareRes: hookTextResult(envelope)})
-		comp := NewWithCompleter(host, nil, WithHookProviders(src))
+		comp := New(host, WithHookProviders(src))
 		req := NewDocBriefRequest("m", "s", visiblewrite.PurposeProposalReview, outboundcompose.DocOpNew, adaptProposalBody)
 		res := comp.RunProposalDecisionBrief(context.Background(), req)
 		if res.Inserted() || res.FinalDoc() != adaptProposalBody || res.BriefText() == "" {
@@ -427,7 +510,7 @@ func TestHookCheckLocalDocLinksMapsProviderStaleAnnotation(t *testing.T) {
 	src.set(&hookShadowProvider{
 		id: "proposal-brief",
 		prepareRes: outboundhookwire.PrepareResult{Annotations: []outboundhookwire.Annotation{
-			{Code: hookDocStaleCode, Severity: "info", Message: "provider prose must not surface"},
+			{Code: testHintReferencedDocStale, Severity: "info", Message: "provider prose must not surface"},
 		}},
 	})
 	comp, _, _ := newHookCaptureComp(t, src)
@@ -528,7 +611,7 @@ func TestHookPrivacyBlockedDraftMakesZeroDocHookPrepareCalls(t *testing.T) {
 			prov := &hookShadowProvider{
 				id: "document-brief",
 				prepareRes: outboundhookwire.PrepareResult{Annotations: []outboundhookwire.Annotation{
-					{Code: hookDocStaleCode, Severity: "info"},
+					{Code: testHintReferencedDocStale, Severity: "info"},
 				}},
 			}
 			src.set(prov)
