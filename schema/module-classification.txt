@@ -348,6 +348,7 @@ go server/internal/assistant/inboxoffer/inboxofferadapt core
 go server/internal/assistant/inboxoffer/inboxoffertest core
 go server/internal/assistant/inboxreconcile core
 go server/internal/assistant/inboxread core
+go server/internal/assistant/inboxrun core
 go server/internal/assistant/inboxsend core
 go server/internal/assistant/inboxtranslate core
 go server/internal/assistant/inboxview core
@@ -486,6 +487,7 @@ go server/internal/assistant/quotaroute core
 go server/internal/assistant/readiness core
 go server/internal/assistant/reconcile core
 go server/internal/assistant/reconcile/integration core
+go server/internal/assistant/relayfold core
 go server/internal/assistant/relaypriority core
 go server/internal/assistant/relaypriority/integration core
 go server/internal/assistant/remoteimagehttp core
@@ -997,6 +999,7 @@ go server/internal/taskworkspace core
 go server/internal/taskworkspace/local core
 go server/internal/taskworkspace/local/managedworkspace core
 go server/internal/teamdocs core
+go server/internal/telemetry core
 go server/internal/terminalmaintenance core
 go server/internal/testhome core
 go server/internal/testkit core

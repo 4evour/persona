@@ -80,6 +80,8 @@ internal class SpatialConnectionCoordinator(
     private val terminalCoordinator: SpatialTerminalCoordinator,
     private val parityCoordinator: SpatialParityCoordinator,
     private val knowledgeAndFilesCoordinator: SpatialKnowledgeAndFilesCoordinator,
+    private val savedPromptsCoordinator: SpatialSavedPromptsCoordinator,
+    private val starredMessagesCoordinator: SpatialStarredMessagesCoordinator,
     private val messageSendCoordinator: SpatialMessageSendCoordinator,
     private val sessionStreamCoordinator: SpatialSessionStreamCoordinator,
     private val onCancelVoiceListening: () -> Unit,
@@ -331,6 +333,14 @@ internal class SpatialConnectionCoordinator(
             }.toMap()
             val initialAssistant = sessions.firstOrNull { it.assistant && it.sessionId == mainId }
                 ?: sessions.firstOrNull { it.assistant }
+            val demoAssistantItems = initialAssistant?.key?.let { key ->
+                runCatching { demo.items(key, persona.core.contracts.api.ItemsQuery()).items }.getOrNull()
+            }.orEmpty()
+            val demoStarred = SpatialStarredMessagesModel.seedDemoState(
+                session = initialAssistant,
+                items = demoAssistantItems,
+                speakerFallback = localizedContext.getString(R.string.spacepro_app_name),
+            )
             val initialAgent = sessions.firstOrNull { !it.assistant }
             val initialScreen = machines.firstOrNull()?.let { m ->
                 RemoteScreenTarget(
@@ -377,6 +387,11 @@ internal class SpatialConnectionCoordinator(
                             selectedKind = KnowledgeKind.Projects,
                             entries = SpatialKnowledgeFilesModel.demoEntries(KnowledgeKind.Projects),
                         ),
+                        savedPrompts = SpatialSavedPromptsState(
+                            prompts = SpatialSavedPromptsModel.demoPrompts(localizedContext),
+                            supported = true,
+                        ),
+                        starredMessages = demoStarred,
                     )
                 }
                 sessionStreamCoordinator.attachHubCollectorsLocked(
@@ -825,6 +840,7 @@ internal class SpatialConnectionCoordinator(
                     if (runtime.lifecycleGen != hubGen || runtime.activeLiveConnection !== connection) return@collect
                     state.update { it.copy(hubFeatures = features) }
                 }
+                starredMessagesCoordinator.onHubFeaturesChanged()
             }
         }
         tunnelStatusJob?.cancel()
@@ -1002,6 +1018,8 @@ internal class SpatialConnectionCoordinator(
             )
         }
         parityCoordinator.refreshHubParityFor(hubGen, connection, childScope)
+        savedPromptsCoordinator.refreshSavedPrompts()
+        starredMessagesCoordinator.refreshStarredOnReconnect()
     }
 
     /** Caller MUST hold `runtime.hubStorageLock`. */
@@ -1033,12 +1051,17 @@ internal class SpatialConnectionCoordinator(
         val previousResources = runtime.clearHandlesForTeardownLocked()
         approvalCoordinator.clearForTeardownLocked()
         knowledgeAndFilesCoordinator.clearLocked()
+        savedPromptsCoordinator.clearLocked()
+        starredMessagesCoordinator.clearLocked()
         state.update {
             it.copy(
                 approvalReceipt = null,
                 hubFeatures = emptySet(),
                 sessionReviews = emptyMap(),
                 secondOpinions = emptyMap(),
+                savedPrompts = SpatialSavedPromptsState(),
+                starredMessages = SpatialStarredMessagesState(),
+                highlightedMessageTarget = null,
                 inboxThreads = emptyMap(),
                 inboxDoneHistory = emptyList(),
                 inboxDoneHistoryLoading = false,
