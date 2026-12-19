@@ -637,9 +637,6 @@ func (s *store) Project(slug string) (EarlierProject, bool) {
 func (s *store) putPhotosLocked(id string, b *photoBook, start time.Time, zone *time.Location) error {
 	return s.core.PutPhotoBook(recordingwire.ID(id), b, start, zone)
 }
-func (s *store) putPhotosTextLocked(id string, b *photoBook, start time.Time, zone *time.Location) (bool, error) {
-	return s.core.PutPhotoText(recordingwire.ID(id), b, start, zone)
-}
 func (s *store) putArtifactsLocked(id string, b *artifactBook, start time.Time, zone *time.Location) error {
 	return s.core.PutArtifactBook(recordingwire.ID(id), b, start, zone)
 }
@@ -657,9 +654,6 @@ func (s *store) speakerTurns(id string) (*SpeakerTurnsFile, error) {
 	s.recFilesMu.RLock()
 	defer s.recFilesMu.RUnlock()
 	return s.readSpeakerTurnsLocked(id)
-}
-func (s *store) renderTranscript(r *Recording, segs []RecordingSegment) string {
-	return s.core.RenderTranscript(r, segs)
 }
 
 // recordLocked is the transcript of record of recording r (its Conv read) with device its upload's segments; the
@@ -684,12 +678,6 @@ func (s *store) recordOf(files map[string][]byte, m *Meeting, h HubTranscript) [
 func (s *store) recordingName(r *Recording) string { return s.core.RecordingName(r) }
 func (s *store) recoverRecordingLocked(id string) error {
 	return s.core.RecoverRecording(recordingwire.ID(id))
-}
-func (s *store) bumpPhotosRev(id string, start time.Time) error {
-	return s.core.BumpPhotosRev(recordingwire.ID(id), start)
-}
-func (s *store) bumpArtifactsRev(id string, start time.Time) error {
-	return s.core.BumpArtifactsRev(recordingwire.ID(id), start)
 }
 func (s *store) writeFile(p string, data []byte) error { return s.core.WriteFile(p, data) }
 func (s *store) TranscriptOfRecord(hubMode bool, device, hub []RecordingSegment) []RecordingSegment {

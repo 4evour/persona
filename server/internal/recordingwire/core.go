@@ -111,7 +111,7 @@ type Reader interface {
 	Project(slug ProjectSlug) (EarlierProject, bool)
 	// HubTranscriptLocked is recording id's hub_segments.json (an empty one when there is none); the caller holds
 	// Locks().Files. SpeakerTurnsLocked is recording id's speaker_turns.json (nil when there is none); the caller
-	// holds Locks().Files. RenderTranscript is transcript.md of r with segs its transcript of record.
+	// holds Locks().Files.
 	HubTranscriptLocked(id ID) (HubTranscript, error)
 	SpeakerTurnsLocked(id ID) (*SpeakerTurnsFile, error)
 	// Pure speaker rules delegated through Core so the recording module never imports the domain adapter directly.
@@ -121,7 +121,6 @@ type Reader interface {
 	AlignTranscriptSpeakers(in SpeakerAlignInput) (SpeakerAlignOutput, error)
 	AttributeDebateSpeakers(in SpeakerDebatesAttrInput) (SpeakerDebatesAttrOutput, error)
 	ResolveDebateDisplays(in SpeakerDisplayInput) []SpeakerDisplayLabel
-	RenderTranscript(r *Recording, segs []kbwire.RecordingSegment) string
 	// CalendarItems is the calendar entries of kind a recording is matched to.
 	CalendarItems(kind CalendarKind) []CalendarItem
 	// Path is where file f of recording id is on disk.
@@ -146,7 +145,6 @@ type Writer interface {
 	// Day audio has a fixed deadline from the first upload. Zero means never staged.
 	// Hold the recording files lock and serialize uploads by recording.
 	DayAudioDeadlineLocked(id ID) (time.Time, error)
-	CloseDayAudioLocked(id ID) error
 	// CommitRecording writes upload r with its segments segs (meta.json, segments.json, transcript.md) under the undo
 	// journal, so that a reader sees the old upload or the new one and a crash between leaves either; the caller holds
 	// Locks().Recordings. It takes Locks().Files and Locks().Meta itself.
@@ -155,15 +153,10 @@ type Writer interface {
 	// recovery, the change feed). PutSummary writes recording id's summary.md unless the user wrote it.
 	PutMeta(r *Recording) error
 	PutSummary(id ID, text string) error
-	// BumpPhotosRev moves recording id's photos revision; the caller holds Locks().Recordings.
-	// BumpArtifactsRev does the same for shared artifacts.
-	BumpPhotosRev(id ID, start time.Time) error
-	BumpArtifactsRev(id ID, start time.Time) error
 	// PutPhotoBook writes recording id's photos.json and photos.md from b (start and zone place the photos' clock
-	// times); PutPhotoText only makes photos.md what b lists, changed when it was not so. PutArtifactBook writes
-	// artifacts.json and artifacts.md from b. The caller holds Locks().Files and checked that the recording is there.
+	// times). PutArtifactBook writes artifacts.json and artifacts.md from b. The caller holds Locks().Files and
+	// checked that the recording is there.
 	PutPhotoBook(id ID, b *PhotoBook, start time.Time, zone *time.Location) error
-	PutPhotoText(id ID, b *PhotoBook, start time.Time, zone *time.Location) (changed bool, err error)
 	PutArtifactBook(id ID, b *ArtifactBook, start time.Time, zone *time.Location) error
 	// UpdateMeetingLocked changes recording id's meeting.json with fn (given it and the stored upload) and writes
 	// the result unless fn fails or changed nothing; the parts whose revision moved. The caller holds

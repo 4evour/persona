@@ -223,6 +223,23 @@ var movedClusters = []struct {
 	// of the root, where the same-named core symbols do not exist.
 	{"node", "modules/computer-use/nodebrowser", []string{"browser.go", "browser_cookies.go", "browser_fill.go",
 		"browser_fill_frame.go", "browser_fill_otp.go", "browser_fill_page.go"}, nil},
+	// The CUA/LCU desktop-control cluster moved whole into the optional computer-use module (W8-2a #33387): the
+	// computer driver/status/fill/install/extras, the command gate and the LCU installer/MCP/status files now live in
+	// modules/computer-use/nodecua behind the strongly typed node/computerport CuaBridge/CuaHostBridge ports. The root
+	// keeps cua_host.go (the host-port adapter, the bridge/gate lookup seams and the screen probe) and lcu_peer.go (the
+	// peer wiring), so broad "cua"/"lcu" stems would match retained shells; the prefixes are the exact moved ".go"
+	// basenames. The automatic export check additionally locks the module's exported entry points out of the root.
+	{"node", "modules/computer-use/nodecua", []string{"computer.go", "computer_fill.go", "computer_install.go",
+		"cua_extras.go", "cua_gate.go", "lcu_install.go", "lcu_installer_shape.go", "lcu_mcp.go", "lcu_status.go"}, nil},
+	// The Screen hardware video stream and Phone Screen cluster moved whole into the optional screen-share module
+	// (W8-2a-3 #33387): the live-screen dial/observe registry, the Persona Screen helper orchestration and x264 probe,
+	// the RFB pixel-scroll parser and the Phone Screen sessions now live in modules/screen-share/nodescreen behind the
+	// strongly typed node/screenport Media/Status/Host/Input ports. The root keeps screenprobe.go (the shared 5900
+	// probe desktop/CUA still uses), the screenport adapters in modules/all/node and the core Persona Input lifecycle
+	// (inputhelper.go); the exact ".go" basenames do not match the retained screenprobe.go. The automatic export check
+	// additionally locks the module's Service/Status/WrapInput entry points out of the root.
+	{"node", "modules/screen-share/nodescreen", []string{"screen.go", "screenhelper.go", "screenlogin.go",
+		"screenx264.go", "rfbinput.go", "phonescreen.go"}, nil},
 	// PATH de-duplication/strip (#32493) extracted; toolpath.go stays as the retained root file, so the toolpath prefix is
 	// deliberately not used. W8-1a (#33387) folded the flat node/toolpath micro-package into the coarse
 	// node/workspace domain; the row now locks its exports against node/workspace.
@@ -399,8 +416,14 @@ var movedClusters = []struct {
 	// The durable prepared approvals (#7891, #21461): a prepared card's durable descriptor, its executors by family, the
 	// claim, a card's end, the restart's read, rehydration and fail-closed reconcile. approvaldurable_wire.go (the Host,
 	// the fleet's side of a restored card and the root's own families' executors) is the root's side and matches no
-	// prefix; the root's restart tests keep their files' names.
-	{"assistant", "assistant/approvaldurable", []string{"approval_durable"}, nil},
+	// prefix; the root's restart tests keep their files' names. Lane A2 (#34788) additionally converged the detached
+	// continuation grant book (approval_detached.go's self-contained grant record, book, settings key/TTL/capacity and
+	// journal-match rule) into this package as DetachedGrantBook; the root keeps thin *Service adapters and the
+	// journal/replay orchestration. The row lists the old root top-level names that left.
+	{"assistant", "assistant/approvaldurable", []string{"approval_durable"}, []string{
+		"detachedGrantSetting", "detachedGrantTTL", "detachedGrantKeep",
+		"detachedGrant", "detachedGrantBook", "detachedGrantMatchesJournal",
+	}},
 	// The Inbox's chat visibility boundary on the model's tool calls (#7891): which source a chat tool reads, the veto
 	// before an Inbox conversation's call and the filter on a global search's or chat list's result. inbox_visibility.go
 	// (the Host, and the Inbox's side of the boundary, which reads and writes the Inbox's book under its lock) stays in
@@ -988,21 +1011,43 @@ var movedClusters = []struct {
 		"ValidateClarifyQuestion", "DraftAgeNotice", "ApplyStalenessNotice",
 		"WaitingResolution", "DetachedContinuationText",
 	}},
-	// The clean Inbox soft-match equivalence/strength rules and the legacy Task-2 reply-policy schema validation and
-	// route table (#34788, Lane I1) moved into the already-registered inboxcontext library beside its SoftNormalize/
-	// SoftPhrase/CompileReplyPolicyFields rules. The root keeps lowercase one-line forwarders (softStrong,
-	// softEquivalent, softPlace, legacyReplyPolicyConfig, validReplyPolicyConfig, replyRoute's legacy branch) so
-	// call sites and root white-box/integration tests stay untouched; inbox_soft_match.go and inbox_reply_policy.go
-	// remain and match no file prefix. SoftItem/SoftMessage carry only unexported fields plus constructors. The row
-	// lists the exported names that left under the old root spellings; the root's historical ReplyRoute* constants
-	// stay as the wire-value aliases and are not in the list.
-	{"assistant", "assistant/inboxcontext", nil, []string{
+	// The clean Inbox soft-match equivalence/strength rules and their normalization helpers
+	// (#34788, Lane I1) first moved into inboxcontext; Lane I2 converged both soft_match
+	// files into the existing read-only snapshot library inboxread. The root keeps lowercase
+	// one-line forwarders (softNormalize, softPhrase, softSharedURL, softDistinct,
+	// softGroupPhrase, softStrong, softEquivalent, softPlace) so call sites and root
+	// white-box/integration tests stay untouched; inbox_soft_match.go remains and matches no
+	// file prefix. SoftItem/SoftMessage carry only unexported fields plus constructors. The
+	// row lists the exported names that left under the old root spellings.
+	{"assistant", "assistant/inboxread", nil, []string{
+		"SoftNormalize", "SoftPhrase", "SoftURLs", "SoftSharedURL", "SoftDistinct", "SoftGroupPhrase",
 		"SoftMessage", "NewSoftMessage", "SoftItem", "NewSoftItem",
 		"SoftPlace", "SoftStrong", "SoftEquivalent",
+	}},
+	// The legacy Task-2 reply-policy schema validation/route table and the compiled-policy
+	// JSON/compile helpers (#34788, Lane I1) first moved into inboxcontext; Lane I2 converged
+	// reply_policy_legacy.go and reply_policy_json.go into the existing pure send-classification
+	// library inboxsend. The root keeps lowercase forwarders (legacyReplyPolicyConfig,
+	// replyPolicyConfigOf, validReplyRoute, validReplyPolicyConfig, strictReplyPolicyCategory,
+	// strictReplyPolicyClassifierOutput, compileReplyPolicy and replyRoute's legacy branch) so
+	// call sites and root white-box/integration tests stay untouched; inbox_reply_policy.go
+	// remains and matches no file prefix. The root's historical ReplyRoute* constants stay as
+	// the wire-value aliases and are not in the list.
+	{"assistant", "assistant/inboxsend", nil, []string{
 		"LegacyReplyRouteOwnerDraft", "LegacyReplyRouteBot", "LegacyReplyRouteOwnerOnly", "LegacyReplyRouteNoReply",
 		"LegacyReplyPolicyCategories", "ForcedLegacyReplyRoutes",
 		"ReplyPolicyConfigOf", "IsLegacyReplyPolicyConfig",
 		"ValidLegacyReplyRoute", "ValidLegacyReplyPolicyConfig", "LegacyReplyRouteFor",
+		"ValidReplyPolicyRoute", "ReplyPolicySourceUnion", "CompileReplyPolicyFields",
+		"StrictReplyPolicyCategory", "StrictReplyPolicyClassifierOutput",
+	}},
+	// Pure PR review/comment classification and the no-wake marker (#34788, #35104) moved from
+	// inboxcontext into the existing Inbox response/projection library inboxview in Lane I2.
+	// pr_feedback.go calls the exported entry points directly; the root declares none of these
+	// names, so this row locks the cluster against redeclaration at the assistant root.
+	{"assistant", "assistant/inboxview", nil, []string{
+		"CommentedReviewLooksInformational", "NormalizedFeedbackLine",
+		"FeedbackReportsFailure", "FeedbackLineReportsFailure", "ReviewNoWakeRe",
 	}},
 	// The uploaded-look package projection (#34788, Lane H1): the pure image/metadata projection that turns validated
 	// upload frames into the persona package file set (avatar PNGs, .edit APNG masters, per-state dot frames and the
@@ -1108,6 +1153,17 @@ var movedClusters = []struct {
 		// Lane H5 also folded the adjacent stateless expiry/source-kind rules into the package. The root
 		// isValidArtifactSHA256 stays as a one-line forwarder to artifactrules.ValidSHA256Hex, like the H4 aliases.
 		"parseArtifactExpiryDays", "artifactSourceKindOf", "defaultArtifactSourceKind",
+		// Lane H7 (#34788) folded the one-file hub/artifactcsp package whole into this package (BuildCSP and the
+		// CSPOffline/CSPStandard/CSPOpen level constants; the root keeps the artifactNet* aliases) and moved the
+		// root's pure in-memory artifact limiters here (Ingress/StateLimiter/Rate/RateKey with their bucket
+		// state and the six rate presets, plus SourceKey /64 grouping). artifacts_public.go and artifacts_state.go
+		// stay as the HTTP handlers and *Hub wiring and call the package through its exported entry points; the
+		// white-box limiter tests moved to limiter_test.go and artifacts_bundle_test.go was deleted with them.
+		"Build", "Offline", "Standard", "Open",
+		"artifactBucket", "artifactIngress", "artifactRate", "artifactRateKey", "artifactStateLimiter",
+		"artifactStateMaxActive", "artifactStateBucketsLimit",
+		"artifactRateAnonIP", "artifactRateAnonPage", "artifactRateOwner", "artifactRateAuthIP",
+		"artifactRatePreview", "artifactRateGuestAppend",
 	}},
 	// The Feishu/Lark liaison's stateless rules (#34788, Lane M2 Wave 1) moved from the three
 	// collab_lark*.go manager files into the existing collabport neutral port as Lark* rules
