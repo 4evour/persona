@@ -51,13 +51,14 @@ type DeriveOptions struct {
 // Derive builds the ephemeral card for a project-bound space with no active card. It is never persisted and Open is
 // always empty.
 func Derive(ctx context.Context, knowledge Knowledge, opt DeriveOptions) (Card, bool) {
-	projects := boundFirst(opt.Projects, MaxProjects)
-	if len(projects) == 0 {
+	allProjects := boundFirst(opt.Projects, len(opt.Projects))
+	if len(allProjects) == 0 {
 		return Card{}, false
 	}
+	projects := allProjects[:min(len(allProjects), MaxProjects)]
 	c := Card{SpaceSlug: opt.SpaceSlug, Title: strings.TrimSpace(opt.Title), Projects: projects, Derived: true}
-	loaded := make(map[string]*kb.Project, len(projects))
-	for _, slug := range projects {
+	loaded := make(map[string]*kb.Project, len(allProjects))
+	for _, slug := range allProjects {
 		if knowledge.Projects == nil {
 			continue
 		}
@@ -75,16 +76,16 @@ func Derive(ctx context.Context, knowledge Knowledge, opt DeriveOptions) (Card, 
 	if c.Title == "" {
 		c.Title = projects[0]
 	}
-	sensitive := make(map[string]bool, len(projects))
-	for _, slug := range projects {
+	sensitive := make(map[string]bool, len(allProjects))
+	for _, slug := range allProjects {
 		sensitive[slug] = opt.DeniedElsewhere == nil || opt.DeniedElsewhere(ctx, slug)
 	}
 	// Pinned facts come only from the default project and never from a project shared with another denying space.
 	if p := loaded[projects[0]]; p != nil && p.Pinned != "" && !sensitive[projects[0]] {
 		c.Boundaries = append(c.Boundaries, Boundary{Text: p.Pinned, Source: "projects/" + projects[0] + "#pinned"})
 	}
-	c.Boundaries = appendDecisionBoundaries(ctx, knowledge, opt, projects, sensitive, c.Boundaries)
-	c.Relations = deriveRelations(ctx, knowledge, opt, projects, loaded)
+	c.Boundaries = appendDecisionBoundaries(ctx, knowledge, opt, allProjects, sensitive, c.Boundaries)
+	c.Relations = deriveRelations(ctx, knowledge, opt, allProjects, loaded)
 	return c, true
 }
 
@@ -94,7 +95,7 @@ func FillRelations(ctx context.Context, knowledge Knowledge, opt DeriveOptions, 
 	if c == nil || len(c.Relations) > 0 {
 		return
 	}
-	projects := boundFirst(opt.Projects, MaxProjects)
+	projects := boundFirst(opt.Projects, len(opt.Projects))
 	if len(projects) == 0 {
 		return
 	}

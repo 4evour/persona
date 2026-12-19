@@ -126,6 +126,21 @@ func TestDeriveDecisionsOwnerAcceptedAndTodoSpaceFilter(t *testing.T) {
 	}
 }
 
+func TestDeriveRelationsCoverEveryBindingWhileProjectsListFive(t *testing.T) {
+	knowledge, opt := deriveFixture()
+	opt.Projects = []string{"p1", "p2", "p3", "p4", "p5", "p6"}
+	knowledge.Projects.(*fakeProjects).relations = []kbwire.Relation{
+		{From: "projects/p1", Kind: kbwire.RelationDependsOn, To: "projects/p6"},
+	}
+	c, ok := Derive(context.Background(), knowledge, opt)
+	if !ok || len(c.Projects) != MaxProjects {
+		t.Fatalf("card projects = %+v, want five", c.Projects)
+	}
+	if len(c.Relations) != 1 || c.Relations[0].To != "projects/p6" {
+		t.Fatalf("sixth binding must still be a legal relation endpoint: %+v", c.Relations)
+	}
+}
+
 func TestDeriveRelationsVisibleEndpointsPriorityAndCap(t *testing.T) {
 	knowledge, opt := deriveFixture()
 	knowledge.Projects.(*fakeProjects).relations = []kbwire.Relation{
