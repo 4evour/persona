@@ -47,17 +47,6 @@ func (h HTTP) repo() Repository {
 	return nil
 }
 
-func (h HTTP) repo() Repository {
-	if h.Repository != nil {
-		return h.Repository
-	}
-	if h.Store != nil {
-		repo, _ := h.Store().(Repository)
-		return repo
-	}
-	return nil
-}
-
 func (h HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h.authorize != nil && !h.authorize(w, r) {
 		return
