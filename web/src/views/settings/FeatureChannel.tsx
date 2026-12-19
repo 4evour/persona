@@ -6,6 +6,7 @@ import { useState, type ReactNode } from "react";
 import { t } from "../../i18n";
 import { api, ApiError } from "../../lib/api";
 import { ConfigurationError } from "../../lib/configuration/contract";
+import { CHANNEL_LATER } from "../../lib/labs-catalog";
 import { devModeSince } from "../../lib/dev-probe";
 import { MANAGER_HEADER, sameManager } from "../../lib/manager-choice";
 import { getState, patchAssistant, refreshAssistant, useStore } from "../../lib/store";
@@ -65,7 +66,7 @@ export const WEB_FEATURES: Readonly<Record<string, { title: string; field: strin
 const BY_FIELD = new Map(Object.entries(WEB_FEATURES).map(([id, f]) => [f.field, id]));
 
 /** Whether the channel turning `id` on or off changes it in this browser. */
-const follows = (id: string) => Boolean(WEB_FEATURES[id]) && !BROWSER_FEATURES.has(id);
+const follows = (id: string) => Boolean(WEB_FEATURES[id]) && !BROWSER_FEATURES.has(id) && id !== CHANNEL_LATER;
 
 /** The labs a browser keeps on its own (spec/features.yaml `scope: device`). The browser still reads only its own choice
  *  for them ("Not yet" in the doc's status), so the confirmation and the count leave them out; their cards show the

@@ -52,9 +52,10 @@ const FEATURES = [
   decision("visual_answers_lane2b", "dev", false),
   decision("graph_narrow", "beta", false),
   decision("terminal_native_vt", "beta", false),
+  decision("hide_leader_view_bar", "beta", false),
 ];
 const CHANGES = {
-  beta: { on: ["verify_drawer", "timeline_highlights", "graph_narrow", "terminal_native_vt"], off: [] },
+  beta: { on: ["verify_drawer", "timeline_highlights", "graph_narrow", "terminal_native_vt", "hide_leader_view_bar"], off: [] },
   dev: { on: ["verify_drawer", "timeline_highlights", "visual_answers_lane2b", "graph_narrow", "terminal_native_vt"], off: [] },
 };
 
@@ -122,6 +123,7 @@ describe("Labs › New features", () => {
     expect(dialog.textContent).toContain(t("settings-labs.channel_confirm_note"));
     expect([...dialog.querySelectorAll("[data-feature-change]")].map((li) => li.getAttribute("data-feature-change")))
       .toEqual(["verify_drawer", "timeline_highlights"]);
+    // A browser's own labs, another client's, and the direction bar (not on the channel here yet) are not listed.
     expect(dialog.querySelector('[data-feature-change="timeline_highlights"]')!.textContent).toContain(t("settings-labs.uses_model"));
     expect(dialog.querySelector('[data-feature-change="verify_drawer"]')!.textContent).not.toContain(t("settings-labs.uses_model"));
     expect(puts).toEqual([]);

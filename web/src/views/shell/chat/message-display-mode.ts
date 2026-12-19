@@ -3,7 +3,6 @@ import type { ShellContribution } from "../../../core/ui-contracts";
 import { credentialOwner, subscribeCredentialOwner } from "../../../lib/api";
 import { leaderTimelineFullLog, leaderTimelineModeKey, setLeaderTimelineBarHidden, useLeaderTimelineBarHidden } from "../../../lib/leader-timeline-bar";
 import { foldsBackgroundRounds } from "../../../lib/background-fold";
-import { channelChoice } from "../../../lib/labs-catalog";
 import { resolveLeaderTimelineMode } from "../../../lib/main-chat-fold";
 import type { AssistantInfo } from "../../../lib/types";
 import { usePublicUIPlacements } from "../../../lib/ui-placements-client";
@@ -30,10 +29,8 @@ export function projectMessageDisplayMode(
   // Before the hub replies, the cached main conversation already folds background rounds.
   const foldBackground = assistantInfo ? foldsBackgroundRounds(sid, assistantInfo) : isMain;
   const foldRoutineRelayReplies = isMain && sid === assistantInfo?.main && assistantInfo.fold_routine_relay_replies;
-  // Hiding the switcher in Labs keeps an opted-in timeline focused without changing its saved choice. With no choice
-  // saved, the assistant's feature channel decides (docs/architecture/feature-channels.md).
-  const hidden = assistantInfo?.hide_leader_view_bar === true
-    || (assistantInfo?.hide_leader_view_bar == null && channelChoice(assistantInfo, "hide_leader_view_bar") === true);
+  // Hiding the switcher in Labs keeps an opted-in timeline focused without changing its saved choice.
+  const hidden = assistantInfo?.hide_leader_view_bar === true;
   const leaderTimelineMode = resolveLeaderTimelineMode({
     enabled: chrome.showLeaderTimeline, isDirectionLeader,
     preferredFullLog: preferredFullLog && !hidden,

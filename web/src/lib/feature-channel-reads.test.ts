@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "./api";
 import { parseDocument } from "./configuration/contract";
 import { uiLabStorageKey } from "./labs-catalog";
+import { hideLeaderViewBarLabsSource } from "./labs-hide-leader-view-bar";
 import { mainContextMenuLabsSource } from "./labs-main-context-menu";
 import { verifyDrawerLabsSource } from "./labs-verify-drawer";
 import { getState, reset as resetStore } from "./store";
@@ -94,19 +95,25 @@ describe("a channel that turns a lab on", () => {
     expect(request).toHaveBeenLastCalledWith("/assistant", expect.objectContaining({
       method: "PUT", json: { main_context_menu: false, expected_ui_labs: { main_context_menu: null } },
     }));
-    expect(hidden({ hide_leader_view_bar: null, features: decision("hide_leader_view_bar", true) })).toBe(true);
   });
 });
 
+// The direction bar's switch does not follow the channel on the web yet (CHANNEL_LATER): only a saved choice hides it.
 describe("the direction bar's Labs switch", () => {
   it.each([
     ["an explicit on hides it", true, false, true],
     ["an explicit off keeps it, even when the channel turns it on", false, true, false],
-    ["with no choice, the channel turning it on hides it", null, true, true],
-    ["with no choice, the channel leaving it off keeps it", null, false, false],
+    ["with no choice, it stays even when the channel turns it on", null, true, false],
     ["with no choice and no channel, it stays", undefined, undefined, false],
   ] as const)("%s", (_case, saved, channel, hides) => {
     expect(hidden({ hide_leader_view_bar: saved, ...(channel !== undefined && { features: decision("hide_leader_view_bar", channel) }) })).toBe(hides);
+  });
+
+  it("shows its Labs form off with no choice, whatever the channel says", async () => {
+    vi.mocked(api).mockResolvedValueOnce({ manager, hide_leader_view_bar: null, features: decision("hide_leader_view_bar", true) });
+    const doc = parseDocument(await hideLeaderViewBarLabsSource(manager).read()).doc;
+    expect(doc.values.hide_leader_view_bar).toBe(false);
+    expect(doc.revision).toBe("hub:null");
   });
 });
 
