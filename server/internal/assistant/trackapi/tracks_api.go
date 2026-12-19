@@ -60,11 +60,9 @@ func (c *Component) Routes() {
 
 	// Discussion anchors are user-only even for extensions holding the spaces scope: extwire/spaces_scopes.go
 	// deliberately does not name these routes.
-	anchors := spaceanchor.HTTP{
-		Store:     func() any { return c.host.Store() },
-		Authorize: infoaccess.UserOnly,
-		Logf:      c.host.Logf,
-		Space: func(ctx context.Context, slug string) (spaceanchor.Space, bool) {
+	anchors := spaceanchor.NewHTTP(
+		func() any { return c.host.Store() },
+		func(ctx context.Context, slug string) (spaceanchor.Space, bool) {
 			e, ok := c.host.Track(ctx, slug)
 			if !ok || e.Archived() || e.Builtin() {
 				return spaceanchor.Space{}, false
@@ -73,7 +71,7 @@ func (c *Component) Routes() {
 			return spaceanchor.Space{Slug: e.Slug(), Title: cmp.Or(e.Title(), e.Slug()),
 				Projects: p.Projects, ContextMode: p.ContextMode}, true
 		},
-	}
+		infoaccess.UserOnly, c.host.Logf)
 	c.host.Handle("GET /api/v1/assistant/tracks/{slug}/anchors", anchors.ServeHTTP)
 	c.host.Handle("PUT /api/v1/assistant/tracks/{slug}/anchors/{id}", anchors.ServeHTTP)
 	c.host.Handle("DELETE /api/v1/assistant/tracks/{slug}/anchors/{id}", anchors.ServeHTTP)

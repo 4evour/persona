@@ -9,37 +9,42 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/reqbody"
+	"github.com/nwverse/persona/server/internal/assistant/spaceanchor/anchormodel"
 )
 
 const maxAnchorRequestBody = 64 << 10
 
-// Space is the validated space facts the HTTP handler needs. Projects are the effective (deduped) bindings.
-type Space struct {
-	Slug         string
-	Title        string
-	Projects     []string
-	RawProjects  []string
-	ContextMode  string
-	Archived     bool
-	Builtin      bool
-	DenyMainRead bool
-}
+// Space is the validated space facts the HTTP handler needs.
+type Space = anchormodel.Space
 
 // SpaceLookup reports whether slug is a live, non-archived space usable for anchor reads and writes.
 type SpaceLookup func(ctx context.Context, slug string) (Space, bool)
 
-// HTTP serves the anchor collection and item routes. The root package performs the userOnly check before calling
-// ServeHTTP; extension scope lists intentionally do not name these routes.
+// HTTP serves the anchor collection and item routes. Its fields stay unexported so the application package adds no
+// exported-field record; NewHTTP is the only construction path outside tests in this package.
 type HTTP struct {
-	Repository Repository
-	// Store is evaluated per request when Repository is nil. The root's broad platform store implements
-	// Repository when the manager database is present; test stores that do not are rejected with 503.
-	Store func() any
-	Space SpaceLookup
-	// Authorize is the user-only check. It runs before space lookup so a forbidden role learns nothing about
-	// whether a slug exists.
-	Authorize func(http.ResponseWriter, *http.Request) bool
-	Logf      func(format string, args ...any)
+	repository Repository
+	store      func() any
+	space      SpaceLookup
+	authorize  func(http.ResponseWriter, *http.Request) bool
+	logf       func(format string, args ...any)
+}
+
+// NewHTTP builds a route handler whose broad store is evaluated per request and asserted to Repository.
+func NewHTTP(store func() any, space SpaceLookup, authorize func(http.ResponseWriter, *http.Request) bool,
+	logf func(format string, args ...any)) *HTTP {
+	return &HTTP{store: store, space: space, authorize: authorize, logf: logf}
+}
+
+func (h HTTP) repo() Repository {
+	if h.repository != nil {
+		return h.repository
+	}
+	if h.store != nil {
+		repo, _ := h.store().(Repository)
+		return repo
+	}
+	return nil
 }
 
 func (h HTTP) repo() Repository {
@@ -54,11 +59,11 @@ func (h HTTP) repo() Repository {
 }
 
 func (h HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if h.Authorize != nil && !h.Authorize(w, r) {
+	if h.authorize != nil && !h.authorize(w, r) {
 		return
 	}
 	slug := r.PathValue("slug")
-	space, ok := h.Space(r.Context(), slug)
+	space, ok := h.space(r.Context(), slug)
 	if !ok {
 		apierr.Write(w, http.StatusNotFound, errors.New("space not found"))
 		return
@@ -193,8 +198,8 @@ func (h HTTP) storeError(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrLimit), errors.Is(err, ErrInvalid):
 		apierr.Write(w, http.StatusBadRequest, err)
 	default:
-		if h.Logf != nil {
-			h.Logf("spaceanchor: store: %v", err)
+		if h.logf != nil {
+			h.logf("spaceanchor: store: %v", err)
 		}
 		apierr.Write(w, http.StatusInternalServerError, errors.New("discussion anchor store failed"))
 	}

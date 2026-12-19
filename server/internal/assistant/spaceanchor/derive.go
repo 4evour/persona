@@ -5,48 +5,16 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistant/spaceanchor/anchormodel"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/kb/kbrel"
 	"github.com/nwverse/persona/server/internal/kbwire"
 )
 
-// ProjectStore is the read side of the KB needed for derivation. *kb.Store implements it.
-type ProjectStore interface {
-	ProjectStrict(slug string) (*kb.Project, bool, error)
-	RelationsStrict() ([]kbwire.Relation, error)
-}
-
-// MemorySource is the project-memory dispatch reader. *kb.Engine implements it.
-type MemorySource interface {
-	ProjectMemoryForDispatch(slug string, outcomesMost, decisionsMost, pitfallsMost int) (kb.ProjectMemoryDispatch, bool)
-}
-
-// Knowledge bundles the file-first KB reads. Either field may be nil in a unit test; absent data never becomes a
-// fabricated boundary or relation.
-type Knowledge struct {
-	Projects ProjectStore
-	Memory   MemorySource
-}
-
-// DeriveOptions are the space facts the root package resolves without exposing Service types to this component.
-type DeriveOptions struct {
-	SpaceSlug string
-	Title     string
-	Projects  []string
-	// Caller carries kbrel visibility for this turn. Its SpaceDenyMainRead callback must fail closed for unknown
-	// spaces, as the assistant root's track policy does.
-	Caller kbrel.Caller
-	// TodoSpace resolves a memory record's TodoID to its space. known=false means missing, ambiguous or unknown;
-	// space=="" is the unscoped/main case and is admitted only for an unblocked project and a non-denying current
-	// space.
-	TodoSpace func(ctx context.Context, todoID string) (space string, known bool)
-	// DeniedElsewhere reports whether another space that denies main-read binds this project. When it is nil the
-	// answer is treated as true: derivation fails closed rather than risking a cross-space pinned fact or decision.
-	DeniedElsewhere func(ctx context.Context, project string) bool
-	// CurrentDenyMainRead is this space's own DenyMainRead policy. It keeps unscoped/main todos out of a denying
-	// space.
-	CurrentDenyMainRead bool
-}
+type ProjectStore = anchormodel.ProjectStore
+type MemorySource = anchormodel.MemorySource
+type Knowledge = anchormodel.Knowledge
+type DeriveOptions = anchormodel.DeriveOptions
 
 // Derive builds the ephemeral card for a project-bound space with no active card. It is never persisted and Open is
 // always empty.

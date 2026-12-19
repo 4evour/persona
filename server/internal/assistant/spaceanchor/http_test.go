@@ -24,9 +24,9 @@ func TestHTTPPutOversizedCardReturns413(t *testing.T) {
 	req.SetPathValue("slug", "space-a")
 	req.SetPathValue("id", "card-1")
 	rec := httptest.NewRecorder()
-	h := HTTP{Repository: &contextRepo{}, Space: func(_ context.Context, slug string) (Space, bool) {
+	h := NewHTTP(func() any { return &contextRepo{} }, func(_ context.Context, slug string) (Space, bool) {
 		return Space{Slug: slug}, true
-	}}
+	}, nil, nil)
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("status = %d, want 413: %s", rec.Code, rec.Body.String())

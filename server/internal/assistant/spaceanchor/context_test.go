@@ -44,7 +44,7 @@ func activeFixture(t *testing.T) *db.SpaceAnchor {
 
 func TestContextZeroInjectionMatrix(t *testing.T) {
 	repo := &contextRepo{}
-	base := ContextRequest{Slug: "space-a", ContextSpace: "space-a", Repository: repo,
+	base := ContextRequest{Slug: "space-a", ContextSpace: "space-a", Store: repo,
 		Spaces: []Space{{Slug: "space-a", ContextMode: "track"}}}
 	if out := Context(context.Background(), base); out != "" {
 		t.Fatalf("no active and no bound projects should not derive: %s", out)
@@ -84,7 +84,7 @@ func TestContextDirtyRowInjectsOnlyActionableNotice(t *testing.T) {
 	row := activeFixture(t)
 	row.Payload = []byte(`{"projects":[`)
 	repo := &contextRepo{active: row}
-	req := ContextRequest{Slug: "space-a", ContextSpace: "space-a", Repository: repo,
+	req := ContextRequest{Slug: "space-a", ContextSpace: "space-a", Store: repo,
 		Spaces: []Space{{Slug: "space-a", Projects: []string{"persona"}, ContextMode: "track"}}}
 	out := Context(context.Background(), req)
 	if out == "" {
@@ -108,7 +108,7 @@ func TestContextWrongSpaceRowNeverInjects(t *testing.T) {
 	row := activeFixture(t)
 	row.SpaceSlug = "space-b"
 	repo := &contextRepo{active: row}
-	req := ContextRequest{Slug: "space-a", ContextSpace: "space-a", Repository: repo,
+	req := ContextRequest{Slug: "space-a", ContextSpace: "space-a", Store: repo,
 		Spaces: []Space{{Slug: "space-a", Projects: []string{"persona"}, ContextMode: "track"}}}
 	// Active validates the card contents, then the explicit space_slug equality check rejects the mismatched row.
 	if out := Context(context.Background(), req); out != "" {

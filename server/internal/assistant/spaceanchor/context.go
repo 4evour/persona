@@ -5,29 +5,12 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/assistant/spaceanchor/anchormodel"
 	"github.com/nwverse/persona/server/internal/kb/kbrel"
 )
 
-// EngineSource opens the KB engine. *knowledge.Component implements Get without this package importing the
-// assistant knowledge component.
-type EngineSource interface {
-	Get(context.Context) (*kb.Engine, error)
-}
-
-// ContextRequest is one turn's resolved space identity and catalog. ContextSpace must equal Slug; Spaces is the
-// registry snapshot used both for the current effective profile and for cross-space deny-main-read checks.
-type ContextRequest struct {
-	Slug         string
-	ContextSpace string
-	Spaces       []Space
-	Store        any
-	Repository   Repository
-	Engines      EngineSource
-	Knowledge    Knowledge
-	TodoSpace    func(ctx context.Context, todoID string) (space string, known bool)
-	Logf         func(format string, args ...any)
-}
+type EngineSource = anchormodel.EngineSource
+type ContextRequest = anchormodel.ContextRequest
 
 // Context returns the independent <discussion-anchor> block, a one-line repair notice for a dirty active row, or ""
 // for every non-space, unknown, ambiguous, none-mode, archived, mismatched or unbound case.
@@ -36,8 +19,8 @@ func Context(ctx context.Context, req ContextRequest) string {
 	if req.Slug == "" || !ok || current.Archived || current.Builtin || req.ContextSpace != req.Slug || current.ContextMode == "none" {
 		return ""
 	}
-	repo := req.Repository
-	if repo == nil && req.Store != nil {
+	var repo Repository
+	if req.Store != nil {
 		repo, _ = req.Store.(Repository)
 	}
 	knowledge := req.Knowledge

@@ -28,6 +28,10 @@ type trackMessageHost interface {
 	SendTrackMessage(ctx context.Context, c proto.Session, text, op string) error
 }
 
+// messageAPI serves a space conversation's words through the space's own route: the conversation must be one the
+// list route shows to the same caller (an open conversation of that space, never one hidden from an extension or by
+// its information policy), else 404. Reading returns only the user's and assistant's words; sending is the owner's
+// message, once per client_msg_id.
 type messageAPI struct{ host trackMessageHost }
 
 func (c *Component) messageRoutes() {
@@ -110,6 +114,7 @@ func (m *messageAPI) send(w http.ResponseWriter, r *http.Request) {
 	apierr.WriteJSON(w, assistantwire.TrackSent{OK: true, ClientMsgID: wireids.ClientMsgID(op), At: time.Now().UTC()})
 }
 
+// messageConversationRow is c as the track conversations list shows it.
 func messageConversationRow(c proto.Session) assistantwire.TrackConversation {
 	return assistantwire.TrackConversation{SessionID: assistantwire.SpaceSessionID(c.SessionID),
 		MachineID: assistantwire.SpaceMachineID(c.MachineID), Title: c.Title,
