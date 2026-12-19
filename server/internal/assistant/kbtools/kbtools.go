@@ -200,6 +200,15 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 		if err := c.host.CheckWrite(ctx, args); err != nil {
 			return "", err
 		}
+		if inspect := WriteInspectOf(ctx); inspect != nil {
+			if text := UpdateWriteText(args); text != "" {
+				cats, err := inspect(text)
+				if err != nil {
+					return "", err
+				}
+				a.SensitiveCategories = cats
+			}
+		}
 		// A conversation that writes to other people may be steered by what they wrote, and one the root marked is not
 		// the owner's at all (requestrole.NotOwner): neither can ask for a rewrite now, and their merges wait for the rewrite
 		// cooldown (kb.UserUpdate.NotOwner).
@@ -235,6 +244,9 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 			return "Unmerged " + a.Kind + "/" + id + ".", nil
 		}
 		out := "Saved " + a.Kind + "/" + id + "."
+		if len(a.SensitiveCategories) > 0 {
+			out += "\nMarked sensitive categories: " + strings.Join(a.SensitiveCategories, ", ") + "."
+		}
 		if retireReport != "" {
 			out = retireReport + "\n" + out
 		}

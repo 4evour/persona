@@ -97,6 +97,13 @@ func (c *Component) relationTool(ctx context.Context, engine *kb.Engine, args js
 	if err := c.host.CheckWrite(ctx, args); err != nil {
 		return "", err
 	}
+	if inspect := WriteInspectOf(ctx); inspect != nil {
+		if text := UpdateWriteText(args); text != "" {
+			if _, err := inspect(text); err != nil {
+				return "", err
+			}
+		}
+	}
 	if err := validateRelationPayload(engine, caller, a.Kind, a.ID, a.RelationsAdd, a.RelationsRemove); err != nil {
 		return "", err
 	}

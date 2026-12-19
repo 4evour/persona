@@ -504,6 +504,47 @@ func tagUpdate(u Update, t *Tagging) {
 	}
 }
 
+func normalizeSensitiveCategories(cats []string) []string {
+	var out []string
+	for _, raw := range cats {
+		c := strings.TrimSpace(strings.ToLower(raw))
+		if kbwire.IsSensitiveCategory(c) && !slices.Contains(out, c) {
+			out = append(out, c)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func applySensitiveCategories(cats []string, t *Tagging) {
+	norm := normalizeSensitiveCategories(cats)
+	if len(norm) == 0 {
+		return
+	}
+	t.Tags = addUnique(t.Tags, norm...)
+}
+
+func applySensitiveItem(cats []string, it *Item) {
+	norm := normalizeSensitiveCategories(cats)
+	if len(norm) == 0 {
+		return
+	}
+	it.Tags = addUnique(it.Tags, norm...)
+	it.Sensitive = true
+	existing := strings.TrimSpace(strings.ToLower(it.Category))
+	combined := append([]string(nil), norm...)
+	if kbwire.IsSensitiveCategory(existing) && !slices.Contains(combined, existing) {
+		combined = append(combined, existing)
+	}
+	if len(combined) == 1 && (existing == "" || existing == combined[0]) {
+		it.Category = combined[0]
+	} else if len(combined) > 1 {
+		// Multiple distinct sensitive categories: clear single Category while keeping Sensitive=true so
+		// single-category third-party extension grants fail closed and only owner-trusted extensions read it.
+		it.Category = ""
+	}
+}
+
 // projectUpdate keeps fields that the project branch can apply, for locking and attribution too.
 func (e *Engine) projectUpdate(u Update, keyed bool) Update {
 	if u.Kind != "short" && u.Kind != "long" {
@@ -673,6 +714,7 @@ func (e *Engine) apply(kind, id string, uu UserUpdate, le linkEdit, writer strin
 			p.Note = oneLine(u.Note)
 		}
 		tagUpdate(u, &p.Tagging)
+		applySensitiveCategories(uu.SensitiveCategories, &p.Tagging)
 		protectUpdate(u, &p.Tagging, le)
 		p.Aliases = addUnique(p.Aliases, u.Aliases...)
 		p.Dirs = addUnique(p.Dirs, u.Dirs...)
@@ -850,6 +892,7 @@ func (e *Engine) apply(kind, id string, uu UserUpdate, le linkEdit, writer strin
 		// The chat is read again under chatMu and only the user's fields change: what an ingest wrote meanwhile stays.
 		c, ok, err := e.Store.editChatAs(id, true, func(c *Chat) {
 			tagUpdate(u, &c.Tagging)
+			applySensitiveCategories(uu.SensitiveCategories, &c.Tagging)
 			protectUpdate(u, &c.Tagging, le)
 			if u.Name != "" {
 				c.Name = u.Name
@@ -970,6 +1013,7 @@ func (e *Engine) apply(kind, id string, uu UserUpdate, le linkEdit, writer strin
 		// Changed on the person as read again under personMu: what the pipeline linked meanwhile stays.
 		p, _, err = e.Store.updatePerson(id, true, nil, func(p *Person) bool {
 			tagUpdate(u, &p.Tagging)
+			applySensitiveCategories(uu.SensitiveCategories, &p.Tagging)
 			protectUpdate(u, &p.Tagging, le)
 			if uu.createsEntity() && u.Name != "" {
 				p.Name = u.Name
@@ -1016,6 +1060,7 @@ func (e *Engine) apply(kind, id string, uu UserUpdate, le linkEdit, writer strin
 			return "", ErrNotFound
 		}
 		tagUpdate(u, &it.Tagging)
+		applySensitiveItem(uu.SensitiveCategories, it)
 		protectUpdate(u, &it.Tagging, le)
 		if u.Note != "" {
 			it.Note = oneLine(u.Note)
@@ -1087,6 +1132,7 @@ func (e *Engine) apply(kind, id string, uu UserUpdate, le linkEdit, writer strin
 			delete(t.Provenance, "parent") // the user takes over an organizing extension's hold (topic_organize.go)
 		}
 		tagUpdate(u, &t.Tagging)
+		applySensitiveCategories(uu.SensitiveCategories, &t.Tagging)
 		protectUpdate(u, &t.Tagging, le)
 		if u.Name != "" {
 			t.Name = oneLine(u.Name)
@@ -1129,6 +1175,7 @@ func (e *Engine) apply(kind, id string, uu UserUpdate, le linkEdit, writer strin
 			return "", ErrConflict
 		}
 		tagUpdate(u, &r.Tagging)
+		applySensitiveCategories(uu.SensitiveCategories, &r.Tagging)
 		protectUpdate(u, &r.Tagging, le)
 		if err := e.Store.updateLinkedProjects(u.Projects, keyed, func(pr *Project) error {
 			ref := kind + "/" + string(r.ID)

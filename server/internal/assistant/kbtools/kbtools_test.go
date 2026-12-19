@@ -14,7 +14,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistant/meetingtools"
+	"github.com/nwverse/persona/server/internal/assistant/outboundscan"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
+	"github.com/nwverse/persona/server/internal/assistant/sceneuse"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
@@ -524,6 +526,78 @@ func TestKBProjectTreeTools(t *testing.T) {
 	}
 	if got := h.tool(t, ctx, "kb_get", `{"kind":"projects","id":"garden-app"}`); !strings.Contains(got, "- child: seeds · Seeds [active]") {
 		t.Fatalf("kb_get: %s", got)
+	}
+}
+
+func TestKBUpdateWriteInspectSensitivityAndCredentials(t *testing.T) {
+	h := newHost(t)
+	tables := sceneuse.NewTables(
+		map[string]sceneuse.Scene{"kb_write": sceneuse.SceneKBWrite},
+		map[string]sceneuse.UsageRule{"allow": sceneuse.UsageAllow, "deny": sceneuse.UsageDeny},
+		"*",
+	)
+
+	if _, err := h.e.PutUserDoc(kb.DocWrite{
+		ID:    "annual-note",
+		Title: "Annual Note",
+		Body:  "Initial general summary",
+		Tags:  []string{"ops"},
+	}, time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatalf("seed doc: %v", err)
+	}
+
+	// 1. Known sensitive topic category (finance) is allowed on write and marked on the doc so outward readers hide it.
+	financeCtx := WithWriteInspect(context.Background(), func(text string) ([]string, error) {
+		return sceneuse.EvaluateKBWrite(tables, sceneuse.InfoUse{Categories: []string{"finance"}, Known: true}, outboundscan.CredentialKinds(text))
+	})
+	out, err := New(h).Tool(financeCtx, "kb_update", json.RawMessage(`{"kind":"docs","id":"annual-note","note":"Personal tax reserve note"}`))
+	if err != nil {
+		t.Fatalf("sensitive topic kb_update refused unexpectedly: %v", err)
+	}
+	if !strings.Contains(out, "Saved docs/annual-note.") || !strings.Contains(out, "Marked sensitive categories: finance.") {
+		t.Fatalf("sensitive topic receipt = %q", out)
+	}
+	doc, ok := h.e.Store.Item(kb.KindDoc, "annual-note")
+	if !ok || !doc.Sensitive || doc.Category != "finance" || !slices.Contains(doc.Tags, "ops") || !slices.Contains(doc.Tags, "finance") {
+		t.Fatalf("stored doc metadata = %+v", doc)
+	}
+	h.outward = true
+	if _, err := New(h).Tool(context.Background(), "kb_get", json.RawMessage(`{"kind":"docs","id":"annual-note"}`)); !errors.Is(err, kb.ErrNotFound) {
+		t.Fatalf("outward kb_get on newly marked sensitive doc = %v, want ErrNotFound", err)
+	}
+	h.outward = false
+
+	// 2. Plaintext credentials are hard-blocked with observable credential kind and nothing saved.
+	credCtx := WithWriteInspect(context.Background(), func(text string) ([]string, error) {
+		return sceneuse.EvaluateKBWrite(tables, sceneuse.InfoUse{Known: true}, outboundscan.CredentialKinds(text))
+	})
+	_, err = New(h).Tool(credCtx, "kb_update", json.RawMessage(`{"kind":"projects","id":"secret-leak","log":"api_key=`+"sk-"+`proj-synthetic0123456789abcdef"}`))
+	if err == nil || !strings.Contains(err.Error(), "plaintext credentials") || !strings.Contains(err.Error(), "api_token") || !strings.Contains(err.Error(), "credential_assignment") {
+		t.Fatalf("credential kb_update err = %v, want observable credential refusal", err)
+	}
+	if strings.Contains(err.Error(), "synthetic0123456789abcdef") {
+		t.Fatalf("credential refusal echoed raw secret: %v", err)
+	}
+	if _, exists := h.e.Store.Project("secret-leak"); exists {
+		t.Fatal("credential kb_update unexpectedly saved project")
+	}
+
+	// 3. Track with explicit kb_write deny rule (such as Health) refuses with observable scene, rule, and categories.
+	healthCtx := WithWriteInspect(context.Background(), func(text string) ([]string, error) {
+		info := sceneuse.InfoUse{
+			Categories:  []string{"health"},
+			Known:       true,
+			SourceTrack: "health",
+			Rules:       []assistantwire.TrackUsageRule{{Scene: "kb_write", Category: "*", Rule: "deny"}},
+		}
+		return sceneuse.EvaluateKBWrite(tables, info, outboundscan.CredentialKinds(text))
+	})
+	_, err = New(h).Tool(healthCtx, "kb_update", json.RawMessage(`{"kind":"projects","id":"health-leak","log":"Checkup follow-up"}`))
+	if err == nil || !strings.Contains(err.Error(), "scene: kb_write") || !strings.Contains(err.Error(), "rule: deny") || !strings.Contains(err.Error(), "categories: health") {
+		t.Fatalf("health-denied kb_update err = %v, want observable scene/rule/categories", err)
+	}
+	if _, exists := h.e.Store.Project("health-leak"); exists {
+		t.Fatal("health-denied kb_update unexpectedly saved project")
 	}
 }
 

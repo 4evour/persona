@@ -34,22 +34,24 @@ func TestInboxKBUpdateAllowedWithSensitivityCheckNoCard(t *testing.T) {
 		t.Fatalf("OriginInbox kb_update popped %d approval card(s), want 0", cards)
 	}
 
-	// 2. Sensitive content (tagged health by info.tag) is still refused synchronously by kbWriteCheckOf with 0 approval
-	// cards and nothing saved.
+	// 2. Sensitive topic content (tagged health by info.tag) from main space is allowed and marked with sensitive
+	// metadata for use-side gating, while plaintext credentials are refused synchronously with 0 approval cards.
 	h.Service.noInfoTag = false
 	h.f.fakeModel(t)
 	h.f.mu.Lock()
 	h.f.infoTag = `{"categories":["health"]}`
 	h.f.mu.Unlock()
-	sensRes := h.Service.mcpCallWithOrigin(
-		t.Context(), "server", "s1", "kb_update",
-		json.RawMessage(`{"kind":"projects","id":"alpha","log":"Private medical lab result."}`),
-		true, OriginInbox,
-	)
-	if !sensRes.IsError || !strings.Contains(toolText(sensRes), "sensitive information") {
-		t.Fatalf("expected sensitivity guard to refuse sensitive kb_update, got: %+v", sensRes)
+	sensRes := h.Service.mcpCallWithOrigin(t.Context(), "server", "s1", "kb_update",
+		json.RawMessage(`{"kind":"projects","id":"alpha","log":"Private medical lab result."}`), true, OriginInbox)
+	if sensRes.IsError || !strings.Contains(toolText(sensRes), "Marked sensitive categories: health.") {
+		t.Fatalf("expected topic-sensitive kb_update to save with metadata, got: %+v", sensRes)
+	}
+	credRes := h.Service.mcpCallWithOrigin(t.Context(), "server", "s1", "kb_update",
+		json.RawMessage(`{"kind":"projects","id":"alpha","log":"api_key=`+"sk-"+`proj-synthetic0123456789abcdef"}`), true, OriginInbox)
+	if !credRes.IsError || !strings.Contains(toolText(credRes), "plaintext credentials") || !strings.Contains(toolText(credRes), "api_token") {
+		t.Fatalf("expected credential guard to refuse plaintext credential kb_update, got: %+v", credRes)
 	}
 	if cards := len(h.Service.pendingInteractions()); cards != 0 {
-		t.Fatalf("sensitive kb_update refusal popped %d approval card(s), want 0", cards)
+		t.Fatalf("kb_update popped %d approval card(s), want 0", cards)
 	}
 }

@@ -1,11 +1,26 @@
 package kbtools
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/kbwire"
 )
+
+type writeInspectKey struct{}
+
+// WithWriteInspect attaches a knowledge-base write inspector to ctx. It returns any sensitive information categories
+// detected in the write text so kb_update can preserve them as entity metadata, or a refusal error when blocked.
+func WithWriteInspect(ctx context.Context, inspect func(text string) ([]string, error)) context.Context {
+	return context.WithValue(ctx, writeInspectKey{}, inspect)
+}
+
+// WriteInspectOf returns the attached knowledge-base write inspector, or nil.
+func WriteInspectOf(ctx context.Context) func(text string) ([]string, error) {
+	inspect, _ := ctx.Value(writeInspectKey{}).(func(text string) ([]string, error))
+	return inspect
+}
 
 // UpdateWriteText is the words a kb_update writes (names, notes, summaries, log lines, profile items and retire
 // reasons), not its ids, links or settings. The conversation write check runs these words through the policy.

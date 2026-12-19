@@ -12,18 +12,51 @@ import (
 	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
-// High-confidence privacy and credential signals (long 13-19 digit candidates are validated separately
-// by hasLongNumericPIISignal so plain Snowflake/platform/chat/task IDs do not false-positive).
+// High-confidence credential patterns shared by outbound screening and knowledge-base write guards.
+// Each entry carries a stable category name so refusals can disclose the matched kind without echoing the secret.
+var credentialDetectors = []struct {
+	kind string
+	re   *lazyre.Regexp
+}{
+	{
+		kind: "private_key",
+		re:   lazyre.New(`(?i)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`),
+	},
+	{
+		kind: "api_token",
+		re:   lazyre.New(`(?i)\b(?:sk-(?:proj-|live-|ant-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b`),
+	},
+	{
+		kind: "credential_assignment",
+		re:   lazyre.New(`(?i)\b(?:password|passcode|secret[_ -]?key|private[_ -]?key|api[_ -]?key|access[_ -]?key)\s*[:=]\s*\S{6,}`),
+	},
+}
+
+// CredentialKinds returns the distinct high-confidence credential kinds matched in text, in deterministic order.
+// It never echoes the matched secret text.
+func CredentialKinds(text string) []string {
+	var kinds []string
+	for _, d := range credentialDetectors {
+		if d.re.MatchString(text) {
+			kinds = append(kinds, d.kind)
+		}
+	}
+	return kinds
+}
+
+// HasCredential reports whether text carries a high-confidence plaintext private key, API token, or credential assignment.
+func HasCredential(text string) bool {
+	return len(CredentialKinds(text)) > 0
+}
+
+// High-confidence privacy signals (credentials are checked via HasCredential; long 13-19 digit candidates are
+// validated separately by hasLongNumericPIISignal so plain Snowflake/platform/chat/task IDs do not false-positive).
 var outboundPrivacySignals = lazyre.New("(?i)" + strings.Join([]string{
 	// Common mobile / phone numbers and US SSNs.
 	`\b1[3-9](?:[ .-]?[0-9]){9}\b`,
 	`\+\d(?:[ .-]?(?:\d|\(\d{2,4}\))){7,14}\b`,
 	`(?:\(\d{3}\)|\b\d{3})[ .-]?\d{3}[ .-]?\d{4}\b`,
 	`\b\d{3}-\d{2}-\d{4}\b`,
-	// High-confidence private keys, API tokens, and explicit credential assignments.
-	`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`,
-	`\b(?:sk-(?:proj-|live-|ant-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b`,
-	`\b(?:password|passcode|secret[_ -]?key|private[_ -]?key|api[_ -]?key|access[_ -]?key)\s*[:=]\s*\S{6,}`,
 	// Fields that identify a particular document, account or medical record.
 	`\b(?:medical records?|patient records?|medical diagnosis|lab results?|prescription|passport number|national id number|social security number|bank account number|routing number)\b`,
 	`\biban\b(?:\s*[:#]?\s*\r?\n\s*|[^\n]{0,16})[a-z]{2}\d{2}(?:[ -]?[a-z0-9]){11,30}\b`,
@@ -49,7 +82,7 @@ var outboundNumericPIIContext = lazyre.New("(?i)" + strings.Join([]string{
 }, "|"))
 
 func HasSignal(normalized string) bool {
-	if outboundPrivacySignals.MatchString(normalized) {
+	if HasCredential(normalized) || outboundPrivacySignals.MatchString(normalized) {
 		return true
 	}
 	if hasValidIBAN(normalized) {

@@ -62,8 +62,8 @@ func TestTracksFromRegistry(t *testing.T) {
 		t.Error("an archived track is no longer one to name, a live one is")
 	}
 	if s.trackPolicy(ctx, "qa-plain") != (TrackPolicy{}) || s.trackPolicy(ctx, "qa-gone") != (TrackPolicy{}) ||
-		s.trackPolicy(ctx, "qa-finance") != strictPolicy {
-		t.Error("a track without default categories has every switch off, one with finance every switch on")
+		s.trackPolicy(ctx, "qa-finance") != (TrackPolicy{Redact: true, HideFromExtensions: true, ConfirmOutbound: true, DenyMainRead: true}) {
+		t.Error("a track without default categories has every switch off, one with finance turns use-side switches on")
 	}
 	want := []denyDir{{compat.StateDir + "/kept/finance", "qa-finance"}}
 	if got := s.trackDenyDirs(ctx); !slices.Equal(got, want) {

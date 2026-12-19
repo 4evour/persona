@@ -1,6 +1,9 @@
 package outboundscan
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestOutboundPrivacyNumericPIIRefinement(t *testing.T) {
 	for _, tc := range []struct {
@@ -59,6 +62,34 @@ func TestOutboundPrivacyNumericPIIRefinement(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := HasSignal(tc.text); got != tc.want {
 				t.Fatalf("HasSignal(%q) = %v, want %v", tc.text, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCredentialKinds(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		text string
+		want []string
+	}{
+		{name: "ops account pool and quota inspection", text: "Account pool quota inspection passed; pay-as-you-go billing metrics are within budget.", want: nil},
+		{name: "personal health note is not a credential", text: "Annual checkup lab results and medication schedule.", want: nil},
+		{name: "personal finance note is not a credential", text: "Reviewed personal mortgage rate and annual tax return.", want: nil},
+		{name: "PEM private key", text: "-----BEGIN " + "RSA PRIVATE KEY-----\nMIIE...", want: []string{"private_key"}},
+		{name: "API token", text: "Exported " + "sk-" + "proj-synthetic0123456789abcdef to shell", want: []string{"api_token"}},
+		{name: "GitHub PAT", text: "Token github_pat_1234567890abcdefghij", want: []string{"api_token"}},
+		{name: "explicit password assignment", text: "password=synthetic_pass_12345", want: []string{"credential_assignment"}},
+		{name: "explicit api_key assignment", text: "api_key: synthetic_key_12345", want: []string{"credential_assignment"}},
+		{name: "multiple credential kinds in deterministic order", text: "-----BEGIN " + "OPENSSH PRIVATE KEY-----\napi_key=" + "sk-" + "proj-synthetic0123456789abcdef", want: []string{"private_key", "api_token", "credential_assignment"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := CredentialKinds(tc.text)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("CredentialKinds(%q) = %v, want %v", tc.text, got, tc.want)
+			}
+			if HasCredential(tc.text) != (len(tc.want) > 0) {
+				t.Fatalf("HasCredential(%q) = %v, want %v", tc.text, HasCredential(tc.text), len(tc.want) > 0)
 			}
 		})
 	}

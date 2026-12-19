@@ -238,7 +238,7 @@ func (s *Service) conversationSpacesListed(machine string, list []proto.Session)
 	if !trustedMachine {
 		var needOrigin []string
 		for _, e := range entries {
-			if s.trackPolicy(ctx, e.space) != strictPolicy {
+			if !s.trackPolicy(ctx, e.space).HideFromExtensions {
 				needOrigin = append(needOrigin, e.sess.SessionID)
 			}
 		}
@@ -248,7 +248,7 @@ func (s *Service) conversationSpacesListed(machine string, list []proto.Session)
 	}
 	accepted := make([]listedEntry, 0, len(entries))
 	for _, e := range entries {
-		if trustedMachine || s.trackPolicy(ctx, e.space) == strictPolicy || s.sameMachine(machine, far[e.sess.SessionID]) {
+		if trustedMachine || s.trackPolicy(ctx, e.space).HideFromExtensions || s.sameMachine(machine, far[e.sess.SessionID]) {
 			accepted = append(accepted, e)
 		}
 	}
