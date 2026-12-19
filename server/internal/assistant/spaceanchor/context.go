@@ -5,12 +5,12 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/nwverse/persona/server/internal/assistant/spaceanchor/anchormodel"
+	"github.com/nwverse/persona/server/internal/assistant/spaceanchor/anchoradapt"
 	"github.com/nwverse/persona/server/internal/kb/kbrel"
 )
 
-type EngineSource = anchormodel.EngineSource
-type ContextRequest = anchormodel.ContextRequest
+type EngineSource = anchoradapt.EngineSource
+type ContextRequest = anchoradapt.ContextRequest
 
 // Context returns the independent <discussion-anchor> block, a one-line repair notice for a dirty active row, or ""
 // for every non-space, unknown, ambiguous, none-mode, archived, mismatched or unbound case.

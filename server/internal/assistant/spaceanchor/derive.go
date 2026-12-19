@@ -5,16 +5,16 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/nwverse/persona/server/internal/assistant/spaceanchor/anchormodel"
+	"github.com/nwverse/persona/server/internal/assistant/spaceanchor/anchoradapt"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/kb/kbrel"
 	"github.com/nwverse/persona/server/internal/kbwire"
 )
 
-type ProjectStore = anchormodel.ProjectStore
-type MemorySource = anchormodel.MemorySource
-type Knowledge = anchormodel.Knowledge
-type DeriveOptions = anchormodel.DeriveOptions
+type ProjectStore = anchoradapt.ProjectStore
+type MemorySource = anchoradapt.MemorySource
+type Knowledge = anchoradapt.Knowledge
+type DeriveOptions = anchoradapt.DeriveOptions
 
 // Derive builds the ephemeral card for a project-bound space with no active card. It is never persisted and Open is
 // always empty.

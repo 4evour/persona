@@ -1,8 +1,8 @@
-// Package anchormodel holds the JSON-shaped records shared by anchor validation, persistence, HTTP, derivation and
-// context injection. It is a library: application behavior stays in the parent spaceanchor package.
+// Package anchoradapt owns the anchor JSON records and KB-facing ports shared by validation, persistence, HTTP,
+// derivation and context injection. Application behavior stays in the parent spaceanchor package.
 //
-//persona:layer library
-package anchormodel
+//persona:layer adapter
+package anchoradapt
 
 import "encoding/json"
 
