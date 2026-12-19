@@ -37,11 +37,11 @@ import (
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/node/actionbatchgate"
 	"github.com/nwverse/persona/server/internal/node/assistantrecovery"
-	"github.com/nwverse/persona/server/internal/node/claudediscovery"
 	"github.com/nwverse/persona/server/internal/node/clipshare"
 	"github.com/nwverse/persona/server/internal/node/codexqueue"
 	"github.com/nwverse/persona/server/internal/node/compactbeforeinput"
 	"github.com/nwverse/persona/server/internal/node/hubwatch"
+	"github.com/nwverse/persona/server/internal/node/mcpcatalog"
 	"github.com/nwverse/persona/server/internal/node/netdiag"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/resident"
@@ -213,6 +213,8 @@ type Node struct {
 	peer           *rpc.Peer
 	logger         *log.Logger
 	toolVisibility toolVisibilityCache
+	// missingPersonaMCP bounds the zero-Persona-tool startup rebuild fallback per conversation.
+	missingPersonaMCP mcpcatalog.MissingGuard
 	// hubPersonaContracts is connection-local: Attach makes a fresh Node on each reconnect.
 	hubPersonaContracts atomic.Bool
 	// hubMCPWait gates the opt-in interim local-socket lines on the authenticated hub's advertised feature.
@@ -262,7 +264,7 @@ type Node struct {
 	claudeSearchDirsMu    sync.Mutex
 	claudeSearchDirsAt    time.Time
 	claudeSearchDirsGen   uint64
-	claudeSearchDirsCache *claudediscovery.SessionFileIndex
+	claudeSearchDirsCache *mcpcatalog.SessionFileIndex
 	// liveClaudeScans counts liveClaudes calls, each a glob+stat+proc scan of every sessions/*.json directory.
 	liveClaudeScans atomic.Int64
 	listPush        listPush // the list pushes sends ask for, one build at a time (notifySessionsSoon)
@@ -445,18 +447,16 @@ type Node struct {
 	// (assistant_usage.go): once in a while at most. Under mu; nil until the first.
 	usageRetried map[string]time.Time
 
-	// agyIdle*: Antigravity idle auto-compaction policy, per-session idle tracking, and hub-reported pending
-	// interaction session IDs (agy_idle_compact.go). agyIdlePolicyMu serializes policy disk load/persist and is
-	// always acquired before agyIdleMu.
-	agyIdlePolicyMu     sync.Mutex
-	agyIdleMu           sync.Mutex
-	agyIdleClock        func() time.Time // nil uses time.Now (tests override per-node)
-	agyIdlePolicy       *assistantwire.AgyIdleCompaction
-	agyIdlePolicyLoaded bool
-	agyIdleSessions     map[string]*agyIdleState
-	agyIdleInFlight     int
-	agyAttemptSeq       uint64
-	pendingIxSessions   map[string]bool
+	// Antigravity automatic compaction. Policy and account reservations each
+	// own their synchronization. agyIdleMu protects per-session tracking.
+	agyIdlePolicy     compactbeforeinput.AgyIdlePolicy
+	agyQuota          compactbeforeinput.AgyQuotaGate
+	agyIdleMu         sync.Mutex
+	agyIdleClock      func() time.Time // nil uses time.Now (tests override per-node)
+	agyIdleSessions   map[string]*agyIdleState
+	agyIdleInFlight   int
+	agyAttemptSeq     uint64
+	pendingIxSessions map[string]bool
 	// recovery is the bounded model-failure table with one master lock: the AttachWithTransport Registry shared by
 	// every generation/keeper, or a hand-built Node's lazy private one; recoveryClosed halts the ending Node's attempts.
 	recovery       *assistantrecovery.Registry[*assistantTurnRecovery]
@@ -1073,13 +1073,15 @@ func (n *Node) fetchState(ctx context.Context) bool {
 	loadCtx, cancel := context.WithTimeout(ctx, stateLoadTimeout)
 	defer cancel()
 	var res struct {
-		Sessions    map[string]sessionState `json:"sessions"`
-		OlderStarts []string                `json:"older_persona_starts"`
+		Sessions      map[string]sessionState   `json:"sessions"`
+		OlderStarts   []string                  `json:"older_persona_starts"`
+		AgyIdleQuotas *devicewire.AgyIdleQuotas `json:"agy_idle_quotas"`
 	}
-	if err := n.peer.Call(loadCtx, "state.load", map[string]any{}, &res); err != nil {
+	if err := n.peer.Call(loadCtx, "state.load", map[string]any{"agy_idle_quotas": true}, &res); err != nil {
 		n.logger.Printf("load state from hub: %v", err)
 		return false
 	}
+	n.agyQuota.Restore(res.AgyIdleQuotas, n.peer, n.logger)
 	n.restoreBackendOrcaStarts(res.Sessions)
 	n.state.merge(res.Sessions)
 	n.state.rememberOlderStarts(res.OlderStarts)

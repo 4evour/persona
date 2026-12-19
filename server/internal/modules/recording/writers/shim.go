@@ -253,6 +253,12 @@ const (
 	speakerTurnsFile = string(recordingwire.FileSpeakerTurns)
 	meetingFile      = string(recordingwire.FileMeeting)
 	liveFile         = string(recordingwire.FileLive)
+	// The two books the Core's PutPhotoBook/PutArtifactBook write. A read that
+	// must sit inside the files write lock reads them directly (the port's
+	// ReadBook takes the same RWMutex's read side and cannot be nested), the
+	// same way readMeeting reads meeting.json under its lock.
+	photosBookName    = "photos.json"
+	artifactsBookName = "artifacts.json"
 
 	MaxPhotos             = recordingwire.MaxPhotos
 	MaxPhotoText          = recordingwire.MaxPhotoText
@@ -454,7 +460,7 @@ func (s *store) ReadMinutes(id string) (*Minutes, error) {
 	return ReadMinutesDoc(s.kb, recordingwire.ID(id))
 }
 func (s *store) readRecap(id string) (*DayRecap, error) {
-	return readRecapDoc(s.kb, recordingwire.ID(id))
+	return ReadRecapDoc(s.kb, recordingwire.ID(id))
 }
 func (s *store) readPhotos(id string) (photoBook, error) {
 	return readPhotosDoc(s.kb, recordingwire.ID(id))
@@ -484,7 +490,12 @@ func ReadMinutesDoc(kb kbport.Store, id recordingwire.ID) (*Minutes, error) {
 	return &m, nil
 }
 
-func readRecapDoc(kb kbport.Store, id recordingwire.ID) (*DayRecap, error) {
+// ReadRecapDoc reads one recording's recap.json through the domain-neutral KB
+// document port's selective single-part read. It preserves the historical
+// Store.ReadDayRecap contract: kbwire.ErrNotFound when the domain or the
+// document is absent or the id is not usable, and the raw JSON decode error for
+// corrupt bytes. The recording package's day-recap todos share this decoder.
+func ReadRecapDoc(kb kbport.Store, id recordingwire.ID) (*DayRecap, error) {
 	part, err := kb.ReadPart(context.Background(), kbdoc.DomainID(id), kbdoc.DocRecap)
 	if err != nil {
 		if kbdoc.ErrorCodeOf(err) == kbdoc.CodeNotFound || kbdoc.ErrorCodeOf(err) == kbdoc.CodeInvalidParams {
@@ -497,6 +508,56 @@ func readRecapDoc(kb kbport.Store, id recordingwire.ID) (*DayRecap, error) {
 		return nil, err
 	}
 	return &rc, nil
+}
+
+// ReadSegmentsDoc reads one recording's segments.json through the domain-neutral
+// KB document port's selective single-part read and decodes it. It keeps the
+// historical Store.RecordingSegments file-read semantics: a missing domain,
+// part or invalid id is the absent-segments case (nil slice, nil error), and a
+// corrupt document returns the raw JSON decode error so callers that previously
+// ignored the decode keep their nil result while focused readers can see it.
+func ReadSegmentsDoc(kb kbport.Store, id recordingwire.ID) ([]RecordingSegment, error) {
+	part, err := kb.ReadPart(context.Background(), kbdoc.DomainID(id), kbdoc.DocSegments)
+	if err != nil {
+		if kbdoc.ErrorCodeOf(err) == kbdoc.CodeNotFound || kbdoc.ErrorCodeOf(err) == kbdoc.CodeInvalidParams {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var segs []RecordingSegment
+	if err := json.Unmarshal(part.Content, &segs); err != nil {
+		return nil, err
+	}
+	return segs, nil
+}
+
+// ReadAssetDoc reads one whole bounded asset through the domain-neutral
+// GetAsset port, appending its chunks until HasMore is false. The first chunk's
+// reference carries the MIME type. A chunk that reports HasMore without
+// advancing Next is a broken store/stub and fails instead of looping forever.
+// The Core's reserved legacy media ids preserve the historical not-found and
+// deleted sentinels through the returned error (multi-unwrap).
+func ReadAssetDoc(ctx context.Context, kb kbport.Store, id recordingwire.ID, asset kbdoc.AssetID) (string, []byte, error) {
+	var (
+		mime   string
+		data   []byte
+		offset int64
+	)
+	for {
+		chunk, err := kb.GetAsset(ctx, kbdoc.DomainID(id), asset, offset, kbdoc.MaxAssetBytes)
+		if err != nil {
+			return "", nil, err
+		}
+		mime = chunk.Ref.MIME
+		data = append(data, chunk.Data...)
+		if !chunk.HasMore {
+			return mime, data, nil
+		}
+		if chunk.Next <= offset {
+			return "", nil, fmt.Errorf("recording writers: asset %s chunk did not advance offset %d", asset, offset)
+		}
+		offset = chunk.Next
+	}
 }
 
 func readPhotosDoc(kb kbport.Store, id recordingwire.ID) (photoBook, error) {
@@ -550,6 +611,52 @@ func normalizeReadPhotoBook(b *photoBook) {
 	for _, d := range b.Deleted {
 		b.Next = max(b.Next, d.N+1)
 	}
+}
+
+// readPhotosBookLocked reads photos.json without taking the files lock. The caller
+// holds recFilesMu (write), so this is the read half of an atomic
+// read-modify-write and shares the serialization boundary the Core's
+// KBDoc.UpdateBook CAS apply uses (it takes the same lock and reads under it):
+// a concurrent book commit can no longer land between the read and the write. It
+// mirrors the Core's readPhotosLocked: a missing book is an empty Next=1 book,
+// while a corrupt or unreadable book fails closed instead of being overwritten.
+// Callers that do not hold the files lock use readPhotos (the KBDoc port).
+func (s *store) readPhotosBookLocked(id string) (photoBook, error) {
+	raw, err := os.ReadFile(filepath.Join(s.path(KindRecording, id), photosBookName))
+	if errors.Is(err, fs.ErrNotExist) {
+		return photoBook{Next: 1}, nil
+	}
+	if err != nil {
+		return photoBook{}, fmt.Errorf("photos of %s: %w", id, err)
+	}
+	b := photoBook{Next: 1}
+	if err := json.Unmarshal(raw, &b); err != nil {
+		return photoBook{}, fmt.Errorf("photos of %s: %w", id, err)
+	}
+	normalizeReadPhotoBook(&b)
+	return b, nil
+}
+
+// readArtifactsBookLocked is the artifacts-book counterpart of
+// readPhotosBookLocked: lock-held, missing is an empty Next=1 book, corrupt or
+// unreadable fails closed.
+func (s *store) readArtifactsBookLocked(id string) (artifactBook, error) {
+	raw, err := os.ReadFile(filepath.Join(s.path(KindRecording, id), artifactsBookName))
+	if errors.Is(err, fs.ErrNotExist) {
+		return artifactBook{Next: 1}, nil
+	}
+	if err != nil {
+		return artifactBook{}, fmt.Errorf("artifacts of %s: %w", id, err)
+	}
+	b := artifactBook{Next: 1}
+	if err := json.Unmarshal(raw, &b); err != nil {
+		return artifactBook{}, fmt.Errorf("artifacts of %s: %w", id, err)
+	}
+	b.Next = max(b.Next, 1)
+	for _, a := range b.Artifacts {
+		b.Next = max(b.Next, a.N+1)
+	}
+	return b, nil
 }
 
 // citedPhotos are the photos recording id's current minutes cite; hasMinutes: it has minutes that can be read.
