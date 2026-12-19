@@ -11,17 +11,12 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
+	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-type waitErrStore struct{ failingSupervisionStore }
-
-func (waitErrStore) ConversationDeletion(context.Context, string, string) (json.RawMessage, bool, error) {
-	return nil, false, nil
-}
 
 func newWaitUntilFixture(t *testing.T) (*Service, *fakeHub, Todo) {
 	t.Helper()
@@ -371,7 +366,7 @@ func TestSweepAgentWaitsReleasesWakeMutexOnStoreError(t *testing.T) {
 				expireWaitUntil(t, s, task.ID)
 				s.sweepAgentWaits(ctx, time.Now())
 			}
-			f.beforeSend = func() { s.setStore(func() Store { return overrideDB(new(db.DB), waitErrStore{}) }) }
+			f.beforeSend = func() { s.setStore(func() Store { return overrideDB(new(db.DB), platformtest.WaitErrStore{}) }) }
 			s.sweepAgentWaits(ctx, time.Now())
 			s.setStore(nil)
 			s.sweepAgentWaits(ctx, time.Now())
