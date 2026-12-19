@@ -93,3 +93,27 @@ func TestPickLatestCodexQueueDB(t *testing.T) {
 		t.Fatalf("PickLatestCodexQueueDB without queue db = %q, want empty", empty)
 	}
 }
+
+func TestLatestDBWithGlobMetacharacters(t *testing.T) {
+	base := t.TempDir()
+	sibling := filepath.Join(base, "a1")
+	bracketed := filepath.Join(base, "a[1]")
+	for _, dir := range []string{sibling, bracketed} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(sibling, "queue_9.sqlite"), []byte("sibling"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := codexqueue.LatestDB(bracketed); got != "" {
+		t.Fatalf("LatestDB(%q) without local db = %q, want empty", bracketed, got)
+	}
+	want := filepath.Join(bracketed, "queue_2.sqlite")
+	if err := os.WriteFile(want, []byte("local"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := codexqueue.LatestDB(bracketed); got != want {
+		t.Fatalf("LatestDB(%q) = %q, want %q", bracketed, got, want)
+	}
+}

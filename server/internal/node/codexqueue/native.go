@@ -3,6 +3,7 @@ package codexqueue
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -64,10 +65,16 @@ func PickLatestCodexQueueDB(home string, names []string) string {
 
 // LatestDB returns the highest-numbered queue_*.sqlite path inside home.
 func LatestDB(home string) string {
-	paths, _ := filepath.Glob(filepath.Join(home, "queue_*.sqlite"))
-	names := make([]string, len(paths))
-	for i, path := range paths {
-		names[i] = filepath.Base(path)
+	if home == "" {
+		return ""
+	}
+	entries, err := os.ReadDir(home)
+	if err != nil {
+		return ""
+	}
+	names := make([]string, len(entries))
+	for i, entry := range entries {
+		names[i] = entry.Name()
 	}
 	return PickLatestCodexQueueDB(home, names)
 }
