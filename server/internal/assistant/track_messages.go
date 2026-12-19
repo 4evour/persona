@@ -49,3 +49,16 @@ func (s *Service) TrackMessageItems(ctx context.Context, c proto.Session, limit 
 func (s *Service) SendTrackMessage(ctx context.Context, c proto.Session, text, op string) error {
 	return s.sendHandoffTo(ctx, SessionRef{MachineID: c.MachineID, SessionID: c.SessionID}, text, op)
 }
+
+// The track API Host is a named wrapper, so expose the three message ports explicitly for its optional message API.
+func (h *trackAPIHost) TrackConversation(r *http.Request) (proto.Session, bool) {
+	return h.s.TrackConversation(r)
+}
+
+func (h *trackAPIHost) TrackMessageItems(ctx context.Context, c proto.Session, limit int) ([]proto.Item, error) {
+	return h.s.TrackMessageItems(ctx, c, limit)
+}
+
+func (h *trackAPIHost) SendTrackMessage(ctx context.Context, c proto.Session, text, op string) error {
+	return h.s.SendTrackMessage(ctx, c, text, op)
+}
