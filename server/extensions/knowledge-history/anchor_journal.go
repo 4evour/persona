@@ -927,7 +927,7 @@ func readAnchorMessageFromSpan(f *os.File, sp anchorDiskSpan, key historyAnchorK
 	} else {
 		*buf = (*buf)[:sp.length]
 	}
-	if _, err := f.ReadAt(*buf, sp.off); err != nil && !errors.Is(err, io.EOF) {
+	if err := readAnchorSpanAt(f, *buf, sp.off); err != nil {
 		return nil, err
 	}
 	if sp.isDelta {

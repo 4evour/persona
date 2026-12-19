@@ -65,6 +65,10 @@ type DB struct {
 	pids *pidSet
 	// writerLease, when set on a manager pool, fences all setting writes against the active epoch (writer_lease.go).
 	writerLease atomic.Pointer[ManagerWriterLease]
+	// modelUsage batches concurrent finished calls into one upsert (model_usage_batch.go).
+	modelUsageMu       sync.Mutex
+	modelUsagePending  []ModelUsageDelta
+	modelUsageFlushing bool
 	// reconcileDecisionDial is nil in production; db tests wrap a real session to prove close-without-unlock behavior.
 	reconcileDecisionDial reconcileDecisionDialFunc
 }

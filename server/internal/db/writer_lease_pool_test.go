@@ -10,12 +10,14 @@ func TestControlContextRoutesToControlPool(t *testing.T) {
 	fg := &rolePool{role: PoolForeground}
 	bg := &rolePool{role: PoolBackground}
 	ctl := &rolePool{role: PoolControl}
+	lease := &rolePool{role: PoolLease}
 
 	g := &guardedPool{
 		primary: fg,
 		roles: map[PoolRole]*rolePool{
 			PoolBackground: bg,
 			PoolControl:    ctl,
+			PoolLease:      lease,
 		},
 	}
 
@@ -31,6 +33,15 @@ func TestControlContextRoutesToControlPool(t *testing.T) {
 	// Writer lease reclaim callers often carry a background runCtx; Control(ctx) must override it.
 	if got := g.pick(Control(Background(t.Context()))); got != ctl {
 		t.Fatalf("Control(Background(ctx)) picked %v, want ctl", got.role)
+	}
+	if got := g.pick(WithRole(t.Context(), PoolLease)); got != lease {
+		t.Fatalf("lease context picked %v, want lease", got.role)
+	}
+
+	// A database without the dedicated lease role falls back to control.
+	legacy := &guardedPool{primary: fg, roles: map[PoolRole]*rolePool{PoolControl: ctl}}
+	if got := legacy.pick(WithRole(t.Context(), PoolLease)); got != ctl {
+		t.Fatalf("lease fallback picked %v, want ctl", got.role)
 	}
 
 	// Single-pool databases without a control role fall back to primary.
