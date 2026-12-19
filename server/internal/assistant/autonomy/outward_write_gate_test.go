@@ -86,41 +86,54 @@ func TestHumanSendProtectsInTurnToolMarkAndPreviousTurnEndedPreservesFreshViaMar
 	now := time.Date(2026, 12, 16, 20, 0, 0, 0, time.UTC)
 	eng := NewEngine().WithClock(func() time.Time { return now })
 
-	// 1. Owner message o1 accepted by SendParams clears old state and records o1 as handled.
+	// 1. Owner message o1 accepted by SendParams ends what the owner shared before and records o1 as handled.
 	eng.ClearExternalDataTurnForHumanSend("srv", "c-main", "o1", "What is going on?", now)
-	// Model calls an external_data tool in that turn -> sets in-turn tool mark (no client_msg_id).
-	eng.MarkExternalDataTurn("srv", "c-main", "extension_external_data", now.Add(time.Second))
-	// Late session.user_spoke for o1 arrives after the tool mark -> must NOT clear it.
+	// A share with no client_msg_id marks the running turn; o1's late session.user_spoke must NOT end that mark.
+	shared := func(at time.Time) { eng.MarkExternalDataTurnForMessage("srv", "c-main", "", "external_share_via", at) }
+	shared(now.Add(time.Second))
 	eng.ClearExternalDataTurnForUserSpoke(context.Background(), "srv", "c-main", "o1", "What is going on?")
 	if !eng.HasExternalDataTurn("srv", "c-main", now.Add(2*time.Second)) {
-		t.Fatal("late user_spoke for already-handled owner message o1 cleared in-turn tool mark")
+		t.Fatal("late user_spoke for already-handled owner message o1 ended the mark of a share sent after it")
 	}
-	// A genuinely new owner message o2 clears the tool mark normally.
+	// A genuinely new owner message o2 ends the share's mark, as on main.
 	eng.ClearExternalDataTurnForUserSpoke(context.Background(), "srv", "c-main", "o2", "add y")
 	if eng.HasExternalDataTurn("srv", "c-main", now.Add(3*time.Second)) {
-		t.Fatal("new owner message o2 did not clear in-turn tool mark")
+		t.Fatal("new owner message o2 did not end the share's mark")
+	}
+	// A tool's mark stays through the owner's words, sent or spoken, with or without a turn seen running, and ends
+	// with the turn (R8-MF-1).
+	eng.MarkExternalDataTurn("srv", "c-main", "extension_external_data", now.Add(3*time.Second))
+	eng.ClearExternalDataTurnForHumanSend("srv", "c-main", "o3", "add z", now.Add(3*time.Second))
+	eng.ClearExternalDataTurnForUserSpoke(context.Background(), "srv", "c-main", "o4", "and w")
+	eng.ClearExternalDataTurnForUserSpoke(context.Background(), "srv", "c-main", "", "and v")
+	if !eng.HasExternalDataTurn("srv", "c-main", now.Add(4*time.Second)) {
+		t.Fatal("the owner's words ended a tool's mark")
+	}
+	eng.ClearExternalDataTurnOnTurnEnded("srv", "c-main")
+	if eng.HasExternalDataTurn("srv", "c-main", now.Add(4*time.Second)) {
+		t.Fatal("the tool's mark outlived its turn")
 	}
 
 	// 1b. Owner message with no client_msg_id is also protected by text digest against its own late user_spoke.
-	eng.ClearExternalDataTurnForHumanSend("srv", "c-main", "", "Check the channel status", now.Add(3*time.Second))
-	eng.MarkExternalDataTurn("srv", "c-main", "extension_external_data", now.Add(4*time.Second))
+	eng.ClearExternalDataTurnForHumanSend("srv", "c-main", "", "Check the channel status", now.Add(4*time.Second))
+	shared(now.Add(5 * time.Second))
 	eng.ClearExternalDataTurnForUserSpoke(context.Background(), "srv", "c-main", "", "Check the channel status")
-	if !eng.HasExternalDataTurn("srv", "c-main", now.Add(5*time.Second)) {
-		t.Fatal("late id-less user_spoke for same owner message cleared in-turn tool mark")
+	if !eng.HasExternalDataTurn("srv", "c-main", now.Add(6*time.Second)) {
+		t.Fatal("late id-less user_spoke for same owner message ended the mark of a share sent after it")
 	}
 	eng.ClearExternalDataTurnForUserSpoke(context.Background(), "srv", "c-main", "", "Different owner message")
 	if eng.HasExternalDataTurn("srv", "c-main", now.Add(6*time.Second)) {
-		t.Fatal("different id-less owner message did not clear tool mark")
+		t.Fatal("different id-less owner message did not end the share's mark")
 	}
 
 	// 1c. Two concurrent identical id-less owner sends keep a count so both late user_spoke events are absorbed.
 	eng.ClearExternalDataTurnForHumanSend("srv", "c-main", "", "yes", now.Add(6*time.Second))
 	eng.ClearExternalDataTurnForHumanSend("srv", "c-main", "", "yes", now.Add(6*time.Second))
-	eng.MarkExternalDataTurn("srv", "c-main", "extension_external_data", now.Add(7*time.Second))
+	shared(now.Add(7 * time.Second))
 	eng.ClearExternalDataTurnForUserSpoke(context.Background(), "srv", "c-main", "", "yes")
 	eng.ClearExternalDataTurnForUserSpoke(context.Background(), "srv", "c-main", "", "yes")
 	if !eng.HasExternalDataTurn("srv", "c-main", now.Add(8*time.Second)) {
-		t.Fatal("second late id-less user_spoke for concurrent identical owner sends cleared in-turn tool mark")
+		t.Fatal("second late id-less user_spoke for concurrent identical owner sends ended the mark of a share sent after them")
 	}
 
 	// 2. A message's mark sent while a turn runs (a via share with its client_msg_id, an untrusted-quote dispatch)

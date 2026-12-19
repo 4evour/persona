@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -34,7 +35,7 @@ type Tracker struct {
 	extDataRan       map[ranKey]externalDataMark          // the marks ended turns took, by message, dated by the end
 	extDataSeq       uint64                               // orders the tries sent and the turn starts
 	handledHumanMsgs map[handledHumanMsgKey]handledHumanMsgEntry
-	now              func() time.Time
+	now              atomic.Pointer[func() time.Time] // nil: the wall clock
 }
 
 // New makes a Tracker reading the time from now (the wall clock when nil).
@@ -44,13 +45,21 @@ func New(now func() time.Time) *Tracker {
 	return e
 }
 
-// SetClock makes the tracker read the time from now (the wall clock when nil); call it before the tracker is used.
-func (e *Tracker) SetClock(now func() time.Time) { e.now = now }
+// SetClock makes the tracker read the time from now (the wall clock when nil).
+func (e *Tracker) SetClock(now func() time.Time) {
+	if now == nil {
+		e.now.Store(nil)
+		return
+	}
+	e.now.Store(&now)
+}
 
 // nowUTC is the tracker's clock in UTC.
 func (e *Tracker) nowUTC() time.Time {
-	if e != nil && e.now != nil {
-		return e.now().UTC()
+	if e != nil {
+		if now := e.now.Load(); now != nil {
+			return (*now)().UTC()
+		}
 	}
 	return time.Now().UTC()
 }
@@ -140,9 +149,10 @@ type handledHumanMsgEntry struct {
 //   - Turn ended (ClearExternalDataTurnOnTurnEnded, an interrupted turn too): the turn's marks end, its tools' and the
 //     message mark it took, whose message is remembered as run for ExternalDataTurnTTL.
 //   - Owner spoke (ClearExternalDataTurnForHumanSend, ClearExternalDataTurnForUserSpoke): the marks of messages the
-//     owner's own devices shared (via: the share sheet, Siri) end, as before, and so do the marks tools left while no
-//     turn is seen running; a running turn's tools' marks end only with it. The spoken message's own mark and every
-//     other message's stay, the line's and the running turn's alike.
+//     owner's own devices shared (via: the share sheet, Siri) end, as before. The spoken message's own mark and every
+//     other message's stay, the line's and the running turn's alike, and so do the marks tools set, whether or not a
+//     turn is seen running: the session list may not show a tool's turn yet, and a side chat's tools mark its parent
+//     conversation, which may be idle.
 //   - Restart (RestoreRelayMark): a relay row the node queued, or that went out in doubt, gets its mark back at the
 //     end of the line when the queue loads, dated by its last try. A turn then running ahead of it shows in the
 //     session's first list, which takes no mark, so it waits out none.
@@ -155,7 +165,9 @@ type handledHumanMsgEntry struct {
 // shown (queued turns that run back to back while the session stays working), or showed as a turn that may have begun
 // before; the message ran before a restart that found its row still queued; or a later try of it went after that
 // turn ended and the node answered without saying (its repeat). A message that never runs (its send lost in doubt)
-// taints the next two turns at most.
+// taints the next two turns at most. A tool's mark ends with the next turn end seen in its conversation: when the
+// session list never showed its turn running (the turn ran between two lists), or a side chat's tool marked its idle
+// parent, the turns until then are tainted too, for ExternalDataTurnTTL at most.
 type externalDataMark struct {
 	reason string
 	// id names a message: its client_msg_id, or the once_id of a relay (internal/assistant relay_once.go); "": a tool's
@@ -562,9 +574,18 @@ func forTurnKeys(marks map[externalDataKey]externalDataMark, machine, session st
 	}
 }
 
-// ClearExternalDataTurn ends session's tool and shared-message marks (the owner spoke).
+// ClearExternalDataTurn ends the marks set in the turn running in session on machine (on every machine when ""): its
+// tools', and those of the messages with no id that taint it. The message marks in the line, and the one its start
+// took, stay. It is an explicit end for a caller that knows the turn is over: the owner's words end only the marks of
+// what the owner's devices shared (ownerSpokeLocked).
 func (e *Tracker) ClearExternalDataTurn(machine, session string) {
-	e.ClearExternalDataTurnForMessage(context.Background(), machine, session, "")
+	session = strings.TrimSpace(session)
+	if e == nil || session == "" {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	forTurnKeys(e.extDataTurns, machine, session, func(k externalDataKey, _ externalDataMark) { delete(e.extDataTurns, k) })
 }
 
 func handledHumanToken(clientMsgID, text string) string {
@@ -579,27 +600,28 @@ func handledHumanToken(clientMsgID, text string) string {
 }
 
 // ownerSpokeLocked ends, when the owner spoke in session, the marks of the messages the owner's devices shared
-// (reasonShareVia), but not the spoken message's own (keep, when non-empty), and the marks tools left there while no
-// turn is seen running. The other marks stay: the owner's words do not run a message sent before them, nor take
-// third-party text out of the turn running it, a tool's included, which ends with that turn.
+// (reasonShareVia), but not the spoken message's own (keep, when non-empty). The other marks stay: the owner's words
+// do not run a message sent before them, nor take third-party text out of the turn running it, which ends with that
+// turn. A tool's mark stays too, whether or not a turn is seen running: a tool runs in a turn, one the session list
+// may not show yet, or a side chat's while its parent conversation is idle.
 func (e *Tracker) ownerSpokeLocked(machine, session, keep string) {
 	ends := func(m externalDataMark) bool { return m.reason == reasonShareVia && (keep == "" || m.id != keep) }
-	if _, running := e.extDataRunning[session]; !running {
-		forTurnKeys(e.extDataTurns, machine, session, func(k externalDataKey, _ externalDataMark) { delete(e.extDataTurns, k) })
+	for _, marks := range []map[externalDataKey]externalDataMark{e.extDataTurns, e.extDataTaken} {
+		forTurnKeys(marks, machine, session, func(k externalDataKey, m externalDataMark) {
+			if ends(m) {
+				delete(marks, k)
+			}
+		})
 	}
-	forTurnKeys(e.extDataTaken, machine, session, func(k externalDataKey, m externalDataMark) {
-		if ends(m) {
-			delete(e.extDataTaken, k)
-		}
-	})
 	if line := e.extDataLines[session]; len(line) > 0 {
 		e.setLineLocked(session, slices.DeleteFunc(line, func(m externalDataMark) bool { return m.on(machine) && ends(m) }), e.nowUTC())
 	}
 }
 
-// ClearExternalDataTurnForHumanSend ends session's tool and shared-message marks (ownerSpokeLocked) when a verified owner message is
-// accepted by SendParams, and records clientMsgID (or a text digest when no client_msg_id was provided) so a delayed
-// session.user_spoke for that same message cannot clear a tool mark set later in the turn.
+// ClearExternalDataTurnForHumanSend ends the marks of the messages the owner's devices shared in session
+// (ownerSpokeLocked) when a verified owner message is accepted by SendParams, and records clientMsgID (or a text digest
+// when no client_msg_id was provided) so a delayed session.user_spoke for that same message cannot end the mark of a
+// message shared after it.
 func (e *Tracker) ClearExternalDataTurnForHumanSend(machine, session, clientMsgID, text string, now time.Time) {
 	if e == nil {
 		return
@@ -642,15 +664,15 @@ func MarkIndirectCtx(ctx context.Context, indirect bool) context.Context {
 	return WithExternalDataTurnContext(ctx)
 }
 
-// ClearExternalDataTurnForMessage ends session's tool and shared-message marks unless ctx marks an indirect event or clientMsgID was
-// already handled by SendParams.
+// ClearExternalDataTurnForMessage ends the marks of the messages the owner's devices shared in session unless ctx marks
+// an indirect event or clientMsgID was already handled by SendParams.
 func (e *Tracker) ClearExternalDataTurnForMessage(ctx context.Context, machine, session, clientMsgID string) {
 	e.ClearExternalDataTurnForUserSpoke(ctx, machine, session, clientMsgID, "")
 }
 
-// ClearExternalDataTurnForUserSpoke ends session's tool and shared-message marks but clientMsgID's own
-// (ownerSpokeLocked), unless ctx marks an
-// indirect/non-person event or the message (by clientMsgID or id-less text digest) was already handled by SendParams.
+// ClearExternalDataTurnForUserSpoke ends the marks of the messages the owner's devices shared in session but
+// clientMsgID's own (ownerSpokeLocked), unless ctx marks an indirect/non-person event or the message (by clientMsgID or
+// id-less text digest) was already handled by SendParams.
 func (e *Tracker) ClearExternalDataTurnForUserSpoke(ctx context.Context, machine, session, clientMsgID, text string) {
 	if e == nil || IsExternalDataTurnContext(ctx) {
 		return

@@ -514,10 +514,11 @@ func TestInDoubtExtensionEventLeavesNoTaintAfterItsTurn(t *testing.T) {
 	}
 }
 
-// R7-MF-1: the owner's words, sent or spoken, leave the taint a tool brought into a turn still running, a shared
-// message's turn's too (they end the share's mark only); it ends with that turn. With no turn seen running they end
-// the marks tools left, as before.
-func TestOwnerWordsLeaveARunningTurnsToolTaint(t *testing.T) {
+// R7-MF-1, R8-MF-1: the owner's words, sent or spoken, leave the taint a tool brought into a turn, a shared message's
+// turn's too (they end the share's mark only); it ends with that turn. So they do with no turn seen running: a tool
+// runs in a turn the session list may not show yet, or in a side chat while its parent conversation (whose mark it
+// sets) is idle. The mark then ends with the next turn end seen there.
+func TestOwnerWordsLeaveAToolsTaint(t *testing.T) {
 	for name, speaks := range map[string]func(*Engine){
 		"sent": func(e *Engine) {
 			e.ClearExternalDataTurnForHumanSend("srv", "c-main", "owner-1", "Call Bob later", relayMarkT0)
@@ -540,8 +541,13 @@ func TestOwnerWordsLeaveARunningTurnsToolTaint(t *testing.T) {
 			}
 			e.MarkExternalDataTurn("srv", "c-main", "external_data_tool", relayMarkT0) // no turn seen running
 			speaks(e)
+			if !relayTainted(e) {
+				t.Fatal("the owner's words ended a tool's taint with no turn seen running")
+			}
+			turnStarts(e)
+			turnEnds(e)
 			if relayTainted(e) {
-				t.Fatal("the owner's words left a tool's mark with no turn seen running")
+				t.Fatal("the tool's taint outlived the next turn end seen")
 			}
 		})
 	}

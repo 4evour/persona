@@ -234,6 +234,73 @@ func TestExternalDataToolReplayTaintsTheTurnItReaches(t *testing.T) {
 	}
 }
 
+// statusesListed sets the sessions' statuses on the node and hands the manager the node's list (its turn edges).
+func statusesListed(svc *assistant.Service, hub *autonomyTestHub, status map[string]string) {
+	hub.mu.Lock()
+	for i, sess := range hub.sessions["server"] {
+		if st, ok := status[sess.SessionID]; ok {
+			hub.sessions["server"][i].Status = st
+		}
+	}
+	hub.mu.Unlock()
+	svc.NodeEvent("server", "sessions.changed", json.RawMessage(`{}`))
+}
+
+// R8-MF-1: what an external_data tool brings into a turn stays until a turn end is seen, whatever the owner writes or
+// says meanwhile: also when the session list does not show the turn running yet (a tool can run before the next list),
+// and when a side chat reads it while its parent conversation, where the side chat's writes run, is idle. The next
+// turn end seen there ends it.
+func TestOwnerWordsLeaveAToolsTaint(t *testing.T) {
+	sends := func(t *testing.T, ctx context.Context, svc *assistant.Service) {
+		t.Helper()
+		if _, err := svc.SendParams(ctx, assistant.SendParams{MachineID: "server", SessionID: "main-sess", Human: true,
+			Params: map[string]any{"client_msg_id": "owner-1", "text": "Also check the weather"}}); err != nil {
+			t.Fatalf("SendParams: %v", err)
+		}
+	}
+	speaks := func(_ *testing.T, ctx context.Context, svc *assistant.Service) { svc.UserSpoke(ctx, mainRef) }
+	for _, tc := range []struct {
+		name          string
+		listed, aside bool // the list shows main-sess working before the tool runs; the side chat reads, main-sess idle
+		owner         func(*testing.T, context.Context, *assistant.Service)
+	}{
+		{"turn listed working, the owner sends", true, false, sends},
+		{"turn not listed yet, the owner sends", false, false, sends},
+		{"turn not listed yet, the owner speaks", false, false, speaks},
+		{"side chat while its parent is idle, the owner sends", false, true, sends},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			svc, hub, _ := seedPGService(t, settings.OrchestrationAutonomous, nil)
+			svc.SetExtensions(&outwardExt{})
+			statusesListed(svc, hub, map[string]string{"main-sess": proto.StatusIdle, "side-sess": proto.StatusIdle})
+			caller, origin := "main-sess", ""
+			if tc.listed {
+				statusesListed(svc, hub, map[string]string{"main-sess": proto.StatusWorking})
+			}
+			if tc.aside {
+				statusesListed(svc, hub, map[string]string{"side-sess": proto.StatusWorking})
+				caller, origin = "side-sess", "aside"
+			}
+			params, _ := json.Marshal(map[string]any{"session_id": caller, "name": "examplefeed_read", "args": json.RawMessage(`{}`), "assistant": true, "origin": origin})
+			if raw, handled, err := svc.NodeRequest(ctx, "server", "mcp.call", params); err != nil || !handled {
+				t.Fatalf("examplefeed_read from %s: handled:%v err:%v %+v", caller, handled, err, raw)
+			}
+			tc.owner(t, ctx, svc)
+			if !askOutward(t, ctx, svc, hub, "main-sess", "ix_after_owner_words") {
+				t.Fatal("the owner's words ended the tool's taint before its turn ended: the outward write ran without the owner")
+			}
+			statusesListed(svc, hub, map[string]string{"main-sess": proto.StatusWorking, "side-sess": proto.StatusDone})
+			statusesListed(svc, hub, map[string]string{"main-sess": proto.StatusDone})
+			statusesListed(svc, hub, map[string]string{"main-sess": proto.StatusWorking}) // the next turn
+			if askOutward(t, ctx, svc, hub, "main-sess", "ix_next_turn") {
+				t.Fatal("the tool's taint outlived the turn end seen next")
+			}
+		})
+	}
+}
+
 // An embedder without the prepared-card bridge asks for an outward extension write's card through AskCard; under
 // autonomous policy the card still goes to the owner and leaves no autonomous audit entry, while an ordinary extension
 // write's card is still settled by the policy.
