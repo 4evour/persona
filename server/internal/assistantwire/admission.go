@@ -118,6 +118,30 @@ type AdmissionSettings struct {
 	// RepoPaths maps a repository remote to each machine's checkout path: remote -> machine id -> absolute path.
 	// It is the fallback when the source workspace's Git remote cannot be read or has no automatic mapping.
 	RepoPaths map[string]map[string]string `json:"repo_paths,omitempty"`
+	// ExternalSignals configures optional read-only memory signal files per computer id. A computer absent from
+	// the map has both signals disabled. Paths are read by the hub process, so they must be visible on the hub.
+	ExternalSignals map[string]ExternalSignalConfig `json:"external_signals,omitempty"`
+}
+
+// ExternalSignalConfig enables two optional, independently configured input files for one computer. Empty path
+// disables that signal. Missing, unreadable, malformed and stale samples never block admission; a fresh host sample
+// below its threshold does. All durations are seconds and zero selects the documented default.
+type ExternalSignalConfig struct {
+	// HeavyJobsPath is a JSON declaration of external heavy tasks and their expected memory peaks. Its not-yet-
+	// realized ramp-up remainder is added to the admission reservation while the task is starting or running.
+	HeavyJobsPath string `json:"heavy_jobs_path,omitempty"`
+	// HeavyJobsMaxAgeSeconds rejects declarations older than this; zero defaults to 180.
+	HeavyJobsMaxAgeSeconds int `json:"heavy_jobs_max_age_seconds,omitempty"`
+	// HeavyJobsRampSeconds is the default linear time from start to fully realized peak when a job reports no
+	// current/realized memory; zero defaults to 90. A job may override it with ramp_seconds.
+	HeavyJobsRampSeconds int `json:"heavy_jobs_ramp_seconds,omitempty"`
+	// HostMemoryPath is a JSON sample of the host or parent environment's available memory.
+	HostMemoryPath string `json:"host_memory_path,omitempty"`
+	// HostMemoryMinAvailableBytes freezes new starts while a fresh host sample is strictly below this value.
+	// It must be positive when HostMemoryPath is set.
+	HostMemoryMinAvailableBytes int64 `json:"host_memory_min_available_bytes,omitempty"`
+	// HostMemoryMaxAgeSeconds rejects older host samples instead of freezing on stale data; zero defaults to 30.
+	HostMemoryMaxAgeSeconds int `json:"host_memory_max_age_seconds,omitempty"`
 }
 
 // MachineAdmission is one machine's line overrides.

@@ -277,7 +277,7 @@ func (s *Service) dynamicSlots(machineID string, facts loadadmit.ResourceFacts, 
 		samples = s.admission.loads.Observe(machineID, facts.SampleT(), *facts.Load1())
 	}
 	in := loadadmit.SlotInput(facts, lim.Workload, lim.MinMemory(), reserved, lim.MaxSwap(), samples).
-		WithSessionMemory(lim.SessionMemoryBytes())
+		WithSessionMemory(lim.SessionMemoryBytes()).WithExternalReading(loadadmit.ReadExternalSignals(lim.ExternalSignals(), time.Now()))
 	return loadadmit.Evaluate(in)
 }
 
@@ -336,7 +336,7 @@ func (s *Service) machineViolationWith(p *placement, machineID string, lim admis
 	// line counts working sessions from the fleet snapshot when one exists, not idle runtime processes.
 	working, hasWorking := s.workingSessions(machineID)
 	memory := loadadmit.NewMemoryPolicy(lim.MinMemory(), lim.Workload, lim.SessionMemoryBytes(),
-		s.admission.reservations.Memory(machineID, time.Now()), claims)
+		s.admission.reservations.Memory(machineID, time.Now()), claims, loadadmit.ReadExternalSignals(lim.ExternalSignals(), time.Now()))
 	for _, v := range loadadmit.CoreViolations(facts, lim.MinMemory(), lim.MaxProcs(), lim.LoadPerCore(), lim.MaxSwap(),
 		claims, working, hasWorking, memory) {
 		hit(admissionline.Message(v.Key(), v.Args()))

@@ -409,6 +409,54 @@ remote, preventing the same path on another host from being selected. The Hub do
 target node resolves the path and the existing directory probe verifies it before selection or start. When the source
 workspace's Git remote is readable and a mapping exists, that path is tried before ordinary home re-homing for movable work.
 
+### Optional external memory signals
+
+`external_signals` is an optional per-computer map, empty by default. It lets an operator expose two read-only JSON
+files to the Hub's admission decision: external heavy-task peak declarations and a host/parent memory watermark. The
+paths are read by the Hub process, not by the node, so a file on another computer must be made visible to the Hub by
+the operator's own read-only transport or mount. No path, host name or producer is built into the server.
+
+```json
+{"external_signals": {"machine-id": {
+  "heavy_jobs_path": "/run/persona/heavy-jobs.json",
+  "heavy_jobs_max_age_seconds": 180,
+  "heavy_jobs_ramp_seconds": 90,
+  "host_memory_path": "/run/persona/host-memory.json",
+  "host_memory_min_available_bytes": 3221225472,
+  "host_memory_max_age_seconds": 30
+}}}
+```
+
+A heavy-jobs document has a sample timestamp and a `jobs` array:
+
+```json
+{"sample_unix": 1766078400, "jobs": [
+  {"id": "external-build-1", "state": "running", "started_unix": 1766078370,
+   "peak_bytes": 8589934592, "realized_memory_bytes": 2147483648, "ramp_seconds": 90}
+]}
+```
+
+`peak_bytes` (or `peak_memory_bytes` / `expected_peak_bytes`) is the expected peak. When a current/realized value is
+present (`realized_bytes`, `realized_memory_bytes`, `current_memory_bytes` or `used_memory_bytes`), the un-realized
+remainder `peak - realized` is reserved. Without one, the reservation starts at the full peak at `started_unix` (or
+`started_at`, RFC3339) and decays linearly to zero over `ramp_seconds`; the job is ignored after that window because
+the ordinary resource sample should already include it. A per-job `ramp_seconds` overrides the computer default.
+`done: true` and terminal states such as `completed`, `failed`, `cancelled`, `stopped` and `released` are ignored.
+The sum is added to the ordinary recent-start reservation in the dynamic slot calculation and to the memory-reserve
+check while a ramp remainder is active.
+
+The host-memory document carries `available_bytes` (or `available_memory_bytes` / `mem_available_bytes`) and the same
+sample timestamp fields. A fresh sample strictly below `host_memory_min_available_bytes` refuses new starts with a
+host-memory reason until the next fresh sample recovers; this freeze applies regardless of `dynamic_slots` mode.
+Equality with the threshold passes. Sample time comes from `sample_unix`, `timestamp_unix`, `updated_unix`,
+`sample_at`, `updated_at`, `timestamp`, or the file's modification time when none is present.
+
+Both files are capped at 1 MiB and must be regular files. Zero durations select 180 seconds for heavy declarations,
+90 seconds for the default ramp and 30 seconds for host freshness; configured ages and ramps may be up to 24 hours.
+Missing, unreadable, malformed, oversized, future-dated or stale samples fail open: they add no heavy reservation and
+never freeze admission. A non-positive host threshold is rejected when a host path is configured. Paths must be
+absolute and contain no `..` segment.
+
 ### Time windows (#26889)
 
 Off by default. `windows` on the setting (every computer) or in `machines.<id>` (one computer) adds local-time

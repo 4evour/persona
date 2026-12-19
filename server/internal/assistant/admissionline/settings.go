@@ -53,6 +53,7 @@ type Limits struct {
 	loadPerCore   float64
 	maxSwap       float64 // percent
 	minFreeDisk   int64   // 0 when the setting carries no free-disk line
+	external      assistantwire.ExternalSignalConfig
 }
 
 // NewLimits builds a Limits value.
@@ -85,6 +86,9 @@ func (l Limits) MaxSwap() float64 { return l.maxSwap }
 
 // MinFreeDisk is the free-disk floor in bytes (0: no line).
 func (l Limits) MinFreeDisk() int64 { return l.minFreeDisk }
+
+// ExternalSignals is this computer's optional heavy-job and host-memory file configuration.
+func (l Limits) ExternalSignals() assistantwire.ExternalSignalConfig { return l.external }
 
 // WithWindow applies the lines w names over l; a line w leaves nil keeps the value it had.
 func (l Limits) WithWindow(w *assistantwire.AdmissionWindow) Limits {
@@ -240,6 +244,7 @@ func EffectiveLimits(cfg assistantwire.AdmissionSettings, machineID, osName stri
 	globalWin, globalOK := MatchWindow(cfg.Windows, now, loc)
 	machineWin, machineOK := MatchWindow(over.Windows, now, loc)
 	lim := StaticLimits(osName, isHub, cfg)
+	lim.external = cfg.ExternalSignals[machineID]
 	lim = lim.WithWindow(&globalWin)
 	lim = staticOverlay(lim, over)
 	lim = lim.WithWindow(&machineWin)
@@ -358,11 +363,49 @@ func validRepoCheckoutPath(path string) bool {
 	return true
 }
 
+// validateExternalSignals rejects unusable file paths and durations before they are stored. Zero durations select
+// the reader's defaults; the host threshold is meaningful only together with its file.
+func validateExternalSignals(signals map[string]assistantwire.ExternalSignalConfig) error {
+	for machine, sig := range signals {
+		if strings.TrimSpace(machine) == "" {
+			return fmt.Errorf("external_signals entries need a computer id")
+		}
+		if p := strings.TrimSpace(sig.HeavyJobsPath); p != "" && !validRepoCheckoutPath(p) {
+			return fmt.Errorf("external_signals for %s: heavy_jobs_path must be absolute without .. segments", machine)
+		}
+		if sig.HeavyJobsMaxAgeSeconds < 0 || sig.HeavyJobsMaxAgeSeconds > 86400 {
+			return fmt.Errorf("external_signals for %s: heavy_jobs_max_age_seconds must be between 0 and 86400", machine)
+		}
+		if sig.HeavyJobsRampSeconds < 0 || sig.HeavyJobsRampSeconds > 86400 {
+			return fmt.Errorf("external_signals for %s: heavy_jobs_ramp_seconds must be between 0 and 86400", machine)
+		}
+		if p := strings.TrimSpace(sig.HostMemoryPath); p != "" && !validRepoCheckoutPath(p) {
+			return fmt.Errorf("external_signals for %s: host_memory_path must be absolute without .. segments", machine)
+		}
+		if sig.HostMemoryMaxAgeSeconds < 0 || sig.HostMemoryMaxAgeSeconds > 86400 {
+			return fmt.Errorf("external_signals for %s: host_memory_max_age_seconds must be between 0 and 86400", machine)
+		}
+		if sig.HostMemoryMinAvailableBytes < 0 {
+			return fmt.Errorf("external_signals for %s: host_memory_min_available_bytes must not be negative", machine)
+		}
+		if strings.TrimSpace(sig.HostMemoryPath) != "" && sig.HostMemoryMinAvailableBytes <= 0 {
+			return fmt.Errorf("external_signals for %s: host_memory_min_available_bytes must be positive with host_memory_path", machine)
+		}
+		if strings.TrimSpace(sig.HostMemoryPath) == "" && sig.HostMemoryMinAvailableBytes > 0 {
+			return fmt.Errorf("external_signals for %s: host_memory_min_available_bytes needs host_memory_path", machine)
+		}
+	}
+	return nil
+}
+
 // ValidateSettings rejects negative direction_cap and other explicitly non-positive lines rather than letting the
 // positiveOr* fallbacks silently ignore them, keeps every map key non-empty so a setting cannot carry dead entries,
 // and validates every time window (schedule.go).
 func ValidateSettings(cfg assistantwire.AdmissionSettings) error {
 	if err := ValidateDynamic(cfg); err != nil {
+		return err
+	}
+	if err := validateExternalSignals(cfg.ExternalSignals); err != nil {
 		return err
 	}
 	bad := func(field string) error { return fmt.Errorf("%s must be a positive number when set", field) }
