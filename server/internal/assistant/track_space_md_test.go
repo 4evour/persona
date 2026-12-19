@@ -32,6 +32,21 @@ func waitDocument(t *testing.T, s *Service) {
 	}
 }
 
+func TestSpaceAnchorRoutesUserOnlyAndMissingSpace404(t *testing.T) {
+	s, _ := spaceTrackService(t)
+	const path = "/api/v1/assistant/tracks/qa-plain/anchors"
+	for _, role := range []string{roleExtension, "scoped", "agent", "answer-only"} {
+		if w := serveAs(s, role, http.MethodGet, path, ""); w.Code != http.StatusForbidden {
+			t.Errorf("%s: %d, want 403", role, w.Code)
+		}
+	}
+	for _, slug := range []string{"qa-unknown", "qa-gone"} {
+		if w := serve(s, http.MethodGet, "/api/v1/assistant/tracks/"+slug+"/anchors", ""); w.Code != http.StatusNotFound {
+			t.Errorf("%s: %d, want 404", slug, w.Code)
+		}
+	}
+}
+
 func TestTrackSpaceMDRoutes(t *testing.T) {
 	s, f, n := documentService(t)
 	trackDir := path.Join(compat.StateDir, "tracks/qa-plain")

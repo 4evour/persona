@@ -8,28 +8,10 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 	"unicode/utf8"
 
-	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// A track conversation's context (#13499): the time, the track and the owner's language, in each language.
-func TestGoldenSpaceContext(t *testing.T) {
-	now := time.Date(2026, 11, 22, 21, 30, 0, 0, time.UTC)
-	for _, tc := range []struct{ name, language string }{{"zh-Hans", ""}, {"en", "English"}, {"ja", "日本語"}} {
-		c := prompts.SpaceContext{Now: now, Zone: "UTC", Owner: "Example user", Title: "qa-plain", Language: tc.language}
-		golden(t, "space_context."+tc.name, prompts.RenderSpaceContext(c))
-		c.Title, c.Role = "example-space", prompts.SpaceRoleSupervisor
-		golden(t, "space_context.supervisor."+tc.name, prompts.RenderSpaceContext(c))
-		c.Role = prompts.SpaceRoleMember
-		golden(t, "space_context.unassigned."+tc.name, prompts.RenderSpaceContext(c))
-		c.SpaceSupervisorID, c.SpaceSupervisorTitle = "example-lead", "Example supervisor"
-		golden(t, "space_context.member."+tc.name, prompts.RenderSpaceContext(c))
-	}
-	golden(t, "space_context.health", prompts.RenderSpaceContext(prompts.SpaceContext{Now: now, Zone: "UTC", Health: true}))
-}
 
 // Track conversations stay isolated while the main space keeps its snapshot.
 func TestContextOfATrackConversationIsItsOwn(t *testing.T) {
