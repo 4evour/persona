@@ -76,6 +76,7 @@ go server/internal/modules/*/... *
 go server/internal/modules/all core
 go server/internal/modules/all/node core
 go server/internal/modules/computer-use/nodebrowser computer-use
+go server/internal/modules/engines-extra/botmuxhost engines-extra
 web web/src/modules/*/... *
 gradle :module:* *
 # --- Go (server/, sdk/go/) ----------------------------------------------------------------------------------------
@@ -206,6 +207,7 @@ go server/internal/assistant/agentwait core
 go server/internal/assistant/agentcomm core
 go server/internal/assistant/agentpick core
 go server/internal/assistant/aisearch core
+go server/internal/assistant/aisearch/bm25 core
 go server/internal/assistant/archiveread core
 go server/internal/assistant/archiverecovery core
 go server/internal/assistant/aside core
@@ -383,6 +385,7 @@ go server/internal/assistant/freshness core
 go server/internal/assistant/inboxautoagent core
 go server/internal/assistant/inboxautoagent/integration core
 go server/internal/assistant/inboxcontext core
+go server/internal/assistant/inboxcontext/history core
 go server/internal/assistant/inboxcontext/integration core
 go server/internal/assistant/infotagcap core
 go server/internal/assistant/integrationcatalog core
