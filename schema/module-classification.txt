@@ -540,7 +540,7 @@ go server/internal/assistant/spacereview core
 go server/internal/assistant/sidebar/integration core
 go server/internal/assistant/skillimport core
 go server/internal/assistant/spaceanchor core
-go server/internal/assistant/spaceanchor/anchoradapt core
+go server/internal/assistant/spaceanchor/anchorwire core
 go server/internal/assistant/spaceanchor/spaceretain core
 go server/internal/assistant/spaceborrow core
 go server/internal/assistant/spaceclose core

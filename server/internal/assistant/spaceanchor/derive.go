@@ -5,16 +5,36 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/nwverse/persona/server/internal/assistant/spaceanchor/anchoradapt"
+	"github.com/nwverse/persona/server/internal/assistant/spaceanchor/anchorwire"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/kb/kbrel"
 	"github.com/nwverse/persona/server/internal/kbwire"
 )
 
-type ProjectStore = anchoradapt.ProjectStore
-type MemorySource = anchoradapt.MemorySource
-type Knowledge = anchoradapt.Knowledge
-type DeriveOptions = anchoradapt.DeriveOptions
+// ProjectStore is the read side of the KB needed for derivation. *kb.Store implements it.
+type ProjectStore interface {
+	ProjectStrict(slug string) (*kb.Project, bool, error)
+	RelationsStrict() ([]kbwire.Relation, error)
+}
+
+// MemorySource is the project-memory dispatch reader. *kb.Engine implements it.
+type MemorySource interface {
+	ProjectMemoryForDispatch(slug string, outcomesMost, decisionsMost, pitfallsMost int) (kb.ProjectMemoryDispatch, bool)
+}
+
+// Knowledge bundles the file-first KB reads. Its fields are unexported so the application package adds no
+// exported-field record; NewKnowledge is the constructor.
+type Knowledge struct {
+	projects ProjectStore
+	memory   MemorySource
+}
+
+// NewKnowledge bundles a project/relation store and a project-memory reader.
+func NewKnowledge(projects ProjectStore, memory MemorySource) Knowledge {
+	return Knowledge{projects: projects, memory: memory}
+}
+
+type DeriveOptions = anchorwire.DeriveOptions
 
 // Derive builds the ephemeral card for a project-bound space with no active card. It is never persisted and Open is
 // always empty.
@@ -27,10 +47,10 @@ func Derive(ctx context.Context, knowledge Knowledge, opt DeriveOptions) (Card, 
 	c := Card{SpaceSlug: opt.SpaceSlug, Title: strings.TrimSpace(opt.Title), Projects: projects, Derived: true}
 	loaded := make(map[string]*kb.Project, len(allProjects))
 	for _, slug := range allProjects {
-		if knowledge.Projects == nil {
+		if knowledge.projects == nil {
 			continue
 		}
-		p, ok, err := knowledge.Projects.ProjectStrict(slug)
+		p, ok, err := knowledge.projects.ProjectStrict(slug)
 		if err == nil && ok && p != nil {
 			loaded[slug] = p
 		}
@@ -68,9 +88,9 @@ func FillRelations(ctx context.Context, knowledge Knowledge, opt DeriveOptions, 
 		return
 	}
 	loaded := make(map[string]*kb.Project, len(projects))
-	if knowledge.Projects != nil {
+	if knowledge.projects != nil {
 		for _, slug := range projects {
-			if p, ok, err := knowledge.Projects.ProjectStrict(slug); err == nil && ok && p != nil {
+			if p, ok, err := knowledge.projects.ProjectStrict(slug); err == nil && ok && p != nil {
 				loaded[slug] = p
 			}
 		}
@@ -80,7 +100,7 @@ func FillRelations(ctx context.Context, knowledge Knowledge, opt DeriveOptions, 
 
 func appendDecisionBoundaries(ctx context.Context, knowledge Knowledge, opt DeriveOptions, projects []string,
 	sensitive map[string]bool, out []Boundary) []Boundary {
-	if knowledge.Memory == nil || opt.TodoSpace == nil {
+	if knowledge.memory == nil || opt.TodoSpace == nil {
 		return out
 	}
 	seen := map[string]bool{}
@@ -104,7 +124,7 @@ func appendDecisionBoundaries(ctx context.Context, knowledge Knowledge, opt Deri
 		if sensitive[slug] || len(out) >= MaxBoundaries {
 			continue
 		}
-		disp, ok := knowledge.Memory.ProjectMemoryForDispatch(slug, 0, 50, 0)
+		disp, ok := knowledge.memory.ProjectMemoryForDispatch(slug, 0, 50, 0)
 		if !ok {
 			continue
 		}
@@ -148,10 +168,10 @@ func appendDecisionBoundaries(ctx context.Context, knowledge Knowledge, opt Deri
 
 func deriveRelations(ctx context.Context, knowledge Knowledge, opt DeriveOptions, projects []string,
 	loaded map[string]*kb.Project) []Relation {
-	if knowledge.Projects == nil {
+	if knowledge.projects == nil {
 		return nil
 	}
-	edges, err := knowledge.Projects.RelationsStrict()
+	edges, err := knowledge.projects.RelationsStrict()
 	if err != nil {
 		return nil
 	}
@@ -189,8 +209,8 @@ func deriveRelations(ctx context.Context, knowledge Knowledge, opt DeriveOptions
 	for _, edge := range filtered {
 		out = append(out, Relation{
 			From: edge.From, Kind: edge.Kind, To: edge.To,
-			FromName: relationDisplayName(knowledge.Projects, edge.From, loaded),
-			ToName:   relationDisplayName(knowledge.Projects, edge.To, loaded),
+			FromName: relationDisplayName(knowledge.projects, edge.From, loaded),
+			ToName:   relationDisplayName(knowledge.projects, edge.To, loaded),
 			Basis:    edge.Basis,
 		})
 	}

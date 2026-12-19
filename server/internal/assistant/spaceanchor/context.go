@@ -5,12 +5,18 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/nwverse/persona/server/internal/assistant/spaceanchor/anchoradapt"
+	"github.com/nwverse/persona/server/internal/assistant/spaceanchor/anchorwire"
+	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/kb/kbrel"
 )
 
-type EngineSource = anchoradapt.EngineSource
-type ContextRequest = anchoradapt.ContextRequest
+// EngineSource opens the KB engine. *knowledge.Component implements it without this package importing the
+// assistant knowledge component.
+type EngineSource interface {
+	Get(context.Context) (*kb.Engine, error)
+}
+
+type ContextRequest = anchorwire.ContextRequest
 
 // Context returns the independent <discussion-anchor> block, a one-line repair notice for a dirty active row, or ""
 // for every non-space, unknown, ambiguous, none-mode, archived, mismatched or unbound case.
@@ -23,10 +29,12 @@ func Context(ctx context.Context, req ContextRequest) string {
 	if req.Store != nil {
 		repo, _ = req.Store.(Repository)
 	}
-	knowledge := req.Knowledge
-	if knowledge.Projects == nil && knowledge.Memory == nil && req.Engines != nil {
-		if eng, err := req.Engines.Get(ctx); err == nil && eng != nil {
-			knowledge = Knowledge{Projects: eng.Store, Memory: eng}
+	knowledge, _ := req.Knowledge.(Knowledge)
+	if knowledge.projects == nil && knowledge.memory == nil {
+		if opener, ok := req.Engines.(EngineSource); ok && opener != nil {
+			if eng, err := opener.Get(ctx); err == nil && eng != nil {
+				knowledge = NewKnowledge(eng.Store, eng)
+			}
 		}
 	}
 	opt := deriveOptions(req.Slug, current, req.Spaces, req.TodoSpace)

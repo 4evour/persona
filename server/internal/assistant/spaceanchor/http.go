@@ -9,13 +9,13 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/reqbody"
-	"github.com/nwverse/persona/server/internal/assistant/spaceanchor/anchoradapt"
+	"github.com/nwverse/persona/server/internal/assistant/spaceanchor/anchorwire"
 )
 
 const maxAnchorRequestBody = 64 << 10
 
 // Space is the validated space facts the HTTP handler needs.
-type Space = anchoradapt.Space
+type Space = anchorwire.Space
 
 // SpaceLookup reports whether slug is a live, non-archived space usable for anchor reads and writes.
 type SpaceLookup func(ctx context.Context, slug string) (Space, bool)

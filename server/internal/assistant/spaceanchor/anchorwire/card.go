@@ -1,8 +1,8 @@
-// Package anchoradapt owns the anchor JSON records and KB-facing ports shared by validation, persistence, HTTP,
+// Package anchorwire owns the anchor JSON records and KB-facing ports shared by validation, persistence, HTTP,
 // derivation and context injection. Application behavior stays in the parent spaceanchor package.
 //
 //persona:layer adapter
-package anchoradapt
+package anchorwire
 
 import "encoding/json"
 

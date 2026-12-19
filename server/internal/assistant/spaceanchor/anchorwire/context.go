@@ -1,10 +1,8 @@
-package anchoradapt
+package anchorwire
 
 import (
 	"context"
 
-	"github.com/nwverse/persona/server/internal/kb"
-	"github.com/nwverse/persona/server/internal/kb/kbrel"
 	"github.com/nwverse/persona/server/internal/kbwire"
 )
 
@@ -21,37 +19,14 @@ type Space struct {
 	DenyMainRead bool
 }
 
-// ProjectStore is the read side of the KB needed for derivation. *kb.Store implements it.
-type ProjectStore interface {
-	ProjectStrict(slug string) (*kb.Project, bool, error)
-	RelationsStrict() ([]kbwire.Relation, error)
-}
-
-// MemorySource is the project-memory dispatch reader. *kb.Engine implements it.
-type MemorySource interface {
-	ProjectMemoryForDispatch(slug string, outcomesMost, decisionsMost, pitfallsMost int) (kb.ProjectMemoryDispatch, bool)
-}
-
-// Knowledge bundles the file-first KB reads. Either field may be nil in a unit test; absent data never becomes a
-// fabricated boundary or relation.
-type Knowledge struct {
-	Projects ProjectStore
-	Memory   MemorySource
-}
-
-// EngineSource opens the KB engine. *knowledge.Component implements Get without importing that component here.
-type EngineSource interface {
-	Get(context.Context) (*kb.Engine, error)
-}
-
 // DeriveOptions are the space facts the root package resolves without exposing Service types to the derivation.
 type DeriveOptions struct {
 	SpaceSlug string
 	Title     string
 	Projects  []string
-	// Caller carries kbrel visibility for this turn. Its SpaceDenyMainRead callback must fail closed for unknown
+	// Caller carries relation visibility for this turn. Its SpaceDenyMainRead callback must fail closed for unknown
 	// spaces, as the assistant root's track policy does.
-	Caller kbrel.Caller
+	Caller kbwire.RelationCaller
 	// TodoSpace resolves a memory record's TodoID to its space. known=false means missing, ambiguous or unknown;
 	// space=="" is the unscoped/main case.
 	TodoSpace func(ctx context.Context, todoID string) (space string, known bool)
@@ -62,14 +37,15 @@ type DeriveOptions struct {
 	CurrentDenyMainRead bool
 }
 
-// ContextRequest is one turn's resolved space identity and catalog.
+// ContextRequest is one turn's resolved space identity and catalog. Store, Engines and Knowledge are opaque here so
+// this contract package imports no KB implementation; the application package asserts their local interfaces.
 type ContextRequest struct {
 	Slug         string
 	ContextSpace string
 	Spaces       []Space
 	Store        any
-	Engines      EngineSource
-	Knowledge    Knowledge
+	Engines      any
+	Knowledge    any
 	TodoSpace    func(ctx context.Context, todoID string) (space string, known bool)
 	Logf         func(format string, args ...any)
 }

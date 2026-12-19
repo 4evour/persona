@@ -37,7 +37,7 @@ func deriveFixture() (Knowledge, DeriveOptions) {
 		"p1": {Slug: "p1", Name: "Project One", Goal: "Launch one", Pinned: "Pinned fact one"},
 		"p2": {Slug: "p2", Name: "Project Two", Goal: "Launch two"},
 	}}
-	return Knowledge{Projects: projects, Memory: &fakeMemory{decisions: map[string][]kb.ProjectMemoryRecord{}}},
+	return NewKnowledge(projects, &fakeMemory{decisions: map[string][]kb.ProjectMemoryRecord{}}),
 		DeriveOptions{SpaceSlug: "space-a", Title: "Space A", Projects: []string{"p1", "p2"},
 			DeniedElsewhere: func(context.Context, string) bool { return false },
 			TodoSpace:       func(context.Context, string) (string, bool) { return "space-a", true },
@@ -64,7 +64,7 @@ func TestDeriveGoalProjectsPinnedAndNeverOpen(t *testing.T) {
 
 func TestDeriveCrossSpaceDenyFailsClosed(t *testing.T) {
 	knowledge, opt := deriveFixture()
-	mem := knowledge.Memory.(*fakeMemory)
+	mem := knowledge.memory.(*fakeMemory)
 	mem.decisions["p1"] = []kb.ProjectMemoryRecord{{ID: "d1", TodoID: "todo-a", Type: kb.ProjectMemoryDecision,
 		Decision: "Sensitive decision", Verification: kb.ProjectMemoryAccepted}}
 	opt.DeniedElsewhere = func(_ context.Context, project string) bool { return project == "p1" }
@@ -87,8 +87,8 @@ func TestDeriveCrossSpaceDenyFailsClosed(t *testing.T) {
 
 func TestDeriveDecisionsOwnerAcceptedAndTodoSpaceFilter(t *testing.T) {
 	knowledge, opt := deriveFixture()
-	knowledge.Projects.(*fakeProjects).projects["p1"].Pinned = ""
-	mem := knowledge.Memory.(*fakeMemory)
+	knowledge.projects.(*fakeProjects).projects["p1"].Pinned = ""
+	mem := knowledge.memory.(*fakeMemory)
 	mem.decisions["p1"] = []kb.ProjectMemoryRecord{
 		{ID: "owner", TodoID: "todo-a", Decision: "Owner decision", Verification: kb.ProjectMemoryOwner},
 		{ID: "accepted", TodoID: "todo-main", Decision: "Accepted decision", Verification: kb.ProjectMemoryAccepted},
@@ -129,7 +129,7 @@ func TestDeriveDecisionsOwnerAcceptedAndTodoSpaceFilter(t *testing.T) {
 func TestDeriveRelationsCoverEveryBindingWhileProjectsListFive(t *testing.T) {
 	knowledge, opt := deriveFixture()
 	opt.Projects = []string{"p1", "p2", "p3", "p4", "p5", "p6"}
-	knowledge.Projects.(*fakeProjects).relations = []kbwire.Relation{
+	knowledge.projects.(*fakeProjects).relations = []kbwire.Relation{
 		{From: "projects/p1", Kind: kbwire.RelationDependsOn, To: "projects/p6"},
 	}
 	c, ok := Derive(context.Background(), knowledge, opt)
@@ -143,7 +143,7 @@ func TestDeriveRelationsCoverEveryBindingWhileProjectsListFive(t *testing.T) {
 
 func TestDeriveRelationsVisibleEndpointsPriorityAndCap(t *testing.T) {
 	knowledge, opt := deriveFixture()
-	knowledge.Projects.(*fakeProjects).relations = []kbwire.Relation{
+	knowledge.projects.(*fakeProjects).relations = []kbwire.Relation{
 		{From: "projects/p1", Kind: kbwire.RelationConsumesFrom, To: "projects/p2", Basis: "feed"},
 		{From: "people/bob", Kind: kbwire.RelationDecidesFor, To: "projects/p1"},
 		{From: "projects/p1", Kind: kbwire.RelationDependsOn, To: "projects/p2"},

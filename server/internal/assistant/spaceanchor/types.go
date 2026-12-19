@@ -11,7 +11,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/nwverse/persona/server/internal/assistant/spaceanchor/anchoradapt"
+	"github.com/nwverse/persona/server/internal/assistant/spaceanchor/anchorwire"
 	"github.com/nwverse/persona/server/internal/kbwire"
 )
 
@@ -44,14 +44,14 @@ var (
 	anchorIDPattern  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 )
 
-// The JSON-shaped card records live in anchoradapt, a library package, so this application package declares no
+// The JSON-shaped card records live in anchorwire, a library package, so this application package declares no
 // exported-field record of its own. These aliases keep the anchor API convenient for the root and tests.
-type Relation = anchoradapt.Relation
-type Boundary = anchoradapt.Boundary
-type OpenQuestion = anchoradapt.OpenQuestion
-type Payload = anchoradapt.Payload
-type Card = anchoradapt.Card
-type Content = anchoradapt.Content
+type Relation = anchorwire.Relation
+type Boundary = anchorwire.Boundary
+type OpenQuestion = anchorwire.OpenQuestion
+type Payload = anchorwire.Payload
+type Card = anchorwire.Card
+type Content = anchorwire.Content
 
 // Validate checks a stored or incoming card against the write contract. boundProjects is the space's effective
 // project list; nil allows no project references. Individual field errors are 400s and an oversized whole card is
