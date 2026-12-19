@@ -170,21 +170,3 @@ func TestSpanNamesLeaveOnlyAsListed(t *testing.T) {
 		t.Errorf("nil Egress let span name %q through", got)
 	}
 }
-
-// A request line's route (the hub's mux pattern, route=) leaves as it is; its path does not, nor a route that is no
-// template or that names a computer.
-func TestTextKeepsRequestRoutes(t *testing.T) {
-	e := NewEgress(machine)
-	for _, tc := range []struct{ in, kept, gone string }{
-		{`[bc110a64] GET /api/v1/agents/a1b2c3/items -> 200 (4ms) route=/api/v1/agents/{id}/items client="ios/1"`,
-			"route=/api/v1/agents/{id}/items", "a1b2c3"},
-		{"[bc110a64] GET /api/v1/channels -> 502 (12ms) route=/api/v1/channels", "route=/api/v1/channels", ""},
-		{"[bc110a64] GET /x -> 200 (4ms) route=/api/v1/machines/" + machine, "route=<path>", machine},
-		{"[bc110a64] GET /x -> 200 (4ms) route=/files/report-2026", "route=<path>", "report-2026"},
-	} {
-		got := e.Text(tc.in)
-		if !strings.Contains(got, tc.kept) || tc.gone != "" && strings.Contains(got, tc.gone) {
-			t.Errorf("Text(%q) = %q, want %q kept and %q gone", tc.in, got, tc.kept, tc.gone)
-		}
-	}
-}

@@ -42,8 +42,6 @@ var (
 	nonASCII = lazyre.New(`[^\x00-\x7f]+(?:[\s\p{P}]*[^\x00-\x7f]+)*`)
 	// long numbers: phone numbers, account and chat ids
 	longNumber = lazyre.New(`\+?\d[\d-]{6,}`)
-	// a request line's route ("route=/api/v1/agents/{id}", the hub's http.go: its mux pattern, never the path)
-	routeField = lazyre.New(`\broute=(\S+)`)
 )
 
 // SpanName is the name a span leaves with: its own when the allowlist has it or it is a route template
@@ -92,28 +90,16 @@ func (e *Egress) Bool(name string) bool { return e.is(name, kindBool) }
 func (e *Egress) is(name string, kind int) bool { return e != nil && keys[name].kind == kind }
 
 // Text is free text (a log line) as it may leave: scrubbed as an error report's message is, then without URLs, paths,
-// text outside ASCII and long numbers, and at most TextMost characters. A request line's route=, a route template,
-// stays (the hub logs its mux pattern there, never the path).
+// text outside ASCII and long numbers, and at most TextMost characters.
 func (e *Egress) Text(s string) string {
 	if e == nil {
 		return ""
 	}
 	s = e.scrub.Message(s)
-	var routes []string // a route that is a template leaves; it is set aside from the path rule below
-	s = routeField.ReplaceAllStringFunc(s, func(m string) string {
-		if v := m[len("route="):]; e.route(v) {
-			routes = append(routes, v)
-			return "route=\x00"
-		}
-		return m
-	})
 	s = urlWord.ReplaceAllString(s, "<url>")
 	s = pathWord.ReplaceAllString(s, "<path>")
 	s = nonASCII.ReplaceAllString(s, "<text>")
 	s = longNumber.ReplaceAllString(s, "<n>")
-	for _, v := range routes {
-		s = strings.Replace(s, "route=\x00", "route="+v, 1)
-	}
 	if utf8.RuneCountInString(s) > TextMost {
 		s = string([]rune(s)[:TextMost-1]) + "…"
 	}

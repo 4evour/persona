@@ -430,9 +430,9 @@ func logRequests(h *Hub, next http.Handler) http.Handler {
 				why = sw.why
 			}
 			if client.Platform != "" {
-				h.logf("[%s] %s %s -> %d (%s) route=%s client=%q%s", id, r.Method, path, sw.status, time.Since(start).Round(time.Millisecond), routeOf(r), client.Platform+"/"+client.Version, why)
+				h.logf("[%s] %s %s -> %d (%s) client=%q%s", id, r.Method, path, sw.status, time.Since(start).Round(time.Millisecond), client.Platform+"/"+client.Version, why)
 			} else {
-				h.logf("[%s] %s %s -> %d (%s) route=%s%s", id, r.Method, path, sw.status, time.Since(start).Round(time.Millisecond), routeOf(r), why)
+				h.logf("[%s] %s %s -> %d (%s)%s", id, r.Method, path, sw.status, time.Since(start).Round(time.Millisecond), why)
 			}
 		}
 	})
