@@ -28,6 +28,9 @@ type FeatureDecision struct {
 	// Source is the rule that decided it: "lock", "dependency", "override", "file_default", "kept_previous" or
 	// "channel".
 	Source string `json:"source"`
+	// Cost is "model" when turning the feature on makes model calls, else "none" (also when the registry says
+	// nothing). A manager from before it sends none; clients read that as "none".
+	Cost string `json:"cost"`
 }
 
 // FeatureChannelChange is what moving to one channel would change.

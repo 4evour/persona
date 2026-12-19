@@ -139,6 +139,7 @@ features:
     audience: assistant
     scope: manager
     clients: [web]
+    cost: model
     stored: {field: timeline_highlights}
     beta_since: 2026-12-17
     refs: [18813, 18858]
@@ -168,6 +169,7 @@ features:
     audience: agents
     scope: manager
     clients: [web, ios]
+    cost: model
     stored: {field: collaboration_roles}
     beta_since: 2026-12-17
     refs: [26447, 26799]
@@ -356,6 +358,7 @@ features:
     audience: assistant
     scope: manager
     clients: [web]
+    cost: model
     stored: {field: memory_dreaming}
     file_default: {manager_json: assistant.memory_dreaming}
     beta_since: 2026-12-17
