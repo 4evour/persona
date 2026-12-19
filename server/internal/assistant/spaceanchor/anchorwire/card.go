@@ -1,7 +1,7 @@
 // Package anchorwire owns the anchor JSON records and KB-facing ports shared by validation, persistence, HTTP,
 // derivation and context injection. Application behavior stays in the parent spaceanchor package.
 //
-//persona:layer adapter
+//persona:layer contract
 package anchorwire
 
 import "encoding/json"
@@ -86,20 +86,10 @@ func (c *Card) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// Content is the canonical "whole card" whose serialized size is bounded. Server metadata is excluded so a row that
-// was valid when written stays readable as its timestamp and actor change.
-type Content struct {
-	ID         string         `json:"id"`
-	Title      string         `json:"title"`
-	Active     bool           `json:"active"`
-	Goal       string         `json:"goal"`
-	Projects   []string       `json:"projects"`
-	Relations  []Relation     `json:"relations"`
-	Boundaries []Boundary     `json:"boundaries"`
-	Open       []OpenQuestion `json:"open"`
-}
-
-func (c Card) content() Content {
+// ContentBytes is the canonical serialized "whole card" size. Server metadata is excluded so a row that was valid
+// when written stays readable as its timestamp and actor change. The shape is local to this function rather than a
+// second public ID-bearing contract record.
+func (c Card) ContentBytes() int {
 	if c.Projects == nil {
 		c.Projects = []string{}
 	}
@@ -112,13 +102,16 @@ func (c Card) content() Content {
 	if c.Open == nil {
 		c.Open = []OpenQuestion{}
 	}
-	return Content{ID: c.ID, Title: c.Title, Active: c.Active, Goal: c.Goal, Projects: c.Projects,
-		Relations: c.Relations, Boundaries: c.Boundaries, Open: c.Open}
-}
-
-// ContentBytes is the canonical serialized card size.
-func (c Card) ContentBytes() int {
-	raw, err := json.Marshal(c.content())
+	raw, err := json.Marshal(struct {
+		ID         string         `json:"id"`
+		Title      string         `json:"title"`
+		Active     bool           `json:"active"`
+		Goal       string         `json:"goal"`
+		Projects   []string       `json:"projects"`
+		Relations  []Relation     `json:"relations"`
+		Boundaries []Boundary     `json:"boundaries"`
+		Open       []OpenQuestion `json:"open"`
+	}{c.ID, c.Title, c.Active, c.Goal, c.Projects, c.Relations, c.Boundaries, c.Open})
 	if err != nil {
 		return 1 << 30
 	}

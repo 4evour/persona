@@ -51,7 +51,6 @@ type Boundary = anchorwire.Boundary
 type OpenQuestion = anchorwire.OpenQuestion
 type Payload = anchorwire.Payload
 type Card = anchorwire.Card
-type Content = anchorwire.Content
 
 // Validate checks a stored or incoming card against the write contract. boundProjects is the space's effective
 // project list; nil allows no project references. Individual field errors are 400s and an oversized whole card is
