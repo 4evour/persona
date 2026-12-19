@@ -93,19 +93,11 @@ type Reader interface {
 	Recordings() []*Recording
 	// RecordingName is r's name in lists as it stands now (a day recording's from the day).
 	RecordingName(r *Recording) string
-	// RecordingSnapshot is recording id's committed files; RecordSnapshot the same with its meeting.json and the
+	// RecordSnapshot is recording id's committed files with its meeting.json and the
 	// hub's transcript (the transcript the minutes are made from is the rule TranscriptOfRecord of the two).
-	RecordingSnapshot(id ID) (Files, error)
 	RecordSnapshot(id ID) (Files, *Meeting, HubTranscript, error)
-	// PhotoWords is one photo's words as a line has them; ArtifactWords is the same for a shared online-meeting
-	// artifact. The books themselves (photos.json / artifacts.json), minutes and recap are read through KBDoc().
-	PhotoWords(p PhotoText, clipped bool) string
-	ArtifactWords(a ArtifactText, clipped bool) string
 	// Deleted lists recordings deleted on purpose so the phone can drop its copies.
 	Deleted() []ID
-	// RecordingFile is file f of recording id as committed (read through a pending undo journal, like every read);
-	// nil when it has none. A day's append reads the stored segments with it, not the whole snapshot.
-	RecordingFile(id ID, f File) ([]byte, error)
 	// RecordingDays is how many days a recording's text is kept (the owner's recording_text_days, the default without
 	// one; 0 means forever): an upload or an append of a recording that started before them is answered as expired.
 	RecordingDays() int
@@ -119,7 +111,7 @@ type Reader interface {
 	Project(slug ProjectSlug) (EarlierProject, bool)
 	// HubTranscriptLocked is recording id's hub_segments.json (an empty one when there is none); the caller holds
 	// Locks().Files. SpeakerTurnsLocked is recording id's speaker_turns.json (nil when there is none); the caller
-	// holds Locks().Files. RenderTranscript is transcript.md of r with segs its transcript of record.
+	// holds Locks().Files.
 	HubTranscriptLocked(id ID) (HubTranscript, error)
 	SpeakerTurnsLocked(id ID) (*SpeakerTurnsFile, error)
 	// Pure speaker rules delegated through Core so the recording module never imports the domain adapter directly.
@@ -129,7 +121,6 @@ type Reader interface {
 	AlignTranscriptSpeakers(in SpeakerAlignInput) (SpeakerAlignOutput, error)
 	AttributeDebateSpeakers(in SpeakerDebatesAttrInput) (SpeakerDebatesAttrOutput, error)
 	ResolveDebateDisplays(in SpeakerDisplayInput) []SpeakerDisplayLabel
-	RenderTranscript(r *Recording, segs []kbwire.RecordingSegment) string
 	// CalendarItems is the calendar entries of kind a recording is matched to.
 	CalendarItems(kind CalendarKind) []CalendarItem
 	// Path is where file f of recording id is on disk.
