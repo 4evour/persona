@@ -409,3 +409,22 @@ func TestEvaluateKBWriteAndObservableDenyErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestTrackRulesImplicitlyDenyKBWriteForSensitiveDefaults(t *testing.T) {
+	if got := TrackRules(nil, nil); len(got) != 0 {
+		t.Fatalf("general defaults = %+v, want empty", got)
+	}
+	got := TrackRules([]string{"finance"}, nil)
+	if len(got) != 1 || got[0] != (assistantwire.TrackUsageRule{Scene: "kb_write", Category: "*", Rule: "deny"}) {
+		t.Fatalf("sensitive defaults = %+v, want implicit kb_write:*:deny", got)
+	}
+	// Existing explicit kb_write:*:deny is not duplicated.
+	if dup := TrackRules([]string{"health"}, got); len(dup) != 1 {
+		t.Fatalf("existing rule duplicated: %+v", dup)
+	}
+	// Effective rules cause Usage(SceneKBWrite) to deny for custom sensitive-default tracks.
+	info := InfoUse{Categories: []string{"finance"}, Known: true, SourceTrack: "qa-finance", Rules: got}
+	if rule := wire.Usage(info, SceneKBWrite, never{}); rule != UsageDeny {
+		t.Fatalf("sensitive-default track kb_write = %d, want deny", rule)
+	}
+}

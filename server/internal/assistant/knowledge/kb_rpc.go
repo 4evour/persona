@@ -220,15 +220,9 @@ func (c *Component) kbListRPC(ctx context.Context, list assistantwire.KBListPara
 	}
 	all := e.ListByBodyState(list.Kind.String(), "", list.IncludeUntitled, list.BodyState)
 	items := kb.Tagged(all, list.Tag)
-	if list.Kind == kb.KindDoc {
-		grant := c.kbRPCReaderGrant(ctx)
-		all = slices.DeleteFunc(slices.Clone(all), func(en kb.Entry) bool {
-			return kbDocHiddenForGrant(grant, en.Sensitive, en.Category)
-		})
-		items = slices.DeleteFunc(slices.Clone(items), func(en kb.Entry) bool {
-			return kbDocHiddenForGrant(grant, en.Sensitive, en.Category)
-		})
-	}
+	grant := c.kbRPCReaderGrant(ctx)
+	all = slices.DeleteFunc(slices.Clone(all), func(en kb.Entry) bool { return kbDocHiddenForGrant(grant, en.Sensitive, en.Category) })
+	items = slices.DeleteFunc(slices.Clone(items), func(en kb.Entry) bool { return kbDocHiddenForGrant(grant, en.Sensitive, en.Category) })
 	if list.Since != "" {
 		items = slices.DeleteFunc(slices.Clone(items), func(en kb.Entry) bool { return en.Updated.Before(since) })
 	}
@@ -333,7 +327,7 @@ func (s *Component) kbRecentRPC(ctx context.Context, recent assistantwire.KBRece
 	items := []kb.Entry{}
 	for _, k := range slices.Compact(slices.Sorted(slices.Values(recent.Kinds))) {
 		for _, en := range e.List(k, "") {
-			if k == kb.KindDoc && DocSensitive(en.Sensitive, en.Category) {
+			if DocSensitive(en.Sensitive, en.Category) {
 				if !grantLoaded {
 					grant, grantLoaded = s.kbRPCReaderGrant(ctx), true
 				}
@@ -379,12 +373,8 @@ func (c *Component) kbGetRPC(ctx context.Context, get assistantwire.KBGetParams)
 	if err != nil {
 		return nil, kbRPCError(err)
 	}
-	if get.Kind == kb.KindDoc {
-		if it, ok := e.Store.Item(kb.KindDoc, get.ID.String()); ok && DocSensitive(it.Sensitive, it.Category) {
-			if kbDocHiddenForGrant(c.kbRPCReaderGrant(ctx), it.Sensitive, it.Category) {
-				return nil, kbRPCError(kb.ErrNotFound)
-			}
-		}
+	if kbEntityHiddenForGrant(e, c.kbRPCReaderGrant(ctx), get.Kind.String(), get.ID.String()) {
+		return nil, kbRPCError(kb.ErrNotFound)
 	}
 	detail, err := e.Get(get.Kind.String(), get.ID.String(), *get.RecentChars)
 	return &assistantwire.KBGetResult{Detail: detail}, kbRPCError(err)
@@ -401,6 +391,9 @@ func (c *Component) kbDayRPC(ctx context.Context, day assistantwire.KBDayParams,
 	e, err := c.Get(ctx)
 	if err != nil {
 		return nil, kbRPCError(err)
+	}
+	if kbEntityHiddenForGrant(e, c.kbRPCReaderGrant(ctx), kb.KindChat, day.ID.String()) {
+		return nil, kbRPCError(kb.ErrNotFound)
 	}
 	if sentOrigin { // the marks are the core's (assistant/kbsent), with or without the knowledge-history module
 		out, err := c.host.DaySent(ctx, e, day)
@@ -447,15 +440,13 @@ func (c *Component) kbExtensionUpdateRPC(ctx context.Context, env assistantwire.
 	if err := DecodeParams(assistantwire.MethodKBUpdate, env.Params, &update); err != nil {
 		return nil, err
 	}
-	if update.Kind == kb.KindDoc && strings.TrimSpace(update.ID.String()) != "" {
+	if strings.TrimSpace(update.ID.String()) != "" {
 		e, err := c.Get(ctx)
 		if err != nil {
 			return nil, kbRPCError(err)
 		}
-		if it, ok := e.Store.Item(kb.KindDoc, update.ID.String()); ok && DocSensitive(it.Sensitive, it.Category) {
-			if kbDocHiddenForGrant(c.host.ExtensionGrant(ctx, env.Extension), it.Sensitive, it.Category) {
-				return nil, kbRPCError(kb.ErrNotFound)
-			}
+		if kbEntityHiddenForGrant(e, c.host.ExtensionGrant(ctx, env.Extension), update.Kind.String(), update.ID.String()) {
+			return nil, kbRPCError(kb.ErrNotFound)
 		}
 	}
 	return c.kbUpdateRPC(ctx, update, env.StorageKey())

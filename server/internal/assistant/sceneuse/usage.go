@@ -253,3 +253,18 @@ func EvaluateKBWrite(t Tables, info InfoUse, credentialKinds []string) ([]string
 	slices.Sort(cats)
 	return slices.Compact(cats), nil
 }
+
+// TrackRules returns a track's effective usage rules. Any track carrying sensitive default categories
+// (isolated private spaces such as Health or custom sensitive-default tracks) implicitly carries
+// kb_write:*:deny so its conversations never write to the shared knowledge base.
+func TrackRules(defaultCats []string, rules []assistantwire.TrackUsageRule) []assistantwire.TrackUsageRule {
+	if len(defaultCats) == 0 {
+		return rules
+	}
+	for _, r := range rules {
+		if r.Scene == "kb_write" && r.Category == "*" && r.Rule == "deny" {
+			return rules
+		}
+	}
+	return append(slices.Clone(rules), assistantwire.TrackUsageRule{Scene: "kb_write", Category: "*", Rule: "deny"})
+}

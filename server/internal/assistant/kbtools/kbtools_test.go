@@ -558,12 +558,52 @@ func TestKBUpdateWriteInspectSensitivityAndCredentials(t *testing.T) {
 		t.Fatalf("sensitive topic receipt = %q", out)
 	}
 	doc, ok := h.e.Store.Item(kb.KindDoc, "annual-note")
-	if !ok || !doc.Sensitive || doc.Category != "finance" || !slices.Contains(doc.Tags, "ops") || !slices.Contains(doc.Tags, "finance") {
+	if !ok || !doc.Sensitive || doc.Category != "finance" || !slices.Contains(doc.Tags, "ops") || slices.Contains(doc.Tags, "finance") || !slices.Equal(doc.SensitiveCategories, []string{"finance"}) {
 		t.Fatalf("stored doc metadata = %+v", doc)
 	}
 	h.outward = true
 	if _, err := New(h).Tool(context.Background(), "kb_get", json.RawMessage(`{"kind":"docs","id":"annual-note"}`)); !errors.Is(err, kb.ErrNotFound) {
 		t.Fatalf("outward kb_get on newly marked sensitive doc = %v, want ErrNotFound", err)
+	}
+	h.outward = false
+
+	// 1b. Non-doc entities (projects, people, meetings, events) marked sensitive are also hidden from outward readers
+	// across kb_get, kb_list, and kb_search, and survive subsequent user tag replacement.
+	now := time.Date(2026, 12, 19, 9, 30, 0, 0, time.UTC)
+	_ = h.e.Store.PutPerson(&kb.Person{ID: "p-rel", Name: "Jordan", Note: "Initial note"})
+	_ = h.e.Store.PutItem(&kb.Item{Kind: kb.KindMeeting, ID: "m-med", Title: "Medical Sync", At: now, Seen: now})
+	_ = h.e.Store.PutItem(&kb.Item{Kind: kb.KindEvent, ID: "e-tax", Title: "Tax Appointment", At: now, Seen: now})
+	if _, err := New(h).Tool(financeCtx, "kb_update", json.RawMessage(`{"kind":"projects","id":"proj-fin","log":"OutwardHideTokenProj personal mortgage"}`)); err != nil {
+		t.Fatalf("sensitive project kb_update: %v", err)
+	}
+	if _, err := New(h).Tool(context.Background(), "kb_update", json.RawMessage(`{"kind":"projects","id":"proj-fin","tags":["work"]}`)); err != nil {
+		t.Fatalf("replace project tags: %v", err)
+	}
+	if _, err := New(h).Tool(financeCtx, "kb_update", json.RawMessage(`{"kind":"people","id":"p-rel","note":"OutwardHideTokenPerson private family budget"}`)); err != nil {
+		t.Fatalf("sensitive person kb_update: %v", err)
+	}
+	if _, err := New(h).Tool(financeCtx, "kb_update", json.RawMessage(`{"kind":"meetings","id":"m-med","note":"OutwardHideTokenMeeting lab review"}`)); err != nil {
+		t.Fatalf("sensitive meeting kb_update: %v", err)
+	}
+	if _, err := New(h).Tool(financeCtx, "kb_update", json.RawMessage(`{"kind":"events","id":"e-tax","note":"OutwardHideTokenEvent tax filing"}`)); err != nil {
+		t.Fatalf("sensitive event kb_update: %v", err)
+	}
+	h.outward = true
+	for _, tc := range []struct{ kind, id, token string }{
+		{kb.KindProject, "proj-fin", "OutwardHideTokenProj"},
+		{kb.KindPerson, "p-rel", "OutwardHideTokenPerson"},
+		{kb.KindMeeting, "m-med", "OutwardHideTokenMeeting"},
+		{kb.KindEvent, "e-tax", "OutwardHideTokenEvent"},
+	} {
+		if _, err := New(h).Tool(context.Background(), "kb_get", json.RawMessage(`{"kind":"`+tc.kind+`","id":"`+tc.id+`"}`)); !errors.Is(err, kb.ErrNotFound) {
+			t.Fatalf("outward kb_get %s/%s = %v, want ErrNotFound", tc.kind, tc.id, err)
+		}
+		if out, err := New(h).Tool(context.Background(), "kb_list", json.RawMessage(`{"kind":"`+tc.kind+`"}`)); err != nil || strings.Contains(out, tc.id) {
+			t.Fatalf("outward kb_list %s leaked %s: err=%v out=%q", tc.kind, tc.id, err, out)
+		}
+		if out, err := New(h).Tool(context.Background(), "kb_search", json.RawMessage(`{"query":"`+tc.token+`"}`)); err != nil || !strings.Contains(out, `"total_candidates":0`) || strings.Contains(out, tc.id) {
+			t.Fatalf("outward kb_search %s leaked %s: err=%v out=%q", tc.kind, tc.token, err, out)
+		}
 	}
 	h.outward = false
 

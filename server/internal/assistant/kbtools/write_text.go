@@ -29,7 +29,7 @@ func UpdateWriteText(args json.RawMessage) string {
 	if json.Unmarshal(args, &u) != nil {
 		return ""
 	}
-	parts := []string{u.Name, u.Status, u.Goal, u.MyRole, u.Note, u.Summary, u.Log}
+	parts := []string{u.Name, u.Status, u.Goal, u.MyRole, u.Note, u.Summary, u.Log, u.Source}
 	if u.Pinned != nil {
 		parts = append(parts, *u.Pinned)
 	}
@@ -38,25 +38,42 @@ func UpdateWriteText(args json.RawMessage) string {
 	}
 	parts = append(parts, u.Aliases...)
 	parts = append(parts, u.Tags...)
-	// retire_memory reasons are user/model words written into the tombstone and must pass the same write check.
-	var retire struct {
+	// Extra UserUpdate text fields (retire reasons, source URLs, milestones, relations) must pass the same write check.
+	var extra struct {
 		RetireMemory []struct {
 			Reason string `json:"reason"`
 		} `json:"retire_memory"`
-	}
-	if json.Unmarshal(args, &retire) == nil {
-		for _, r := range retire.RetireMemory {
-			parts = append(parts, r.Reason)
-		}
-	}
-	var relations struct {
-		Add []struct {
+		SourceURLs []string `json:"source_urls"`
+		Milestones []struct {
+			Title  string `json:"title"`
+			Target string `json:"target"`
+		} `json:"milestones"`
+		Milestone *struct {
+			Title  *string `json:"title"`
+			Target *string `json:"target"`
+		} `json:"milestone"`
+		RelationsAdd []struct {
 			Basis  string `json:"basis"`
 			Source string `json:"source"`
 		} `json:"relations_add"`
 	}
-	if json.Unmarshal(args, &relations) == nil {
-		for _, relation := range relations.Add {
+	if json.Unmarshal(args, &extra) == nil {
+		for _, r := range extra.RetireMemory {
+			parts = append(parts, r.Reason)
+		}
+		parts = append(parts, extra.SourceURLs...)
+		for _, m := range extra.Milestones {
+			parts = append(parts, m.Title, m.Target)
+		}
+		if extra.Milestone != nil {
+			if extra.Milestone.Title != nil {
+				parts = append(parts, *extra.Milestone.Title)
+			}
+			if extra.Milestone.Target != nil {
+				parts = append(parts, *extra.Milestone.Target)
+			}
+		}
+		for _, relation := range extra.RelationsAdd {
 			parts = append(parts, relation.Basis, relation.Source)
 		}
 	}
@@ -64,10 +81,12 @@ func UpdateWriteText(args json.RawMessage) string {
 		for _, items := range [][]kbwire.ProfileItem{p.Facts, p.Views, p.Inferences} {
 			for _, it := range items {
 				parts = append(parts, it.Text, it.Basis)
+				parts = append(parts, it.Sources...)
 			}
 		}
 		for _, c := range p.Commitments {
 			parts = append(parts, c.Text)
+			parts = append(parts, c.Sources...)
 		}
 	}
 	var b strings.Builder

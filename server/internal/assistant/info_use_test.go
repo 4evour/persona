@@ -85,8 +85,8 @@ func TestExitUse(t *testing.T) {
 	if got := s.exitPolicy(ctx, "qa: new text 5", "", ""); got != (TrackPolicy{}) {
 		t.Errorf("failed, main space with no conversation id = %+v, want default (all off)", got)
 	}
-	if got := s.exitPolicy(ctx, "qa: new text 6", "qa-finance-1", "qa-finance"); got != (TrackPolicy{Redact: true, HideFromExtensions: true, ConfirmOutbound: true, DenyMainRead: true}) {
-		t.Errorf("failed in sensitive-default space = %+v, want sensitive policy", got)
+	if got := s.exitPolicy(ctx, "qa: new text 6", "qa-finance-1", "qa-finance"); got != strictPolicy {
+		t.Errorf("failed in sensitive-default space = %+v, want strict", got)
 	}
 }
 func TestInfoTagFailureCapUsesTrackFloor(t *testing.T) {
@@ -223,7 +223,7 @@ func TestConversationUse(t *testing.T) {
 	ctx := context.Background()
 	s, _, _ := infoUseService(t)
 	sens := TrackPolicy{Redact: true, HideFromExtensions: true, ConfirmOutbound: true, DenyMainRead: true}
-	for sid, want := range map[string]TrackPolicy{"qa-main": {}, "qa-plain-1": {}, "qa-finance-1": sens, "qa-health-1": strictPolicy} {
+	for sid, want := range map[string]TrackPolicy{"qa-main": {}, "qa-plain-1": {}, "qa-finance-1": strictPolicy, "qa-health-1": strictPolicy} {
 		if got := s.conversationPolicy(ctx, sid); got != want {
 			t.Errorf("%s = %+v, want %+v", sid, got, want)
 		}

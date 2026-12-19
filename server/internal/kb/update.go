@@ -504,47 +504,6 @@ func tagUpdate(u Update, t *Tagging) {
 	}
 }
 
-func normalizeSensitiveCategories(cats []string) []string {
-	var out []string
-	for _, raw := range cats {
-		c := strings.TrimSpace(strings.ToLower(raw))
-		if kbwire.IsSensitiveCategory(c) && !slices.Contains(out, c) {
-			out = append(out, c)
-		}
-	}
-	slices.Sort(out)
-	return out
-}
-
-func applySensitiveCategories(cats []string, t *Tagging) {
-	norm := normalizeSensitiveCategories(cats)
-	if len(norm) == 0 {
-		return
-	}
-	t.Tags = addUnique(t.Tags, norm...)
-}
-
-func applySensitiveItem(cats []string, it *Item) {
-	norm := normalizeSensitiveCategories(cats)
-	if len(norm) == 0 {
-		return
-	}
-	it.Tags = addUnique(it.Tags, norm...)
-	it.Sensitive = true
-	existing := strings.TrimSpace(strings.ToLower(it.Category))
-	combined := append([]string(nil), norm...)
-	if kbwire.IsSensitiveCategory(existing) && !slices.Contains(combined, existing) {
-		combined = append(combined, existing)
-	}
-	if len(combined) == 1 && (existing == "" || existing == combined[0]) {
-		it.Category = combined[0]
-	} else if len(combined) > 1 {
-		// Multiple distinct sensitive categories: clear single Category while keeping Sensitive=true so
-		// single-category third-party extension grants fail closed and only owner-trusted extensions read it.
-		it.Category = ""
-	}
-}
-
 // projectUpdate keeps fields that the project branch can apply, for locking and attribution too.
 func (e *Engine) projectUpdate(u Update, keyed bool) Update {
 	if u.Kind != "short" && u.Kind != "long" {

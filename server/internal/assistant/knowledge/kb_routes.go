@@ -66,14 +66,10 @@ func (s *Component) routes() {
 		// filtered to nothing.
 		all := e.List(kind, "")
 		list := kb.Tagged(all, r.URL.Query().Get("tag"))
-		if kind == kb.KindDoc && r.Header.Get(assistantwire.RoleHeader) == roleExtension {
+		if r.Header.Get(assistantwire.RoleHeader) == roleExtension {
 			grant := s.host.ExtensionGrant(r.Context(), r.Header.Get(assistantwire.ExtensionHeader))
-			all = slices.DeleteFunc(slices.Clone(all), func(en kb.Entry) bool {
-				return kbDocHiddenForGrant(grant, en.Sensitive, en.Category)
-			})
-			list = slices.DeleteFunc(slices.Clone(list), func(en kb.Entry) bool {
-				return kbDocHiddenForGrant(grant, en.Sensitive, en.Category)
-			})
+			all = slices.DeleteFunc(slices.Clone(all), func(en kb.Entry) bool { return kbDocHiddenForGrant(grant, en.Sensitive, en.Category) })
+			list = slices.DeleteFunc(slices.Clone(list), func(en kb.Entry) bool { return kbDocHiddenForGrant(grant, en.Sensitive, en.Category) })
 		}
 		if list == nil {
 			list = []kb.Entry{}
@@ -109,13 +105,10 @@ func (s *Component) routes() {
 		if e == nil {
 			return
 		}
-		if r.PathValue("kind") == kb.KindDoc && r.Header.Get(assistantwire.RoleHeader) == roleExtension {
-			if it, ok := e.Store.Item(kb.KindDoc, r.PathValue("id")); ok && DocSensitive(it.Sensitive, it.Category) {
-				if kbDocHiddenForGrant(s.host.ExtensionGrant(r.Context(), r.Header.Get(assistantwire.ExtensionHeader)), it.Sensitive, it.Category) {
-					apierr.Write(w, http.StatusNotFound, kb.ErrNotFound)
-					return
-				}
-			}
+		if r.Header.Get(assistantwire.RoleHeader) == roleExtension &&
+			kbEntityHiddenForGrant(e, s.host.ExtensionGrant(r.Context(), r.Header.Get(assistantwire.ExtensionHeader)), r.PathValue("kind"), r.PathValue("id")) {
+			apierr.Write(w, http.StatusNotFound, kb.ErrNotFound)
+			return
 		}
 		d, err := e.Get(r.PathValue("kind"), r.PathValue("id"), 20000)
 		if errors.Is(err, kb.ErrNotFound) {
@@ -181,6 +174,11 @@ func (s *Component) routes() {
 		if e == nil {
 			return
 		}
+		if r.Header.Get(assistantwire.RoleHeader) == roleExtension &&
+			kbEntityHiddenForGrant(e, s.host.ExtensionGrant(r.Context(), r.Header.Get(assistantwire.ExtensionHeader)), kb.KindChat, r.PathValue("id")) {
+			apierr.Write(w, http.StatusNotFound, kb.ErrNotFound)
+			return
+		}
 		c, ok := e.Store.Chat(r.PathValue("id"))
 		if !ok {
 			apierr.Write(w, http.StatusNotFound, kb.ErrNotFound)
@@ -199,6 +197,11 @@ func (s *Component) routes() {
 		if e == nil {
 			return
 		}
+		if r.Header.Get(assistantwire.RoleHeader) == roleExtension &&
+			kbEntityHiddenForGrant(e, s.host.ExtensionGrant(r.Context(), r.Header.Get(assistantwire.ExtensionHeader)), kb.KindChat, r.PathValue("id")) {
+			apierr.Write(w, http.StatusNotFound, kb.ErrNotFound)
+			return
+		}
 		msgs, prev, next, err := e.Day(r.PathValue("id"), r.PathValue("day"))
 		if err != nil {
 			apierr.Write(w, http.StatusNotFound, err)
@@ -211,13 +214,10 @@ func (s *Component) routes() {
 		if e == nil {
 			return
 		}
-		if r.PathValue("kind") == kb.KindDoc && r.Header.Get(assistantwire.RoleHeader) == roleExtension {
-			if it, ok := e.Store.Item(kb.KindDoc, r.PathValue("id")); ok && DocSensitive(it.Sensitive, it.Category) {
-				if kbDocHiddenForGrant(s.host.ExtensionGrant(r.Context(), r.Header.Get(assistantwire.ExtensionHeader)), it.Sensitive, it.Category) {
-					apierr.Write(w, http.StatusNotFound, kb.ErrNotFound)
-					return
-				}
-			}
+		if r.Header.Get(assistantwire.RoleHeader) == roleExtension &&
+			kbEntityHiddenForGrant(e, s.host.ExtensionGrant(r.Context(), r.Header.Get(assistantwire.ExtensionHeader)), r.PathValue("kind"), r.PathValue("id")) {
+			apierr.Write(w, http.StatusNotFound, kb.ErrNotFound)
+			return
 		}
 		var u kb.UserUpdate
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
@@ -521,7 +521,7 @@ func (s *Component) routes() {
 				}
 				if isExt {
 					res = slices.DeleteFunc(res, func(x kb.Result) bool {
-						return x.Entry.Kind == kb.KindDoc && kbDocHiddenForGrant(extGrant, x.Entry.Sensitive, x.Entry.Category)
+						return kbDocHiddenForGrant(extGrant, x.Entry.Sensitive, x.Entry.Category) || kbEntityHiddenForGrant(e, extGrant, x.Entry.Kind, x.Entry.ID)
 					})
 				}
 				res = res[:min(len(res), 80)]

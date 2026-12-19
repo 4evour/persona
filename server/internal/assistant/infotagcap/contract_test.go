@@ -43,12 +43,16 @@ func TestInfoTagPrompt(t *testing.T) {
 	golden(t, "info_tag.focus", m.system[1])
 	for _, want := range []string{
 		"not system or service health checks",
+		"about the owner or people in their life",
+		"private personal opinions about specific people",
 		"Exclude workplace collaboration",
 		"account pools",
 		"quota pools",
 		"pay-as-you-go metering",
-		"routine inspections",
+		"routine system inspections",
 		"system architecture",
+		"reports to Jordan",
+		"parent's checkup",
 	} {
 		if !strings.Contains(m.system[0], want) {
 			t.Errorf("info_tag prompt missing guard phrase %q", want)

@@ -39,6 +39,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/ownerwords/source"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
+	"github.com/nwverse/persona/server/internal/assistant/privacy"
 	"github.com/nwverse/persona/server/internal/assistant/pushgrade"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistant/rolepipeline"
@@ -363,10 +364,12 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		ctx = kbrel.WithCaller(ctx, kbrel.Caller{Space: space, Known: spaceKnown && guestErr == nil, Guest: guest || guestErr != nil, NoKBWrite: policy.NoKBWrite,
 			SpaceDenyMainRead: func(target string) bool { return s.trackPolicy(ctx, target).DenyMainRead }})
 		// What kb_update writes is checked for plaintext credentials and track kb_write rules; known sensitive topic
-		// categories are allowed and returned so kb_update marks the stored entry for use-side gating.
+		// categories are allowed and returned so kb_update marks the stored entry for use-side gating. On tagging
+		// timeout or failure, mark info unknown so EvaluateKBWrite fails closed rather than storing untagged text.
 		ctx = kbtools.WithWriteInspect(ctx, func(text string) ([]string, error) {
-			space, _ := s.selfSpace(ctx, self)
-			return sceneuse.EvaluateKBWrite(usageTables, s.exitUse(ctx, text, self, space), outboundscan.CredentialKinds(text))
+			info, tagState := s.exitUseTagged(ctx, text, self, space)
+			info.Known = info.Known && tagState != privacy.TagTimedOut()
+			return sceneuse.EvaluateKBWrite(usageTables, info, outboundscan.CredentialKinds(text))
 		})
 		return s.toolKB(ctx, name, args)
 	case "interaction_answer":

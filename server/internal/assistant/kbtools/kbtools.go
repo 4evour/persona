@@ -49,7 +49,7 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 		}
 		messages, limit := a.Messages == nil || *a.Messages, min(a.Limit, 200)
 		var skipPath func(rel string) bool
-		if c.host.OutwardReader(ctx) {
+		if c.host.OutwardReader(ctx) || meetingtools.IsRoomScope(ctx) {
 			skipPath = knowledge.DocSkipPath(e, knowledge.DocSensitive)
 		}
 		if meetingtools.IsRoomScope(ctx) {
@@ -93,7 +93,7 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 			a.Limit = 30
 		}
 		items := e.ListForTool(a.Kind, a.Tag, a.IncludeUntitled, a.BodyState, a.IncludeProvenance)
-		if a.Kind == kb.KindDoc && c.host.OutwardReader(ctx) {
+		if c.host.OutwardReader(ctx) || meetingtools.IsRoomScope(ctx) {
 			filtered := items[:0]
 			for _, it := range items {
 				if !knowledge.DocSensitive(it.Sensitive, it.Category) {
@@ -223,6 +223,12 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 		}
 		a.RetireMemory = nil // the tombstones are written above; ApplyUser handles entity fields only
 		if retireRequested && !kbUpdateHasOtherFields(args) {
+			if len(a.SensitiveCategories) > 0 {
+				if _, err := e.ApplyUser(a.Kind, a.ID, kb.UserUpdate{SensitiveCategories: a.SensitiveCategories, NotOwner: a.NotOwner}); err != nil {
+					return retireReport, &mixedRetireFieldError{retireReport: retireReport, fieldErr: err}
+				}
+				retireReport += "\nMarked sensitive categories: " + strings.Join(a.SensitiveCategories, ", ") + "."
+			}
 			return retireReport, nil
 		}
 		ignored := kb.UserUnsupported(a.Kind, a.UserUpdate)

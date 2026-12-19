@@ -46,8 +46,8 @@ type UserUpdate struct {
 	// cooldown, as an automatic change's does. Not in the JSON: the caller sets it.
 	NotOwner bool `json:"-"`
 	// SensitiveCategories carries sensitive information categories detected by the caller's policy check (not on the
-	// wire). ApplyUser merges them additively into Tagging.Tags without replacing existing tags, and for items (docs,
-	// meetings, events) marks Sensitive=true and maintains Category fail-closed for extension and outward-read gating.
+	// wire). ApplyUser merges them into the add-only Tagging.SensitiveCategories field (separate from user-editable
+	// Tags), and for items (docs, meetings, events) maintains Sensitive=true and monotonic fail-closed Category.
 	SensitiveCategories []string `json:"-"`
 	// LockLists: a list a removal takes a link out of is locked whole too, on both entries, so automatic organizing
 	// changes nothing in it (locked_fields); false keeps out only the removed links (exclude.go). Unset: as lock says,

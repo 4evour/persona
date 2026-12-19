@@ -13,33 +13,133 @@ import (
 )
 
 // High-confidence credential patterns shared by outbound screening and knowledge-base write guards.
-// Each entry carries a stable category name so refusals can disclose the matched kind without echoing the secret.
-var credentialDetectors = []struct {
-	kind string
-	re   *lazyre.Regexp
-}{
-	{
-		kind: "private_key",
-		re:   lazyre.New(`(?i)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`),
-	},
-	{
-		kind: "api_token",
-		re:   lazyre.New(`(?i)\b(?:sk-(?:proj-|live-|ant-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b`),
-	},
-	{
-		kind: "credential_assignment",
-		re:   lazyre.New(`(?i)\b(?:password|passcode|secret[_ -]?key|private[_ -]?key|api[_ -]?key|access[_ -]?key)\s*[:=]\s*\S{6,}`),
-	},
+// Each detector returns a stable category name without echoing matched secret text, and excludes obvious placeholders.
+var (
+	privateKeyPattern = lazyre.New(`(?i)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
+	apiTokenPattern   = lazyre.New(`\b(?:` + strings.Join([]string{
+		`(?i)sk-(?:proj-|live-|ant-|svcacct-)?[A-Za-z0-9_-]{16,}`,
+		`(?i)(?:rk|sk)_(?:live|test)_[A-Za-z0-9]{16,}`,
+		`gh[pousr]_[A-Za-z0-9]{20,}`,
+		`github_pat_[A-Za-z0-9_]{20,}`,
+		`A(?:KIA|SIA)[0-9A-Z]{16}`,
+		`AIza[0-9A-Za-z_-]{35}`,
+		`xox[baprs]-[A-Za-z0-9-]{10,}`,
+		`xapp-\d-[A-Za-z0-9-]{10,}`,
+		`glpat-[A-Za-z0-9_-]{20,}`,
+		`npm_[A-Za-z0-9]{30,}`,
+		`hf_[A-Za-z0-9]{20,}`,
+		`pypi-[A-Za-z0-9_-]{20,}`,
+	}, "|") + `)\b`)
+	credentialAssignmentPattern = lazyre.New(`(?i)(?:["'\x60]|\b)(?:` + strings.Join([]string{
+		`password`, `passwd`, `passcode`,
+		`secret[_ -]?key`, `private[_ -]?key`, `encryption[_ -]?key`, `master[_ -]?key`,
+		`api[_ -]?key`, `api[_ -]?token`, `api[_ -]?secret`,
+		`access[_ -]?key`, `access[_ -]?token`, `refresh[_ -]?token`,
+		`auth[_ -]?token`, `bearer[_ -]?token`,
+		`client[_ -]?secret`, `app[_ -]?secret`, `webhook[_ -]?secret`, `signing[_ -]?secret`,
+		`db[_ -]?password`, `database[_ -]?password`,
+	}, "|") + `)["'\x60]?\s*[:=]\s*["'\x60]?([^\s"',;\)\}\]]{6,})`)
+	authHeaderCredentialPattern = lazyre.New(`(?i)(?:["'\x60]|\b)authorization["'\x60]?\s*[:=]\s*["'\x60]?(?:bearer|basic)\s+([^\s"',;\)\}\]]{8,})`)
+	envVarRefPattern            = lazyre.New(`^\$[A-Z_][A-Z0-9_]*$`)
+)
+
+var placeholderSecretExact = map[string]bool{
+	"changeme": true, "change_me": true, "placeholder": true, "example": true, "sample": true,
+	"dummy": true, "fake": true, "redacted": true, "masked": true, "hidden": true,
+	"secret": true, "password": true, "passwd": true, "passcode": true, "token": true,
+	"apikey": true, "api_key": true, "none": true, "null": true, "empty": true,
+	"unset": true, "todo": true, "tbd": true, "replace_me": true, "insert_here": true,
+	"your_key": true, "your_api_key": true, "your_token": true, "your_secret": true, "your_password": true,
+	"my_secret": true, "my_api_key": true, "my_token": true, "my_password": true,
+}
+
+var placeholderSecretPrefixes = []string{
+	"your_", "example_", "placeholder_", "dummy_", "fake_", "redacted_", "replace_", "insert_", "changeme_",
+}
+
+func isPlaceholderSecret(raw string) bool {
+	v := strings.TrimSpace(strings.Trim(raw, "\"'`.,;"))
+	if v == "" {
+		return true
+	}
+	if strings.HasPrefix(v, "<") && strings.HasSuffix(v, ">") ||
+		strings.HasPrefix(v, "${") && strings.HasSuffix(v, "}") ||
+		strings.HasPrefix(v, "{{") && strings.HasSuffix(v, "}}") ||
+		strings.HasPrefix(v, "%") && strings.HasSuffix(v, "%") ||
+		envVarRefPattern.MatchString(v) {
+		return true
+	}
+	if strings.Contains(v, "***") || strings.Contains(v, "...") || strings.Contains(v, "•••") {
+		return true
+	}
+	// Strip known vendor prefix before checking repeated-char masks (for example all-x placeholders).
+	body := v
+	for _, pfx := range []string{"sk-proj-", "sk-live-", "sk-ant-", "sk-svcacct-", "sk-", "rk_live_", "rk_test_", "sk_live_", "sk_test_", "github_pat_", "glpat-", "npm_", "hf_", "pypi-"} {
+		if len(v) > len(pfx) && strings.EqualFold(v[:len(pfx)], pfx) {
+			body = v[len(pfx):]
+			break
+		}
+	}
+	if allSameFoldByte(body) {
+		return true
+	}
+	norm := strings.ToLower(strings.ReplaceAll(body, "-", "_"))
+	if placeholderSecretExact[norm] {
+		return true
+	}
+	for _, pfx := range placeholderSecretPrefixes {
+		if strings.HasPrefix(norm, pfx) {
+			return true
+		}
+	}
+	return false
+}
+
+func allSameFoldByte(s string) bool {
+	if len(s) == 0 {
+		return true
+	}
+	first := strings.ToLower(s[:1])[0]
+	for i := 1; i < len(s); i++ {
+		if strings.ToLower(s[i : i+1])[0] != first {
+			return false
+		}
+	}
+	return true
+}
+
+func hasNonPlaceholderToken(text string) bool {
+	for _, m := range apiTokenPattern.FindAllString(text, -1) {
+		if !isPlaceholderSecret(m) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasNonPlaceholderAssignment(text string) bool {
+	for _, re := range []*lazyre.Regexp{credentialAssignmentPattern, authHeaderCredentialPattern} {
+		for _, sub := range re.FindAllStringSubmatch(text, -1) {
+			if len(sub) > 1 && !isPlaceholderSecret(sub[1]) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // CredentialKinds returns the distinct high-confidence credential kinds matched in text, in deterministic order.
 // It never echoes the matched secret text.
 func CredentialKinds(text string) []string {
 	var kinds []string
-	for _, d := range credentialDetectors {
-		if d.re.MatchString(text) {
-			kinds = append(kinds, d.kind)
-		}
+	if privateKeyPattern.MatchString(text) {
+		kinds = append(kinds, "private_key")
+	}
+	if hasNonPlaceholderToken(text) {
+		kinds = append(kinds, "api_token")
+	}
+	if hasNonPlaceholderAssignment(text) {
+		kinds = append(kinds, "credential_assignment")
 	}
 	return kinds
 }
