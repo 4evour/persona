@@ -98,6 +98,18 @@ describe("a channel that turns a lab on", () => {
   });
 });
 
+describe("the direction bar's Labs switch", () => {
+  it.each([
+    ["an explicit on hides it", true, false, true],
+    ["an explicit off keeps it, even when the channel turns it on", false, true, false],
+    ["with no choice, the channel turning it on hides it", null, true, true],
+    ["with no choice, the channel leaving it off keeps it", null, false, false],
+    ["with no choice and no channel, it stays", undefined, undefined, false],
+  ] as const)("%s", (_case, saved, channel, hides) => {
+    expect(hidden({ hide_leader_view_bar: saved, ...(channel !== undefined && { features: decision("hide_leader_view_bar", channel) }) })).toBe(hides);
+  });
+});
+
 /** Whether a direction conversation hides its Focused / Full log bar for this assistant. */
 function hidden(assistant: { hide_leader_view_bar?: boolean | null; features?: FeatureDecision[] }): boolean {
   const display = projectMessageDisplayMode({

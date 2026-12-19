@@ -5,7 +5,8 @@ and answer its fields on GET /api/v1/assistant: the channel, each registered lab
 owner's own wins, then a feature kept on its previous version, then the channel), and what each other channel would
 change. PUT /api/v1/assistant takes `feature_channel`, `feature_overrides` and the Labs fields, each against its
 expected value (409 configuration_conflict). The registry below is a made-up slice of spec/features.yaml.
-POST /mock/feature_channels {"channel", "choices": {id: bool}, "kept": [ids]} sets the state for a screenshot.
+POST /mock/feature_channels {"channel", "choices": {id: bool}, "kept": [ids], "stages": {id: stage}} sets the state for a
+screenshot (a stage there stands in for a feature that moved on).
 """
 import os
 
@@ -37,12 +38,13 @@ STATE = {}
 
 def seed():
     STATE.clear()
-    STATE.update(channel=MODE if MODE in STAGES else "stable", choices={}, kept=set())
+    STATE.update(channel=MODE if MODE in STAGES else "stable", choices={}, kept=set(), stages={})
 
 
 def decide(channel):
     out = []
     for fid, stage, kept, cost in REGISTRY:
+        stage = STATE["stages"].get(fid, stage)
         choice = STATE["choices"].get(fid) if kept != "device" else None
         if choice is not None:
             on, source = choice, "override"
@@ -128,6 +130,8 @@ def set_state(h, req):
         STATE["choices"] = {k: bool(v) for k, v in body["choices"].items()}
     if isinstance(body.get("kept"), list):
         STATE["kept"] = set(body["kept"])
+    if isinstance(body.get("stages"), dict):
+        STATE["stages"] = {k: v for k, v in body["stages"].items() if v in STAGES["dev"]}
     return h.send_json(fields())
 
 
