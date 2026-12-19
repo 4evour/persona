@@ -1,4 +1,4 @@
-package transcriptindex
+package nodekit
 
 import (
 	"container/list"

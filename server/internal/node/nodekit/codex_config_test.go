@@ -1,4 +1,4 @@
-package codexqueue
+package nodekit
 
 import (
 	"context"

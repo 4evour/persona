@@ -1,6 +1,6 @@
-//go:build darwin
+//go:build linux
 
-package transcriptindex
+package nodekit
 
 import (
 	"os"
@@ -14,7 +14,7 @@ func FileChangeTime(info os.FileInfo) time.Time {
 		return time.Time{}
 	}
 	if st, ok := info.Sys().(*syscall.Stat_t); ok {
-		return time.Unix(st.Ctimespec.Unix())
+		return time.Unix(st.Ctim.Unix())
 	}
 	return time.Time{}
 }

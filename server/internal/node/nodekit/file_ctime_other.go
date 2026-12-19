@@ -1,6 +1,6 @@
 //go:build !darwin && !linux
 
-package transcriptindex
+package nodekit
 
 import (
 	"os"

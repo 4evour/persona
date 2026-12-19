@@ -17,7 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/node/codexrewrite"
-	"github.com/nwverse/persona/server/internal/node/transcriptindex"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/usagezst"
 	usagemeterlocal "github.com/nwverse/persona/server/internal/usagemeter/local"
 )
@@ -70,7 +70,7 @@ type rolloutCache struct {
 	}
 	older         []rolloutFile // rollouts in day directories before the window and archived ones, listed once a minute
 	olderAt       time.Time
-	olderStaleZst transcriptindex.StaleZstDirCache // settled older dir -> compressed .jsonl.zst paths already past codexWindow
+	olderStaleZst nodekit.StaleZstDirCache // settled older dir -> compressed .jsonl.zst paths already past codexWindow
 	// misses are the ids rolloutPath globbed for and found nowhere: a thread with no rollout (an app-server thread that
 	// never wrote one, an App chat whose rollout Codex deleted) was globbed across all of
 	// history every second. A miss holds while the directories a new rollout appears in (missDirs) are unchanged; when
@@ -952,8 +952,8 @@ func dirStampsIn(dirs []string, pass *codexListPass) []int64 {
 	out := make([]int64, len(dirs))
 	var parentMissing map[string]bool
 	for i, dir := range dirs {
-		if pass != nil && transcriptindex.CleanAbsolutePollPath(dir) {
-			parent := transcriptindex.PollParentDir(dir)
+		if pass != nil && nodekit.CleanAbsolutePollPath(dir) {
+			parent := nodekit.PollParentDir(dir)
 			missing, checked := parentMissing[parent]
 			if !checked {
 				_, perr := pass.stat(parent)

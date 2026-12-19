@@ -65,14 +65,11 @@ func PickLatestCodexQueueDB(home string, names []string) string {
 // LatestDB returns the highest-numbered queue_*.sqlite path inside home.
 func LatestDB(home string) string {
 	paths, _ := filepath.Glob(filepath.Join(home, "queue_*.sqlite"))
-	db, version := "", -1
-	for _, path := range paths {
-		v, perr := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path), "queue_"), ".sqlite"))
-		if perr == nil && v > version {
-			db, version = path, v
-		}
+	names := make([]string, len(paths))
+	for i, path := range paths {
+		names[i] = filepath.Base(path)
 	}
-	return db
+	return PickLatestCodexQueueDB(home, names)
 }
 
 // Read returns per-thread queued display texts and client_msg_ids from the newest queue_*.sqlite
